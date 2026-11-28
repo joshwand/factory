@@ -4,8 +4,9 @@ The planned architecture is in
 [factory-design.md](../knowledgeBase/designs/factory-design.md) sections 3 to 11.
 This file records implemented behavior; keep approved plans in the design doc.
 
-Implemented so far are library modules in `packages/core`, not yet wired into a
-running process (no factoryd, watcher, engine or runner yet):
+Implemented so far: library modules in `packages/core` and the `factoryd` process
+with its `factory` CLI in `packages/daemon`. The watcher, engine and web app are not
+wired in yet, so a running factoryd does no work beyond lifecycle and config.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -43,3 +44,31 @@ running process (no factoryd, watcher, engine or runner yet):
   checks the checkout's branch; off base, the write goes to a `WriteQueue` (only an
   in-memory implementation so far) and is replayed in order, ahead of new writes,
   once the checkout is back on base. A detached HEAD is an error.
+- **Session runner** (`runner/`): `SessionRunner` interface and `SdkSessionRunner`
+  over `@anthropic-ai/claude-agent-sdk` 0.3.332. Options always passed: `cwd`,
+  `model`, `permissionMode: bypassPermissions` with `allowDangerouslySkipPermissions`,
+  `settingSources: ['project','user']`, `mcpServers` (default none) with
+  `strictMcpConfig: true`, an allowlisted `env` (the SDK's `env` replaces the child
+  environment; `ANTHROPIC_API_KEY` is always dropped), `maxTurns`, `maxBudgetUsd`, an
+  `AbortController`, and `spawnClaudeCodeProcess` so the runner spawns the child
+  itself and records its pid on the step (cleared at step end). Optional: `resume`,
+  `tools`, PreToolUse `hooks`, and `outputFormat` with a draft-7 JSON schema from the
+  caller's zod schema (the CLI rejects zod's default 2020-12 schema); the result's
+  `structured_output` is validated, with a fenced json block as fallback. Factory's
+  own wall-clock limit and a turn limit (SDK limit + 1) abort the query. Metrics come
+  from the result message, tokens summed over `modelUsage`. The runner never sets a
+  step's state; the engine owns it. A structured-output step uses extra turns for
+  the output tool call.
+- **factoryd and CLI** (`packages/daemon`): `factory start|stop`, `projects
+  add|list|remove`, `worktrees prune [--max-age]`. State is `FACTORY_HOME/state.db`;
+  `factoryd.json` {pid, version, startedAt} is written atomically and a second start
+  is refused while a live factoryd holds it (pid alive and `ps` command line matches
+  factoryd). The version is the factory repo's short git sha (+`-dirty`), resolved
+  at start. SIGTERM/SIGINT mark running steps interrupted (keeping their child pid),
+  run registered shutdown callbacks within 10 s, remove `factoryd.json` and exit. On
+  start, interrupted or running steps' child pids are signalled only if alive and the
+  command line is the SDK's claude binary (`claude-agent-sdk` and
+  `--output-format stream-json`). `projects add/remove` edit `config.yml` through the
+  yaml Document API, keeping comments; a config watcher reloads it on change and
+  publishes the result. Logs: `FACTORY_HOME/logs/factoryd.log` and stdout. Prune
+  uses a terminal run's `updated_at` as its end time.

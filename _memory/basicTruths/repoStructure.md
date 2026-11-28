@@ -14,9 +14,12 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `git/`: run worktrees, diff against merge base, merge in a temporary worktree
     with fast-forward of the main checkout, removal and prune.
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
+  - `runner/`: Agent SDK session runner.
   - Planned: engine, session runner, verifiers, evidence.
-- `packages/daemon` (`@factory/daemon`): factoryd process, HTTP API and SSE,
-  `factory` CLI (planned). Depends on core via `workspace:*`. Its
+- `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
+  `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
+  `orphans.ts`), config editing and watching, prune, logger. HTTP API and SSE
+  planned. Depends on core via `workspace:*`. Its
   `vitest.config.ts` aliases `@factory/core` to core's source, so daemon tests do
   not need core built first.
 - `packages/web` (`@factory/web`): React + Vite app, Bundler module resolution.

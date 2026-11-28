@@ -53,7 +53,7 @@ factory home: ~/.factory (FACTORY_HOME override): config, state.db, runs/, workt
 
 - **factoryd**: the single long-running process. Started in the foreground with
   `factory start` for the proof of concept; a launchd agent can come later. Writes
-  `~/.factory/factoryd.json` ({pid, port, version}) and refuses to start if a live
+  `~/.factory/factoryd.json` ({pid, version, startedAt}; the HTTP API task adds port) and refuses to start if a live
   instance holds it.
 - **Watcher**: one `backlog task list --json --watch` child per project, run in the
   project's main checkout. Each emission is a full task list; the watcher diffs it
