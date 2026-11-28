@@ -1,0 +1,688 @@
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
+import { openDatabase, transaction } from "./db.js";
+
+/** Epoch milliseconds, used for every timestamp in the store. */
+export type EpochMs = number;
+
+export type FindingSeverity = "blocking" | "minor" | "nit";
+export type FindingStatus = "open" | "fixed";
+export type DecisionKind = "approve" | "send_back" | "abort";
+
+/** Run states after which a run is no longer open. */
+export const TERMINAL_RUN_STATES: readonly string[] = ["done", "aborted"];
+
+export interface Project {
+  id: number;
+  mainPath: string;
+  slug: string;
+  enabled: boolean;
+  lastError: string | null;
+}
+
+export interface TaskSnapshot {
+  projectId: number;
+  taskId: string;
+  status: string;
+  assignees: string[];
+  title: string;
+  updatedAt: EpochMs;
+  raw: unknown;
+}
+
+export interface Run {
+  id: number;
+  projectId: number;
+  taskId: string;
+  runNumber: number;
+  state: string;
+  branch: string | null;
+  worktreePath: string | null;
+  baseSha: string | null;
+  factoryVersion: string;
+  createdAt: EpochMs;
+  updatedAt: EpochMs;
+  outcome: string | null;
+}
+
+export interface NewRun {
+  projectId: number;
+  taskId: string;
+  state: string;
+  factoryVersion: string;
+  branch?: string;
+  worktreePath?: string;
+  baseSha?: string;
+}
+
+export type RunPatch = Partial<Pick<Run, "state" | "branch" | "worktreePath" | "baseSha" | "outcome">>;
+
+export interface Step {
+  id: number;
+  runId: number;
+  ordinal: number;
+  role: string;
+  state: string;
+  startedAt: EpochMs | null;
+  endedAt: EpochMs | null;
+  model: string | null;
+  sessionId: string | null;
+  childPid: number | null;
+  settingSources: string[] | null;
+  turns: number | null;
+  durationMs: number | null;
+  durationApiMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheCreateTokens: number | null;
+  costUsd: number | null;
+  exitSubtype: string | null;
+  error: string | null;
+}
+
+export interface NewStep {
+  runId: number;
+  role: string;
+  state: string;
+  startedAt?: EpochMs;
+  model?: string;
+  settingSources?: string[];
+}
+
+export type StepPatch = Partial<Omit<Step, "id" | "runId" | "ordinal">>;
+
+/** Metrics and identity of a finished (or interrupted) agent session. */
+export type SessionMetrics = Partial<
+  Pick<
+    Step,
+    | "sessionId"
+    | "model"
+    | "childPid"
+    | "turns"
+    | "durationMs"
+    | "durationApiMs"
+    | "inputTokens"
+    | "outputTokens"
+    | "cacheReadTokens"
+    | "cacheCreateTokens"
+    | "costUsd"
+    | "exitSubtype"
+  >
+>;
+
+export interface Finding {
+  id: number;
+  runId: number;
+  stepId: number;
+  severity: FindingSeverity;
+  file: string | null;
+  line: number | null;
+  summary: string;
+  scenario: string | null;
+  status: FindingStatus;
+}
+
+export interface NewFinding {
+  runId: number;
+  stepId: number;
+  severity: FindingSeverity;
+  summary: string;
+  file?: string;
+  line?: number;
+  scenario?: string;
+}
+
+export interface Decision {
+  id: number;
+  runId: number;
+  kind: DecisionKind;
+  comment: string | null;
+  at: EpochMs;
+}
+
+export interface StoredEvent {
+  id: number;
+  projectId: number;
+  taskId: string | null;
+  kind: string;
+  payload: unknown;
+  at: EpochMs;
+  processed: boolean;
+}
+
+export interface NewEvent {
+  projectId: number;
+  kind: string;
+  taskId?: string;
+  payload?: unknown;
+}
+
+export interface HeldWrite {
+  id: number;
+  projectId: number;
+  ordinal: number;
+  payload: unknown;
+  createdAt: EpochMs;
+  flushedAt: EpochMs | null;
+}
+
+type Row = Record<string, unknown>;
+
+const STEP_COLUMNS: Record<keyof StepPatch, string> = {
+  role: "role",
+  state: "state",
+  startedAt: "started_at",
+  endedAt: "ended_at",
+  model: "model",
+  sessionId: "session_id",
+  childPid: "child_pid",
+  settingSources: "setting_sources",
+  turns: "turns",
+  durationMs: "duration_ms",
+  durationApiMs: "duration_api_ms",
+  inputTokens: "input_tokens",
+  outputTokens: "output_tokens",
+  cacheReadTokens: "cache_read_tokens",
+  cacheCreateTokens: "cache_create_tokens",
+  costUsd: "cost_usd",
+  exitSubtype: "exit_subtype",
+  error: "error",
+};
+
+const RUN_COLUMNS: Record<keyof RunPatch, string> = {
+  state: "state",
+  branch: "branch",
+  worktreePath: "worktree_path",
+  baseSha: "base_sha",
+  outcome: "outcome",
+};
+
+const json = (v: unknown): string => JSON.stringify(v ?? null);
+
+function toProject(r: Row): Project {
+  return {
+    id: r.id as number,
+    mainPath: r.main_path as string,
+    slug: r.slug as string,
+    enabled: r.enabled === 1,
+    lastError: r.last_error as string | null,
+  };
+}
+
+function toSnapshot(r: Row): TaskSnapshot {
+  return {
+    projectId: r.project_id as number,
+    taskId: r.task_id as string,
+    status: r.status as string,
+    assignees: JSON.parse(r.assignees as string) as string[],
+    title: r.title as string,
+    updatedAt: r.updated_at as number,
+    raw: JSON.parse(r.raw as string),
+  };
+}
+
+function toRun(r: Row): Run {
+  return {
+    id: r.id as number,
+    projectId: r.project_id as number,
+    taskId: r.task_id as string,
+    runNumber: r.run_number as number,
+    state: r.state as string,
+    branch: r.branch as string | null,
+    worktreePath: r.worktree_path as string | null,
+    baseSha: r.base_sha as string | null,
+    factoryVersion: r.factory_version as string,
+    createdAt: r.created_at as number,
+    updatedAt: r.updated_at as number,
+    outcome: r.outcome as string | null,
+  };
+}
+
+function toStep(r: Row): Step {
+  const sources = r.setting_sources as string | null;
+  return {
+    id: r.id as number,
+    runId: r.run_id as number,
+    ordinal: r.ordinal as number,
+    role: r.role as string,
+    state: r.state as string,
+    startedAt: r.started_at as number | null,
+    endedAt: r.ended_at as number | null,
+    model: r.model as string | null,
+    sessionId: r.session_id as string | null,
+    childPid: r.child_pid as number | null,
+    settingSources: sources === null ? null : (JSON.parse(sources) as string[]),
+    turns: r.turns as number | null,
+    durationMs: r.duration_ms as number | null,
+    durationApiMs: r.duration_api_ms as number | null,
+    inputTokens: r.input_tokens as number | null,
+    outputTokens: r.output_tokens as number | null,
+    cacheReadTokens: r.cache_read_tokens as number | null,
+    cacheCreateTokens: r.cache_create_tokens as number | null,
+    costUsd: r.cost_usd as number | null,
+    exitSubtype: r.exit_subtype as string | null,
+    error: r.error as string | null,
+  };
+}
+
+function toFinding(r: Row): Finding {
+  return {
+    id: r.id as number,
+    runId: r.run_id as number,
+    stepId: r.step_id as number,
+    severity: r.severity as FindingSeverity,
+    file: r.file as string | null,
+    line: r.line as number | null,
+    summary: r.summary as string,
+    scenario: r.scenario as string | null,
+    status: r.status as FindingStatus,
+  };
+}
+
+function toDecision(r: Row): Decision {
+  return {
+    id: r.id as number,
+    runId: r.run_id as number,
+    kind: r.kind as DecisionKind,
+    comment: r.comment as string | null,
+    at: r.at as number,
+  };
+}
+
+function toEvent(r: Row): StoredEvent {
+  return {
+    id: r.id as number,
+    projectId: r.project_id as number,
+    taskId: r.task_id as string | null,
+    kind: r.kind as string,
+    payload: JSON.parse(r.payload as string),
+    at: r.at as number,
+    processed: r.processed === 1,
+  };
+}
+
+function toHeldWrite(r: Row): HeldWrite {
+  return {
+    id: r.id as number,
+    projectId: r.project_id as number,
+    ordinal: r.ordinal as number,
+    payload: JSON.parse(r.payload as string),
+    createdAt: r.created_at as number,
+    flushedAt: r.flushed_at as number | null,
+  };
+}
+
+/** Typed access to the factory database. All SQL lives in this module. */
+export class Store {
+  constructor(
+    readonly db: DatabaseSync,
+    private readonly now: () => EpochMs = Date.now,
+  ) {}
+
+  static open(path: string, now?: () => EpochMs): Store {
+    return new Store(openDatabase(path), now);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  transaction<T>(fn: () => T): T {
+    return transaction(this.db, fn);
+  }
+
+  private all(sql: string, ...params: SQLInputValue[]): Row[] {
+    return this.db.prepare(sql).all(...params) as Row[];
+  }
+
+  private get(sql: string, ...params: SQLInputValue[]): Row | undefined {
+    return this.db.prepare(sql).get(...params) as Row | undefined;
+  }
+
+  private run(sql: string, ...params: SQLInputValue[]): number {
+    return Number(this.db.prepare(sql).run(...params).lastInsertRowid);
+  }
+
+  private update(
+    table: string,
+    id: number,
+    columns: Record<string, string>,
+    patch: Record<string, unknown>,
+    extra: Record<string, SQLInputValue> = {},
+  ): void {
+    const sets: string[] = [];
+    const values: SQLInputValue[] = [];
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue;
+      const column = columns[key];
+      if (!column) throw new Error(`unknown ${table} field: ${key}`);
+      sets.push(`${column} = ?`);
+      values.push(Array.isArray(value) ? json(value) : (value as SQLInputValue));
+    }
+    for (const [column, value] of Object.entries(extra)) {
+      sets.push(`${column} = ?`);
+      values.push(value);
+    }
+    if (sets.length === 0) return;
+    this.run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, ...values, id);
+  }
+
+  // Projects
+
+  /** Inserts a project, or returns the existing one with the same main checkout path. */
+  upsertProject(input: { mainPath: string; slug: string; enabled?: boolean }): Project {
+    this.run(
+      `INSERT INTO projects (main_path, slug, enabled) VALUES (?, ?, ?)
+       ON CONFLICT(main_path) DO UPDATE SET slug = excluded.slug, enabled = excluded.enabled`,
+      input.mainPath,
+      input.slug,
+      input.enabled === false ? 0 : 1,
+    );
+    return this.getProjectByPath(input.mainPath)!;
+  }
+
+  getProject(id: number): Project | undefined {
+    const r = this.get("SELECT * FROM projects WHERE id = ?", id);
+    return r && toProject(r);
+  }
+
+  getProjectByPath(mainPath: string): Project | undefined {
+    const r = this.get("SELECT * FROM projects WHERE main_path = ?", mainPath);
+    return r && toProject(r);
+  }
+
+  listProjects(): Project[] {
+    return this.all("SELECT * FROM projects ORDER BY slug").map(toProject);
+  }
+
+  setProjectEnabled(id: number, enabled: boolean): void {
+    this.run("UPDATE projects SET enabled = ? WHERE id = ?", enabled ? 1 : 0, id);
+  }
+
+  setProjectError(id: number, lastError: string | null): void {
+    this.run("UPDATE projects SET last_error = ? WHERE id = ?", lastError, id);
+  }
+
+  // Task snapshots
+
+  upsertTaskSnapshot(input: Omit<TaskSnapshot, "updatedAt"> & { updatedAt?: EpochMs }): void {
+    this.run(
+      `INSERT INTO task_snapshots (project_id, task_id, status, assignees, title, updated_at, raw)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, task_id) DO UPDATE SET status = excluded.status,
+         assignees = excluded.assignees, title = excluded.title,
+         updated_at = excluded.updated_at, raw = excluded.raw`,
+      input.projectId,
+      input.taskId,
+      input.status,
+      json(input.assignees),
+      input.title,
+      input.updatedAt ?? this.now(),
+      json(input.raw),
+    );
+  }
+
+  getTaskSnapshot(projectId: number, taskId: string): TaskSnapshot | undefined {
+    const r = this.get("SELECT * FROM task_snapshots WHERE project_id = ? AND task_id = ?", projectId, taskId);
+    return r && toSnapshot(r);
+  }
+
+  listTaskSnapshots(projectId: number): TaskSnapshot[] {
+    return this.all("SELECT * FROM task_snapshots WHERE project_id = ? ORDER BY task_id", projectId).map(toSnapshot);
+  }
+
+  deleteTaskSnapshot(projectId: number, taskId: string): void {
+    this.run("DELETE FROM task_snapshots WHERE project_id = ? AND task_id = ?", projectId, taskId);
+  }
+
+  // Runs
+
+  /** Creates the next run (run_number = previous max + 1) for a task. */
+  createRun(input: NewRun): Run {
+    return this.transaction(() => {
+      const next = this.get(
+        "SELECT COALESCE(MAX(run_number), 0) + 1 AS n FROM runs WHERE project_id = ? AND task_id = ?",
+        input.projectId,
+        input.taskId,
+      )!.n as number;
+      const now = this.now();
+      const id = this.run(
+        `INSERT INTO runs (project_id, task_id, run_number, state, branch, worktree_path, base_sha,
+           factory_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        input.projectId,
+        input.taskId,
+        next,
+        input.state,
+        input.branch ?? null,
+        input.worktreePath ?? null,
+        input.baseSha ?? null,
+        input.factoryVersion,
+        now,
+        now,
+      );
+      return this.getRun(id)!;
+    });
+  }
+
+  getRun(id: number): Run | undefined {
+    const r = this.get("SELECT * FROM runs WHERE id = ?", id);
+    return r && toRun(r);
+  }
+
+  updateRun(id: number, patch: RunPatch): void {
+    this.update("runs", id, RUN_COLUMNS, patch, { updated_at: this.now() });
+  }
+
+  /** Runs for a task, oldest first. */
+  listRunsForTask(projectId: number, taskId: string): Run[] {
+    return this.all("SELECT * FROM runs WHERE project_id = ? AND task_id = ? ORDER BY run_number", projectId, taskId).map(toRun);
+  }
+
+  /** The task's open run (state not done or aborted), if any. */
+  getOpenRun(projectId: number, taskId: string): Run | undefined {
+    const r = this.get(
+      `SELECT * FROM runs WHERE project_id = ? AND task_id = ? AND state NOT IN ('done', 'aborted')
+       ORDER BY run_number DESC LIMIT 1`,
+      projectId,
+      taskId,
+    );
+    return r && toRun(r);
+  }
+
+  /** All open runs, optionally for one project, oldest first. */
+  listOpenRuns(projectId?: number): Run[] {
+    const where = projectId === undefined ? "" : "AND project_id = ?";
+    const params = projectId === undefined ? [] : [projectId];
+    return this.all(`SELECT * FROM runs WHERE state NOT IN ('done', 'aborted') ${where} ORDER BY id`, ...params).map(toRun);
+  }
+
+  listRuns(filter: { projectId?: number; state?: string } = {}): Run[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.projectId !== undefined) {
+      clauses.push("project_id = ?");
+      params.push(filter.projectId);
+    }
+    if (filter.state !== undefined) {
+      clauses.push("state = ?");
+      params.push(filter.state);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    return this.all(`SELECT * FROM runs ${where} ORDER BY id DESC`, ...params).map(toRun);
+  }
+
+  // Steps
+
+  /** Creates the next step (ordinal = previous max + 1) of a run. */
+  createStep(input: NewStep): Step {
+    return this.transaction(() => {
+      const next = this.get("SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM steps WHERE run_id = ?", input.runId)!.n as number;
+      const id = this.run(
+        `INSERT INTO steps (run_id, ordinal, role, state, started_at, model, setting_sources)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        input.runId,
+        next,
+        input.role,
+        input.state,
+        input.startedAt ?? null,
+        input.model ?? null,
+        input.settingSources ? json(input.settingSources) : null,
+      );
+      return this.getStep(id)!;
+    });
+  }
+
+  getStep(id: number): Step | undefined {
+    const r = this.get("SELECT * FROM steps WHERE id = ?", id);
+    return r && toStep(r);
+  }
+
+  updateStep(id: number, patch: StepPatch): void {
+    this.update("steps", id, STEP_COLUMNS, patch);
+  }
+
+  /** Records session identity and metrics on a step. */
+  recordSessionMetrics(stepId: number, metrics: SessionMetrics): void {
+    this.updateStep(stepId, metrics);
+  }
+
+  listSteps(runId: number): Step[] {
+    return this.all("SELECT * FROM steps WHERE run_id = ? ORDER BY ordinal", runId).map(toStep);
+  }
+
+  /** Steps that were running when the process stopped, for restart recovery. */
+  listStepsInState(state: string): Step[] {
+    return this.all("SELECT * FROM steps WHERE state = ? ORDER BY id", state).map(toStep);
+  }
+
+  /** Sum of recorded step cost for a run, for budget checks. */
+  getRunCostUsd(runId: number): number {
+    return this.get("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM steps WHERE run_id = ?", runId)!.c as number;
+  }
+
+  // Review findings
+
+  addFinding(input: NewFinding): Finding {
+    const id = this.run(
+      `INSERT INTO review_findings (run_id, step_id, severity, file, line, summary, scenario)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      input.runId,
+      input.stepId,
+      input.severity,
+      input.file ?? null,
+      input.line ?? null,
+      input.summary,
+      input.scenario ?? null,
+    );
+    return toFinding(this.get("SELECT * FROM review_findings WHERE id = ?", id)!);
+  }
+
+  listFindings(runId: number, filter: { status?: FindingStatus; severity?: FindingSeverity } = {}): Finding[] {
+    const clauses = ["run_id = ?"];
+    const params: SQLInputValue[] = [runId];
+    if (filter.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    if (filter.severity) {
+      clauses.push("severity = ?");
+      params.push(filter.severity);
+    }
+    return this.all(`SELECT * FROM review_findings WHERE ${clauses.join(" AND ")} ORDER BY id`, ...params).map(toFinding);
+  }
+
+  setFindingStatus(id: number, status: FindingStatus): void {
+    this.run("UPDATE review_findings SET status = ? WHERE id = ?", status, id);
+  }
+
+  // Decisions
+
+  addDecision(input: { runId: number; kind: DecisionKind; comment?: string; at?: EpochMs }): Decision {
+    const id = this.run(
+      "INSERT INTO decisions (run_id, kind, comment, at) VALUES (?, ?, ?, ?)",
+      input.runId,
+      input.kind,
+      input.comment ?? null,
+      input.at ?? this.now(),
+    );
+    return toDecision(this.get("SELECT * FROM decisions WHERE id = ?", id)!);
+  }
+
+  listDecisions(runId: number): Decision[] {
+    return this.all("SELECT * FROM decisions WHERE run_id = ? ORDER BY at, id", runId).map(toDecision);
+  }
+
+  // Events
+
+  appendEvent(input: NewEvent): StoredEvent {
+    const id = this.run(
+      "INSERT INTO events (project_id, task_id, kind, payload, at) VALUES (?, ?, ?, ?, ?)",
+      input.projectId,
+      input.taskId ?? null,
+      input.kind,
+      json(input.payload ?? {}),
+      this.now(),
+    );
+    return toEvent(this.get("SELECT * FROM events WHERE id = ?", id)!);
+  }
+
+  listUnprocessedEvents(limit?: number): StoredEvent[] {
+    const sql = "SELECT * FROM events WHERE processed = 0 ORDER BY id" + (limit === undefined ? "" : " LIMIT ?");
+    return this.all(sql, ...(limit === undefined ? [] : [limit])).map(toEvent);
+  }
+
+  listEvents(filter: { projectId?: number; taskId?: string; limit?: number } = {}): StoredEvent[] {
+    const clauses: string[] = [];
+    const params: SQLInputValue[] = [];
+    if (filter.projectId !== undefined) {
+      clauses.push("project_id = ?");
+      params.push(filter.projectId);
+    }
+    if (filter.taskId !== undefined) {
+      clauses.push("task_id = ?");
+      params.push(filter.taskId);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    params.push(filter.limit ?? -1);
+    return this.all(`SELECT * FROM events ${where} ORDER BY id DESC LIMIT ?`, ...params).map(toEvent);
+  }
+
+  markEventProcessed(id: number): void {
+    this.run("UPDATE events SET processed = 1 WHERE id = ?", id);
+  }
+
+  /** Returns the oldest unprocessed events and marks them processed in one transaction. */
+  consumeEvents(limit?: number): StoredEvent[] {
+    return this.transaction(() => {
+      const events = this.listUnprocessedEvents(limit);
+      for (const e of events) this.markEventProcessed(e.id);
+      return events.map((e) => ({ ...e, processed: true }));
+    });
+  }
+
+  // Held writes
+
+  /** Queues a backlog write for a project; ordinals increase per project. */
+  enqueueHeldWrite(projectId: number, payload: unknown): HeldWrite {
+    return this.transaction(() => {
+      const next = this.get("SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM held_writes WHERE project_id = ?", projectId)!.n as number;
+      const id = this.run(
+        "INSERT INTO held_writes (project_id, ordinal, payload, created_at) VALUES (?, ?, ?, ?)",
+        projectId,
+        next,
+        json(payload),
+        this.now(),
+      );
+      return toHeldWrite(this.get("SELECT * FROM held_writes WHERE id = ?", id)!);
+    });
+  }
+
+  /** Unflushed writes for a project in the order they were queued. */
+  listPendingHeldWrites(projectId: number): HeldWrite[] {
+    return this.all("SELECT * FROM held_writes WHERE project_id = ? AND flushed_at IS NULL ORDER BY ordinal", projectId).map(toHeldWrite);
+  }
+
+  markHeldWriteFlushed(id: number): void {
+    this.run("UPDATE held_writes SET flushed_at = ? WHERE id = ?", this.now(), id);
+  }
+}
