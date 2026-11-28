@@ -1,9 +1,11 @@
 ---
 id: TASK-25
 title: Agent guardrails
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28T06:41:24Z'
+updated_date: '2026-11-28T08:57:18Z'
 labels:
   - m1
   - runner
@@ -34,3 +36,18 @@ Agents run with bypassPermissions and the project's own CLAUDE.md may tell them 
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-28T08:57:18Z
+
+---
+
+executor: claude orchestrator (Opus), implementer Sonnet subagent in an isolated worktree
+session: 5ca0e008-77c9-4fa3-a846-6c49fcb7aae3
+starting: user approved parallel batch TASK-10/25/28/32 2026-11-28
+
+---
+<!-- COMMENTS:END -->
