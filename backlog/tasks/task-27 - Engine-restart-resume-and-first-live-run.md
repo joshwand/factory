@@ -1,11 +1,11 @@
 ---
 id: TASK-27
 title: 'Engine: restart resume and first live run'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:41:24Z'
-updated_date: '2026-11-28T09:39:13Z'
+updated_date: '2026-11-28T13:09:30Z'
 labels:
   - m1
   - engine
@@ -28,14 +28,14 @@ Third engine slice: prove the m1 pipeline on a real repo and that a restart mid-
 <!-- AC:BEGIN -->
 - [x] #1 Killing factoryd mid-implement and restarting stops any orphaned claude child, then resumes the step's session with a note to check git status for partial edits
 - [x] #2 Demonstrated on a scratch repo: assigning a task to @factory in Up Next produces a commit on the run branch and the task in Pending Review (run record in notes)
-- [ ] #3 The session shows in vsagent under the scratch repo (user confirms)
+- [x] #3 The session shows in vsagent under the scratch repo (user confirms)
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Notes
@@ -49,6 +49,10 @@ Live run 2026-11-28 on scratch repo /tmp/factory-scratch (Backlog.md, statuses T
 Findings: transcripts are stored under ~/.claude/projects/<slug of the worktree path> (e.g. -private-tmp-factory-scratch-home-worktrees-factory-scratch-TASK-2-r1), each with custom-title lines. Gaps: the cost of an interrupted step is lost (cost_usd stays null, so the run budget undercounts after a kill); interrupted steps keep their child pid, so every later start re-checks it (harmless, logged as gone).
 Spend: Haiku $0.0078 + $0.0154 + $0.0123 recorded, plus unrecorded partial cost of the two killed steps; Sonnet $0.1423.
 #3 waits on the user confirming vsagent shows the sessions under the scratch repo.
+
+User confirmed 2026-11-28 that vsagent shows the four factory sessions grouped under the scratch repo with titles [factory] TASK-N implement.
+DoD: systemArchitecture.md gained a Live behaviour entry (restart outcomes and the two gaps); repoStructure.md unchanged (no code change in this task). Design: no deviation; vsagent-integration.md records the live confirmation and that transcripts live under the worktree slug. No code changed in TASK-27, so no narrow test; full run on main 9165325: core "Tests  152 passed | 2 skipped (154)", daemon "Tests  23 passed (23)", web "Tests  1 passed (1)".
+Cleanup: scratch repo /tmp/factory-scratch, its home /tmp/factory-scratch-home (including the four run worktrees) and /tmp/factory-tools removed after confirmation; the Claude Code transcripts under ~/.claude/projects were left untouched.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -65,3 +69,9 @@ starting: user approved 2026-11-28; scratch repo /tmp/factory-scratch, temp FACT
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Proved the m1 pipeline live on a scratch repo: factoryd took four @factory tasks from Up Next to Pending Review unattended (three Haiku, one Sonnet), each with commits on its run branch and the session summary in the notes; the user confirmed the sessions appear in vsagent under the repo with [factory] titles. Two SIGKILL tests showed restart recovery: a still-live orphaned claude child is terminated, and the interrupted step resumes the same session with the git status note. Gaps recorded: a killed step loses its cost, and stale child pids are re-checked on each start. Total spend about $0.18 plus the unrecorded part of two killed Haiku steps.
+<!-- SECTION:FINAL_SUMMARY:END -->

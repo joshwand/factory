@@ -31,7 +31,14 @@ the vsagent repo.
   under the project's `~/.claude/projects/` folder; the step prompt then runs as a
   normal turn with a second `result`. Since vsagent ranks the last `custom-title`
   above `ai-title`, factory sessions should list as `[factory] <task> <step>`; the
-  vsagent display itself was not observed.
+  vsagent display itself was not observed at the time.
+- Live confirmation (TASK-27, 2026-11-28): four factory sessions run by factoryd in
+  worktrees of /tmp/factory-scratch showed in vsagent grouped under the scratch repo
+  with titles `[factory] TASK-N implement` (user confirmed). Claude Code stores each
+  transcript under the worktree's own slug
+  (`~/.claude/projects/-private-tmp-factory-scratch-home-worktrees-factory-scratch-TASK-2-r1/`);
+  vsagent still groups it under the parent repo because the worktree is a real
+  linked worktree.
 - Auto memory: Claude Code's `autoMemoryEnabled: false` setting (Agent SDK `Settings`
   type, sdk.d.ts in 0.3.332, passed through `Options.settings`) disables reading and
   writing the auto-memory directory. Live sessions asked to remember a fact answered

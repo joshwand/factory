@@ -195,3 +195,11 @@ awaiting-human. There is no verify, review or web app yet.
   orphan cleanup stops the recorded claude child and the engine turns the `running`
   step into `interrupted` and resumes it; each resume uses one of the 3 implement
   attempts.
+- **Live behaviour** (TASK-27, 2026-11-28, scratch repo): factoryd took four tasks
+  from Up Next to Pending Review unattended (Haiku and Sonnet), each with commits on
+  its run branch and the session summary in the notes. After a SIGKILL mid-implement
+  the restart stops a still-live claude child (`orphan check ... terminated`) or logs
+  it `gone` if it already exited on its own, and resumes the same session with the
+  git status note. The cost of a killed step is not recorded (its `cost_usd` stays
+  null), so the run budget undercounts after a kill; interrupted steps keep their
+  child pid and are re-checked (logged `gone`) on every start.
