@@ -4,7 +4,7 @@ title: factoryd process and factory CLI
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-28T06:41:47Z'
+updated_date: '2026-11-28T07:30:59Z'
 labels:
   - m1
   - daemon
@@ -31,6 +31,7 @@ Factory runs as one long-lived local process with a small CLI to start it and ma
 - [ ] #5 factory start runs factoryd in the foreground, writes FACTORY_HOME/factoryd.json with pid and version (port is added by the HTTP API task), and refuses to start while a live instance holds it
 - [ ] #6 SIGTERM and SIGINT abort running queries, mark their steps interrupted, stop dev servers and watch children, then exit
 - [ ] #7 On startup, recorded claude child pids that are still alive are stopped after confirming their command line
+- [ ] #8 factory worktrees prune calls the git module's pruneRunWorktrees with runs from the store and a configured max age
 <!-- AC:END -->
 
 ## Definition of Done

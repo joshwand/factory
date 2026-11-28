@@ -4,6 +4,7 @@ title: 'Web app: board and runs views'
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:53Z'
+updated_date: '2026-11-28T07:31:00Z'
 labels:
   - m3
   - web
@@ -26,6 +27,7 @@ The user needs one place to see what factory is doing across projects (design se
 - [ ] #2 Board view lists projects with warnings (invalid config, watcher down, auto_commit on) and their factory tasks with run state
 - [ ] #3 Runs view shows active and recent runs with current step, elapsed time and cost, updating live
 - [ ] #4 Verified in a browser with screenshots in notes
+- [ ] #5 The board shows a prominent warning naming the branch when a project's main checkout is not on its base branch (from getMainCheckoutStatus)
 <!-- AC:END -->
 
 ## Definition of Done
