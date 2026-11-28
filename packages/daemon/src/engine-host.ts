@@ -1,0 +1,67 @@
+import {
+  BacklogAdapter,
+  type Budgets,
+  type EngineProject,
+  type Models,
+  type Project,
+  RunEngine,
+  SdkSessionRunner,
+  type SessionRunner,
+  type Store,
+  budgetsSchema,
+  loadProject,
+  modelsSchema,
+} from "@factory/core";
+import type { Logger } from "./logger.js";
+
+export interface EngineHostOptions {
+  store: Store;
+  home: string;
+  version: string;
+  log: Logger;
+  budgets?: Budgets;
+  models?: Models;
+  /** Replaces the SDK session runner (tests). */
+  runner?: SessionRunner;
+}
+
+/**
+ * Builds the run engine for factoryd. A project is loaded from its main checkout each time it is
+ * resolved, so edits to factory.yml apply from the next run step; the backlog adapter (and its
+ * write queue of held writes) is kept per checkout and base branch.
+ */
+export function createEngine(options: EngineHostOptions): RunEngine {
+  const { store, log } = options;
+  const adapters = new Map<string, BacklogAdapter>();
+  const adapterFor = (projectPath: string, baseBranch: string): BacklogAdapter => {
+    const key = `${projectPath}\0${baseBranch}`;
+    let adapter = adapters.get(key);
+    if (!adapter) {
+      adapter = new BacklogAdapter({ projectPath, baseBranch });
+      adapters.set(key, adapter);
+    }
+    return adapter;
+  };
+  return new RunEngine({
+    store,
+    runner: options.runner ?? new SdkSessionRunner({ store }),
+    factoryHome: options.home,
+    factoryVersion: options.version,
+    budgets: options.budgets ?? budgetsSchema.parse({}),
+    models: options.models ?? modelsSchema.parse({}),
+    log: (message) => log.warn(message),
+    resolveProject: async (project: Project): Promise<EngineProject | undefined> => {
+      const loaded = await loadProject(project.mainPath);
+      if (!loaded.enabled) {
+        log.warn("project unavailable to the engine", { path: project.mainPath, errors: loaded.errors.map((e) => e.message) });
+        return undefined;
+      }
+      return {
+        path: loaded.path,
+        config: loaded.config,
+        backlogDir: loaded.backlogDir,
+        backlog: adapterFor(loaded.path, loaded.config.baseBranch),
+      };
+    },
+  });
+}

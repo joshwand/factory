@@ -267,15 +267,18 @@ describe("RunEngine", () => {
   describe("stop", () => {
     it("leaves an aborted implement step interrupted and the run resumable by a second engine", async () => {
       const run = queue("TASK-60");
-      const started = Promise.withResolvers<void>();
+      let markStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
       const runner = new FakeRunner(async (input) => {
-        started.resolve();
+        markStarted();
         await new Promise<void>((resolve) => input.signal!.addEventListener("abort", () => resolve()));
         return okResult({ exitSubtype: "factory_aborted", isError: true, error: "session aborted by factory" });
       });
       const first = engine(runner);
       first.start();
-      await started.promise;
+      await started;
       await first.stop();
 
       const aborted = store.getRun(run.id)!;
