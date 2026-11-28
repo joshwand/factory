@@ -1,8 +1,34 @@
 # vsagent integration facts
 
 Gathered 2026-11-27 by reading vsagent source (`../vsagent`, extension 0.5.0) and
-`~/.claude/sessions`. Not yet confirmed by running a factory session; the spike
-task confirms them. Paths are relative to the vsagent repo.
+`~/.claude/sessions`, then checked on 2026-11-28 by the TASK-2 spike
+(`spikes/sdk-visibility/`, Agent SDK 0.3.332, Claude Code 2.1.332, haiku sessions in
+a linked worktree of a scratch repo under `~/.factory/spike/`). Paths are relative to
+the vsagent repo.
+
+## Observed in the spike
+
+- A worktree SDK session appears in `sessions.list` with `project.rootPath` = the
+  worktree, `repoRootPath` = the main repo, `worktreePath`, `gitBranch` and
+  `permissionMode` set. Status was `running` (liveness `observed`) while the process
+  ran and `done` (liveness `cold`) after exit. A 10-second session was never seen
+  running because each `sessions.list` call took 2 to 12 s with about 1,370
+  sessions.
+- The transcript lives under the worktree's slug
+  (`~/.claude/projects/-Users-josh--factory-spike-worktrees-spike-r1/`).
+- `~/.claude/sessions/<pid>.json` appeared within about 5 s of start, stayed
+  `status: busy` throughout (including during a long Bash call), and was deleted at
+  exit. It carries `"kind":"interactive"`, `"entrypoint":"sdk-ts"` (also for
+  `claude -p`, so the two cannot be told apart), and a `name` derived from the cwd
+  directory name.
+- Title: vsagent showed the `ai-title` (for example "SPIKE-1 hello.txt file"); the
+  first prompt's `[factory]` prefix never survived.
+- `claude -p` in the worktree wrote the same pid file and listed the same way after
+  exit; its live `running` state was not observed (the process finished before a
+  list call returned).
+- RPC framing: `ws://127.0.0.1:<port>/rpc?token=<token>` (token in the query string,
+  `packages/extension/src/daemon-client.ts:534`), JSON-RPC 2.0 messages. Node 25's
+  global `WebSocket` works.
 
 ## How sessions appear
 
@@ -25,7 +51,7 @@ task confirms them. Paths are relative to the vsagent repo.
   process start time), job state files, and the transcript tail
   (`packages/daemon/src/observer.ts`).
 - On Claude Code 2.1.332 SDK-spawned sessions write the pid file
-  (`"entrypoint":"sdk-ts"`, `"kind":"interactive"`). vsagent's note
+  (`"entrypoint":"sdk-ts"`, `"kind":"interactive"`; confirmed by the spike). vsagent's note
   `_memory/knowledgeBase/reference/cli-sdk-session-visibility.md` says otherwise;
   it was written against 2.1.227 and is out of date.
 - SDK sessions are hidden from Claude Code's own `/resume` picker but show in

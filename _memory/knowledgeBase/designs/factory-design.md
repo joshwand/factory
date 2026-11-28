@@ -235,20 +235,45 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   be told apart.
 - The child environment is built from an allowlist (`worktree.envAllow` plus what
   Claude Code needs); `ANTHROPIC_API_KEY` is removed so CLI authentication is used.
-- The SDK's `maxTurns` and budget options are passed where the spike shows they
-  work; factory's own limits remain the backstop.
+- MCP servers are passed explicitly per step with strict MCP config, so the user
+  source's MCP servers (chrome-devtools, screenpipe) and claude.ai connectors do not
+  load into every step; the `tools` option does not remove MCP tools (spike Q4/Q5).
+  The agent-checklist verifier adds chrome-devtools for its driver only.
+- The user source also brings the user's skills, plugins, agents and SessionStart
+  hooks (spike Q5: 83 slash commands with `user` against 56 without). Accepted for
+  now under the 2026-11-28 decision; this is the first thing to drop if run metrics
+  are noisy.
+- The SDK's `maxTurns` and `maxBudgetUsd` both work on CLI-auth sessions and end the
+  query with result subtypes `error_max_turns` and `error_max_budget_usd`. Both stop
+  only after the turn that crosses the limit (`num_turns` reports limit + 1; the
+  budget overshoots by one turn), so factory's wall-clock limit and its run-level
+  budget check between steps remain the backstop.
 - Model per role from config. The reviewer uses a different model from the
   implementer.
 - Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
   Factory aborts the query when a limit is crossed and moves the run to `blocked`.
-  Open: whether the SDK's own budget option is usable on CLI-auth sessions; verify
-  in the spike task.
-- Recorded per session: session id, model, start/end, turns, input/output/cache
-  tokens and `total_cost_usd` from the result message, exit reason. With
-  subscription auth the cost figure is the SDK's API-equivalent estimate.
-- **Naming**: the first prompt line is `[factory] <task-id> <step>: <task title>`
-  so the session is recognisable in vsagent. Open: vsagent prefers Claude's
-  generated `ai-title` over the first prompt; the spike checks what is displayed.
+- Recorded per session: session id, model, start/end, `num_turns`, `duration_ms`,
+  `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
+  (the top-level `usage` can be all zeros, as on a budget stop). With CLI
+  authentication the cost is an API-equivalent estimate (`costBasis: "list"`).
+- The SDK spawns its bundled native `claude` binary as a direct child; it exits about
+  a second after the result message, and its `~/.claude/sessions/<pid>.json` entry
+  is removed with it. The pid in that file is the child pid factory records.
+- **Naming**: vsagent shows Claude's generated `ai-title`, which overrides the first
+  prompt; in the spike the `[factory]` prefix was dropped every time (the task id
+  survived only because the model kept it). A first-prompt prefix is therefore not a
+  reliable marker. Factory's web app is the authoritative list of factory sessions.
+  Open: whether sending `/rename <title>` through the SDK writes a `custom-title`
+  line (which vsagent ranks above `ai-title`); factory itself must not write to
+  Claude Code's transcripts.
+- Claude Code's auto-memory path for a worktree session is the main repo's
+  (`~/.claude/projects/<main-repo-slug>/memory/`), so an agent could write memory
+  shared with the user's own sessions in that project. Open: whether to disable
+  auto memory for factory steps.
+- vsagent shows a factory session as `running` while its process is alive and
+  `done` after it exits, grouped under the main repo. Its `sessions.list` takes 2 to
+  12 s with about 1,370 sessions, so factory tracks live status itself from the SDK
+  stream and never polls vsagent.
 - The runner sits behind a `SessionRunner` interface so a vsagent-daemon-backed
   runner (factory as a vsagent JSON-RPC client) can replace it later.
 
