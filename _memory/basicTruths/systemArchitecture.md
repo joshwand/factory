@@ -96,3 +96,15 @@ engine picks queued runs up yet, and there is no web app.
   `WatcherManager` (upserted and enabled), invalid ones are stored disabled with
   their errors in `last_error`. Shutdown stops all watchers. A change to a project's
   own `factory.yml` is picked up only on the next `config.yml` change or restart.
+- **Dev server** (`devserver/`): `startDevServer({start, url, cwd, env, logPath,
+  readyTimeoutMs?, pollIntervalMs?, stopGraceMs?})` allocates a free 127.0.0.1 port
+  (bind port 0, read, close), substitutes `{port}` with `substitutePort`, and spawns
+  the start command with `shell: true, detached: true` so it leads its own process
+  group; stdout and stderr are appended to `logPath`. Ready means `fetch(url)`
+  answers with a status below 500 (polled every 250 ms, 2 s per request, 60 s
+  default timeout). An exit before readiness rejects at once with
+  `DevServerEarlyExitError` (exit code, signal, log path); a timeout rejects with
+  `DevServerTimeoutError`; both stop the group first. `stop()` is memoized: SIGTERM
+  to the group only while the leader is unreaped, then after a 5 s grace SIGKILL to
+  the group if any member remains. There is no retry if the server loses the port
+  race after allocation. Not yet used by a verifier (TASK-15).

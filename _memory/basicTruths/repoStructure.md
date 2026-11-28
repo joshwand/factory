@@ -16,6 +16,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
   - `runner/`: Agent SDK session runner.
   - `watcher/`: backlog `--watch` per project, task diffing, run trigger.
+  - `devserver/`: per-run port allocation and dev server process-group lifecycle.
   - Planned: engine, session runner, verifiers, evidence.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
