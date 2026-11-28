@@ -4,7 +4,7 @@ title: Session runner on the Agent SDK
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-28T06:51:20Z'
+updated_date: '2026-11-28T07:18:42Z'
 labels:
   - m1
   - runner
@@ -36,6 +36,9 @@ Agent steps run as Claude Code sessions that the user can watch in vsagent. Each
 - [ ] #9 The child process environment is built from an allowlist; ANTHROPIC_API_KEY is removed so CLI authentication is used
 - [ ] #10 Records the claude child pid per step so a restarted factoryd can find and stop orphans
 - [ ] #11 Sessions use setting sources project and user (design section 7), and each step records the sources it used
+- [ ] #12 MCP servers are passed explicitly per step with strict MCP config; a test asserts the user's MCP servers and claude.ai connectors are absent from the init message
+- [ ] #13 Token counts come from modelUsage and the exit subtype (error_max_turns, error_max_budget_usd, success) is recorded
+- [ ] #14 Try sending /rename <title> through the SDK and record whether a custom-title line appears and vsagent shows it; adopt it if it works
 <!-- AC:END -->
 
 ## Definition of Done
