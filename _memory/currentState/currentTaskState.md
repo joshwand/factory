@@ -5,7 +5,7 @@ Finish milestone m1: an `@factory` task in a watched project goes from queued ru
 commit on its run branch and the task in Pending Review.
 
 ## Current mode
-ACT. TASK-1 to TASK-10, TASK-25, TASK-28 and TASK-32 are Done and merged on main.
+ACT. TASK-1 to TASK-10, TASK-25, TASK-26, TASK-28 and TASK-32 are Done and merged on main.
 Waiting on the user's go-ahead for TASK-26 and TASK-27, which finish m1.
 
 ## Current status
@@ -26,15 +26,12 @@ Waiting on the user's go-ahead for TASK-26 and TASK-27, which finish m1.
 - Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
 
 ## Next steps
-1. TASK-26 approved as two sequential Sonnet briefs: A (engine: prepare step, full
-   implement prompt, notes with session id, guard wiring, backlogDir on the loaded
-   project) is running; B (start the engine from factoryd and kick it on queued runs)
-   follows after A merges.
-2. TASK-27 approved after TASK-26: live spend is Haiku for the restart test and Sonnet
-   only for the final demonstration run on a scratch repo; the user confirms the
-   vsagent display.
+1. TASK-27 (approved: Haiku for the restart test, Sonnet only for the final
+   demonstration run on a scratch repo; user confirms the vsagent display). Not
+   started; waiting for the user to say go, since it runs a real factoryd.
 
 ## Action log
+- 2026-11-28: TASK-26 merged (briefs A f2176b0, B 2bc8181) and closed; factoryd now drives the engine.
 - 2026-11-28: TASK-10/25/28/32 merged and closed (main 0d9d588 and the state commit after it).
 - 2026-11-28: TASK-7/8/9 merged and closed; factoryd wired to WatcherManager (ee917da).
 - 2026-11-28: TASK-3/4/5/6 merged and closed.

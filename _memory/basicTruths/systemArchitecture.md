@@ -6,9 +6,9 @@ This file records implemented behavior; keep approved plans in the design doc.
 
 Implemented so far: library modules in `packages/core` and the `factoryd` process
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
-project in `config.yml` and queues runs (state `queued`) for triggered tasks. The
-run engine exists in core but is not yet started by factoryd (TASK-26/27), and there
-is no web app.
+project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
+run engine takes each run through claim, worktree, prepare and implement to
+awaiting-human. There is no verify, review or web app yet.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -63,7 +63,9 @@ is no web app.
   line), followed by the step prompt; the stream stays open until a second result
   arrives. The step's result is the second result; a query that ends with only the
   rename's result is `error_no_result`. Assistant messages before the first result
-  are not counted as turns. Factory's
+  are not counted as turns. An optional `signal` aborts the
+  query; the result is `exitSubtype: factory_aborted` (`FACTORY_ABORTED_SUBTYPE`),
+  `isError`, no limit hit, and the step's child pid is kept. Factory's
   own wall-clock limit and a turn limit (SDK limit + 1) abort the query. Metrics come
   from the result message, tokens summed over `modelUsage`. The runner never sets a
   step's state; the engine owns it. A structured-output step uses extra turns for
@@ -136,8 +138,9 @@ is no web app.
   `FACTORY_TASK_OWNERSHIP_NOTICE` (factory owns status and notes; do not run writing
   backlog commands or edit the backlog folder) to every step prompt.
 - **Engine** (`engine/`): `RunEngine({store, runner, factoryHome, factoryVersion,
-  resolveProject, budgets, models})` with `start()`, `stop()` (waits for the current
-  step; it does not abort a running session), `kick()`, `drain()` and
+  resolveProject, budgets, models})` with `start()`, `stop()` (aborts the running session through
+  `SessionRunInput.signal`, leaves that step `interrupted` and the run resumable, and
+  starts no further step), `kick()`, `drain()` and
   `processNext()`. One run at a time: a run mid-flight (`claimed`, `worktree`,
   `prepare`, `implement`) is resumed before the oldest `queued` one. Each step writes the run
   state (`run.stateChanged` event) and a `running` step row in one transaction
@@ -174,7 +177,21 @@ is no web app.
   implement is rerun resuming its session id with a note to check `git status`, up to
   3 implement rows, then blocked; a done implement is never rerun (only the hand-off
   is repeated). Gap: a crash inside `createRunWorktree` before the path is saved
-  makes the rerun fail on the existing branch and block. Not wired into factoryd yet.
+  makes the rerun fail on the existing branch and block. Started by factoryd (see below).
   `EngineProject` carries `backlogDir` (from `LoadedProject.backlogDir`: the
   `backlog_directory` setting, otherwise `backlog` or `.backlog` by where the config
   was found).
+- **Engine host** (`packages/daemon/src/engine-host.ts`): factoryd startup order is
+  instance file, store, global config, `createEngine`, orphan cleanup, project sync,
+  `engine.start()` (resumes mid-flight runs, then queued ones), config watcher. The
+  engine gets an `SdkSessionRunner`, the global budgets and models read once at start
+  (schema defaults if config.yml is invalid; a later config.yml change needs a
+  restart), and a `resolveProject` that reloads the project from its main checkout
+  on every resolve (so a factory.yml edit applies from the next step) and keeps one
+  `BacklogAdapter` per checkout and base branch. The watcher manager's `onApplied`
+  kicks the engine whenever a sync queued runs. On shutdown, running steps are marked
+  interrupted, then the registry runs `engine.stop()` alongside the other callbacks
+  (10 s limit) before the store closes. After a SIGKILL instead, the next start's
+  orphan cleanup stops the recorded claude child and the engine turns the `running`
+  step into `interrupted` and resumes it; each resume uses one of the 3 implement
+  attempts.
