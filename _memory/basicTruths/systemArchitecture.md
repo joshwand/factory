@@ -139,14 +139,32 @@ is no web app.
   resolveProject, budgets, models})` with `start()`, `stop()` (waits for the current
   step; it does not abort a running session), `kick()`, `drain()` and
   `processNext()`. One run at a time: a run mid-flight (`claimed`, `worktree`,
-  `implement`) is resumed before the oldest `queued` one. Each step writes the run
+  `prepare`, `implement`) is resumed before the oldest `queued` one. Each step writes the run
   state (`run.stateChanged` event) and a `running` step row in one transaction
   before acting, then marks the step `done` or `failed`. Steps: `claim` (task to the
   `active` status, comment `executor: factory <version>` / `run: <id>` /
   `starting: worktree`, author `factory`), `worktree` (`createRunWorktree`, stores
-  branch, path and baseSha; skipped if the run already has a path), `implement`
-  (minimal prompt of title, description and acceptance criteria; limits from project
-  budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so far).
+  branch, path and baseSha; skipped if the run already has a path), `prepare`
+  (copies each `worktree.copyFiles` entry from the main checkout to the same path in
+  the worktree, blocking on a missing entry or one that resolves outside the checkout;
+  then runs each `worktree.setup` command in order with `shell`, its own process group
+  and the session env allowlist plus `worktree.envAllow`, output with header and
+  exit/duration footer in `<home>/runs/<run id>/prepare/NN-setup.log`; a non-zero exit
+  or the 15 min per-command timeout blocks the run, naming the command and the log
+  path relative to the factory home; event `run.prepareFinished`; a crash mid-setup
+  reruns the whole prepare), `implement` (prompt `Implement <id>: <title>` with
+  description, acceptance criteria, definition of done and references sections, the
+  task-ownership line, commit at checkpoints without pushing, and a request for the
+  structured summary `{changed, verified, left}` passed as `outputSchema`; limits from
+  project budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so
+  far; `extraEnvAllow` = `worktree.envAllow`; `preToolUseHooks` = the guard hook for
+  the worktree and the project's `backlogDir`). After a successful session, inside
+  the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
+  changes record `run.backlogReverted` and a task comment listing the paths, and the
+  run continues; changes that could not be reverted block it. Then the notes get
+  `Session <id>:` with `Changed/Verified/Left` lines, or a missing-summary note with
+  the result text (a failed notes write is logged). The guard check runs only after
+  a successful session, so a blocked run's branch can still carry task-file edits.
   A finished implement sets the task to `review` and the run to `awaiting-human`;
   the engine writes only `active` and `review`, never the ready status. A thrown
   error, a factory or SDK limit, an error result, a spent budget or an unavailable
@@ -156,5 +174,7 @@ is no web app.
   implement is rerun resuming its session id with a note to check `git status`, up to
   3 implement rows, then blocked; a done implement is never rerun (only the hand-off
   is repeated). Gap: a crash inside `createRunWorktree` before the path is saved
-  makes the rerun fail on the existing branch and block. Not wired into factoryd;
-  no prepare step or guard wiring yet (TASK-26).
+  makes the rerun fail on the existing branch and block. Not wired into factoryd yet.
+  `EngineProject` carries `backlogDir` (from `LoadedProject.backlogDir`: the
+  `backlog_directory` setting, otherwise `backlog` or `.backlog` by where the config
+  was found).
