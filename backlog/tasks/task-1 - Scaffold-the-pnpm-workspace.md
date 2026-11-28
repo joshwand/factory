@@ -1,10 +1,11 @@
 ---
 id: TASK-1
 title: Scaffold the pnpm workspace
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28T06:36:48Z'
-updated_date: '2026-11-28T06:41:21Z'
+updated_date: '2026-11-28T07:11:34Z'
 labels:
   - m1
   - scaffold
@@ -35,3 +36,26 @@ The repo is empty. Every later task needs the package layout from design section
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Delegate scaffold to a Sonnet agent in an isolated worktree (packages core/daemon/web, TS strict, vitest, Vite+React for web, node:sqlite smoke test, .gitignore).
+2. Orchestrator reviews, runs build and pnpm -r test on main after merge.
+3. Reconcile repoStructure.md and theTechContext.md.
+<!-- SECTION:PLAN:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-28T07:11:34Z
+
+---
+
+executor: claude orchestrator (Opus), implementer Sonnet subagent
+session: 301b3d17-c2f8-4862-b67e-c7e7e545eb42
+starting: user approved start 2026-11-28
+
+---
+<!-- COMMENTS:END -->

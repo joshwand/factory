@@ -1,10 +1,11 @@
 ---
 id: TASK-2
 title: 'Spike: factory SDK sessions as seen by vsagent, and SDK limits'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28T06:37:51Z'
-updated_date: '2026-11-28T06:41:21Z'
+updated_date: '2026-11-28T07:11:34Z'
 labels:
   - m1
   - spike
@@ -40,3 +41,27 @@ The session runner design rests on facts read from vsagent's code but never obse
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Sonnet agent in an isolated worktree builds spikes/sdk-visibility (outside the pnpm workspace) with the Agent SDK.
+2. Scratch repo plus linked worktree under ~/.factory/spike; run haiku sessions there; observe vsagent daemon read-only via sessions.list over its JSON-RPC.
+3. Probe tools/disallowedTools under bypassPermissions, settingSources, maxTurns and budget options, claude -p.
+4. Orchestrator writes findings into vsagent-integration.md and design section 7; user confirms the sidebar.
+<!-- SECTION:PLAN:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-28T07:11:34Z
+
+---
+
+executor: claude orchestrator (Opus), implementer Sonnet subagent
+session: 301b3d17-c2f8-4862-b67e-c7e7e545eb42
+starting: user approved start 2026-11-28; runs in parallel with TASK-1 (spike lives outside the workspace)
+
+---
+<!-- COMMENTS:END -->
