@@ -1,10 +1,11 @@
 ---
 id: TASK-5
 title: 'Backlog adapter: read and write through the CLI'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-28T07:04:13Z'
+updated_date: '2026-11-28T07:23:35Z'
 labels:
   - m1
   - backlog
@@ -37,3 +38,24 @@ Factory is the only writer of task files for tasks it runs, always in the main c
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+[301b3d17-c2f8-4862-b67e-c7e7e545eb42] Scope note: TASK-5 depends only on TASK-1, so the held-writes queue (AC on off-base main checkout) is built behind a WriteQueue interface with an in-memory implementation; the store-backed implementation is wired when the engine lands.
+<!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-28T07:23:34Z
+
+---
+
+executor: claude orchestrator (Opus), implementer Sonnet subagent in an isolated worktree
+session: 301b3d17-c2f8-4862-b67e-c7e7e545eb42
+starting: user approved parallel m1 batch (TASK-3..6) 2026-11-28
+
+---
+<!-- COMMENTS:END -->
