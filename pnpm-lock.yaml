@@ -20,6 +20,12 @@ importers:
 
   packages/core: {}
 
+  packages/daemon:
+    dependencies:
+      '@factory/core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   '@jridgewell/resolve-uri@3.1.3':
