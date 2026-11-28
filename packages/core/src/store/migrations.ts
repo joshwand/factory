@@ -1,0 +1,113 @@
+/**
+ * Ordered schema migrations. Step N (1-based) brings `PRAGMA user_version`
+ * from N-1 to N. Append new steps; never edit an applied one.
+ * All timestamps are epoch milliseconds (INTEGER).
+ */
+export const MIGRATIONS: readonly string[] = [
+  `
+  CREATE TABLE projects (
+    id INTEGER PRIMARY KEY,
+    main_path TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    last_error TEXT
+  );
+
+  CREATE TABLE task_snapshots (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    assignees TEXT NOT NULL DEFAULT '[]',
+    title TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    raw TEXT NOT NULL,
+    PRIMARY KEY (project_id, task_id)
+  );
+
+  CREATE TABLE runs (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    run_number INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    branch TEXT,
+    worktree_path TEXT,
+    base_sha TEXT,
+    factory_version TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    outcome TEXT,
+    UNIQUE (project_id, task_id, run_number)
+  );
+  CREATE INDEX runs_open ON runs(project_id, task_id) WHERE state NOT IN ('done', 'aborted');
+
+  CREATE TABLE steps (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    state TEXT NOT NULL,
+    started_at INTEGER,
+    ended_at INTEGER,
+    model TEXT,
+    session_id TEXT,
+    child_pid INTEGER,
+    setting_sources TEXT,
+    turns INTEGER,
+    duration_ms INTEGER,
+    duration_api_ms INTEGER,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cache_create_tokens INTEGER,
+    cost_usd REAL,
+    exit_subtype TEXT,
+    error TEXT,
+    UNIQUE (run_id, ordinal)
+  );
+
+  CREATE TABLE review_findings (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    step_id INTEGER NOT NULL REFERENCES steps(id) ON DELETE CASCADE,
+    severity TEXT NOT NULL CHECK (severity IN ('blocking', 'minor', 'nit')),
+    file TEXT,
+    line INTEGER,
+    summary TEXT NOT NULL,
+    scenario TEXT,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'fixed'))
+  );
+  CREATE INDEX review_findings_run ON review_findings(run_id, status);
+
+  CREATE TABLE decisions (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('approve', 'send_back', 'abort')),
+    comment TEXT,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX decisions_run ON decisions(run_id, at);
+
+  CREATE TABLE events (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id TEXT,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    at INTEGER NOT NULL,
+    processed INTEGER NOT NULL DEFAULT 0 CHECK (processed IN (0, 1))
+  );
+  CREATE INDEX events_unprocessed ON events(id) WHERE processed = 0;
+
+  CREATE TABLE held_writes (
+    id INTEGER PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    flushed_at INTEGER,
+    UNIQUE (project_id, ordinal)
+  );
+  CREATE INDEX held_writes_pending ON held_writes(project_id, ordinal) WHERE flushed_at IS NULL;
+  `,
+];
