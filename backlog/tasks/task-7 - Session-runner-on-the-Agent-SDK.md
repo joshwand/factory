@@ -4,7 +4,7 @@ title: Session runner on the Agent SDK
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-28T07:18:42Z'
+updated_date: '2026-11-28T07:23:02Z'
 labels:
   - m1
   - runner
@@ -39,6 +39,7 @@ Agent steps run as Claude Code sessions that the user can watch in vsagent. Each
 - [ ] #12 MCP servers are passed explicitly per step with strict MCP config; a test asserts the user's MCP servers and claude.ai connectors are absent from the init message
 - [ ] #13 Token counts come from modelUsage and the exit subtype (error_max_turns, error_max_budget_usd, success) is recorded
 - [ ] #14 Try sending /rename <title> through the SDK and record whether a custom-title line appears and vsagent shows it; adopt it if it works
+- [ ] #15 Claude Code auto memory is disabled for factory sessions (find the real setting or flag; verify no memory file is written)
 <!-- AC:END -->
 
 ## Definition of Done

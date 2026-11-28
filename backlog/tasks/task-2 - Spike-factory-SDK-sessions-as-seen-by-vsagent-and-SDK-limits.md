@@ -1,11 +1,11 @@
 ---
 id: TASK-2
 title: 'Spike: factory SDK sessions as seen by vsagent, and SDK limits'
-status: In Progress
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:51Z'
-updated_date: '2026-11-28T07:18:34Z'
+updated_date: '2026-11-28T07:23:02Z'
 labels:
   - m1
   - spike
@@ -30,7 +30,7 @@ The session runner design rests on facts read from vsagent's code but never obse
 - [x] #3 Record whether claude -p behaves the same as query() for status visibility
 - [x] #4 Findings written to _memory/knowledgeBase/reference/vsagent-integration.md and design section 7 updated
 - [x] #5 A throwaway script runs an SDK query() with cwd set to a linked worktree of a scratch repo; vsagent's daemon sessions.list (over its JSON-RPC) shows it with the parent repo as repoRootPath and running then idle status
-- [ ] #6 The user confirms the sidebar view in VS Code; the agent hands this check to the user at the end of a turn rather than waiting inside one
+- [x] #6 The user confirms the sidebar view in VS Code; the agent hands this check to the user at the end of a turn rather than waiting inside one
 - [x] #7 Record whether tools, allowedTools and disallowedTools restrictions hold under bypassPermissions
 - [x] #8 Record what settingSources ['project'] loads (project CLAUDE.md, project settings) and what it leaves out compared with the default
 <!-- AC:END -->
@@ -66,6 +66,8 @@ Findings (detail in vsagent-integration.md "Observed in the spike" and design se
 Session ids for the sidebar check: 5436f2d6, 2eff3d4d (q1, q1b), 601e41df, 22372b7e, 2e51b1df, e0b8fe1f, b69d6a52 (CLI).
 DoD: systemArchitecture.md and repoStructure.md need no change (spike only, spikes/ already described); design section 7 rewritten. No package tests changed; pnpm -r test unchanged from TASK-1 (core 2/2, daemon 1/1, web 1/1).
 AC6 (user sidebar confirmation) is open.
+
+[301b3d17-c2f8-4862-b67e-c7e7e545eb42] User confirmed the spike sessions in vsagent's sidebar under the scratch repo (2026-11-28).
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -82,3 +84,9 @@ starting: user approved start 2026-11-28; runs in parallel with TASK-1 (spike li
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Observed factory-style Agent SDK sessions in a linked worktree from vsagent's side: grouped under the main repo, running then done, ai-title replaces any prompt prefix, maxTurns/maxBudgetUsd work on CLI auth but stop one turn late, tool restrictions hold under bypassPermissions (MCP tools excepted), user setting sources add skills/plugins/hooks/MCP servers. Design section 7 and vsagent-integration.md updated; follow-ups added to TASK-7.
+<!-- SECTION:FINAL_SUMMARY:END -->

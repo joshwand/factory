@@ -268,8 +268,8 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   Claude Code's transcripts.
 - Claude Code's auto-memory path for a worktree session is the main repo's
   (`~/.claude/projects/<main-repo-slug>/memory/`), so an agent could write memory
-  shared with the user's own sessions in that project. Open: whether to disable
-  auto memory for factory steps.
+  shared with the user's own sessions in that project. Decision 2026-11-28: auto
+  memory is disabled for factory sessions.
 - vsagent shows a factory session as `running` while its process is alive and
   `done` after it exits, grouped under the main repo. Its `sessions.list` takes 2 to
   12 s with about 1,370 sessions, so factory tracks live status itself from the SDK
