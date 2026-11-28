@@ -4,3 +4,4 @@ export * from "./config/index.js";
 export * from "./store/index.js";
 export * from "./git/index.js";
 export * from "./backlog/index.js";
+export * from "./watcher/index.js";

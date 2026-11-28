@@ -1,0 +1,295 @@
+import { rm } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Store } from "../store/index.js";
+import { diffTasks } from "./diff.js";
+import { applyTaskList, type MainStatus } from "./evaluate.js";
+import { JsonDocumentSplitter } from "./stream.js";
+import { gitIn, makeGitRepo, task, testConfig } from "./test-helpers.js";
+import { HOLD_KINDS, WARNING_KINDS } from "./trigger.js";
+import { ProjectWatcher } from "./project-watcher.js";
+
+const ME = "@factory";
+const ON_BASE: MainStatus = { onBase: true, currentBranch: "main" };
+const config = testConfig();
+
+describe("JsonDocumentSplitter", () => {
+  const doc = JSON.stringify({ a: 'x}"{\\', b: [1, { c: 2 }] }, null, 2);
+  it("splits concatenated pretty-printed documents across arbitrary chunk boundaries", () => {
+    const splitter = new JsonDocumentSplitter();
+    const stream = `${doc}\n${doc}\n`;
+    const out: string[] = [];
+    for (let i = 0; i < stream.length; i += 7) out.push(...splitter.push(stream.slice(i, i + 7)));
+    expect(out).toHaveLength(2);
+    expect(JSON.parse(out[0]!)).toEqual(JSON.parse(doc));
+  });
+});
+
+describe("diffTasks", () => {
+  const stored = (id: string, status = "To Do", assignees: string[] = [], title = `Title ${id}`) => ({
+    taskId: id,
+    title,
+    status,
+    assignees,
+  });
+
+  it("reports created, removed, status and assignee changes keyed by id", () => {
+    const changes = diffTasks(
+      [stored("TASK-1"), stored("TASK-2"), stored("TASK-3", "To Do", ["@a"])],
+      [task("TASK-1", { status: "Done" }), task("TASK-3", { assignees: ["@b"] }), task("TASK-4")],
+    );
+    expect(changes.map((c) => `${c.kind}:${c.taskId}`).sort()).toEqual([
+      "assigneeChanged:TASK-3",
+      "created:TASK-4",
+      "removed:TASK-2",
+      "statusChanged:TASK-1",
+    ]);
+  });
+
+  it("does not treat a title change (file rename) as created or removed", () => {
+    expect(diffTasks([stored("TASK-1", "To Do", [], "Old")], [task("TASK-1", { title: "New" })])).toEqual([]);
+  });
+
+  it("ignores assignee order", () => {
+    expect(diffTasks([stored("TASK-1", "To Do", ["@a", "@b"])], [task("TASK-1", { assignees: ["@b", "@a"] })])).toEqual([]);
+  });
+});
+
+describe("applyTaskList (diff, snapshot, trigger)", () => {
+  let store: Store;
+  let projectId: number;
+  beforeEach(() => {
+    store = Store.open(":memory:");
+    projectId = store.upsertProject({ mainPath: "/p/a", slug: "a" }).id;
+  });
+  afterEach(() => store.close());
+
+  const apply = (tasks: ReturnType<typeof task>[], mainStatus: MainStatus = ON_BASE, cfg = config) =>
+    applyTaskList({ store, projectId, config: cfg, tasks, mainStatus, factoryVersion: "v1" });
+  const kinds = () => store.listEvents({ projectId }).map((e) => `${e.kind}:${e.taskId}`).reverse();
+  const queuedFor = (id: string) => store.listRunsForTask(projectId, id).filter((r) => r.state === "queued");
+
+  it("persists events and updates the snapshot", () => {
+    apply([task("TASK-1")]);
+    apply([task("TASK-1", { status: "Done" }), task("TASK-2")]);
+    apply([task("TASK-2", { assignees: ["@x"], title: "Renamed" })]);
+    expect(kinds()).toEqual([
+      "task.created:TASK-1",
+      "task.statusChanged:TASK-1",
+      "task.created:TASK-2",
+      "task.assigneeChanged:TASK-2",
+      "task.removed:TASK-1",
+    ]);
+    expect(store.listTaskSnapshots(projectId).map((s) => [s.taskId, s.title, s.assignees])).toEqual([
+      ["TASK-2", "Renamed", ["@x"]],
+    ]);
+  });
+
+  it("diffs the first emission after a restart against the stored snapshot", () => {
+    apply([task("TASK-1"), task("TASK-2")]);
+    const before = store.listEvents({ projectId }).length;
+    // Factory was down: TASK-1 finished, TASK-2 deleted, TASK-3 added, nothing else changed.
+    const result = apply([task("TASK-1", { status: "Done" }), task("TASK-3")]);
+    expect(result.changes.map((c) => `${c.kind}:${c.taskId}`).sort()).toEqual([
+      "created:TASK-3",
+      "removed:TASK-2",
+      "statusChanged:TASK-1",
+    ]);
+    expect(store.listEvents({ projectId }).length).toBe(before + 3);
+    // An identical emission after that is a no-op.
+    expect(apply([task("TASK-1", { status: "Done" }), task("TASK-3")]).changes).toEqual([]);
+  });
+
+  describe("trigger rule", () => {
+    it("queues a run for a ready task with the trigger assignee and no open run", () => {
+      const result = apply([task("TASK-1", { assignees: [ME] })]);
+      expect(result.queuedRuns).toHaveLength(1);
+      expect(result.queuedRuns[0]).toMatchObject({ taskId: "TASK-1", state: "queued", factoryVersion: "v1" });
+      expect(kinds()).toContain("trigger.queued:TASK-1");
+    });
+
+    it("ignores tasks without the trigger assignee or outside ready", () => {
+      const result = apply([
+        task("TASK-1"),
+        task("TASK-2", { assignees: ["@someone"] }),
+        task("TASK-3", { assignees: [ME], status: "Done" }),
+      ]);
+      expect(result.queuedRuns).toEqual([]);
+    });
+
+    it("honours a custom trigger assignee and status role", () => {
+      const cfg = testConfig({ trigger: { assignee: "@bot", status: "review" } });
+      const result = apply([task("TASK-1", { assignees: [ME] }), task("TASK-2", { assignees: ["@bot"], status: "In Review" })], ON_BASE, cfg);
+      expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-2"]);
+    });
+
+    it("does not queue twice while a run is open, across repeated emissions", () => {
+      apply([task("TASK-1", { assignees: [ME] })]);
+      apply([task("TASK-1", { assignees: [ME] })]);
+      apply([task("TASK-1", { assignees: [ME], title: "edited" })]);
+      expect(store.listRunsForTask(projectId, "TASK-1")).toHaveLength(1);
+    });
+
+    it("sweeps current state when a project is first applied", () => {
+      const result = apply([task("TASK-1", { assignees: [ME] }), task("TASK-2", { assignees: [ME] })]);
+      expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-1", "TASK-2"]);
+    });
+
+    describe("unmet dependencies", () => {
+      it("holds with the dependency list, then starts when they are done", () => {
+        apply([task("TASK-1"), task("TASK-2", { status: "Done" })]);
+        const waiting = task("TASK-3", { assignees: [ME], dependencies: ["TASK-1", "TASK-2", "TASK-9"] });
+        expect(apply([task("TASK-1"), task("TASK-2", { status: "Done" }), waiting]).queuedRuns).toEqual([]);
+        const hold = store.getTaskHold(projectId, "TASK-3")!;
+        expect(hold.kind).toBe(HOLD_KINDS.unmetDependencies);
+        expect(hold.message).toContain("TASK-1 (To Do)");
+        expect(hold.message).toContain("TASK-9 (not found)");
+        expect(hold.message).not.toContain("TASK-2");
+
+        // TASK-9 appears and everything is done: the held task starts.
+        const result = apply([
+          task("TASK-1", { status: "Done" }),
+          task("TASK-2", { status: "Done" }),
+          task("TASK-9", { status: "Done" }),
+          waiting,
+        ]);
+        expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-3"]);
+        expect(store.getTaskHold(projectId, "TASK-3")).toBeUndefined();
+      });
+
+      it("holds a re-triggered task with prior runs and starts it when dependencies finish", () => {
+        const aborted = store.createRun({ projectId, taskId: "TASK-3", state: "aborted", factoryVersion: "v0" });
+        expect(aborted.state).toBe("aborted");
+        const dep = (status: string) => task("TASK-1", { status });
+        apply([dep("To Do"), task("TASK-3", { status: "In Progress", assignees: [ME] })]);
+        // User moves it back to ready while the dependency is still open.
+        apply([dep("To Do"), task("TASK-3", { assignees: [ME], dependencies: ["TASK-1"] })]);
+        expect(store.getTaskHold(projectId, "TASK-3")?.kind).toBe(HOLD_KINDS.unmetDependencies);
+        const result = apply([dep("Done"), task("TASK-3", { assignees: [ME], dependencies: ["TASK-1"] })]);
+        expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-3"]);
+      });
+    });
+
+    describe("active status without a factory run", () => {
+      it("warns and never queues", () => {
+        const result = apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);
+        expect(result.queuedRuns).toEqual([]);
+        expect(store.getTaskHold(projectId, "TASK-1")?.kind).toBe(HOLD_KINDS.activeWithoutRun);
+        apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);
+        expect(store.listRunsForTask(projectId, "TASK-1")).toEqual([]);
+      });
+
+      it("raises no warning when factory has an open run for the task", () => {
+        store.createRun({ projectId, taskId: "TASK-1", state: "running", factoryVersion: "v1" });
+        apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);
+        expect(store.getTaskHold(projectId, "TASK-1")).toBeUndefined();
+      });
+    });
+
+    describe("main checkout off base", () => {
+      const off: MainStatus = { onBase: false, currentBranch: "feature/x" };
+
+      it("records a project warning naming the branch and queues nothing until back on base", () => {
+        const t = task("TASK-1", { assignees: [ME] });
+        expect(apply([t], off).queuedRuns).toEqual([]);
+        const warning = store.listProjectWarnings(projectId).find((w) => w.kind === WARNING_KINDS.mainOffBase)!;
+        expect(warning.message).toContain("feature/x");
+        expect(warning.message).toContain("main");
+        expect(store.getTaskHold(projectId, "TASK-1")?.kind).toBe(HOLD_KINDS.mainOffBase);
+
+        // Back on base, no task change: a re-evaluation without a diff starts the run.
+        const result = applyTaskList({ store, projectId, config, tasks: [t], mainStatus: ON_BASE, factoryVersion: "v1", diff: false });
+        expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-1"]);
+        expect(store.listProjectWarnings(projectId)).toEqual([]);
+        expect(store.getTaskHold(projectId, "TASK-1")).toBeUndefined();
+      });
+
+      it("names a detached HEAD", () => {
+        apply([], { onBase: false, currentBranch: null });
+        expect(store.listProjectWarnings(projectId)[0]!.message).toContain("detached HEAD");
+      });
+    });
+
+    describe("factory's own edits do not re-trigger", () => {
+      // Queuing creates an open run before any backlog edit. The claim then moves the task
+      // to active, which is not the trigger status. Later moves (review, done) also are not.
+      // Every later emission is therefore skipped by "open run" or "status is not ready".
+      it("skips the emissions caused by factory's claim, review and done edits", () => {
+        const at = (status: string) => [task("TASK-1", { assignees: [ME], status })];
+        const queued = apply(at("To Do")).queuedRuns;
+        expect(queued).toHaveLength(1);
+        const run = queued[0]!;
+        for (const status of ["To Do", "In Progress", "In Review"]) {
+          store.updateRun(run.id, { state: status === "To Do" ? "queued" : "running" });
+          expect(apply(at(status)).queuedRuns).toEqual([]);
+        }
+        // Run merged (terminal) and task Done: nothing to start.
+        store.updateRun(run.id, { state: "done" });
+        expect(apply(at("Done")).queuedRuns).toEqual([]);
+        expect(store.listRunsForTask(projectId, "TASK-1")).toHaveLength(1);
+      });
+    });
+
+    describe("re-trigger after abort or blocked", () => {
+      // "Newly enters ready": the task is ready with the trigger assignee now, and the stored
+      // snapshot did not have it ready with that assignee (absent, other status, or other assignee).
+      it("starts a new run only on a transition into ready, not while it sits there", () => {
+        const ready = [task("TASK-1", { assignees: [ME] })];
+        const first = apply(ready).queuedRuns[0]!;
+        store.updateRun(first.id, { state: "aborted" });
+
+        // Still sitting in ready after the abort, even across emissions and a restart: no run.
+        expect(apply(ready).queuedRuns).toEqual([]);
+        expect(apply([task("TASK-1", { assignees: [ME], title: "tweaked" })]).queuedRuns).toEqual([]);
+
+        // Moved out and back in: new run.
+        apply([task("TASK-1", { assignees: [ME], status: "Done" })]);
+        const second = apply(ready).queuedRuns;
+        expect(second.map((r) => r.runNumber)).toEqual([2]);
+      });
+
+      it("starts a new run when the trigger assignee is added to a task already in ready", () => {
+        const first = apply([task("TASK-1", { assignees: [ME] })]).queuedRuns[0]!;
+        store.updateRun(first.id, { state: "aborted" });
+        apply([task("TASK-1", { assignees: [] })]);
+        expect(apply([task("TASK-1", { assignees: [ME] })]).queuedRuns).toHaveLength(1);
+      });
+
+      it("does not start a run for a blocked (open) run that is re-entered", () => {
+        const first = apply([task("TASK-1", { assignees: [ME] })]).queuedRuns[0]!;
+        store.updateRun(first.id, { state: "blocked" });
+        apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);
+        expect(apply([task("TASK-1", { assignees: [ME] })]).queuedRuns).toEqual([]);
+        store.updateRun(first.id, { state: "aborted" });
+        expect(queuedFor("TASK-1")).toHaveLength(0);
+      });
+    });
+  });
+});
+
+describe("ProjectWatcher base-branch recheck", () => {
+  let store: Store;
+  let repo: string;
+  beforeEach(async () => {
+    store = Store.open(":memory:");
+    repo = await makeGitRepo();
+  });
+  afterEach(async () => {
+    store.close();
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it("holds while the main checkout is off base and starts the run when it returns", async () => {
+    const project = store.upsertProject({ mainPath: repo, slug: "r" });
+    const watcher = new ProjectWatcher({ store, project, config, factoryVersion: "v1", baseCheckIntervalMs: 50 });
+    await gitIn(repo, "checkout", "-q", "-b", "side");
+    await watcher.applyEmission([task("TASK-1", { assignees: [ME] })]);
+    expect(store.listRunsForTask(project.id, "TASK-1")).toEqual([]);
+    expect(store.listProjectWarnings(project.id)[0]!.message).toContain("side");
+
+    await gitIn(repo, "checkout", "-q", "main");
+    // The recheck timer is only armed by start(); trigger it through a no-op update.
+    await watcher.updateConfig(config);
+    expect(store.listRunsForTask(project.id, "TASK-1")).toHaveLength(1);
+    expect(store.listProjectWarnings(project.id)).toEqual([]);
+  });
+});

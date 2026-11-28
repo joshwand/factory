@@ -1,0 +1,167 @@
+import type { TaskSummary } from "../backlog/schemas.js";
+import type { ProjectConfig } from "../config/index.js";
+import type { Run, StoredEvent, Store } from "../store/index.js";
+import { diffTasks, TASK_EVENT_KINDS, type TaskChange } from "./diff.js";
+import {
+  decideTrigger,
+  describeBranch,
+  HOLD_KINDS,
+  isTriggerable,
+  triggerRuleFor,
+  WARNING_KINDS,
+} from "./trigger.js";
+
+export const RUN_QUEUED_EVENT = "trigger.queued";
+export const QUEUED_RUN_STATE = "queued";
+
+/** Hold kinds that mean "entered ready but could not start yet; start when the cause clears". */
+const PENDING_HOLD_KINDS: readonly string[] = [HOLD_KINDS.unmetDependencies, HOLD_KINDS.mainOffBase];
+
+export interface MainStatus {
+  onBase: boolean;
+  currentBranch: string | null;
+}
+
+export interface ApplyTaskListInput {
+  store: Store;
+  projectId: number;
+  config: ProjectConfig;
+  tasks: readonly TaskSummary[];
+  mainStatus: MainStatus;
+  factoryVersion: string;
+  /**
+   * When false, only runs the trigger over current state (no diff, no snapshot or
+   * event writes). Used when the base-branch status changes without a task change.
+   */
+  diff?: boolean;
+}
+
+export interface ApplyTaskListResult {
+  changes: TaskChange[];
+  events: StoredEvent[];
+  queuedRuns: Run[];
+}
+
+/**
+ * Applies one full task list: diffs it against the stored snapshot, appends events,
+ * updates the snapshot and evaluates the trigger rule, all in one store transaction so
+ * a crash cannot record a change without evaluating it (a task that entered ready would
+ * otherwise be missed after a restart, since the snapshot would already show it ready).
+ */
+export function applyTaskList(input: ApplyTaskListInput): ApplyTaskListResult {
+  const { store, projectId, config, tasks } = input;
+  return store.transaction(() => {
+    const previous = input.diff === false ? undefined : store.listTaskSnapshots(projectId);
+    const changes = previous ? diffTasks(previous, tasks) : [];
+    const events: StoredEvent[] = [];
+    for (const change of changes) events.push(appendChangeEvent(store, projectId, change));
+    const entered = previous ? enteredTriggerable(config, previous, tasks) : new Set<string>();
+
+    if (previous) {
+      for (const change of changes) {
+        if (change.kind === "removed") {
+          store.deleteTaskSnapshot(projectId, change.taskId);
+          store.clearTaskHold(projectId, change.taskId);
+        }
+      }
+      for (const task of tasks) {
+        store.upsertTaskSnapshot({
+          projectId,
+          taskId: task.id,
+          status: task.status,
+          assignees: task.assignees,
+          title: task.title,
+          raw: task,
+        });
+      }
+    }
+
+    const queuedRuns = evaluateTrigger(input, entered);
+    for (const run of queuedRuns) {
+      events.push(store.appendEvent({ projectId, kind: RUN_QUEUED_EVENT, taskId: run.taskId, payload: { runId: run.id } }));
+    }
+    return { changes, events, queuedRuns };
+  });
+}
+
+/**
+ * Task ids that are triggerable now (trigger assignee, ready status) and were not in the
+ * stored snapshot: this is how "newly enters ready" is defined. A task that is still
+ * triggerable in the snapshot has not entered, however long it has sat there.
+ */
+export function enteredTriggerable(
+  config: ProjectConfig,
+  previous: readonly { taskId: string; status: string; assignees: readonly string[] }[],
+  tasks: readonly TaskSummary[],
+): Set<string> {
+  const rule = triggerRuleFor(config);
+  const wasTriggerable = new Set(previous.filter((t) => isTriggerable(rule, t)).map((t) => t.taskId));
+  return new Set(tasks.filter((t) => isTriggerable(rule, t) && !wasTriggerable.has(t.id)).map((t) => t.id));
+}
+
+function appendChangeEvent(store: Store, projectId: number, change: TaskChange): StoredEvent {
+  const base = { projectId, taskId: change.taskId };
+  switch (change.kind) {
+    case "created":
+      return store.appendEvent({
+        ...base,
+        kind: TASK_EVENT_KINDS.created,
+        payload: { title: change.task.title, status: change.task.status, assignees: change.task.assignees },
+      });
+    case "removed":
+      return store.appendEvent({
+        ...base,
+        kind: TASK_EVENT_KINDS.removed,
+        payload: { title: change.previous.title, status: change.previous.status, assignees: change.previous.assignees },
+      });
+    case "statusChanged":
+      return store.appendEvent({ ...base, kind: TASK_EVENT_KINDS.statusChanged, payload: { from: change.from, to: change.to } });
+    case "assigneeChanged":
+      return store.appendEvent({ ...base, kind: TASK_EVENT_KINDS.assigneeChanged, payload: { from: change.from, to: change.to } });
+  }
+}
+
+/**
+ * Evaluates the trigger rule for every task in the list: queues runs, and records or
+ * clears the per-task hold and the project warning readable by the web app.
+ */
+function evaluateTrigger(input: ApplyTaskListInput, entered: ReadonlySet<string>): Run[] {
+  const { store, projectId, config, tasks, mainStatus } = input;
+  const rule = triggerRuleFor(config);
+  const statusById = new Map(tasks.map((t) => [t.id, t.status]));
+  const holds = new Map(store.listTaskHolds(projectId).map((h) => [h.taskId, h]));
+
+  if (mainStatus.onBase) store.clearProjectWarning(projectId, WARNING_KINDS.mainOffBase);
+  else {
+    store.setProjectWarning(
+      projectId,
+      WARNING_KINDS.mainOffBase,
+      `Main checkout is on ${describeBranch(mainStatus.currentBranch)}, not base branch "${config.baseBranch}"; no new runs start and backlog writes are held until it is back on base.`,
+    );
+  }
+
+  const queued: Run[] = [];
+  for (const task of tasks) {
+    const decision = decideTrigger({
+      rule,
+      task,
+      statusOf: (id) => statusById.get(id),
+      hasOpenRun: store.getOpenRun(projectId, task.id) !== undefined,
+      hasPriorRun: store.listRunsForTask(projectId, task.id).length > 0,
+      entered: entered.has(task.id),
+      pendingHold: PENDING_HOLD_KINDS.includes(holds.get(task.id)?.kind ?? ""),
+      mainOnBase: mainStatus.onBase,
+      mainBranch: mainStatus.currentBranch,
+      baseBranch: config.baseBranch,
+    });
+    if (decision.action === "hold") {
+      store.setTaskHold(projectId, task.id, decision.kind, decision.message, decision.details);
+      continue;
+    }
+    store.clearTaskHold(projectId, task.id);
+    if (decision.action === "queue") {
+      queued.push(store.createRun({ projectId, taskId: task.id, state: QUEUED_RUN_STATE, factoryVersion: input.factoryVersion }));
+    }
+  }
+  return queued;
+}

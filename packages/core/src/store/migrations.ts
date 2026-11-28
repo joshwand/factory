@@ -110,4 +110,23 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX held_writes_pending ON held_writes(project_id, ordinal) WHERE flushed_at IS NULL;
   `,
+  `
+  CREATE TABLE project_warnings (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, kind)
+  );
+
+  CREATE TABLE task_holds (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    task_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '{}',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, task_id)
+  );
+  `,
 ];
