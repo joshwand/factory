@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { Store, type Project } from "../store/index.js";
 import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import { RUN_STATE, STEP_STATE, MAX_STEP_ATTEMPTS } from "./constants.js";
 import { RunEngine, type EngineBacklog } from "./engine.js";
+import { prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
 
@@ -48,6 +49,13 @@ class FakeBacklog implements EngineBacklog {
   statuses: Array<{ taskId: string; status: string }> = [];
   comments: Array<{ taskId: string; text: string; author: string }> = [];
   failComment = false;
+  notes: Array<{ taskId: string; text: string }> = [];
+  definitionOfDone = [{ index: 1, text: "Docs updated", checked: false }];
+  references = ["docs/design.md"];
+  async appendNotes(taskId: string, text: string) {
+    this.notes.push({ taskId, text });
+    return { status: "applied" } as const;
+  }
   async getTask(taskId: string) {
     return {
       id: taskId,
@@ -59,6 +67,8 @@ class FakeBacklog implements EngineBacklog {
       description: "Do the thing",
       comments: [],
       acceptanceCriteria: [{ index: 1, text: "It works", checked: false }],
+      definitionOfDone: this.definitionOfDone,
+      references: this.references,
     } as never;
   }
   async setStatus(taskId: string, status: string) {
@@ -92,15 +102,17 @@ afterEach(async () => {
   await rm(repo, { recursive: true, force: true });
 });
 
-function engine(runner: SessionRunner) {
+function engine(runner: SessionRunner, config: Record<string, unknown> = {}, setupTimeoutMs?: number) {
   return new RunEngine({
+    setupTimeoutMs,
+    env: process.env,
     store,
     runner,
     factoryHome: home,
     factoryVersion: VERSION,
     budgets: budgetsSchema.parse({}),
     models: modelsSchema.parse({}),
-    resolveProject: async () => ({ path: repo, config: testConfig(), backlog }),
+    resolveProject: async () => ({ path: repo, config: testConfig(config), backlogDir: "backlog", backlog }),
   });
 }
 
@@ -130,6 +142,7 @@ describe("RunEngine", () => {
     expect(steps.map((s) => [s.role, s.state])).toEqual([
       ["claim", "done"],
       ["worktree", "done"],
+      ["prepare", "done"],
       ["implement", "done"],
     ]);
     const transitions = store
@@ -137,13 +150,197 @@ describe("RunEngine", () => {
       .reverse()
       .filter((e) => e.kind === "run.stateChanged")
       .map((e) => (e.payload as { to: string }).to);
-    expect(transitions).toEqual(["claimed", "worktree", "implement", "awaiting-human"]);
+    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "awaiting-human"]);
 
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
     expect(backlog.comments).toHaveLength(1);
     expect(backlog.comments[0]!.text).toBe(`executor: factory ${VERSION}\nrun: ${run.id}\nstarting: worktree`);
     // The ready status is the trigger; factory must never write it.
     expect(backlog.statuses.some((s) => s.status === TEST_STATUSES.ready)).toBe(false);
+  });
+
+  describe("prepare step", () => {
+    it("copies configured files and records command output under the run's prepare folder", async () => {
+      await writeFile(join(repo, ".env.local"), "SECRET=1\n");
+      await mkdir(join(repo, "cfg"), { recursive: true });
+      await writeFile(join(repo, "cfg", "a.json"), "{}");
+      const run = queue("TASK-20");
+      const runner = new FakeRunner();
+      const finished = await engine(runner, {
+        worktree: { copyFiles: [".env.local", "cfg/a.json"], setup: ["echo hello-out; echo hello-err >&2", "echo second"] },
+      }).processNext();
+
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      const wt = finished!.worktreePath!;
+      expect(await readFile(join(wt, ".env.local"), "utf8")).toBe("SECRET=1\n");
+      expect(await readFile(join(wt, "cfg", "a.json"), "utf8")).toBe("{}");
+      const dir = prepareOutputDir(home, run.id);
+      expect(dir).toBe(join(home, "runs", String(run.id), "prepare"));
+      expect((await readdir(dir)).sort()).toEqual(["01-setup.log", "02-setup.log"]);
+      const first = await readFile(join(dir, "01-setup.log"), "utf8");
+      expect(first).toContain("hello-out");
+      expect(first).toContain("hello-err");
+      expect(first).toContain("[exit code: 0]");
+      expect(runner.inputs).toHaveLength(1);
+    });
+
+    it("blocks the run, naming the command and exit code, when a setup command fails", async () => {
+      const run = queue("TASK-21");
+      const runner = new FakeRunner();
+      const finished = await engine(runner, { worktree: { setup: ["echo ok", "echo broke >&2; exit 3", "echo never"] } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(runner.inputs).toHaveLength(0);
+      const text = backlog.comments.at(-1)!.text;
+      expect(text).toContain("blocked: prepare");
+      expect(text).toContain("echo broke >&2; exit 3");
+      expect(text).toContain("exited with code 3");
+      expect(store.listSteps(run.id).find((s) => s.role === "prepare")!.state).toBe(STEP_STATE.failed);
+      const dir = prepareOutputDir(home, run.id);
+      expect((await readdir(dir)).sort()).toEqual(["01-setup.log", "02-setup.log"]);
+      expect(await readFile(join(dir, "02-setup.log"), "utf8")).toContain("broke");
+    });
+
+    it("blocks a setup command that exceeds the timeout", async () => {
+      queue("TASK-22");
+      const finished = await engine(new FakeRunner(), { worktree: { setup: ["sleep 30"] } }, 200).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(backlog.comments.at(-1)!.text).toContain("timed out");
+      expect(backlog.comments.at(-1)!.text).toContain("sleep 30");
+    });
+
+    it("blocks when a copy file is missing from the main checkout", async () => {
+      queue("TASK-23");
+      const runner = new FakeRunner();
+      const finished = await engine(runner, { worktree: { copyFiles: ["nope.env"] } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(runner.inputs).toHaveLength(0);
+      expect(backlog.comments.at(-1)!.text).toContain('"nope.env" does not exist');
+    });
+
+    it("rejects a copy file that resolves outside the checkout", async () => {
+      queue("TASK-24");
+      const finished = await engine(new FakeRunner(), { worktree: { copyFiles: ["../outside.txt"] } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(backlog.comments.at(-1)!.text).toContain("outside the checkout");
+    });
+
+    it("passes only allowlisted variables to setup commands", async () => {
+      queue("TASK-25");
+      const marker = join(home, "env-out.txt");
+      const eng = new RunEngine({
+        store,
+        runner: new FakeRunner(),
+        factoryHome: home,
+        factoryVersion: VERSION,
+        budgets: budgetsSchema.parse({}),
+        models: modelsSchema.parse({}),
+        env: { ...process.env, FACTORY_TEST_ALLOWED: "yes", FACTORY_TEST_DENIED: "no" },
+        resolveProject: async () => ({
+          path: repo,
+          backlogDir: "backlog",
+          backlog,
+          config: testConfig({
+            worktree: { envAllow: ["FACTORY_TEST_ALLOWED"], setup: [`echo "$FACTORY_TEST_ALLOWED/$FACTORY_TEST_DENIED" > ${marker}`] },
+          }),
+        }),
+      });
+      await eng.processNext();
+      expect((await readFile(marker, "utf8")).trim()).toBe("yes/");
+    });
+
+    it("does not repeat a done prepare step on resume", async () => {
+      const run = queue("TASK-26");
+      const first = await engine(new FakeRunner(() => okResult({ isError: true, error: "x" })), {
+        worktree: { setup: ["echo once"] },
+      }).processNext();
+      expect(first!.state).toBe(RUN_STATE.blocked);
+      store.updateRun(run.id, { state: RUN_STATE.implement, outcome: undefined });
+      const stepId = store.listSteps(run.id).find((s) => s.role === "implement")!.id;
+      store.updateStep(stepId, { state: STEP_STATE.interrupted });
+      await engine(new FakeRunner(), { worktree: { setup: ["echo once"] } }).processNext();
+      expect(store.listSteps(run.id).filter((s) => s.role === "prepare")).toHaveLength(1);
+    });
+  });
+
+  describe("implement step", () => {
+    it("includes definition of done and references in the prompt and requests a structured summary", async () => {
+      queue("TASK-30");
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      const prompt = runner.inputs[0]!.prompt;
+      expect(prompt).toContain("## Definition of done\n1. Docs updated");
+      expect(prompt).toContain("## References\n- docs/design.md");
+      expect(prompt).toContain("Commit your work on the current branch at checkpoints");
+      expect(runner.inputs[0]!.outputSchema).toBeDefined();
+    });
+
+    it("appends the structured summary to the notes, prefixed with the session id", async () => {
+      queue("TASK-31");
+      const runner = new FakeRunner(() =>
+        okResult({
+          sessionId: "sess-xyz",
+          output: { ok: true, value: { changed: "added X", verified: "ran tests", left: "nothing" } },
+        }),
+      );
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(backlog.notes).toEqual([
+        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing" },
+      ]);
+    });
+
+    it("hands off with a fallback note when the structured output is missing", async () => {
+      queue("TASK-32");
+      const runner = new FakeRunner(() =>
+        okResult({
+          sessionId: "sess-abc",
+          resultText: "I did stuff",
+          output: { ok: false, kind: "missing", message: "no structured output" },
+        }),
+      );
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
+      expect(backlog.notes).toHaveLength(1);
+      expect(backlog.notes[0]!.text).toBe(
+        "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff",
+      );
+    });
+
+    it("passes the guard hook to the runner", async () => {
+      queue("TASK-33");
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      const hooks = runner.inputs[0]!.preToolUseHooks!;
+      expect(hooks).toHaveLength(1);
+      const hook = hooks[0]!.hooks[0]!;
+      const worktree = runner.inputs[0]!.cwd;
+      const denied = await hook(
+        { hook_event_name: "PreToolUse", tool_name: "Write", tool_input: { file_path: join(worktree, "backlog", "x.md") } } as never,
+        undefined,
+        { signal: new AbortController().signal },
+      );
+      expect(JSON.stringify(denied)).toContain("deny");
+    });
+
+    it("reverts agent changes under the backlog folder, comments, and still reaches awaiting-human", async () => {
+      const run = queue("TASK-34");
+      const runner = new FakeRunner(async (input) => {
+        await mkdir(join(input.cwd, "backlog", "tasks"), { recursive: true });
+        await writeFile(join(input.cwd, "backlog", "tasks", "task-34 - x.md"), "edited");
+        return okResult();
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(existsSync(join(finished!.worktreePath!, "backlog", "tasks", "task-34 - x.md"))).toBe(false);
+      const comment = backlog.comments.at(-1)!.text;
+      expect(comment).toContain("reverted");
+      expect(comment).toContain("backlog/tasks/task-34 - x.md");
+      const events = store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.backlogReverted");
+      expect(events).toHaveLength(1);
+      expect(store.getRun(run.id)!.outcome ?? null).toBeNull();
+      expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
+    });
   });
 
   it("blocks the run and comments when the session throws", async () => {

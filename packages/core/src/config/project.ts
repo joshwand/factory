@@ -15,6 +15,8 @@ export interface LoadedProject {
   config: ProjectConfig;
   statuses: string[];
   backlogConfigPath: string;
+  /** The backlog folder relative to the project root (honours backlog_directory). */
+  backlogDir: string;
 }
 
 export interface DisabledProject {
@@ -28,6 +30,21 @@ export type ProjectLoadResult = LoadedProject | DisabledProject;
 interface BacklogConfig {
   file: string;
   statuses: string[];
+  backlogDir: string;
+}
+
+/** Backlog.md's folder when the config does not name one. */
+export const DEFAULT_BACKLOG_DIR = "backlog";
+
+/** The backlog folder implied by where the config file was found when backlog_directory is unset. */
+function implicitBacklogDir(projectPath: string, file: string): string {
+  const parent = path.relative(projectPath, path.dirname(file));
+  return parent === "" ? DEFAULT_BACKLOG_DIR : parent;
+}
+
+function normalizeDir(dir: string): string {
+  const normalized = path.normalize(dir).replace(/[\\/]+$/, "");
+  return normalized === "" ? "." : normalized;
 }
 
 async function readText(file: string): Promise<string | undefined> {
@@ -50,7 +67,7 @@ async function readYaml(file: string): Promise<Result<unknown> | undefined> {
   }
 }
 
-function statusesOf(file: string, doc: unknown): Result<BacklogConfig> {
+function statusesOf(file: string, doc: unknown, backlogDir: string): Result<BacklogConfig> {
   const statuses = (doc as Record<string, unknown> | null)?.statuses;
   if (!Array.isArray(statuses) || statuses.length === 0 || !statuses.every((s) => typeof s === "string")) {
     return {
@@ -60,7 +77,7 @@ function statusesOf(file: string, doc: unknown): Result<BacklogConfig> {
       ],
     };
   }
-  return { ok: true, value: { file, statuses: statuses as string[] } };
+  return { ok: true, value: { file, statuses: statuses as string[], backlogDir } };
 }
 
 /** Finds and parses the project's Backlog.md config, honouring backlog_directory. */
@@ -75,10 +92,11 @@ export async function readBacklogConfig(projectPath: string): Promise<Result<Bac
       const viaDir = path.join(projectPath, dir, BACKLOG_CONFIG_IN_DIR);
       if (!candidates.includes(viaDir)) {
         const nested = await readYaml(viaDir);
-        if (nested) return nested.ok ? statusesOf(viaDir, nested.value) : nested;
+        if (nested) return nested.ok ? statusesOf(viaDir, nested.value, normalizeDir(dir)) : nested;
       }
     }
-    return statusesOf(file, yaml.value);
+    const configured = typeof dir === "string" && dir !== "" ? normalizeDir(dir) : implicitBacklogDir(projectPath, file);
+    return statusesOf(file, yaml.value, configured);
   }
   return {
     ok: false,
@@ -132,6 +150,7 @@ export async function loadProject(projectPath: string): Promise<ProjectLoadResul
     config: factory.value,
     statuses: backlog.value.statuses,
     backlogConfigPath: backlog.value.file,
+    backlogDir: backlog.value.backlogDir,
   };
 }
 

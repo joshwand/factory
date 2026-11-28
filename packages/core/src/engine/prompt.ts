@@ -1,4 +1,14 @@
+import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
+import { notesSessionHeading } from "./constants.js";
+
+/** Structured final output requested from the implement session. */
+export const implementSummarySchema = z.object({
+  changed: z.string().describe("What changed"),
+  verified: z.string().describe("What was verified, and how"),
+  left: z.string().describe("What is left to do, or an empty string when nothing"),
+});
+export type ImplementSummary = z.infer<typeof implementSummarySchema>;
 
 function items(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -7,16 +17,45 @@ function items(value: unknown): string[] {
     .filter((t) => t.length > 0);
 }
 
-/** Minimal implement prompt: title, description and acceptance criteria. */
+export const IMPLEMENT_COMMIT_INSTRUCTION =
+  "Commit your work on the current branch at checkpoints (do not push, do not switch branches).";
+export const IMPLEMENT_SUMMARY_INSTRUCTION =
+  "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how) and `left` (what is left).";
+
+/** Implement prompt: title, description, acceptance criteria, definition of done, references and instructions. */
 export function buildImplementPrompt(task: TaskDetail, resumeNote?: string): string {
   const lines = [`Implement ${task.id}: ${task.title}`, ""];
   if (task.description) lines.push("## Description", task.description, "");
-  const criteria = items((task as Record<string, unknown>).acceptanceCriteria);
+  const criteria = items(task.acceptanceCriteria);
   if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c, i) => `${i + 1}. ${c}`), "");
+  const dod = items(task.definitionOfDone);
+  if (dod.length) lines.push("## Definition of done", ...dod.map((c, i) => `${i + 1}. ${c}`), "");
+  const references = (task.references ?? []).filter((r) => r.length > 0);
+  if (references.length) lines.push("## References", ...references.map((r) => `- ${r}`), "");
   lines.push(
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
-    "Commit your work on the current branch at checkpoints and finish with a short summary of what changed, what you verified and what is left.",
+    IMPLEMENT_COMMIT_INSTRUCTION,
+    IMPLEMENT_SUMMARY_INSTRUCTION,
   );
   if (resumeNote) lines.push("", resumeNote);
   return lines.join("\n");
+}
+
+/** Notes block for a finished implement session with a valid structured summary. */
+export function formatSummaryNotes(sessionId: string, summary: ImplementSummary): string {
+  return [
+    notesSessionHeading(sessionId),
+    `Changed: ${summary.changed}`,
+    `Verified: ${summary.verified}`,
+    `Left: ${summary.left}`,
+  ].join("\n");
+}
+
+/** Notes block when the structured summary is missing or invalid. */
+export function formatMissingSummaryNotes(sessionId: string, failure: string | undefined, resultText: string | null): string {
+  return [
+    notesSessionHeading(sessionId),
+    `Structured summary was missing${failure ? ` (${failure})` : ""}.`,
+    `Result: ${resultText && resultText.trim() ? resultText.trim() : "(no result text)"}`,
+  ].join("\n");
 }
