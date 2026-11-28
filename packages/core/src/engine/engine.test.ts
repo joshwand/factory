@@ -194,6 +194,8 @@ describe("RunEngine", () => {
       expect(text).toContain("blocked: prepare");
       expect(text).toContain("echo broke >&2; exit 3");
       expect(text).toContain("exited with code 3");
+      expect(text).toContain(`runs/${run.id}/prepare/02-setup.log under the factory home`);
+      expect(text).not.toContain(home);
       expect(store.listSteps(run.id).find((s) => s.role === "prepare")!.state).toBe(STEP_STATE.failed);
       const dir = prepareOutputDir(home, run.id);
       expect((await readdir(dir)).sort()).toEqual(["01-setup.log", "02-setup.log"]);

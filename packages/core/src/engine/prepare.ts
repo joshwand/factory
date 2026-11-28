@@ -131,12 +131,14 @@ export async function prepareWorktree(options: PrepareOptions): Promise<PrepareR
   for (const [index, command] of options.setup.entries()) {
     const logFile = path.join(outDir, prepareLogName(index));
     const result = await runSetupCommand(command, options.worktreePath, env, logFile, timeoutMs);
+    // Block reasons end up in task comments, which never carry absolute or home paths.
+    const shownLog = path.relative(options.factoryHome, logFile);
     commands.push({ command, exitCode: result.exitCode, durationMs: result.durationMs, logFile });
     if (result.timedOut) {
-      throw new BlockRun(`setup command "${command}" timed out after ${timeoutMs} ms (output: ${logFile})`);
+      throw new BlockRun(`setup command "${command}" timed out after ${timeoutMs} ms (output: ${shownLog} under the factory home)`);
     }
     if (result.exitCode !== 0) {
-      throw new BlockRun(`setup command "${command}" exited with code ${result.exitCode ?? "none"} (output: ${logFile})`);
+      throw new BlockRun(`setup command "${command}" exited with code ${result.exitCode ?? "none"} (output: ${shownLog} under the factory home)`);
     }
   }
   return { copied, commands };
