@@ -4,9 +4,16 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
 
 - `tsconfig.base.json`: strict shared compiler options. `tsconfig.node.json`
   extends it with NodeNext resolution and Node types; core and daemon extend that.
-- `packages/core` (`@factory/core`): config, backlog adapter, git/worktrees, store,
-  engine, session runner, verifiers, evidence (planned). Builds with tsc to `dist/`.
-  `tsconfig.typecheck.json` includes tests; the build config excludes them.
+- `packages/core` (`@factory/core`): builds with tsc to `dist/`;
+  `tsconfig.typecheck.json` includes tests, the build config excludes them.
+  Modules under `src/`, each re-exported from `src/index.ts`:
+  - `util/keyed-mutex.ts`: `KeyedMutex` and the process-wide `mainCheckoutMutex`.
+  - `config/`: factory home, global config and per-project `factory.yml` schemas
+    (zod), Backlog.md config discovery and status-map validation.
+  - `store/`: SQLite (`node:sqlite`) migrations and the `Store` repository class.
+  - `git/`: run worktrees, diff against merge base, merge in a temporary worktree
+    with fast-forward of the main checkout, removal and prune.
+  - Planned: backlog adapter, engine, session runner, verifiers, evidence.
 - `packages/daemon` (`@factory/daemon`): factoryd process, HTTP API and SSE,
   `factory` CLI (planned). Depends on core via `workspace:*`. Its
   `vitest.config.ts` aliases `@factory/core` to core's source, so daemon tests do

@@ -207,6 +207,9 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   base as a project warning, because task edits (and auto_commit commits) land on
   whatever branch is checked out. After merging it
   sets the task `done`, adds a final summary and removes the worktree and branch.
+  While the merge waits for the main checkout, the merge commit is kept at
+  `refs/factory/pending-merge/<branch>`; a retry re-merges against the current base
+  tip.
 - **Concurrency**: the engine runs one run at a time until the run queue task adds
   configurable limits.
 - **Restart**: steps are recorded before they start, with the claude child pid of
