@@ -1,0 +1,156 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  ensureFactoryHome,
+  loadGlobalConfig,
+  loadProject,
+  loadProjects,
+  resolveFactoryHome,
+  substitutePort,
+} from "./index.js";
+
+const STATUSES = ["To Do", "Next Up", "In Progress", "Pending Review", "Done"];
+const FACTORY_YML = `
+statusMap: { ready: "Next Up", active: "In Progress", review: "Pending Review", done: "Done" }
+verify:
+  - kind: commands
+    commands: ["pytest -q"]
+  - kind: agent-checklist
+    start: "./dev.sh --port {port}"
+    url: "http://127.0.0.1:{port}"
+`;
+
+let tmp: string;
+beforeEach(async () => {
+  tmp = await mkdtemp(path.join(tmpdir(), "factory-config-"));
+});
+afterEach(async () => {
+  await rm(tmp, { recursive: true, force: true });
+});
+
+async function project(name: string, opts: { backlogAt?: string; backlogYml?: string; factory?: string | null }) {
+  const root = path.join(tmp, name);
+  await mkdir(root, { recursive: true });
+  if (opts.backlogAt) {
+    const file = path.join(root, opts.backlogAt);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, opts.backlogYml ?? `statuses: ${JSON.stringify(STATUSES)}\n`);
+  }
+  if (opts.factory !== null) await writeFile(path.join(root, "factory.yml"), opts.factory ?? FACTORY_YML);
+  return root;
+}
+
+describe("factory home", () => {
+  it("prefers FACTORY_HOME, else ~/.factory", () => {
+    expect(resolveFactoryHome({ env: { FACTORY_HOME: "/x/y" } })).toBe("/x/y");
+    expect(resolveFactoryHome({ env: {}, homeDir: "/h" })).toBe("/h/.factory");
+  });
+
+  it("creates the home with a default config once and never overwrites", async () => {
+    const home = path.join(tmp, "home", ".factory");
+    const first = await ensureFactoryHome(home);
+    expect(first.created).toBe(true);
+    await writeFile(first.configPath, "webPort: 5000\n");
+    expect((await ensureFactoryHome(home)).created).toBe(false);
+    expect(await readFile(first.configPath, "utf8")).toBe("webPort: 5000\n");
+    const loaded = await loadGlobalConfig(home);
+    expect(loaded).toMatchObject({ ok: true, value: { webPort: 5000, concurrencyLimit: 2, models: { review: "opus" } } });
+  });
+
+  it("reports an invalid global config field", async () => {
+    await writeFile(path.join(tmp, "config.yml"), "webPort: 99999999\n");
+    const r = await loadGlobalConfig(tmp);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.errors[0]).toMatchObject({ code: "invalid-schema", field: "webPort" });
+  });
+});
+
+describe("loadProject", () => {
+  it("loads a valid project with defaults applied", async () => {
+    const root = await project("a", { backlogAt: "backlog/config.yml" });
+    const r = await loadProject(root);
+    expect(r.enabled).toBe(true);
+    if (r.enabled) {
+      expect(r.config.baseBranch).toBe("main");
+      expect(r.config.trigger).toEqual({ assignee: "@factory", status: "ready" });
+      expect(r.config.review.maxFixRounds).toBe(2);
+      expect(r.config.verify[1]).toMatchObject({ kind: "agent-checklist", checklistFrom: "acceptance-criteria" });
+      expect(r.statuses).toEqual(STATUSES);
+    }
+  });
+
+  it("supports the .backlog/ and root backlog.config.yml layouts", async () => {
+    const dot = await loadProject(await project("dot", { backlogAt: ".backlog/config.yml" }));
+    expect(dot.enabled).toBe(true);
+    const rootCfg = await loadProject(await project("rootcfg", { backlogAt: "backlog.config.yml" }));
+    expect(rootCfg.enabled).toBe(true);
+  });
+
+  it("honours backlog_directory", async () => {
+    const root = await project("custom", {
+      backlogAt: "backlog.config.yml",
+      backlogYml: "backlog_directory: tasks-dir\n",
+    });
+    await mkdir(path.join(root, "tasks-dir"));
+    await writeFile(path.join(root, "tasks-dir", "config.yml"), `statuses: ${JSON.stringify(STATUSES)}\n`);
+    const r = await loadProject(root);
+    expect(r.enabled).toBe(true);
+    if (r.enabled) expect(r.backlogConfigPath).toContain("tasks-dir");
+  });
+
+  it("disables a project whose statusMap value is not in statuses", async () => {
+    const root = await project("bad", {
+      backlogAt: "backlog/config.yml",
+      backlogYml: 'statuses: ["To Do", "Up Next", "In Progress", "Pending Review", "Done"]\n',
+    });
+    const r = await loadProject(root);
+    expect(r.enabled).toBe(false);
+    if (!r.enabled) {
+      expect(r.errors).toEqual([expect.objectContaining({ code: "status-not-in-backlog", field: "statusMap.ready" })]);
+    }
+  });
+
+  it("reports invalid YAML naming the file", async () => {
+    const root = await project("yaml", { backlogAt: "backlog/config.yml", factory: "statusMap: [unclosed\n" });
+    const r = await loadProject(root);
+    expect(r.enabled).toBe(false);
+    if (!r.enabled) expect(r.errors[0]).toMatchObject({ code: "invalid-yaml", file: path.join(root, "factory.yml") });
+  });
+
+  it("reports a missing factory.yml and a schema error with its field", async () => {
+    const missing = await loadProject(await project("nofactory", { backlogAt: "backlog/config.yml", factory: null }));
+    expect(missing.enabled).toBe(false);
+    if (!missing.enabled) expect(missing.errors[0]).toMatchObject({ code: "file-missing" });
+
+    const badRoot = await project("badschema", {
+      backlogAt: "backlog/config.yml",
+      factory: FACTORY_YML + "budgets: { perRunUsd: -1 }\n",
+    });
+    const bad = await loadProject(badRoot);
+    expect(bad.enabled).toBe(false);
+    if (!bad.enabled) expect(bad.errors[0]).toMatchObject({ code: "invalid-schema", field: "budgets.perRunUsd" });
+  });
+
+  it("rejects an unknown verify kind", async () => {
+    const root = await project("kind", { backlogAt: "backlog/config.yml", factory: FACTORY_YML + "  - kind: nope\n" });
+    const r = await loadProject(root);
+    expect(r.enabled).toBe(false);
+  });
+
+  it("loads other projects when one is invalid", async () => {
+    const good = await project("good", { backlogAt: "backlog/config.yml" });
+    const bad = await project("none", { factory: null });
+    const [a, b] = await loadProjects([good, bad]);
+    expect(a?.enabled).toBe(true);
+    expect(b?.enabled).toBe(false);
+    if (b && !b.enabled) expect(b.errors.map((e) => e.code)).toEqual(["file-missing", "backlog-config-missing"]);
+  });
+});
+
+describe("substitutePort", () => {
+  it("replaces every placeholder", () => {
+    expect(substitutePort("a --port {port} http://h:{port}", 4100)).toBe("a --port 4100 http://h:4100");
+  });
+});
