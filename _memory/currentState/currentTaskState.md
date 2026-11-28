@@ -26,9 +26,13 @@ Waiting on the user's go-ahead for TASK-26 and TASK-27, which finish m1.
 - Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
 
 ## Next steps
-1. Proposed to the user: TASK-26 (prepare step, real implement prompt and notes,
-   guard wiring, engine wired into factoryd), then TASK-27 (restart recovery and the
-   first live run on a scratch repo; needs the user to confirm vsagent display).
+1. TASK-26 approved as two sequential Sonnet briefs: A (engine: prepare step, full
+   implement prompt, notes with session id, guard wiring, backlogDir on the loaded
+   project) is running; B (start the engine from factoryd and kick it on queued runs)
+   follows after A merges.
+2. TASK-27 approved after TASK-26: live spend is Haiku for the restart test and Sonnet
+   only for the final demonstration run on a scratch repo; the user confirms the
+   vsagent display.
 
 ## Action log
 - 2026-11-28: TASK-10/25/28/32 merged and closed (main 0d9d588 and the state commit after it).

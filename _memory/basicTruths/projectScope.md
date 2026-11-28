@@ -22,7 +22,8 @@ architecture and workflow. Backlog is the execution and status source of truth.
 - Per-run budgets are enforced; cost and time tracking are first-class.
 - `auto_commit: true` in a managed project is allowed with a warning. While a main
   checkout is off main, factory pauses new runs and holds backlog writes for it.
-- Concurrency limits: not yet decided.
+- Concurrency limits: 1 run at a time; decide after the Studio pilot (TASK-24)
+  (user, 2026-11-28).
 
 **Hard constraints:**
 
