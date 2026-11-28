@@ -1,13 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Store } from "../store/index.js";
 import { extractFencedJson } from "./structured-output.js";
 import { FACTORY_TASK_OWNERSHIP_NOTICE } from "../guard/notice.js";
-import { buildPromptHeader, SdkSessionRunner, type QueryFn } from "./sdk-runner.js";
+import { buildPromptHeader, buildSessionTitle, SdkSessionRunner, type QueryFn } from "./sdk-runner.js";
 import type { SessionRunInput } from "./types.js";
 
 let dir: string;
@@ -49,12 +49,34 @@ const resultMsg = (over: Record<string, unknown> = {}) =>
     ...over,
   });
 
-function fakeQuery(messages: SDKMessage[], seen: { prompt?: string; options?: Options } = {}): QueryFn {
+/** Text of a user message's content. */
+function userText(m: SDKUserMessage): string {
+  return typeof m.message.content === "string" ? m.message.content : JSON.stringify(m.message.content);
+}
+
+function fakeQuery(
+  messages: SDKMessage[],
+  seen: { prompt?: string; userMessages?: string[]; options?: Options } = {},
+): QueryFn {
   return async function* (params) {
-    seen.prompt = params.prompt;
+    // The runner's streaming prompt holds open until the step ends, so read only its two messages.
+    const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    const second = await iterator.next();
+    seen.userMessages = [userText(first.value as SDKUserMessage), userText(second.value as SDKUserMessage)];
+    seen.prompt = seen.userMessages[1];
     seen.options = params.options;
-    for (const m of messages) yield m;
+    // Like the CLI, answer /rename with its own result unless the test scripts it.
+    const scripted = messages.filter((m) => m.type === "result").length >= 2;
+    const [head, ...rest] = messages;
+    const stream = scripted || !head ? messages : [head, renameResult(), ...rest];
+    for (const m of stream) yield m;
   };
+}
+
+/** The local result Claude Code emits for the /rename command. */
+function renameResult(): SDKMessage {
+  return resultMsg({ result: "Session renamed", num_turns: 0, total_cost_usd: 0 });
 }
 
 function input(over: Partial<SessionRunInput> = {}): SessionRunInput {
@@ -83,6 +105,29 @@ describe("prompt and options", () => {
     expect(seen.prompt).toContain("Do it.");
     expect(seen.prompt).toContain(FACTORY_TASK_OWNERSHIP_NOTICE);
     expect(buildPromptHeader(input())).toBe(`[factory] TASK-9 implement: Add the thing\n\n${FACTORY_TASK_OWNERSHIP_NOTICE}`);
+  });
+
+  it("sends /rename with the step title before the step prompt", async () => {
+    const seen: { userMessages?: string[] } = {};
+    await runner(fakeQuery([init, resultMsg()], seen)).run(input());
+    expect(seen.userMessages![0]).toBe("/rename [factory] TASK-9 implement");
+    expect(seen.userMessages![1]).toContain("Do it.");
+    expect(buildSessionTitle(input({ taskId: "TASK-3", step: "review" }))).toBe("[factory] TASK-3 review");
+  });
+
+  it("does not count the /rename command's assistant message as a turn", async () => {
+    const renameResult = resultMsg({ result: "Session renamed", num_turns: 0, total_cost_usd: 0 });
+    const out = await runner(fakeQuery([init, assistant, renameResult, assistant, assistant, resultMsg({ num_turns: 2 })])).run(
+      input({ limits: { maxTurns: 2, maxBudgetUsd: 1.5, wallClockMs: 5000 } }),
+    );
+    expect(out.limitHit).toBeNull();
+    expect(out.resultText).toBe("done");
+  });
+
+  it("disables auto memory for every session", async () => {
+    const seen: { options?: Options } = {};
+    await runner(fakeQuery([init, resultMsg()], seen)).run(input());
+    expect(seen.options!.settings).toEqual({ autoMemoryEnabled: false });
   });
 
   it("passes explicit setting sources, strict MCP, limits and bypass permissions", async () => {
@@ -167,6 +212,15 @@ describe("recording", () => {
     expect(step.error).toBe("error_max_budget_usd");
   });
 
+  it("reports no result when the query ends after only the /rename result", async () => {
+    const query: QueryFn = async function* () {
+      yield init;
+      yield renameResult();
+    };
+    const out = await runner(query).run(input());
+    expect(out).toMatchObject({ isError: true, exitSubtype: "error_no_result" });
+  });
+
   it("records an error when the query throws without a result", async () => {
     const query: QueryFn = async function* () {
       yield init;
@@ -180,7 +234,7 @@ describe("recording", () => {
   it("forwards every message to the observer", async () => {
     const seen: string[] = [];
     await runner(fakeQuery([init, assistant, resultMsg()])).run(input({ onMessage: (m) => seen.push(m.type) }));
-    expect(seen).toEqual(["system", "assistant", "result"]);
+    expect(seen).toEqual(["system", "result", "assistant", "result"]);
   });
 
   it("records the child pid from the spawn hook while the session runs", async () => {
@@ -197,6 +251,7 @@ describe("recording", () => {
       pidWhileRunning = store.listStepsInState("running")[0]!.childPid;
       expect(pidWhileRunning).toBeGreaterThan(0);
       child.kill("SIGKILL");
+      yield renameResult();
       yield resultMsg();
     };
     await runner(query).run(input());
@@ -229,6 +284,7 @@ describe("limits", () => {
     const query: QueryFn = async function* (params) {
       signal = params.options!.abortController!.signal;
       yield init;
+      yield resultMsg({ result: "Session renamed", num_turns: 0, total_cost_usd: 0 });
       for (let i = 0; i < 10 && !signal.aborted; i++) yield assistant;
     };
     const out = await runner(query).run(input({ limits: { maxTurns: 2, maxBudgetUsd: 1, wallClockMs: 5000 } }));
