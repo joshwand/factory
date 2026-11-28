@@ -1,0 +1,79 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { Store } from "../store/index.js";
+import { SdkSessionRunner } from "./sdk-runner.js";
+
+const LIVE_ENABLED = process.env.FACTORY_LIVE_TESTS === "1";
+const LIVE_TIMEOUT_MS = 180_000;
+const LIVE_MODEL = "haiku";
+
+describe.skipIf(!LIVE_ENABLED)("live SDK session", () => {
+  let dir: string;
+  let repo: string;
+  let store: Store;
+  let stepId: number;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "factory-live-"));
+    repo = join(dir, "repo");
+    execFileSync("git", ["init", "-q", repo]);
+    writeFileSync(join(repo, "README.md"), "# tiny\n");
+    execFileSync("git", ["-C", repo, "add", "."]);
+    execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
+    store = Store.open(join(dir, "state.db"));
+    const project = store.upsertProject({ mainPath: repo, slug: "live" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-LIVE", state: "implementing", factoryVersion: "live" });
+    stepId = store.createStep({ runId: run.id, role: "implementer", state: "running" }).id;
+  });
+
+  afterAll(() => {
+    store?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it(
+    "runs a tiny haiku session, records metrics and loads no user MCP servers",
+    async () => {
+      const messages: SDKMessage[] = [];
+      const runner = new SdkSessionRunner({ store });
+      const out = await runner.run({
+        stepId,
+        taskId: "TASK-LIVE",
+        step: "implement",
+        title: "Live runner check",
+        prompt: "Reply with the JSON object {\"ok\":true} and nothing else. Do not use any tools.",
+        cwd: repo,
+        model: LIVE_MODEL,
+        limits: { maxTurns: 3, maxBudgetUsd: 0.5, wallClockMs: 120_000 },
+        outputSchema: z.object({ ok: z.boolean() }),
+        onMessage: (m) => messages.push(m),
+      });
+      console.log("live result", JSON.stringify(out));
+      const step = store.listStepsInState("running")[0]!;
+      console.log("live step", JSON.stringify(step));
+
+      const initMsg = messages.find((m) => m.type === "system" && m.subtype === "init") as
+        | { mcp_servers: { name: string }[] }
+        | undefined;
+      console.log("live init mcp_servers", JSON.stringify(initMsg?.mcp_servers));
+      expect(initMsg?.mcp_servers ?? []).toEqual([]);
+
+      expect(out.isError).toBe(false);
+      expect(step.sessionId).toBeTruthy();
+      expect(step.exitSubtype).toBe("success");
+      expect(step.turns).toBeGreaterThan(0);
+      expect(step.costUsd).toBeGreaterThan(0);
+      expect(step.inputTokens! + step.cacheReadTokens! + step.cacheCreateTokens!).toBeGreaterThan(0);
+      expect(step.outputTokens).toBeGreaterThan(0);
+      expect(step.endedAt).not.toBeNull();
+      expect(step.settingSources).toEqual(["project", "user"]);
+      expect(out.output).toEqual({ ok: true, value: { ok: true } });
+    },
+    LIVE_TIMEOUT_MS,
+  );
+});

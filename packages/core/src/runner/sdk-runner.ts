@@ -100,7 +100,7 @@ export class SdkSessionRunner implements SessionRunner {
     if (input.tools) options.tools = input.tools;
     if (input.preToolUseHooks?.length) options.hooks = { PreToolUse: input.preToolUseHooks };
     if (input.outputSchema) {
-      options.outputFormat = { type: "json_schema", schema: z.toJSONSchema(input.outputSchema) as Record<string, unknown> };
+      options.outputFormat = { type: "json_schema", schema: z.toJSONSchema(input.outputSchema, { target: "draft-7" }) as Record<string, unknown> };
     }
     return options;
   }
