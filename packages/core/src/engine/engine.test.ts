@@ -233,6 +233,22 @@ describe("RunEngine", () => {
     expect(store.listSteps(run.id).filter((s) => s.role === "worktree")).toHaveLength(1);
   });
 
+  it("does not rerun a finished implement session when only the hand-off was cut short", async () => {
+    const run = queue("TASK-9");
+    await engine(new FakeRunner()).processNext();
+    // As if factoryd stopped after the implement step finished but before awaiting-human.
+    store.updateRun(run.id, { state: RUN_STATE.implement });
+    backlog.statuses = [];
+
+    const runner = new FakeRunner();
+    const finished = await engine(runner).processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(runner.inputs).toHaveLength(0);
+    expect(backlog.statuses).toEqual([{ taskId: "TASK-9", status: TEST_STATUSES.review }]);
+    expect(store.listSteps(run.id).filter((s) => s.role === "implement")).toHaveLength(1);
+  });
+
   it("blocks a run whose implement step was interrupted too many times", async () => {
     const run = queue("TASK-8");
     await engine(new FakeRunner(() => okResult({ isError: true, error: "x" }))).processNext();

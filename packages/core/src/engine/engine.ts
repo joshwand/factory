@@ -213,6 +213,11 @@ export class RunEngine {
     const { store } = this.options;
     const run = store.getRun(runId)!;
     const previous = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.implement);
+    if (previous.some((s) => s.state === STEP_STATE.done)) {
+      // A finished session is never rerun; only the hand-off to review was cut short.
+      await this.handOffToReview(runId, run.taskId, ctx);
+      return;
+    }
     if (previous.length >= MAX_STEP_ATTEMPTS) {
       throw new BlockRun(`implement was interrupted ${previous.length} times; not rerunning`);
     }
@@ -247,8 +252,12 @@ export class RunEngine {
       if (reason) throw new BlockRun(reason);
     });
 
-    // Until verify and review exist the finished implement step hands the task to review.
-    await ctx.backlog.setStatus(run.taskId, config.statusMap.review);
+    await this.handOffToReview(runId, run.taskId, ctx);
+  }
+
+  /** Until verify and review exist the finished implement step hands the task to review. */
+  private async handOffToReview(runId: number, taskId: string, ctx: EngineProject): Promise<void> {
+    await ctx.backlog.setStatus(taskId, ctx.config.statusMap.review);
     this.setRunState(runId, RUN_STATE.awaitingHuman);
   }
 
