@@ -1,10 +1,11 @@
 ---
 id: TASK-26
 title: 'Engine: worktree preparation and the implement step'
-status: To Do
-assignee: []
+status: In Progress
+assignee:
+  - '@claude'
 created_date: '2026-11-28T06:41:24Z'
-updated_date: '2026-11-28T06:41:46Z'
+updated_date: '2026-11-28T09:08:16Z'
 labels:
   - m1
   - engine
@@ -35,3 +36,18 @@ Second engine slice: real sessions. A fresh worktree has no dependencies or untr
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-11-28T09:08:16Z
+
+---
+
+executor: claude orchestrator (Opus), implementer Sonnet subagents in isolated worktrees (brief A engine, brief B factoryd wiring)
+session: 5ca0e008-77c9-4fa3-a846-6c49fcb7aae3
+starting: user approved TASK-26 as two sequential briefs 2026-11-28
+
+---
+<!-- COMMENTS:END -->
