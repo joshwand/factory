@@ -108,3 +108,22 @@ engine picks queued runs up yet, and there is no web app.
   to the group only while the leader is unreaped, then after a 5 s grace SIGKILL to
   the group if any member remains. There is no retry if the server loses the port
   race after allocation. Not yet used by a verifier (TASK-15).
+- **Guard** (`guard/`): not yet wired into the engine (TASK-26 does that).
+  `checkBacklogUntouched({worktreePath, baseRef, backlogDir})` (backlogDir relative to
+  the worktree, baseRef the run's fork point) collects paths under the backlog folder
+  that differ from base (`git diff --name-only <base>` plus untracked files); if any,
+  it removes agent-added files, restores the folder to base in index and working tree,
+  cleans untracked files there, and when HEAD itself differed makes a revert commit
+  (author `factory <factory@localhost>`, `--no-verify`, message
+  `factory: revert agent changes under the backlog folder`). Returns `{clean:true}` or
+  `{clean:false, paths, reverted, revertCommitCreated}`; ignored files are untouched.
+  `buildGuardHook({worktreePath, backlogDir})` returns a PreToolUse matcher for
+  `Write|Edit|MultiEdit|NotebookEdit|Bash`: file tools are denied when the realpath'd
+  target (nearest existing ancestor for new files) is outside the worktree, inside
+  its backlog folder, or unreadable; Bash is denied when a quote-aware split of the
+  command finds a simple command `git ... push` (skipping env assignments, common
+  prefixes like sudo/env/xargs, git global options, and recursing into `sh -c`).
+  Aliases, scripts, eval and expansions are not seen, so the hook is an early warning
+  and the post-step check is the real guard. `buildPromptHeader` appends
+  `FACTORY_TASK_OWNERSHIP_NOTICE` (factory owns status and notes; do not run writing
+  backlog commands or edit the backlog folder) to every step prompt.
