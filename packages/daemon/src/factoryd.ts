@@ -1,0 +1,91 @@
+import path from "node:path";
+import { Store, ensureFactoryHome, loadGlobalConfig } from "@factory/core";
+import { ConfigWatcher } from "./config-watcher.js";
+import { acquireInstance, releaseInstance } from "./instance.js";
+import { type Logger, createLogger, logFilePath } from "./logger.js";
+import { cleanupOrphans } from "./orphans.js";
+import { DEFAULT_CLEANUP_TIMEOUT_MS, ShutdownRegistry, markRunningStepsInterrupted } from "./shutdown.js";
+import { resolveVersion } from "./version.js";
+
+export const STATE_DB_FILENAME = "state.db";
+
+export interface Factoryd {
+  home: string;
+  store: Store;
+  log: Logger;
+  registry: ShutdownRegistry;
+  /** Emits a Result<GlobalConfig> whenever config.yml changes on disk. */
+  config: ConfigWatcher;
+  version: string;
+  /** Marks running steps interrupted, runs cleanup callbacks, releases the instance file. Idempotent. */
+  shutdown(): Promise<void>;
+}
+
+export interface StartOptions {
+  home: string;
+  stdout?: boolean;
+  version?: string;
+  cleanupTimeoutMs?: number;
+  log?: Logger;
+}
+
+/** Starts factoryd in this process. Throws InstanceAlreadyRunningError if a live instance holds the home. */
+export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
+  const { home } = options;
+  await ensureFactoryHome(home);
+  const log = options.log ?? createLogger({ file: logFilePath(home), stdout: options.stdout });
+  const version = options.version ?? (await resolveVersion());
+  const { recoveredStale } = await acquireInstance(home, {
+    pid: process.pid,
+    version,
+    startedAt: new Date().toISOString(),
+  });
+  if (recoveredStale) log.warn("recovered stale factoryd.json", { ...recoveredStale });
+
+  const store = Store.open(path.join(home, STATE_DB_FILENAME));
+  const registry = new ShutdownRegistry();
+  const config = new ConfigWatcher(home, log);
+  try {
+    const loaded = await loadGlobalConfig(home);
+    if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
+    const orphans = await cleanupOrphans(store, log);
+    log.info("factoryd started", { pid: process.pid, version, home, orphansChecked: orphans.length });
+    config.start();
+  } catch (err) {
+    store.close();
+    await releaseInstance(home, process.pid);
+    throw err;
+  }
+  registry.register("config-watcher", () => config.stop());
+
+  let shuttingDown: Promise<void> | undefined;
+  const shutdown = (): Promise<void> => {
+    shuttingDown ??= (async () => {
+      log.info("factoryd shutting down");
+      const interrupted = markRunningStepsInterrupted(store, log);
+      log.info("running steps interrupted", { count: interrupted });
+      await registry.runAll(options.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS, log);
+      store.close();
+      await releaseInstance(home, process.pid);
+      log.info("factoryd stopped");
+    })();
+    return shuttingDown;
+  };
+  return { home, store, log, registry, config, version, shutdown };
+}
+
+/** SIGTERM and SIGINT run the graceful shutdown, then exit 0. */
+export function installSignalHandlers(daemon: Factoryd): void {
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.once(signal, () => {
+      daemon.log.info("signal received", { signal });
+      void daemon.shutdown().then(
+        () => process.exit(0),
+        (err: unknown) => {
+          daemon.log.error("shutdown failed", { error: (err as Error).message });
+          process.exit(1);
+        },
+      );
+    });
+  }
+}
