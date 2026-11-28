@@ -1,0 +1,327 @@
+# Factory design (proof of concept)
+
+Status: approved direction (2026-11-27 planning session); details below are the
+initial design and will be revised as tasks are implemented. Sections marked
+"Open" are unresolved.
+
+## 1. Purpose and success measures
+
+Factory is a long-running local process that turns Backlog.md tasks into reviewed,
+verified branches. It watches several project directories, starts a workflow when a
+task is handed to it, drives Claude Code sessions through implementation, review,
+fix and verification steps, and presents the result in a local web app where the
+user approves or sends back the work.
+
+The proof of concept runs on the user's machine with Claude Code's default CLI
+authentication. Later it may move to GitHub or a remote host, so the parts that
+touch the machine (session runner, git, verification) sit behind interfaces.
+
+Factory is measured on its own output. Every step records wall-clock time, turns,
+tokens and cost, stamped with the factory build that ran it, so changes to prompts,
+models or workflow shape can be compared across runs (section 10).
+
+Non-goals for the proof of concept: multi-user access, remote hosting, GitHub PR
+integration, Codex sessions, automatic task creation or planning.
+
+## 2. Terms
+
+- **Project**: a git repository with a Backlog.md folder (`backlog/` or `.backlog/`)
+  and a factory config. Identified by its main checkout path.
+- **Task**: a Backlog.md task, identified by its ID (`TASK-12`). File paths are not
+  stable: Backlog.md 1.56+ renames the file when the title changes.
+- **Run**: one attempt by factory to deliver a task. A task can have several runs;
+  a send-back continues the same run.
+- **Step**: one unit of work in a run (implement, verify, review, fix, evidence,
+  merge). Each agent step is one Claude Code session turn sequence.
+- **Review**: factory's lightweight pull-request record for a run: branch, base,
+  diff, review findings, evidence, decision history.
+- **Evidence bundle**: the verification output for a run (section 8).
+
+## 3. Components
+
+```text
+                      +------------------- factoryd (Node) -------------------+
+ project A backlog/ --| watcher --> trigger --> engine --> session runner -----|--> Claude Agent SDK
+ project B .backlog/ -|   (backlog --watch)       |    \-> git/worktrees       |      (sessions in ~/.claude,
+                      |                           |    \-> verifiers           |       visible in vsagent)
+                      |  backlog writer <---------+    \-> evidence writer     |
+                      |  store (SQLite)   <-------+                            |
+                      |  HTTP API + SSE --------------------------------------|--> web app (browser)
+                      +-------------------------------------------------------+
+factory home: ~/.factory (FACTORY_HOME override): config, state.db, runs/, worktrees/, logs
+```
+
+- **factoryd**: the single long-running process. Started in the foreground with
+  `factory start` for the proof of concept; a launchd agent can come later. Writes
+  `~/.factory/factoryd.json` ({pid, port, version}) and refuses to start if a live
+  instance holds it.
+- **Watcher**: one `backlog task list --json --watch` child per project, run in the
+  project's main checkout. Each emission is a full task list; the watcher diffs it
+  against the last snapshot stored for that project and emits `task.created`,
+  `task.removed`, `task.statusChanged`, `task.assigneeChanged` events. On startup it
+  diffs against the stored snapshot, so changes made while factoryd was down are seen.
+- **Trigger**: evaluates events against the project's trigger rule (section 5).
+- **Engine**: the workflow state machine (section 6). Persists every transition to
+  the store before acting, so a restart resumes at the last unfinished step.
+- **Session runner**: wraps the Agent SDK (section 7).
+- **Backlog writer**: the only code path that changes task files (section 5).
+- **Store**: SQLite through `node:sqlite`. Projects, task snapshots, runs, steps,
+  sessions, reviews, events and metrics.
+- **HTTP API and web app**: served by factoryd on 127.0.0.1 (section 9).
+
+## 4. Configuration
+
+Two levels:
+
+- **Global** `~/.factory/config.yml`: list of project paths, web port, global
+  concurrency limit, default models per role, default budgets.
+- **Per project** `factory.yml` at the project root, committed with the project,
+  because verification and workflow vary per project:
+
+```yaml
+statusMap:            # factory role -> this project's status name
+  ready: "Next Up"
+  active: "In Progress"
+  review: "Pending Review"
+  done: "Done"
+trigger:
+  assignee: "@factory"
+  status: ready
+baseBranch: main
+models: { implement: sonnet, review: opus, fix: sonnet }
+budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
+review: { maxFixRounds: 2 }
+worktree:
+  copyFiles: [".env"]            # copied from the main checkout
+  setup: ["python -m venv .venv", ".venv/bin/pip install -r requirements.txt"]
+  envAllow: ["HF_TOKEN"]         # variables passed through to sessions and commands
+verify:
+  - kind: commands
+    commands: ["python -m pytest -q"]
+  - kind: agent-checklist
+    start: "./dev-webui.sh --port {port}"
+    url: "http://127.0.0.1:{port}"
+    checklistFrom: acceptance-criteria
+```
+
+`{port}` is a free port allocated per run, so a run's dev server does not collide
+with the user's own server or another run.
+
+The config is validated with zod at load and on change; an invalid project config
+disables that project and is reported in the web app. Status names are mapped per
+project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
+
+## 5. Backlog integration
+
+- **Reading**: the watcher's `--json --watch` stream for change detection;
+  `backlog task view <id> --json` for full task content when a run starts.
+- **Writing**: factory is the only writer of status, assignee, comments and notes
+  for tasks it runs, and always writes against the main checkout
+  (`BACKLOG_CWD=<main checkout>`). An uncommitted task edit inside a worktree is
+  invisible to the main checkout and to the watcher, so agents never edit task
+  files. Project CLAUDE.md files often tell agents to update tasks through the CLI,
+  so the guard has three parts: the step prompt says factory owns task status and
+  notes; a PreToolUse hook denies Write/Edit outside the worktree or under its
+  backlog folder, and `git push`, as an early warning; and the real check runs after
+  every step: the run branch's diff against base under the backlog folder must be
+  empty, otherwise factory reverts that path and flags the run.
+- **Main-checkout mutex**: all git and backlog CLI operations against a project's
+  main checkout go through one per-project mutex, so factory's own task edits,
+  auto_commit commits and merges never race each other.
+- **Locking**: Backlog.md takes a per-task lock and fails a colliding edit at once
+  ("being modified by another process"). The writer retries with backoff and records
+  each failure.
+- **Trigger rule**: a run is queued when a task has the trigger assignee and is in
+  the `ready` status with no open run. The rule is evaluated on every change event
+  and against current state at startup and when a project is added. The explicit
+  assignee keeps tasks the user did not hand over out of factory's reach.
+  - A task whose Backlog `dependencies` are not all done waits; the board says why.
+  - Changes factory made itself are recognised and do not re-trigger.
+  - A task in the `active` status assigned to the trigger assignee with no factory
+    run is not picked up; the board shows a warning.
+  - An open run is any run not merged or aborted. After a run is aborted (or a
+    blocked run is aborted from the web app), a new run starts only when the task
+    newly enters `ready` with the trigger assignee.
+- **Provenance**: on claim factory sets status `active` and adds a comment in the
+  vsagent format (`executor: factory <version>`, `run: <run-id>`, `starting: ...`).
+  Step results are appended to Implementation Notes prefixed `[<session-id>]`.
+- **auto_commit** (decision 2026-11-28: allowed, with a warning): with
+  `auto_commit: true` each CLI edit makes a commit on whatever branch the main
+  checkout has checked out. Factory shows this on the project's status and does not
+  change project config.
+- **Main checkout on base**: factory never checks out a branch in the main checkout
+  (all its work happens in worktrees), so the main checkout leaves base only when the
+  user or another agent switches it. While it is off base, factory starts no new
+  runs for that project and holds its backlog writes in the store, flushing them in
+  order once the checkout is back on base; the board shows a prominent warning with
+  the branch name. Runs already in progress continue in their worktrees.
+
+## 6. Workflow
+
+```text
+queued -> claimed -> worktree -> prepare -> implement -> sync -> verify -> review --(blocking findings, rounds left)--> fix -> sync -> verify -> review ...
+                                                          |
+                                                          +--(clean, or rounds exhausted)--> evidence -> awaiting-human
+awaiting-human --approve--> merge -> done
+awaiting-human --send back (comment)--> fix -> verify -> review -> ... -> awaiting-human
+any step --error / budget exceeded / abort--> blocked (task gets a comment; run visible in web app)
+```
+
+- **claimed**: task set to `active`, provenance comment added.
+- **worktree**: `git worktree add` of a new branch `factory/<task-id>-r<run>` from
+  the base branch, under `~/.factory/worktrees/<project-slug>/<task-id>-r<run>`.
+  A real linked worktree is required for vsagent to group the sessions under the
+  project; placing it outside the repo avoids touching the project's `.gitignore`.
+  `factory worktrees prune` removes worktrees and branches of aborted or blocked
+  runs past a configured age.
+- **prepare**: a fresh worktree has no installed dependencies or untracked config.
+  Factory copies the configured files from the main checkout and runs the setup
+  commands in the worktree; a failing setup blocks the run.
+- **sync**: before each verify the run branch is updated from base in the worktree,
+  so verification covers what would be merged. A conflict becomes a fix step with
+  the conflicted files listed, then verify and review again.
+- **implement**: a session with the task's description, acceptance criteria,
+  definition of done and references, plus the project's own CLAUDE.md/AGENTS.md
+  (loaded through the project setting source). The agent commits at checkpoints and
+  ends with a structured summary (what changed, what was verified, what is left).
+  Until verify and review exist (m1), a finished implement step moves the task to
+  `review`; afterwards the evidence step owns that transition.
+- **verify**: factory runs the project's verifiers itself (section 8). An agent's
+  claim that tests pass is never taken as verification.
+- **review**: a separate session on a different model reads the diff against base,
+  the task and the verify output, and returns findings as JSON
+  (`{severity: blocking|minor|nit, file, line, summary, scenario}`). The reviewer
+  cannot edit files: its session is restricted with the SDK `tools` option to
+  read-only tools and the diff is passed in the prompt.
+- **fix**: resumes the implement session (`resume: <session-id>`) with the blocking
+  findings, or the human's send-back comment. Capped at `review.maxFixRounds`
+  automatic rounds; human send-backs are not capped.
+- **evidence**: assembles the bundle, appends its summary to the task notes, sets
+  the task to `review` (Pending Review).
+- **merge**: on Approve, if base moved since the last verify, factory syncs and
+  reruns verify and review first. It then merges the branch into base with a merge
+  commit (`--no-ff`), built in a temporary worktree of base (decision 2026-11-28).
+  The main checkout is then fast-forwarded only when it is clean and on base; if it
+  is not, the merge waits and the web app says why. Factory never switches the main
+  checkout's branch, and it treats the main checkout being on any branch other than
+  base as a project warning, because task edits (and auto_commit commits) land on
+  whatever branch is checked out. After merging it
+  sets the task `done`, adds a final summary and removes the worktree and branch.
+- **Concurrency**: the engine runs one run at a time until the run queue task adds
+  configurable limits.
+- **Restart**: steps are recorded before they start, with the claude child pid of
+  agent steps. On SIGTERM/SIGINT factoryd aborts running queries, marks their steps
+  interrupted, stops dev servers and watch children, then exits. On startup it stops
+  any recorded child pid still alive (after confirming its command line), then
+  reruns interrupted steps; an agent step resumes its session id with a note that
+  the previous turn was interrupted and to check `git status` for partial edits.
+
+## 7. Session runner
+
+- One `query()` per agent step, closed when the step ends. Factory holds no idle
+  session open, which avoids two live drivers on one transcript if the user resumes
+  the session from vsagent. vsagent refuses to resume a session only while its
+  process is mid-turn (see the vsagent integration reference).
+- `cwd` is the run's worktree; `permissionMode: bypassPermissions` (decision 3a);
+  the guard from section 5 is the one hook factory installs. The worktree is not a
+  sandbox: an agent can still reach anything the user's account can. This is an
+  accepted risk for the proof of concept; the guard and post-step check catch the
+  failure that matters most (task-file edits).
+- `settingSources` is set explicitly. The SDK default loads user, project and local
+  settings, which would pull the user's global CLAUDE.md, hooks and plugins into
+  every run and make runs less reproducible. Decision 2026-11-28: load `project` and
+  `user` for now (not `local`); revisit when metrics comparisons need cleaner runs.
+  Each step records the setting sources it used so runs with different sources can
+  be told apart.
+- The child environment is built from an allowlist (`worktree.envAllow` plus what
+  Claude Code needs); `ANTHROPIC_API_KEY` is removed so CLI authentication is used.
+- The SDK's `maxTurns` and budget options are passed where the spike shows they
+  work; factory's own limits remain the backstop.
+- Model per role from config. The reviewer uses a different model from the
+  implementer.
+- Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
+  Factory aborts the query when a limit is crossed and moves the run to `blocked`.
+  Open: whether the SDK's own budget option is usable on CLI-auth sessions; verify
+  in the spike task.
+- Recorded per session: session id, model, start/end, turns, input/output/cache
+  tokens and `total_cost_usd` from the result message, exit reason. With
+  subscription auth the cost figure is the SDK's API-equivalent estimate.
+- **Naming**: the first prompt line is `[factory] <task-id> <step>: <task title>`
+  so the session is recognisable in vsagent. Open: vsagent prefers Claude's
+  generated `ai-title` over the first prompt; the spike checks what is displayed.
+- The runner sits behind a `SessionRunner` interface so a vsagent-daemon-backed
+  runner (factory as a vsagent JSON-RPC client) can replace it later.
+
+## 8. Verification and evidence
+
+Verification varies per project, so each project lists verifiers in `factory.yml`
+and they run in order. Each verifier produces items with status
+`pass | fail | blocked`, a note, and artifact paths.
+
+- `commands`: shell commands run in the worktree. Captures exit code, duration and
+  output (bounded, written to files). One item per command.
+- `agent-checklist`: starts the project's dev server from the worktree, then runs a
+  driver session with browser tools (chrome-devtools MCP) against it. The checklist
+  comes from the task's acceptance criteria or a file named in config. Modelled on
+  vsagent's verify-cloud: the driver must return one verdict per item citing a
+  screenshot it took, and an item without a valid citation is `fail`. Suits
+  webapps such as Studio.
+- `external`: runs a project-owned script and reads its `report.json`. Intended for
+  vsagent's `pnpm verify-cloud --checklist ... --task ...` (E2B desktop VM).
+
+The bundle lives at `~/.factory/runs/<run-id>/evidence/` with `report.json`
+(run id, git ref and sha, verifier items, artifacts, driver cost and turns,
+allPassed), `evidence.md` (header, item table, links) and artifacts. The summary
+goes into the task's Implementation Notes. Its links point at the run's page in the
+factory web app, because the bundle lives outside the repo; a project can instead
+commit cited artifacts into the branch (as vsagent does under
+`docs/verify-evidence/<task-id>/`), in which case links are relative. Notes never
+contain absolute or home paths.
+
+## 9. Web app
+
+Served by factoryd on 127.0.0.1. Live updates over server-sent events. Every API
+request carries a token from `factoryd.json`, and Host and Origin headers are
+checked, so other pages open in the browser cannot trigger a merge.
+
+- **Board**: projects, their factory-relevant tasks, run state per task, warnings
+  (invalid config, watcher down, auto_commit on).
+- **Runs**: active and recent runs with current step, elapsed time and cost.
+- **Review page** (one per run): task description and acceptance criteria; step
+  timeline with session ids, model, duration, cost; diff against base, file by
+  file; reviewer findings; verify output; evidence with screenshots; decision
+  history. Actions: Approve (merge), Send back (comment, starts a fix round), Abort.
+- **Metrics**: per-step and per-run time and cost, grouped by factory version and
+  project (section 10).
+
+## 10. Metrics
+
+Each step row stores: run, role, model, factory version (git sha of factory),
+started/ended, wall-clock, turns, tokens by kind, cost, outcome. Run-level derived
+values: total cost and time, automatic fix rounds, human send-backs, time spent
+waiting for the human, outcome (merged, aborted, blocked). Exported as JSONL from
+the CLI for offline analysis. Budgets per run are enforced from the same numbers.
+
+## 11. Package layout
+
+pnpm workspace, TypeScript, vitest.
+
+- `packages/core`: config, backlog adapter, git/worktrees, store, engine, runner
+  interface and SDK runner, verifiers, evidence writer. No HTTP.
+- `packages/daemon`: factoryd entry, process lifecycle, HTTP API and SSE, CLI.
+- `packages/web`: React + Vite single-page app, built into static files that
+  factoryd serves.
+
+## 12. Open questions
+
+1. Concurrency limits: global and per project (user: to be decided).
+2. Resolved 2026-11-28: `auto_commit: true` is allowed with a warning.
+3. A link from the web app into vsagent for a session (does vsagent register a URI
+   handler?).
+4. vsagent's PR-based workflow: whether the review record should mirror to GitHub
+   PRs for that project later.
+5. Resolved 2026-11-28: merge in a temporary worktree of base, fast-forward the
+   main checkout only when clean and on base; the main checkout stays on main.
+6. Resolved 2026-11-28 for now: setting sources `project` and `user`.
+7. Adding `factory.yml` to a managed repo is a change to that repo and needs the
+   user's approval per project.

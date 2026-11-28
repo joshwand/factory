@@ -1,0 +1,20 @@
+project_name: "factory"
+default_status: "To Do"
+statuses: ["To Do", "Up Next", "In Progress", "Pending Review", "Done"]
+labels: []
+date_format: "yyyy-mm-dd"
+max_column_width: 20
+auto_open_browser: false
+default_port: 6420
+browser_hostname: "127.0.0.1"
+remote_operations: false
+auto_commit: false
+filesystem_only: false
+bypass_git_hooks: false
+check_active_branches: false
+active_branch_days: 30
+task_prefix: "task"
+definition_of_done:
+  - "Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed."
+  - "Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed."
+  - "The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes."

@@ -1,0 +1,41 @@
+# Project scope
+
+[The factory design](../knowledgeBase/designs/factory-design.md) defines the
+architecture and workflow. Backlog is the execution and status source of truth.
+
+**Decisions from the 2026-11-27 planning session:**
+
+- Factory runs Agent SDK sessions itself, one `query()` per step, closed at step
+  end, behind a `SessionRunner` interface so a vsagent-daemon runner can be added.
+- Trigger: assignee `@factory` plus the project's "ready" status.
+- Agents run with `bypassPermissions` inside their worktree.
+- On human Approve, factory merges into the base branch itself (`--no-ff`), building
+  the merge in a temporary worktree of base and fast-forwarding the main checkout
+  only when it is clean and on base. The main checkout stays on main: factory never
+  switches it and warns when it is on another branch.
+- Verification is configured per project (`commands`, `agent-checklist`,
+  `external`). vsagent needs its cloud desktop verify; Studio is a webapp that can
+  be verified locally.
+- Pilot project: Studio (`../drama-studio`, moved from `../misc/`
+  and renamed from `comfyui-minimax-i2v-auto-prompt-hearmeman` on 2026-11-28).
+- Sessions load `project` and `user` setting sources for now.
+- Per-run budgets are enforced; cost and time tracking are first-class.
+- `auto_commit: true` in a managed project is allowed with a warning. While a main
+  checkout is off main, factory pauses new runs and holds backlog writes for it.
+- Concurrency limits: not yet decided.
+
+**Hard constraints:**
+
+- Never write anything Claude Code owns under `~/.claude` or `~/.claude.json`.
+  Factory state lives in `~/.factory` (`FACTORY_HOME` override).
+- Only factory writes task files of tasks it runs, always in the project's main
+  checkout and only through the `backlog` CLI. Agents never edit task files.
+- Factory never holds an idle Claude session open (avoids two drivers when the user
+  resumes a session from vsagent).
+- Factory never treats an agent's claim of passing tests as verification; it runs
+  the verifiers itself.
+- Factory does not change a managed project's config or git settings without the
+  user's approval.
+
+**Out of scope for the proof of concept:** multi-user access, remote hosting,
+GitHub PRs, Codex sessions, automatic planning or task creation.
