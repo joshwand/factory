@@ -98,7 +98,20 @@ describe("loadProject", () => {
     await writeFile(path.join(root, "tasks-dir", "config.yml"), `statuses: ${JSON.stringify(STATUSES)}\n`);
     const r = await loadProject(root);
     expect(r.enabled).toBe(true);
-    if (r.enabled) expect(r.backlogConfigPath).toContain("tasks-dir");
+    if (r.enabled) {
+      expect(r.backlogConfigPath).toContain("tasks-dir");
+      expect(r.backlogDir).toBe("tasks-dir");
+    }
+  });
+
+  it("exposes the backlog folder relative to the project root for each layout", async () => {
+    const dirOf = async (name: string, backlogAt: string) => {
+      const r = await loadProject(await project(name, { backlogAt }));
+      return r.enabled ? r.backlogDir : undefined;
+    };
+    expect(await dirOf("d1", "backlog/config.yml")).toBe("backlog");
+    expect(await dirOf("d2", ".backlog/config.yml")).toBe(".backlog");
+    expect(await dirOf("d3", "backlog.config.yml")).toBe("backlog");
   });
 
   it("disables a project whose statusMap value is not in statuses", async () => {

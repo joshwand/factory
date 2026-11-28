@@ -29,8 +29,19 @@ export const taskCommentSchema = z.looseObject({
 });
 export type TaskComment = z.infer<typeof taskCommentSchema>;
 
+/** A checklist item as `task view --json` reports acceptance criteria and the definition of done. */
+export const taskChecklistItemSchema = z.looseObject({
+  index: z.number().optional(),
+  text: z.string(),
+  checked: z.boolean().optional(),
+});
+export type TaskChecklistItem = z.infer<typeof taskChecklistItemSchema>;
+
 export const taskDetailSchema = z.looseObject({
   ...taskSummaryShape,
+  acceptanceCriteria: z.array(taskChecklistItemSchema).default([]),
+  definitionOfDone: z.array(taskChecklistItemSchema).default([]),
+  references: z.array(z.string()).default([]),
   path: z.string().nullish(),
   description: z.string().nullish(),
   implementationPlan: z.string().nullish(),
