@@ -1,6 +1,8 @@
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import type { Budgets, Models, ProjectConfig } from "../config/schema.js";
+import { buildGuardHook } from "../guard/hook.js";
+import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import { createRunWorktree, type CreateRunWorktreeOptions, type RunWorktree } from "../git/worktrees.js";
 import type { SessionResult, SessionRunner } from "../runner/types.js";
 import type { Project, Run, Step, Store } from "../store/index.js";
@@ -13,22 +15,34 @@ import {
   MAX_STEP_ATTEMPTS,
   RESUMABLE_RUN_STATES,
   RUN_STATE,
+  SETUP_COMMAND_TIMEOUT_MS,
   STEP_ROLE,
   STEP_STATE,
+  UNKNOWN_SESSION_ID,
+  backlogRevertedComment,
   blockedComment,
   claimComment,
   minutesToMs,
 } from "./constants.js";
-import { buildImplementPrompt } from "./prompt.js";
+import { BlockRun, prepareWorktree } from "./prepare.js";
+import {
+  buildImplementPrompt,
+  formatMissingSummaryNotes,
+  formatSummaryNotes,
+  implementSummarySchema,
+  type ImplementSummary,
+} from "./prompt.js";
 
 /** The slice of the backlog adapter the engine uses. */
-export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment">;
+export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes">;
 
 /** Everything the engine needs to act for one project. */
 export interface EngineProject {
   /** Absolute path of the main checkout. */
   path: string;
   config: ProjectConfig;
+  /** The backlog folder relative to the repo root (LoadedProject.backlogDir). */
+  backlogDir: string;
   backlog: EngineBacklog;
 }
 
@@ -45,15 +59,16 @@ export interface RunEngineOptions {
   budgets: Budgets;
   models: Models;
   createWorktree?: CreateWorktreeFn;
+  /** Per-command timeout for worktree.setup; defaults to SETUP_COMMAND_TIMEOUT_MS. */
+  setupTimeoutMs?: number;
+  /** Environment the setup commands' allowlist is applied to; defaults to process.env. */
+  env?: NodeJS.ProcessEnv;
   /** Called for engine diagnostics that have no other home (such as a failed comment write). */
   log?: (message: string) => void;
 }
 
-/** Thrown inside a step to block the run with a reason that goes on the task. */
-class BlockRun extends Error {}
-
 /**
- * Moves queued runs through claimed, worktree and implement to awaiting-human, one run at
+ * Moves queued runs through claimed, worktree, prepare and implement to awaiting-human, one run at
  * a time, oldest first. Every state change and every step row is written to the store
  * before the work it describes starts.
  */
@@ -160,6 +175,33 @@ export class RunEngine {
           store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha });
         });
       }
+      if (!done(STEP_ROLE.prepare)) {
+        currentStep = STEP_ROLE.prepare;
+        await this.step(initial.id, STEP_ROLE.prepare, RUN_STATE.prepare, async () => {
+          const run = store.getRun(initial.id)!;
+          const result = await prepareWorktree({
+            mainCheckout: ctx.path,
+            worktreePath: run.worktreePath!,
+            factoryHome: this.options.factoryHome,
+            runId: initial.id,
+            copyFiles: ctx.config.worktree.copyFiles,
+            setup: ctx.config.worktree.setup,
+            envAllow: ctx.config.worktree.envAllow,
+            env: this.options.env,
+            commandTimeoutMs: this.options.setupTimeoutMs ?? SETUP_COMMAND_TIMEOUT_MS,
+          });
+          store.appendEvent({
+            projectId: run.projectId,
+            taskId: run.taskId,
+            kind: ENGINE_EVENT.prepareFinished,
+            payload: {
+              runId: run.id,
+              copied: result.copied,
+              commands: result.commands.map((c) => ({ ...c })),
+            },
+          });
+        });
+      }
       currentStep = STEP_ROLE.implement;
       await this.implement(initial.id, ctx);
     } catch (err) {
@@ -233,15 +275,19 @@ export class RunEngine {
     const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
     await this.step(runId, STEP_ROLE.implement, RUN_STATE.implement, async (step) => {
       store.updateStep(step.id, { model: models.implement });
+      const worktreePath = run.worktreePath!;
       const result = await this.options.runner.run({
         stepId: step.id,
         taskId: run.taskId,
         step: STEP_ROLE.implement,
         title: task.title,
         prompt: buildImplementPrompt(task, interruptedBefore ? INTERRUPTED_NOTE : undefined),
-        cwd: run.worktreePath!,
+        cwd: worktreePath,
         model: models.implement,
         resumeSessionId,
+        extraEnvAllow: config.worktree.envAllow,
+        outputSchema: implementSummarySchema,
+        preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
         limits: {
           maxTurns: budgets.perStepTurns,
           maxBudgetUsd: remainingUsd,
@@ -250,9 +296,51 @@ export class RunEngine {
       });
       const reason = failureReason(result);
       if (reason) throw new BlockRun(reason);
+      await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result, ctx);
     });
 
     await this.handOffToReview(runId, run.taskId, ctx);
+  }
+
+  /** After a successful implement session: reverts backlog edits (commenting on them) and appends the summary to the notes. */
+  private async recordImplementOutcome(
+    runId: number,
+    stepSessionId: string | undefined,
+    result: SessionResult<ImplementSummary>,
+    ctx: EngineProject,
+  ): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+
+    const check = await checkBacklogUntouched({
+      worktreePath: run.worktreePath!,
+      baseRef: run.baseSha!,
+      backlogDir: ctx.backlogDir,
+    });
+    if (!check.clean) {
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: ENGINE_EVENT.backlogReverted,
+        payload: { runId, paths: check.paths, reverted: check.reverted },
+      });
+      if (!check.reverted) {
+        throw new BlockRun(`agent changed files under the backlog folder and they could not be reverted: ${check.paths.join(", ")}`);
+      }
+      await ctx.backlog.addComment(run.taskId, backlogRevertedComment(runId, check.paths), COMMENT_AUTHOR);
+    }
+
+    const sessionId = result.sessionId ?? stepSessionId ?? UNKNOWN_SESSION_ID;
+    const output = result.output;
+    const notes =
+      output?.ok === true
+        ? formatSummaryNotes(sessionId, output.value)
+        : formatMissingSummaryNotes(sessionId, output && !output.ok ? output.message : undefined, result.resultText);
+    try {
+      await ctx.backlog.appendNotes(run.taskId, notes);
+    } catch (err) {
+      this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
   }
 
   /** Until verify and review exist the finished implement step hands the task to review. */
