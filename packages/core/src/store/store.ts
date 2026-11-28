@@ -157,6 +157,23 @@ export interface NewEvent {
   payload?: unknown;
 }
 
+export interface ProjectWarning {
+  projectId: number;
+  kind: string;
+  message: string;
+  updatedAt: EpochMs;
+}
+
+/** Why a task that looks eligible has not been started (or needs attention). */
+export interface TaskHold {
+  projectId: number;
+  taskId: string;
+  kind: string;
+  message: string;
+  details: unknown;
+  updatedAt: EpochMs;
+}
+
 export interface HeldWrite {
   id: number;
   projectId: number;
@@ -327,7 +344,9 @@ export class Store {
     this.db.close();
   }
 
+  /** Runs fn in a transaction; a call made inside an open transaction joins it. */
   transaction<T>(fn: () => T): T {
+    if (this.db.isTransaction) return fn();
     return transaction(this.db, fn);
   }
 
@@ -612,6 +631,65 @@ export class Store {
     return this.all("SELECT * FROM decisions WHERE run_id = ? ORDER BY at, id", runId).map(toDecision);
   }
 
+  // Project warnings and task holds
+
+  /** Sets a warning for a project; one warning per kind. Keeps updatedAt when nothing changed. */
+  setProjectWarning(projectId: number, kind: string, message: string): void {
+    const existing = this.get("SELECT message FROM project_warnings WHERE project_id = ? AND kind = ?", projectId, kind);
+    if (existing && existing.message === message) return;
+    this.run(
+      `INSERT INTO project_warnings (project_id, kind, message, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(project_id, kind) DO UPDATE SET message = excluded.message, updated_at = excluded.updated_at`,
+      projectId,
+      kind,
+      message,
+      this.now(),
+    );
+  }
+
+  clearProjectWarning(projectId: number, kind: string): void {
+    this.run("DELETE FROM project_warnings WHERE project_id = ? AND kind = ?", projectId, kind);
+  }
+
+  listProjectWarnings(projectId: number): ProjectWarning[] {
+    return this.all("SELECT * FROM project_warnings WHERE project_id = ? ORDER BY kind", projectId).map((r) => ({
+      projectId: r.project_id as number,
+      kind: r.kind as string,
+      message: r.message as string,
+      updatedAt: r.updated_at as number,
+    }));
+  }
+
+  /** Sets the single hold for a task (replacing any previous one). */
+  setTaskHold(projectId: number, taskId: string, kind: string, message: string, details: unknown = {}): void {
+    const existing = this.getTaskHold(projectId, taskId);
+    if (existing && existing.kind === kind && existing.message === message) return;
+    this.run(
+      `INSERT INTO task_holds (project_id, task_id, kind, message, details, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(project_id, task_id) DO UPDATE SET kind = excluded.kind, message = excluded.message,
+         details = excluded.details, updated_at = excluded.updated_at`,
+      projectId,
+      taskId,
+      kind,
+      message,
+      json(details),
+      this.now(),
+    );
+  }
+
+  clearTaskHold(projectId: number, taskId: string): void {
+    this.run("DELETE FROM task_holds WHERE project_id = ? AND task_id = ?", projectId, taskId);
+  }
+
+  getTaskHold(projectId: number, taskId: string): TaskHold | undefined {
+    const r = this.get("SELECT * FROM task_holds WHERE project_id = ? AND task_id = ?", projectId, taskId);
+    return r && toHold(r);
+  }
+
+  listTaskHolds(projectId: number): TaskHold[] {
+    return this.all("SELECT * FROM task_holds WHERE project_id = ? ORDER BY task_id", projectId).map(toHold);
+  }
+
   // Events
 
   appendEvent(input: NewEvent): StoredEvent {
@@ -685,4 +763,15 @@ export class Store {
   markHeldWriteFlushed(id: number): void {
     this.run("UPDATE held_writes SET flushed_at = ? WHERE id = ?", this.now(), id);
   }
+}
+
+function toHold(r: Row): TaskHold {
+  return {
+    projectId: r.project_id as number,
+    taskId: r.task_id as string,
+    kind: r.kind as string,
+    message: r.message as string,
+    details: JSON.parse(r.details as string),
+    updatedAt: r.updated_at as number,
+  };
 }
