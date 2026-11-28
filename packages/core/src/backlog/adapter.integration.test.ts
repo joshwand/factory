@@ -1,0 +1,173 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KeyedMutex } from "../util/keyed-mutex.js";
+import { BacklogAdapter } from "./adapter.js";
+import { BacklogCommandError } from "./errors.js";
+import { backlogEnv, type ExecFn, resolveBacklogExecutable } from "./exec.js";
+import { InMemoryWriteQueue } from "./queue.js";
+
+const run = promisify(execFile);
+const BASE = "main";
+const executable = resolveBacklogExecutable();
+
+let repo: string;
+
+async function sh(file: string, args: string[]): Promise<string> {
+  const { stdout } = await run(file, args, { cwd: repo, env: { ...process.env, ...backlogEnv(repo) } });
+  return stdout;
+}
+
+const gitRun = (args: string[]) =>
+  sh("git", ["-c", "user.email=test@example.com", "-c", "user.name=test", ...args]);
+
+async function createTask(title: string): Promise<string> {
+  const out = await sh(executable, ["task", "create", title]);
+  const match = /Created task (\S+)/.exec(out);
+  if (!match?.[1]) throw new Error(`could not parse created task id from: ${out}`);
+  return match[1];
+}
+
+function newAdapter(overrides: Partial<ConstructorParameters<typeof BacklogAdapter>[0]> = {}) {
+  return new BacklogAdapter({
+    projectPath: repo,
+    baseBranch: BASE,
+    mutex: new KeyedMutex(),
+    backlogExecutable: executable,
+    ...overrides,
+  });
+}
+
+beforeAll(async () => {
+  repo = await mkdtemp(join(tmpdir(), "factory-backlog-"));
+  await gitRun(["init", "-q", "-b", BASE]);
+  await gitRun(["commit", "-q", "--allow-empty", "-m", "initial"]);
+  await sh(executable, ["init", "--defaults", "--agent-instructions", "none", "--auto-open-browser", "false", "demo"]);
+  await gitRun(["add", "-A"]);
+  await gitRun(["commit", "-q", "--allow-empty", "-m", "backlog init"]);
+}, 60_000);
+
+afterAll(async () => {
+  if (repo) await rm(repo, { recursive: true, force: true });
+});
+
+describe("backlog adapter against the real CLI", () => {
+  it("reads task lists with filters and single tasks", async () => {
+    const adapter = newAdapter();
+    const id = await createTask("Read me");
+    const all = await adapter.listTasks();
+    expect(all.find((t) => t.id === id)).toMatchObject({ title: "Read me", status: "To Do", assignees: [] });
+    expect(await adapter.listTasks({ status: ["Done"] })).toEqual([]);
+    const unassigned = await adapter.listTasks({ unassigned: true });
+    expect(unassigned.map((t) => t.id)).toContain(id);
+    const task = await adapter.getTask(id);
+    expect(task).toMatchObject({ id, title: "Read me", comments: [], implementationNotes: null });
+    expect(task.path).toContain("Read-me");
+  });
+
+  it("applies each write kind", async () => {
+    const adapter = newAdapter();
+    const id = await createTask("Write me");
+    expect(await adapter.setStatus(id, "In Progress")).toEqual({ status: "applied" });
+    await adapter.setAssignees(id, ["@a", "@b"]);
+    await adapter.addComment(id, "first comment", "@factory");
+    await adapter.appendNotes(id, "note one");
+    await adapter.appendNotes(id, "note two");
+    await adapter.setFinalSummary(id, "all done");
+    const task = await adapter.getTask(id);
+    expect(task.status).toBe("In Progress");
+    expect(task.assignees).toEqual(["@a", "@b"]);
+    expect(task.comments).toMatchObject([{ body: "first comment", author: "@factory" }]);
+    expect(task.implementationNotes).toBe("note one\n\nnote two");
+    expect(task.finalSummary).toBe("all done");
+
+    await adapter.setAssignees(id, ["@c"]);
+    expect((await adapter.getTask(id)).assignees).toEqual(["@c"]);
+    await adapter.setAssignees(id, []);
+    expect((await adapter.getTask(id)).assignees).toEqual([]);
+  });
+
+  it("surfaces a non-lock failure as a typed error with exit code and output", async () => {
+    const adapter = newAdapter();
+    const id = await createTask("Bad status");
+    const error = await adapter.setStatus(id, "Bogus").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(BacklogCommandError);
+    const failure = error as BacklogCommandError;
+    expect(failure.exitCode).toBe(1);
+    expect(failure.args).toEqual(["task", "edit", id, "--status", "Bogus"]);
+    expect(`${failure.stderr}${failure.stdout}`).toContain("Invalid status");
+  });
+
+  it("retries real lock collisions between concurrent writers until all succeed", async () => {
+    const id = await createTask("Contended");
+    const retries: string[] = [];
+    // Separate mutexes so the writers genuinely overlap, as separate processes would.
+    const writers = Array.from({ length: 6 }, (_, i) => ({
+      i,
+      adapter: newAdapter({
+        mutex: new KeyedMutex(),
+        onLockRetry: (info) => retries.push(info.stderr || "retry"),
+        retry: { initialDelayMs: 20, maxDelayMs: 200, maxAttempts: 40 },
+      }),
+    }));
+    await Promise.all(writers.map(({ i, adapter }) => adapter.appendNotes(id, `writer-${i}`)));
+    const notes = (await newAdapter().getTask(id)).implementationNotes ?? "";
+    for (const { i } of writers) expect(notes).toContain(`writer-${i}`);
+    // The CLI fails a colliding edit at once, so overlapping writers force retries.
+    expect(retries.length).toBeGreaterThan(0);
+  }, 60_000);
+
+  it("holds writes while the checkout is off base and flushes them in order", async () => {
+    const queue = new InMemoryWriteQueue();
+    const adapter = newAdapter({ queue });
+    const id = await createTask("Held");
+
+    await gitRun(["checkout", "-q", "-b", "feature/x"]);
+    try {
+      const first = await adapter.setStatus(id, "In Progress");
+      const second = await adapter.appendNotes(id, "held note");
+      expect(first).toMatchObject({ status: "held", branch: "feature/x" });
+      expect(second.status).toBe("held");
+      expect((await queue.list()).map((h) => h.op.kind)).toEqual(["set-status", "append-notes"]);
+      expect(await adapter.flushHeld()).toEqual({ flushed: 0, remaining: 2 });
+    } finally {
+      await gitRun(["checkout", "-q", BASE]);
+    }
+
+    const untouched = await adapter.getTask(id);
+    expect(untouched.status).toBe("To Do");
+    expect(untouched.implementationNotes).toBeNull();
+
+    expect(await adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    const after = await adapter.getTask(id);
+    expect(after.status).toBe("In Progress");
+    expect(after.implementationNotes).toBe("held note");
+    expect(await queue.list()).toEqual([]);
+  }, 60_000);
+
+  it("serializes through the realpath of the checkout, so a symlinked path shares the lock", async () => {
+    const link = `${repo}-link`;
+    await symlink(repo, link);
+    try {
+      const mutex = new KeyedMutex();
+      let active = 0;
+      let maxActive = 0;
+      const exec: ExecFn = async () => {
+        active++;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((r) => setTimeout(r, 30));
+        active--;
+        return { exitCode: 0, stdout: "main\n", stderr: "" };
+      };
+      const make = (projectPath: string) =>
+        new BacklogAdapter({ projectPath, baseBranch: BASE, mutex, exec, backlogExecutable: "backlog" });
+      await Promise.all([make(repo).setStatus("TASK-1", "Done"), make(link).setStatus("TASK-1", "Done")]);
+      expect(maxActive).toBe(1);
+    } finally {
+      await rm(link, { force: true });
+    }
+  });
+});
