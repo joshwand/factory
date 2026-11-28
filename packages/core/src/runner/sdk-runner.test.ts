@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Store } from "../store/index.js";
 import { extractFencedJson } from "./structured-output.js";
+import { FACTORY_TASK_OWNERSHIP_NOTICE } from "../guard/notice.js";
 import { buildPromptHeader, SdkSessionRunner, type QueryFn } from "./sdk-runner.js";
 import type { SessionRunInput } from "./types.js";
 
@@ -80,7 +81,8 @@ describe("prompt and options", () => {
     await runner(fakeQuery([init, resultMsg()], seen)).run(input());
     expect(seen.prompt!.split("\n")[0]).toBe("[factory] TASK-9 implement: Add the thing");
     expect(seen.prompt).toContain("Do it.");
-    expect(buildPromptHeader(input())).toBe("[factory] TASK-9 implement: Add the thing");
+    expect(seen.prompt).toContain(FACTORY_TASK_OWNERSHIP_NOTICE);
+    expect(buildPromptHeader(input())).toBe(`[factory] TASK-9 implement: Add the thing\n\n${FACTORY_TASK_OWNERSHIP_NOTICE}`);
   });
 
   it("passes explicit setting sources, strict MCP, limits and bypass permissions", async () => {

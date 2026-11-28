@@ -3,6 +3,7 @@ import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { Options, SDKMessage, SDKResultMessage, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { SessionMetrics, Store } from "../store/index.js";
+import { FACTORY_TASK_OWNERSHIP_NOTICE } from "../guard/notice.js";
 import { buildChildEnv } from "./env.js";
 import { validateFinalOutput } from "./structured-output.js";
 import type { FactoryLimit, SessionResult, SessionRunInput, SessionRunner, StructuredOutput } from "./types.js";
@@ -31,7 +32,7 @@ export interface SdkSessionRunnerDeps {
 }
 
 export function buildPromptHeader(input: Pick<SessionRunInput, "taskId" | "step" | "title">): string {
-  return `${PROMPT_HEADER_PREFIX} ${input.taskId} ${input.step}: ${input.title}`;
+  return `${PROMPT_HEADER_PREFIX} ${input.taskId} ${input.step}: ${input.title}\n\n${FACTORY_TASK_OWNERSHIP_NOTICE}`;
 }
 
 /**
