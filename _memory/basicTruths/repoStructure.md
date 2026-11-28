@@ -15,10 +15,12 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     with fast-forward of the main checkout, removal and prune.
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
   - `runner/`: Agent SDK session runner.
+  - `watcher/`: backlog `--watch` per project, task diffing, run trigger.
   - Planned: engine, session runner, verifiers, evidence.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
-  `orphans.ts`), config editing and watching, prune, logger. HTTP API and SSE
+  `orphans.ts`), config editing and watching, project sync into the watcher manager
+  (`projects-sync.ts`), prune, logger. HTTP API and SSE
   planned. Depends on core via `workspace:*`. Its
   `vitest.config.ts` aliases `@factory/core` to core's source, so daemon tests do
   not need core built first.

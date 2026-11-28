@@ -1,9 +1,10 @@
 import path from "node:path";
-import { Store, ensureFactoryHome, loadGlobalConfig } from "@factory/core";
+import { Store, WatcherManager, ensureFactoryHome, loadGlobalConfig } from "@factory/core";
 import { ConfigWatcher } from "./config-watcher.js";
 import { acquireInstance, releaseInstance } from "./instance.js";
 import { type Logger, createLogger, logFilePath } from "./logger.js";
 import { cleanupOrphans } from "./orphans.js";
+import { type ProjectWatchTarget, syncProjects } from "./projects-sync.js";
 import { DEFAULT_CLEANUP_TIMEOUT_MS, ShutdownRegistry, markRunningStepsInterrupted } from "./shutdown.js";
 import { resolveVersion } from "./version.js";
 
@@ -16,6 +17,8 @@ export interface Factoryd {
   registry: ShutdownRegistry;
   /** Emits a Result<GlobalConfig> whenever config.yml changes on disk. */
   config: ConfigWatcher;
+  /** One backlog watcher per enabled project; re-synced when config.yml changes. */
+  watchers: ProjectWatchTarget & { stopAll(): Promise<void> };
   version: string;
   /** Marks running steps interrupted, runs cleanup callbacks, releases the instance file. Idempotent. */
   shutdown(): Promise<void>;
@@ -27,6 +30,8 @@ export interface StartOptions {
   version?: string;
   cleanupTimeoutMs?: number;
   log?: Logger;
+  /** Replaces the WatcherManager (tests). */
+  watchers?: ProjectWatchTarget & { stopAll(): Promise<void> };
 }
 
 /** Starts factoryd in this process. Throws InstanceAlreadyRunningError if a live instance holds the home. */
@@ -45,18 +50,34 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   const store = Store.open(path.join(home, STATE_DB_FILENAME));
   const registry = new ShutdownRegistry();
   const config = new ConfigWatcher(home, log);
+  const watchers =
+    options.watchers ??
+    new WatcherManager({
+      store,
+      factoryVersion: version,
+      onError: (err) => log.error("project watcher error", { error: err instanceof Error ? err.message : String(err) }),
+    });
   try {
     const loaded = await loadGlobalConfig(home);
     if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
     const orphans = await cleanupOrphans(store, log);
+    if (loaded.ok) await syncProjects(loaded.value, store, watchers, log);
     log.info("factoryd started", { pid: process.pid, version, home, orphansChecked: orphans.length });
+    config.subscribe((result) => {
+      if (!result.ok) return;
+      syncProjects(result.value, store, watchers, log).catch((err: unknown) =>
+        log.error("project sync failed", { error: (err as Error).message }),
+      );
+    });
     config.start();
   } catch (err) {
+    await watchers.stopAll();
     store.close();
     await releaseInstance(home, process.pid);
     throw err;
   }
   registry.register("config-watcher", () => config.stop());
+  registry.register("project-watchers", () => watchers.stopAll());
 
   let shuttingDown: Promise<void> | undefined;
   const shutdown = (): Promise<void> => {
@@ -71,7 +92,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     })();
     return shuttingDown;
   };
-  return { home, store, log, registry, config, version, shutdown };
+  return { home, store, log, registry, config, watchers, version, shutdown };
 }
 
 /** SIGTERM and SIGINT run the graceful shutdown, then exit 0. */

@@ -5,8 +5,9 @@ The planned architecture is in
 This file records implemented behavior; keep approved plans in the design doc.
 
 Implemented so far: library modules in `packages/core` and the `factoryd` process
-with its `factory` CLI in `packages/daemon`. The watcher, engine and web app are not
-wired in yet, so a running factoryd does no work beyond lifecycle and config.
+with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
+project in `config.yml` and queues runs (state `queued`) for triggered tasks; no
+engine picks queued runs up yet, and there is no web app.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -72,3 +73,26 @@ wired in yet, so a running factoryd does no work beyond lifecycle and config.
   yaml Document API, keeping comments; a config watcher reloads it on change and
   publishes the result. Logs: `FACTORY_HOME/logs/factoryd.log` and stdout. Prune
   uses a terminal run's `updated_at` as its end time.
+- **Watcher and trigger** (`watcher/`): one `ProjectWatcher` per project runs
+  `backlog task list --json --watch` in the main checkout. Each emission is a full
+  pretty-printed JSON document (not NDJSON), split by brace depth. The child restarts
+  with backoff (500 ms doubling to 30 s); the reason goes to `projects.last_error`.
+  `applyTaskList` runs in one store transaction (the store's `transaction()` joins an
+  open one): diff against `task_snapshots` into `task.created`, `task.removed`,
+  `task.statusChanged`, `task.assigneeChanged` events (keyed by id, so a title rename
+  is not a create/remove), snapshot update, then trigger evaluation. A run is queued
+  (`createRun`, state `queued`, event `trigger.queued`) when a task has the trigger
+  assignee, is in the trigger status, has no open run, all dependencies (from the
+  list's `dependencies` field) are in the done status, the main checkout is on base,
+  and either the task never had a run, newly entered the trigger state against the
+  stored snapshot, or carries a pending hold. Otherwise it records a per-task hold
+  (`unmet-dependencies`, `active-without-run`, `main-off-base`) in `task_holds`, and
+  `main-off-base` also sets a project warning in `project_warnings`; the base check
+  repeats every 5 s. Factory's own edits cannot re-trigger because the run exists
+  before any claim edit and later states are not the trigger status; factory must
+  never move a task back into the trigger status itself.
+- **Project sync** (`packages/daemon/src/projects-sync.ts`): at start and on every
+  `config.yml` change factoryd loads each listed project; valid ones go to the
+  `WatcherManager` (upserted and enabled), invalid ones are stored disabled with
+  their errors in `last_error`. Shutdown stops all watchers. A change to a project's
+  own `factory.yml` is picked up only on the next `config.yml` change or restart.

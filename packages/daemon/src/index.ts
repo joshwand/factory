@@ -13,6 +13,7 @@ export * from "./logger.js";
 export * from "./orphans.js";
 export * from "./process-info.js";
 export * from "./projects-config.js";
+export * from "./projects-sync.js";
 export * from "./prune.js";
 export * from "./shutdown.js";
 export * from "./version.js";
