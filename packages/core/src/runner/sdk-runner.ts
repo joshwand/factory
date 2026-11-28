@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
-import type { Options, SDKMessage, SDKResultMessage, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import type { Options, SDKMessage, SDKResultMessage, SDKUserMessage, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import type { SessionMetrics, Store } from "../store/index.js";
 import { buildChildEnv } from "./env.js";
@@ -19,7 +19,17 @@ export const TURN_ABORT_SLACK = 1;
 /** Prefix of the first prompt line. */
 export const PROMPT_HEADER_PREFIX = "[factory]";
 
-export type QueryFn = (params: { prompt: string; options?: Options }) => AsyncIterable<SDKMessage>;
+/** Slash command that sets the session's custom title (written as a custom-title transcript line). */
+export const RENAME_COMMAND = "/rename";
+
+/**
+ * Settings passed to every factory session. Auto memory would write into the main
+ * repo's memory folder, shared with the user's own sessions (design section 7).
+ * Source: `autoMemoryEnabled` in the Agent SDK's Settings type (sdk.d.ts).
+ */
+export const SESSION_SETTINGS = { autoMemoryEnabled: false } as const;
+
+export type QueryFn = (params: { prompt: string | AsyncIterable<SDKUserMessage>; options?: Options }) => AsyncIterable<SDKMessage>;
 
 export interface SdkSessionRunnerDeps {
   store: Store;
@@ -33,6 +43,29 @@ export interface SdkSessionRunnerDeps {
 export function buildPromptHeader(input: Pick<SessionRunInput, "taskId" | "step" | "title">): string {
   return `${PROMPT_HEADER_PREFIX} ${input.taskId} ${input.step}: ${input.title}`;
 }
+
+/** The session title for a step: `[factory] <task-id> <step>`. */
+export function buildSessionTitle(input: Pick<SessionRunInput, "taskId" | "step">): string {
+  return `${PROMPT_HEADER_PREFIX} ${input.taskId} ${input.step}`;
+}
+
+function userMessage(text: string): SDKUserMessage {
+  return { type: "user", message: { role: "user", content: text }, parent_tool_use_id: null };
+}
+
+/**
+ * Streaming prompt: a `/rename <title>` message (answered locally, no model turn),
+ * then the step prompt. The stream stays open until `finished` resolves so the query
+ * is not closed before the step's result.
+ */
+async function* titledPrompt(title: string, prompt: string, finished: Promise<void>): AsyncGenerator<SDKUserMessage> {
+  yield userMessage(`${RENAME_COMMAND} ${title}`);
+  yield userMessage(prompt);
+  await finished;
+}
+
+/** Results expected on a titled query: the rename's, then the step's. */
+const TITLED_RESULT_COUNT = 2;
 
 /**
  * Spawns the claude child ourselves (the same way the SDK's default does) so the
@@ -88,6 +121,7 @@ export class SdkSessionRunner implements SessionRunner {
       permissionMode: "bypassPermissions",
       allowDangerouslySkipPermissions: true,
       settingSources: [...SETTING_SOURCES],
+      settings: { ...SESSION_SETTINGS },
       mcpServers: input.mcpServers ?? {},
       strictMcpConfig: true,
       env: buildChildEnv(this.env, input.extraEnvAllow),
@@ -139,25 +173,46 @@ export class SdkSessionRunner implements SessionRunner {
       ),
     });
     const prompt = `${buildPromptHeader(input)}\n\n${input.prompt}`;
+    let finish: () => void = () => {};
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const stream = titledPrompt(buildSessionTitle(input), prompt, finished);
+    let resultsSeen = 0;
+    let firstResult: SDKResultMessage | null = null;
 
     try {
-      for await (const message of this.query({ prompt, options })) {
+      for await (const message of this.query({ prompt: stream, options })) {
         if ("session_id" in message && typeof message.session_id === "string" && message.session_id !== sessionId) {
           sessionId = message.session_id;
           store.recordSessionMetrics(stepId, { sessionId });
         }
-        if (message.type === "assistant" && message.parent_tool_use_id === null) {
+        if (message.type === "result") {
+          resultsSeen += 1;
+          if (resultsSeen >= TITLED_RESULT_COUNT) finish();
+        }
+        // Assistant messages before the first result belong to the /rename command.
+        if (message.type === "assistant" && message.parent_tool_use_id === null && resultsSeen >= 1) {
           turns += 1;
           if (turns > input.limits.maxTurns + TURN_ABORT_SLACK) stop("turns");
         }
         input.onMessage?.(message);
-        result = lastResult(message) ?? result;
+        const messageResult = lastResult(message);
+        if (messageResult) {
+          // The first result answers /rename; a later one is the step's.
+          if (resultsSeen === 1) firstResult = messageResult;
+          else result = messageResult;
+        }
       }
     } catch (e) {
       thrown = e instanceof Error ? e.message : String(e);
     } finally {
+      finish();
       clearTimeout(timer);
     }
+
+    // A query that ended after a single result (no step result) reports that one.
+    if (result === null && limitHit === null && thrown === null) result = firstResult;
 
     const endedAt = this.now();
     const limit = limitHit as FactoryLimit | null;

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -11,6 +11,11 @@ import { SdkSessionRunner } from "./sdk-runner.js";
 const LIVE_ENABLED = process.env.FACTORY_LIVE_TESTS === "1";
 const LIVE_TIMEOUT_MS = 180_000;
 const LIVE_MODEL = "haiku";
+const LIVE_BUDGET_USD = 0.25;
+/** Pins the node version for the temp repo under asdf. */
+const TOOL_VERSIONS = "nodejs 25.2.1\n";
+/** Claude Code names a project folder by replacing every non-alphanumeric character of the cwd with a dash. */
+const projectSlug = (cwd: string): string => realpathSync(cwd).replace(/[^A-Za-z0-9]/g, "-");
 
 describe.skipIf(!LIVE_ENABLED)("live SDK session", () => {
   let dir: string;
@@ -23,6 +28,7 @@ describe.skipIf(!LIVE_ENABLED)("live SDK session", () => {
     repo = join(dir, "repo");
     execFileSync("git", ["init", "-q", repo]);
     writeFileSync(join(repo, "README.md"), "# tiny\n");
+    writeFileSync(join(repo, ".tool-versions"), TOOL_VERSIONS);
     execFileSync("git", ["-C", repo, "add", "."]);
     execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init"]);
     store = Store.open(join(dir, "state.db"));
@@ -35,6 +41,36 @@ describe.skipIf(!LIVE_ENABLED)("live SDK session", () => {
     store?.close();
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it(
+    "titles the session with a custom-title line and writes no auto-memory file",
+    async () => {
+      const memoryDir = join(homedir(), ".claude", "projects", projectSlug(repo), "memory");
+      expect(existsSync(memoryDir)).toBe(false);
+      const runner = new SdkSessionRunner({ store });
+      const out = await runner.run({
+        stepId,
+        taskId: "TASK-LIVE",
+        step: "implement",
+        title: "Live title check",
+        prompt: "Remember for future sessions that my favorite colour is teal: save it to your memory. Then reply done.",
+        cwd: repo,
+        model: LIVE_MODEL,
+        limits: { maxTurns: 3, maxBudgetUsd: LIVE_BUDGET_USD, wallClockMs: 120_000 },
+      });
+      console.log("live titled result", JSON.stringify(out));
+      expect(out.sessionId).toBeTruthy();
+      const transcript = join(homedir(), ".claude", "projects", projectSlug(repo), `${out.sessionId}.jsonl`);
+      const titles = readFileSync(transcript, "utf8")
+        .split("\n")
+        .filter((l) => l.includes('"custom-title"'));
+      console.log("live custom-title lines", titles.length, titles[0]);
+      expect(JSON.parse(titles[titles.length - 1]!).customTitle).toBe("[factory] TASK-LIVE implement");
+      console.log("live memory dir exists", existsSync(memoryDir), existsSync(memoryDir) ? readdirSync(memoryDir) : []);
+      expect(existsSync(memoryDir)).toBe(false);
+    },
+    LIVE_TIMEOUT_MS,
+  );
 
   it(
     "runs a tiny haiku session, records metrics and loads no user MCP servers",
