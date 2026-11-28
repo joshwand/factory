@@ -6,8 +6,9 @@ This file records implemented behavior; keep approved plans in the design doc.
 
 Implemented so far: library modules in `packages/core` and the `factoryd` process
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
-project in `config.yml` and queues runs (state `queued`) for triggered tasks; no
-engine picks queued runs up yet, and there is no web app.
+project in `config.yml` and queues runs (state `queued`) for triggered tasks. The
+run engine exists in core but is not yet started by factoryd (TASK-26/27), and there
+is no web app.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -55,7 +56,14 @@ engine picks queued runs up yet, and there is no web app.
   itself and records its pid on the step (cleared at step end). Optional: `resume`,
   `tools`, PreToolUse `hooks`, and `outputFormat` with a draft-7 JSON schema from the
   caller's zod schema (the CLI rejects zod's default 2020-12 schema); the result's
-  `structured_output` is validated, with a fenced json block as fallback. Factory's
+  `structured_output` is validated, with a fenced json block as fallback. Every session
+  also gets `settings: {autoMemoryEnabled: false}`, and its prompt is a streaming
+  input whose first user message is `/rename [factory] <task-id> <step>` (Claude Code
+  answers it locally with its own result and writes a `custom-title` transcript
+  line), followed by the step prompt; the stream stays open until a second result
+  arrives. The step's result is the second result; a query that ends with only the
+  rename's result is `error_no_result`. Assistant messages before the first result
+  are not counted as turns. Factory's
   own wall-clock limit and a turn limit (SDK limit + 1) abort the query. Metrics come
   from the result message, tokens summed over `modelUsage`. The runner never sets a
   step's state; the engine owns it. A structured-output step uses extra turns for
@@ -127,3 +135,26 @@ engine picks queued runs up yet, and there is no web app.
   and the post-step check is the real guard. `buildPromptHeader` appends
   `FACTORY_TASK_OWNERSHIP_NOTICE` (factory owns status and notes; do not run writing
   backlog commands or edit the backlog folder) to every step prompt.
+- **Engine** (`engine/`): `RunEngine({store, runner, factoryHome, factoryVersion,
+  resolveProject, budgets, models})` with `start()`, `stop()` (waits for the current
+  step; it does not abort a running session), `kick()`, `drain()` and
+  `processNext()`. One run at a time: a run mid-flight (`claimed`, `worktree`,
+  `implement`) is resumed before the oldest `queued` one. Each step writes the run
+  state (`run.stateChanged` event) and a `running` step row in one transaction
+  before acting, then marks the step `done` or `failed`. Steps: `claim` (task to the
+  `active` status, comment `executor: factory <version>` / `run: <id>` /
+  `starting: worktree`, author `factory`), `worktree` (`createRunWorktree`, stores
+  branch, path and baseSha; skipped if the run already has a path), `implement`
+  (minimal prompt of title, description and acceptance criteria; limits from project
+  budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so far).
+  A finished implement sets the task to `review` and the run to `awaiting-human`;
+  the engine writes only `active` and `review`, never the ready status. A thrown
+  error, a factory or SDK limit, an error result, a spent budget or an unavailable
+  project moves the run to `blocked` (`runs.outcome`, `run.blocked` event) and
+  comments `blocked: <step>` / `reason: ...` on the task (a failed comment write is
+  logged). On pickup, steps left `running` become `interrupted`; an interrupted
+  implement is rerun resuming its session id with a note to check `git status`, up to
+  3 implement rows, then blocked; a done implement is never rerun (only the hand-off
+  is repeated). Gap: a crash inside `createRunWorktree` before the path is saved
+  makes the rerun fail on the existing branch and block. Not wired into factoryd;
+  no prepare step or guard wiring yet (TASK-26).

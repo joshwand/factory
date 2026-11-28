@@ -23,6 +23,20 @@ the vsagent repo.
   directory name.
 - Title: vsagent showed the `ai-title` (for example "SPIKE-1 hello.txt file"); the
   first prompt's `[factory]` prefix never survived.
+- Custom title (TASK-32, 2026-11-28): sending `/rename <title>` as the first user
+  message of a streaming-input `query()` works. Claude Code answers it locally with
+  its own `result` message (cost 0, `num_turns` 0, "Session renamed to: ...") and
+  writes `{"type":"custom-title","customTitle":"[factory] TASK-LIVE implement",...}`
+  into the session jsonl (seen 4 times per file) plus a `<session-id>/custom-title.json`
+  under the project's `~/.claude/projects/` folder; the step prompt then runs as a
+  normal turn with a second `result`. Since vsagent ranks the last `custom-title`
+  above `ai-title`, factory sessions should list as `[factory] <task> <step>`; the
+  vsagent display itself was not observed.
+- Auto memory: Claude Code's `autoMemoryEnabled: false` setting (Agent SDK `Settings`
+  type, sdk.d.ts in 0.3.332, passed through `Options.settings`) disables reading and
+  writing the auto-memory directory. Live sessions asked to remember a fact answered
+  that no memory tool was available and no `memory/` folder appeared. The bundled
+  binary also contains `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, which factory does not use.
 - `claude -p` in the worktree wrote the same pid file and listed the same way after
   exit; its live `running` state was not observed (the process finished before a
   list call returned).

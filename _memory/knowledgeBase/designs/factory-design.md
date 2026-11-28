@@ -267,13 +267,16 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   prompt; in the spike the `[factory]` prefix was dropped every time (the task id
   survived only because the model kept it). A first-prompt prefix is therefore not a
   reliable marker. Factory's web app is the authoritative list of factory sessions.
-  Open: whether sending `/rename <title>` through the SDK writes a `custom-title`
-  line (which vsagent ranks above `ai-title`); factory itself must not write to
+  Resolved (TASK-32): the runner sends `/rename [factory] <task-id> <step>` as the
+  first message of a streaming prompt; Claude Code writes the `custom-title` line
+  itself (vsagent ranks it above `ai-title`). The rename produces its own result
+  message, so the step's result is the second one. Factory itself never writes to
   Claude Code's transcripts.
 - Claude Code's auto-memory path for a worktree session is the main repo's
   (`~/.claude/projects/<main-repo-slug>/memory/`), so an agent could write memory
   shared with the user's own sessions in that project. Decision 2026-11-28: auto
-  memory is disabled for factory sessions.
+  memory is disabled for factory sessions, through the `autoMemoryEnabled: false`
+  setting passed in the SDK's `settings` option (TASK-32).
 - vsagent shows a factory session as `running` while its process is alive and
   `done` after it exits, grouped under the main repo. Its `sessions.list` takes 2 to
   12 s with about 1,370 sessions, so factory tracks live status itself from the SDK
