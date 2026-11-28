@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  DEFAULT_CONCURRENCY_LIMIT,
   ensureFactoryHome,
   loadGlobalConfig,
   loadProject,
@@ -56,7 +57,7 @@ describe("factory home", () => {
     expect((await ensureFactoryHome(home)).created).toBe(false);
     expect(await readFile(first.configPath, "utf8")).toBe("webPort: 5000\n");
     const loaded = await loadGlobalConfig(home);
-    expect(loaded).toMatchObject({ ok: true, value: { webPort: 5000, concurrencyLimit: 2, models: { review: "opus" } } });
+    expect(loaded).toMatchObject({ ok: true, value: { webPort: 5000, concurrencyLimit: DEFAULT_CONCURRENCY_LIMIT, models: { review: "opus" } } });
   });
 
   it("reports an invalid global config field", async () => {

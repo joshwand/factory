@@ -4,7 +4,8 @@ export const STATUS_ROLES = ["ready", "active", "review", "done"] as const;
 export const MODEL_ROLES = ["implement", "review", "fix"] as const;
 
 export const DEFAULT_WEB_PORT = 4747;
-export const DEFAULT_CONCURRENCY_LIMIT = 2;
+// One run at a time until the user decides concurrency limits (design open question 1).
+export const DEFAULT_CONCURRENCY_LIMIT = 1;
 export const DEFAULT_BASE_BRANCH = "main";
 export const DEFAULT_TRIGGER_ASSIGNEE = "@factory";
 
