@@ -4,7 +4,7 @@ import type { Budgets, Models, ProjectConfig } from "../config/schema.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import { createRunWorktree, type CreateRunWorktreeOptions, type RunWorktree } from "../git/worktrees.js";
-import type { SessionResult, SessionRunner } from "../runner/types.js";
+import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunner } from "../runner/types.js";
 import type { Project, Run, Step, Store } from "../store/index.js";
 import {
   COMMENT_AUTHOR,
@@ -88,9 +88,13 @@ export class RunEngine {
     this.kick();
   }
 
-  /** Stops after the current run step; resolves once the loop has ended. */
+  /**
+   * Aborts the running session, if any, and resolves once the loop has ended. The aborted step is left
+   * interrupted and the run is not blocked, so the next start resumes it.
+   */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.abort?.abort();
     await this.loop;
   }
 
@@ -205,6 +209,7 @@ export class RunEngine {
       currentStep = STEP_ROLE.implement;
       await this.implement(initial.id, ctx);
     } catch (err) {
+      if (this.abort?.signal.aborted) return;
       await this.block(initial.id, currentStep, err instanceof BlockRun ? err.message : describe(err), project);
     }
   }
@@ -222,6 +227,7 @@ export class RunEngine {
   /** Persists the run state and a running step row, then runs fn and records the outcome. */
   private async step<T>(runId: number, role: string, runState: string, fn: (step: Step) => Promise<T>): Promise<T> {
     const { store } = this.options;
+    if (this.abort?.signal.aborted) throw new EngineAborted();
     const step = store.transaction(() => {
       this.setRunState(runId, runState);
       return store.createStep({ runId, role, state: STEP_STATE.running, startedAt: Date.now() });
@@ -231,7 +237,11 @@ export class RunEngine {
       store.updateStep(step.id, { state: STEP_STATE.done, endedAt: Date.now() });
       return result;
     } catch (err) {
-      store.updateStep(step.id, { state: STEP_STATE.failed, endedAt: Date.now(), error: describe(err) });
+      if (err instanceof EngineAborted || this.abort?.signal.aborted) {
+        store.updateStep(step.id, { state: STEP_STATE.interrupted, endedAt: Date.now() });
+      } else {
+        store.updateStep(step.id, { state: STEP_STATE.failed, endedAt: Date.now(), error: describe(err) });
+      }
       throw err;
     }
   }
@@ -287,6 +297,7 @@ export class RunEngine {
         resumeSessionId,
         extraEnvAllow: config.worktree.envAllow,
         outputSchema: implementSummarySchema,
+        signal: this.abort?.signal,
         preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
         limits: {
           maxTurns: budgets.perStepTurns,
@@ -294,6 +305,7 @@ export class RunEngine {
           wallClockMs: minutesToMs(budgets.perStepMinutes),
         },
       });
+      if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
       const reason = failureReason(result);
       if (reason) throw new BlockRun(reason);
       await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result, ctx);
@@ -369,6 +381,13 @@ export class RunEngine {
     } catch (err) {
       this.options.log?.(`could not comment on ${run.taskId} for blocked run ${runId}: ${describe(err)}`);
     }
+  }
+}
+
+/** Thrown inside a step when the engine was stopped; the step ends interrupted and the run stays resumable. */
+class EngineAborted extends Error {
+  constructor() {
+    super("engine stopped");
   }
 }
 

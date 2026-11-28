@@ -15,6 +15,9 @@ export interface SessionLimits {
 /** Limits factory enforces itself, as opposed to limits the SDK reports. */
 export type FactoryLimit = "wall_clock" | "turns";
 
+/** exitSubtype of a session the caller stopped through SessionRunInput.signal. */
+export const FACTORY_ABORTED_SUBTYPE = "factory_aborted";
+
 export interface SessionRunInput<T = unknown> {
   /** Step row that session identity and metrics are recorded on. */
   stepId: number;
@@ -38,6 +41,8 @@ export interface SessionRunInput<T = unknown> {
   outputSchema?: z.ZodType<T>;
   /** PreToolUse hooks (the guard hook comes from the guardrails task). */
   preToolUseHooks?: HookCallbackMatcher[];
+  /** When it fires the runner aborts the query and reports exitSubtype `factory_aborted`. */
+  signal?: AbortSignal;
   /** Receives every SDK message as it streams, for live state tracking. */
   onMessage?: (message: SDKMessage) => void;
 }
@@ -53,7 +58,7 @@ export type StructuredOutput<T> = { ok: true; value: T } | ({ ok: false } & Stru
 
 export interface SessionResult<T = unknown> {
   sessionId: string | null;
-  /** SDK result subtype, or `factory_wall_clock` / `factory_max_turns` when factory aborted. */
+  /** SDK result subtype, or `factory_wall_clock` / `factory_max_turns` when factory aborted, or `factory_aborted` when the caller's signal fired. */
   exitSubtype: string;
   /** Set when factory aborted the query because its own limit was crossed. */
   limitHit: FactoryLimit | null;

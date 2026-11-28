@@ -6,7 +6,7 @@ import type { SessionMetrics, Store } from "../store/index.js";
 import { FACTORY_TASK_OWNERSHIP_NOTICE } from "../guard/notice.js";
 import { buildChildEnv } from "./env.js";
 import { validateFinalOutput } from "./structured-output.js";
-import type { FactoryLimit, SessionResult, SessionRunInput, SessionRunner, StructuredOutput } from "./types.js";
+import { FACTORY_ABORTED_SUBTYPE, type FactoryLimit, SessionResult, SessionRunInput, SessionRunner, StructuredOutput } from "./types.js";
 
 /** Setting sources every factory session loads (design section 7, decision 2026-11-28). */
 export const SETTING_SOURCES: readonly ("project" | "user")[] = ["project", "user"];
@@ -157,6 +157,14 @@ export class SdkSessionRunner implements SessionRunner {
       limitHit = limit;
       abort.abort();
     };
+    let callerAborted = false;
+    const onCallerAbort = (): void => {
+      if (limitHit || callerAborted) return;
+      callerAborted = true;
+      abort.abort();
+    };
+    if (input.signal?.aborted) onCallerAbort();
+    input.signal?.addEventListener("abort", onCallerAbort, { once: true });
     const timer = setTimeout(() => stop("wall_clock"), input.limits.wallClockMs);
 
     let sessionId: string | null = input.resumeSessionId ?? null;
@@ -208,16 +216,24 @@ export class SdkSessionRunner implements SessionRunner {
     } finally {
       finish();
       clearTimeout(timer);
+      input.signal?.removeEventListener("abort", onCallerAbort);
     }
 
     const endedAt = this.now();
     const limit = limitHit as FactoryLimit | null;
-    const exitSubtype = limit ? `factory_${limit === "turns" ? "max_turns" : "wall_clock"}` : (result?.subtype ?? "error_no_result");
+    const aborted = callerAborted && !limit && result === null;
+    const exitSubtype = limit
+      ? `factory_${limit === "turns" ? "max_turns" : "wall_clock"}`
+      : aborted
+        ? FACTORY_ABORTED_SUBTYPE
+        : (result?.subtype ?? "error_no_result");
     const resultText = result && result.subtype === "success" ? result.result : null;
-    const isError = limit !== null || result === null || result.subtype !== "success" || result.is_error;
+    const isError = limit !== null || aborted || result === null || result.subtype !== "success" || result.is_error;
     const error = limit
       ? `factory limit hit: ${limit}`
-      : result === null
+      : aborted
+        ? "session aborted by factory"
+        : result === null
         ? (thrown ?? "query ended without a result message") + (stderrTail ? `\n${stderrTail}` : "")
         : result.subtype !== "success"
           ? (result.errors?.join("\n") || result.subtype)
@@ -225,7 +241,8 @@ export class SdkSessionRunner implements SessionRunner {
             ? (result.result || "result flagged as error")
             : null;
 
-    const metrics: SessionMetrics = { childPid: null, exitSubtype };
+    // An aborted session keeps its child pid so orphan cleanup can confirm the process is gone.
+    const metrics: SessionMetrics = aborted ? { exitSubtype } : { childPid: null, exitSubtype };
     if (sessionId) metrics.sessionId = sessionId;
     if (result) {
       Object.assign(metrics, sumUsage(result), {

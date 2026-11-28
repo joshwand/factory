@@ -1,0 +1,133 @@
+import { execFile } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import {
+  type SessionResult,
+  type SessionRunInput,
+  type SessionRunner,
+  resolveBacklogExecutable,
+} from "@factory/core";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { startFactoryd } from "./factoryd.js";
+import { silentLogger } from "./logger.js";
+import { makeTempHome, removeDir } from "./test-helpers.js";
+
+const run = promisify(execFile);
+const NODE_VERSION = "25.2.1";
+const STATUSES = ["To Do", "In Progress", "In Review", "Done"];
+const FACTORY_YML = `statusMap: { ready: "To Do", active: "In Progress", review: "In Review", done: "Done" }\n`;
+const WAIT_MS = 30_000;
+const TEST_TIMEOUT_MS = 90_000;
+
+const okResult: SessionResult = {
+  sessionId: "sess-fake",
+  exitSubtype: "success",
+  limitHit: null,
+  isError: false,
+  error: null,
+  resultText: "done",
+  turns: 1,
+  costUsd: 0.01,
+};
+
+class FakeRunner implements SessionRunner {
+  inputs: SessionRunInput[] = [];
+  constructor(private readonly behavior: (input: SessionRunInput) => Promise<SessionResult> = async () => okResult) {}
+  async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
+    this.inputs.push(input as SessionRunInput);
+    return (await this.behavior(input as SessionRunInput)) as SessionResult<T>;
+  }
+}
+
+async function waitFor(check: () => boolean, timeoutMs = WAIT_MS): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error("condition not met in time");
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+const git = (cwd: string, ...args: string[]) =>
+  run("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { cwd });
+
+/** A temp git project with an initialised backlog, a review status, and one triggered task. */
+async function makeProject(dir: string): Promise<void> {
+  await git(dir, "init", "-q", "-b", "main");
+  await writeFile(path.join(dir, ".tool-versions"), `nodejs ${NODE_VERSION}\n`);
+  await writeFile(path.join(dir, "factory.yml"), FACTORY_YML);
+  await git(dir, "add", "-A");
+  await git(dir, "commit", "-q", "-m", "initial");
+  const env = { ...process.env, BACKLOG_CWD: dir, ASDF_NODEJS_VERSION: NODE_VERSION };
+  const backlog = (...args: string[]) => run(resolveBacklogExecutable(), args, { cwd: dir, env });
+  await backlog("init", "--defaults", "--agent-instructions", "none", "--auto-open-browser", "false", "demo");
+  const configPath = path.join(dir, "backlog", "config.yml");
+  const config = (await readFile(configPath, "utf8")).replace(/^statuses:.*$/m, `statuses: ${JSON.stringify(STATUSES)}`);
+  await writeFile(configPath, config);
+  await backlog("task", "create", "Fake task", "-a", "@factory", "-s", "To Do");
+  await git(dir, "add", "-A");
+  await git(dir, "commit", "-q", "-m", "backlog");
+}
+
+let home: string;
+let projectDir: string;
+beforeEach(async () => {
+  home = await makeTempHome();
+  projectDir = await makeTempHome();
+});
+afterEach(async () => {
+  await removeDir(home);
+  await removeDir(projectDir);
+});
+
+describe("factoryd run engine", () => {
+  it("processes a run queued by the watcher to awaiting-human", async () => {
+    await makeProject(projectDir);
+    await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
+    const runner = new FakeRunner();
+    const daemon = await startFactoryd({ home, version: "test", log: silentLogger, runner });
+    try {
+      await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
+      const finished = daemon.store.listRuns({})[0]!;
+      expect(finished.taskId).toBe("TASK-1");
+      expect(runner.inputs).toHaveLength(1);
+      expect(runner.inputs[0]!.cwd).toBe(finished.worktreePath);
+      expect(runner.inputs[0]!.signal).toBeDefined();
+    } finally {
+      await daemon.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("resumes a run that a shut-down daemon left interrupted mid-implement", async () => {
+    await makeProject(projectDir);
+    await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
+    let markStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const first = new FakeRunner(
+      (input) =>
+        new Promise<SessionResult>((resolve) => {
+          markStarted();
+          input.signal!.addEventListener("abort", () =>
+            resolve({ ...okResult, exitSubtype: "factory_aborted", isError: true, error: "aborted" }),
+          );
+        }),
+    );
+    const daemon1 = await startFactoryd({ home, version: "test", log: silentLogger, runner: first });
+    await started;
+    await daemon1.shutdown();
+
+    const second = new FakeRunner();
+    const daemon2 = await startFactoryd({ home, version: "test", log: silentLogger, runner: second });
+    try {
+      await waitFor(() => daemon2.store.listRuns({}).some((r) => r.state === "awaiting-human"));
+      const runId = daemon2.store.listRuns({})[0]!.id;
+      const implement = daemon2.store.listSteps(runId).filter((s) => s.role === "implement");
+      expect(implement.map((s) => s.state)).toEqual(["interrupted", "done"]);
+      expect(second.inputs).toHaveLength(1);
+    } finally {
+      await daemon2.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+});
