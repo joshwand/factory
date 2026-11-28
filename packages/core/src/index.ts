@@ -7,3 +7,4 @@ export * from "./backlog/index.js";
 export * from "./runner/index.js";
 export * from "./watcher/index.js";
 export * from "./devserver/index.js";
+export * from "./guard/index.js";
