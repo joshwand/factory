@@ -305,6 +305,8 @@ describe("RunEngine", () => {
       return okResult();
     });
     await engine(runner).processNext();
+    const spent = store.listSteps(run.id).find((s) => s.role === "implement")!;
+    store.updateStep(spent.id, { state: STEP_STATE.interrupted });
     store.updateRun(run.id, { state: RUN_STATE.implement });
     const finished = await eng.processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
