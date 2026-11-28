@@ -264,6 +264,32 @@ describe("RunEngine", () => {
     });
   });
 
+  describe("stop", () => {
+    it("leaves an aborted implement step interrupted and the run resumable by a second engine", async () => {
+      const run = queue("TASK-60");
+      const started = Promise.withResolvers<void>();
+      const runner = new FakeRunner(async (input) => {
+        started.resolve();
+        await new Promise<void>((resolve) => input.signal!.addEventListener("abort", () => resolve()));
+        return okResult({ exitSubtype: "factory_aborted", isError: true, error: "session aborted by factory" });
+      });
+      const first = engine(runner);
+      first.start();
+      await started.promise;
+      await first.stop();
+
+      const aborted = store.getRun(run.id)!;
+      expect(aborted.state).toBe(RUN_STATE.implement);
+      expect(store.listSteps(run.id).find((s) => s.role === "implement")!.state).toBe(STEP_STATE.interrupted);
+      expect(backlog.comments.some((c) => c.text.includes("blocked"))).toBe(false);
+
+      const second = engine(new FakeRunner(() => okResult()));
+      const finished = await second.processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(store.listSteps(run.id).filter((s) => s.role === "implement").map((s) => s.state)).toEqual(["interrupted", "done"]);
+    });
+  });
+
   describe("implement step", () => {
     it("includes definition of done and references in the prompt and requests a structured summary", async () => {
       queue("TASK-30");

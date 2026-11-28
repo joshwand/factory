@@ -97,6 +97,25 @@ function runner(query: QueryFn, env: NodeJS.ProcessEnv = {}) {
   return new SdkSessionRunner({ store, query, env });
 }
 
+describe("caller abort", () => {
+  it("aborts the query on the input signal and reports factory_aborted, keeping the child pid", async () => {
+    store.recordSessionMetrics(stepId, { childPid: 4242 });
+    const controller = new AbortController();
+    const query: QueryFn = async function* (params) {
+      yield init;
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+      throw new Error("aborted");
+    };
+    const pending = runner(query).run(input({ signal: controller.signal }));
+    setTimeout(() => controller.abort(), 10);
+    const out = await pending;
+    expect(out).toMatchObject({ exitSubtype: "factory_aborted", limitHit: null, isError: true });
+    const step = store.listStepsInState("running")[0]!;
+    expect(step.exitSubtype).toBe("factory_aborted");
+    expect(step.childPid).toBe(4242);
+  });
+});
+
 describe("prompt and options", () => {
   it("starts the prompt with the factory header line", async () => {
     const seen: { prompt?: string } = {};
