@@ -1,0 +1,276 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
+import { Store } from "../store/index.js";
+import { extractFencedJson } from "./structured-output.js";
+import { buildPromptHeader, SdkSessionRunner, type QueryFn } from "./sdk-runner.js";
+import type { SessionRunInput } from "./types.js";
+
+let dir: string;
+let store: Store;
+let stepId: number;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "factory-runner-"));
+  store = Store.open(join(dir, "state.db"));
+  const project = store.upsertProject({ mainPath: "/p/a", slug: "a" });
+  const run = store.createRun({ projectId: project.id, taskId: "TASK-9", state: "implementing", factoryVersion: "x" });
+  stepId = store.createStep({ runId: run.id, role: "implementer", state: "running" }).id;
+});
+
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const msg = (m: Record<string, unknown>) => m as unknown as SDKMessage;
+const init = msg({ type: "system", subtype: "init", session_id: "sess-1", mcp_servers: [] });
+const assistant = msg({ type: "assistant", session_id: "sess-1", parent_tool_use_id: null, message: {} });
+const resultMsg = (over: Record<string, unknown> = {}) =>
+  msg({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    session_id: "sess-1",
+    result: "done",
+    num_turns: 3,
+    duration_ms: 1234,
+    duration_api_ms: 1000,
+    total_cost_usd: 0.0421,
+    usage: { input_tokens: 0, output_tokens: 0 },
+    modelUsage: {
+      "claude-haiku": { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 300, cacheCreationInputTokens: 40 },
+      "claude-other": { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 3, cacheCreationInputTokens: 4 },
+    },
+    ...over,
+  });
+
+function fakeQuery(messages: SDKMessage[], seen: { prompt?: string; options?: Options } = {}): QueryFn {
+  return async function* (params) {
+    seen.prompt = params.prompt;
+    seen.options = params.options;
+    for (const m of messages) yield m;
+  };
+}
+
+function input(over: Partial<SessionRunInput> = {}): SessionRunInput {
+  return {
+    stepId,
+    taskId: "TASK-9",
+    step: "implement",
+    title: "Add the thing",
+    prompt: "Do it.",
+    cwd: dir,
+    model: "haiku",
+    limits: { maxTurns: 20, maxBudgetUsd: 1.5, wallClockMs: 5000 },
+    ...over,
+  };
+}
+
+function runner(query: QueryFn, env: NodeJS.ProcessEnv = {}) {
+  return new SdkSessionRunner({ store, query, env });
+}
+
+describe("prompt and options", () => {
+  it("starts the prompt with the factory header line", async () => {
+    const seen: { prompt?: string } = {};
+    await runner(fakeQuery([init, resultMsg()], seen)).run(input());
+    expect(seen.prompt!.split("\n")[0]).toBe("[factory] TASK-9 implement: Add the thing");
+    expect(seen.prompt).toContain("Do it.");
+    expect(buildPromptHeader(input())).toBe("[factory] TASK-9 implement: Add the thing");
+  });
+
+  it("passes explicit setting sources, strict MCP, limits and bypass permissions", async () => {
+    const seen: { options?: Options } = {};
+    const server = { type: "stdio" as const, command: "echo" };
+    await runner(fakeQuery([init, resultMsg()], seen)).run(
+      input({ mcpServers: { demo: server }, tools: ["Read"], resumeSessionId: "old-sess" }),
+    );
+    const o = seen.options!;
+    expect(o.settingSources).toEqual(["project", "user"]);
+    expect(o.strictMcpConfig).toBe(true);
+    expect(o.mcpServers).toEqual({ demo: server });
+    expect(o.maxTurns).toBe(20);
+    expect(o.maxBudgetUsd).toBe(1.5);
+    expect(o.permissionMode).toBe("bypassPermissions");
+    expect(o.allowDangerouslySkipPermissions).toBe(true);
+    expect(o.tools).toEqual(["Read"]);
+    expect(o.resume).toBe("old-sess");
+    expect(o.model).toBe("haiku");
+    expect(o.cwd).toBe(dir);
+    expect(typeof o.spawnClaudeCodeProcess).toBe("function");
+  });
+
+  it("defaults to no MCP servers and installs PreToolUse hooks when given", async () => {
+    const seen: { options?: Options } = {};
+    const hook = { matcher: "Bash", hooks: [async () => ({})] };
+    await runner(fakeQuery([init, resultMsg()], seen)).run(input({ preToolUseHooks: [hook] }));
+    expect(seen.options!.mcpServers).toEqual({});
+    expect(seen.options!.hooks).toEqual({ PreToolUse: [hook] });
+  });
+
+  it("builds the child env from the allowlist and never passes ANTHROPIC_API_KEY", async () => {
+    const seen: { options?: Options } = {};
+    const env = {
+      PATH: "/bin",
+      HOME: "/h",
+      ASDF_DIR: "/asdf",
+      ANTHROPIC_API_KEY: "sk-secret",
+      AWS_SECRET: "nope",
+      EXTRA_OK: "yes",
+    };
+    await runner(fakeQuery([init, resultMsg()], seen), env).run(
+      input({ extraEnvAllow: ["EXTRA_OK", "ANTHROPIC_API_KEY"] }),
+    );
+    expect(seen.options!.env).toEqual({ PATH: "/bin", HOME: "/h", ASDF_DIR: "/asdf", EXTRA_OK: "yes" });
+  });
+});
+
+describe("recording", () => {
+  it("records identity, setting sources and metrics from the result message", async () => {
+    const times = [1000, 5000];
+    const r = new SdkSessionRunner({ store, query: fakeQuery([init, assistant, resultMsg()]), env: {}, now: () => times.shift()! });
+    const out = await r.run(input());
+    const step = store.listSteps(store.listStepsInState("running")[0]!.runId)[0]!;
+    expect(step).toMatchObject({
+      sessionId: "sess-1",
+      model: "haiku",
+      settingSources: ["project", "user"],
+      startedAt: 1000,
+      endedAt: 5000,
+      turns: 3,
+      durationMs: 1234,
+      durationApiMs: 1000,
+      costUsd: 0.0421,
+      inputTokens: 11,
+      outputTokens: 22,
+      cacheReadTokens: 303,
+      cacheCreateTokens: 44,
+      exitSubtype: "success",
+      error: null,
+      childPid: null,
+    });
+    expect(out).toMatchObject({ sessionId: "sess-1", exitSubtype: "success", isError: false, limitHit: null, resultText: "done" });
+  });
+
+  it("records SDK limit subtypes as errors", async () => {
+    const r = runner(fakeQuery([init, resultMsg({ subtype: "error_max_budget_usd", is_error: true, errors: [], total_cost_usd: 1.6 })]));
+    const out = await r.run(input());
+    expect(out).toMatchObject({ exitSubtype: "error_max_budget_usd", isError: true, limitHit: null });
+    const step = store.listStepsInState("running")[0]!;
+    expect(step.exitSubtype).toBe("error_max_budget_usd");
+    expect(step.error).toBe("error_max_budget_usd");
+  });
+
+  it("records an error when the query throws without a result", async () => {
+    const query: QueryFn = async function* () {
+      yield init;
+      throw new Error("boom");
+    };
+    const out = await runner(query).run(input());
+    expect(out).toMatchObject({ isError: true, exitSubtype: "error_no_result", sessionId: "sess-1" });
+    expect(store.listStepsInState("running")[0]!.error).toContain("boom");
+  });
+
+  it("forwards every message to the observer", async () => {
+    const seen: string[] = [];
+    await runner(fakeQuery([init, assistant, resultMsg()])).run(input({ onMessage: (m) => seen.push(m.type) }));
+    expect(seen).toEqual(["system", "assistant", "result"]);
+  });
+
+  it("records the child pid from the spawn hook while the session runs", async () => {
+    let pidWhileRunning: number | null = null;
+    const query: QueryFn = async function* (params) {
+      const child = params.options!.spawnClaudeCodeProcess!({
+        command: process.execPath,
+        args: ["-e", "setTimeout(()=>{},2000)"],
+        cwd: dir,
+        env: { PATH: process.env.PATH },
+        signal: new AbortController().signal,
+      });
+      yield init;
+      pidWhileRunning = store.listStepsInState("running")[0]!.childPid;
+      expect(pidWhileRunning).toBeGreaterThan(0);
+      child.kill("SIGKILL");
+      yield resultMsg();
+    };
+    await runner(query).run(input());
+    expect(pidWhileRunning).not.toBeNull();
+    expect(store.listStepsInState("running")[0]!.childPid).toBeNull();
+  });
+});
+
+describe("limits", () => {
+  it("aborts the query when the wall-clock limit is crossed", async () => {
+    let aborted = false;
+    const query: QueryFn = async function* (params) {
+      yield init;
+      await new Promise<void>((resolve) => {
+        params.options!.abortController!.signal.addEventListener("abort", () => {
+          aborted = true;
+          resolve();
+        });
+      });
+      throw new Error("aborted");
+    };
+    const out = await runner(query).run(input({ limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 30 } }));
+    expect(aborted).toBe(true);
+    expect(out).toMatchObject({ limitHit: "wall_clock", exitSubtype: "factory_wall_clock", isError: true });
+    expect(store.listStepsInState("running")[0]!.exitSubtype).toBe("factory_wall_clock");
+  });
+
+  it("aborts when assistant turns pass the turn limit by the SDK's overshoot", async () => {
+    let signal: AbortSignal | undefined;
+    const query: QueryFn = async function* (params) {
+      signal = params.options!.abortController!.signal;
+      yield init;
+      for (let i = 0; i < 10 && !signal.aborted; i++) yield assistant;
+    };
+    const out = await runner(query).run(input({ limits: { maxTurns: 2, maxBudgetUsd: 1, wallClockMs: 5000 } }));
+    expect(signal!.aborted).toBe(true);
+    expect(out).toMatchObject({ limitHit: "turns", exitSubtype: "factory_max_turns", turns: 4 });
+  });
+});
+
+describe("structured output", () => {
+  const schema = z.object({ verdict: z.enum(["pass", "fail"]), notes: z.string() });
+
+  it("accepts a fenced json block that matches the schema", async () => {
+    const text = 'All done.\n```json\n{"verdict":"pass","notes":"ok"}\n```';
+    const out = await runner(fakeQuery([init, resultMsg({ result: text })])).run(input({ outputSchema: schema }));
+    expect(out.output).toEqual({ ok: true, value: { verdict: "pass", notes: "ok" } });
+  });
+
+  it("prefers the SDK structured_output value", async () => {
+    const out = await runner(fakeQuery([init, resultMsg({ structured_output: { verdict: "fail", notes: "x" } })])).run(
+      input({ outputSchema: schema }),
+    );
+    expect(out.output).toEqual({ ok: true, value: { verdict: "fail", notes: "x" } });
+  });
+
+  it("passes the JSON schema to the SDK as outputFormat", async () => {
+    const seen: { options?: Options } = {};
+    await runner(fakeQuery([init, resultMsg()], seen)).run(input({ outputSchema: schema }));
+    expect(seen.options!.outputFormat).toMatchObject({ type: "json_schema", schema: { type: "object" } });
+  });
+
+  it("reports a typed failure for a schema mismatch", async () => {
+    const text = '```json\n{"verdict":"maybe"}\n```';
+    const out = await runner(fakeQuery([init, resultMsg({ result: text })])).run(input({ outputSchema: schema }));
+    expect(out.output).toMatchObject({ ok: false, kind: "schema_mismatch" });
+  });
+
+  it("reports a typed failure for unparseable json and for no json", async () => {
+    const bad = await runner(fakeQuery([init, resultMsg({ result: "```json\n{nope\n```" })])).run(input({ outputSchema: schema }));
+    expect(bad.output).toMatchObject({ ok: false, kind: "invalid_json" });
+    const none = await runner(fakeQuery([init, resultMsg({ result: "no json here" })])).run(input({ outputSchema: schema }));
+    expect(none.output).toMatchObject({ ok: false, kind: "missing" });
+  });
+
+  it("takes the last fenced block", () => {
+    expect(extractFencedJson('```json\n{"a":1}\n```\ntext\n```json\n{"a":2}\n```')).toBe('{"a":2}\n');
+  });
+});
