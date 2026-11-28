@@ -6,23 +6,24 @@ commit on its run branch and the task in Pending Review.
 
 ## Current mode
 ACT. TASK-1 to TASK-10, TASK-25, TASK-26, TASK-28 and TASK-32 are Done and merged on main.
-Waiting on the user's go-ahead for TASK-26 and TASK-27, which finish m1.
+TASK-27 (restart recovery and first live run) is the last m1 task; waiting for the
+user's go.
 
 ## Current status
 - Implemented and verified on main: config, store, git worktrees, backlog adapter,
-  session runner (now titles sessions via /rename and disables auto memory), watcher
-  and trigger, run engine (fake-runner tested, not started by factoryd), agent guard
-  (not wired), dev server lifecycle (not used by a verifier yet) in packages/core;
-  factoryd and CLI in packages/daemon. See systemArchitecture.md.
-- Tests on main: core 135 passed + 2 skipped (opt-in live runner tests,
-  FACTORY_LIVE_TESTS=1), daemon 21, web 1; build and typecheck clean.
-- Decisions as before in projectScope.md; concurrency still 1 and undecided.
-- Known gaps: engine stop() cannot abort a running session (runner has no abort
-  input); a crash inside createRunWorktree before its path is saved blocks the rerun;
-  a project's factory.yml change is only picked up on config.yml change or restart;
-  node:sqlite ExperimentalWarning on every CLI command; config loader exposes only
-  backlogConfigPath, so TASK-26 must derive the worktree-relative backlog folder for
-  the guard.
+  session runner (titles sessions via /rename, disables auto memory, abort signal),
+  watcher and trigger, run engine (claim, worktree, prepare, implement with guard
+  and notes, hand-off to review), agent guard, dev server lifecycle (not used by a
+  verifier yet) in packages/core; factoryd starts and drives the engine. See
+  systemArchitecture.md.
+- Tests on main: core 152 passed + 2 skipped (opt-in live runner tests,
+  FACTORY_LIVE_TESTS=1), daemon 23, web 1; build and typecheck clean.
+- Concurrency stays 1 until after the Studio pilot (projectScope.md).
+- Not yet exercised: a real Claude session through the engine, a SIGKILL restart.
+- Known gaps: a crash inside createRunWorktree before its path is saved blocks the
+  rerun; global budgets/models are read once at factoryd start; the backlog check
+  runs only after a successful session; node:sqlite ExperimentalWarning on every CLI
+  command.
 - Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
 
 ## Next steps
