@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-28T07:28:21Z'
+updated_date: '2026-11-28T07:30:51Z'
 labels:
   - m1
   - git
@@ -28,7 +28,7 @@ Each run works in its own linked worktree outside the project repo so vsagent gr
 - [x] #2 Produces the diff of a run branch against its merge base, as unified text and per-file stats
 - [x] #3 Removes the worktree and branch
 - [x] #4 Tests against temporary repos cover create, diff, clean merge, refused merge, conflicting merge and removal
-- [ ] #5 All git and backlog CLI operations against a project's main checkout go through one per-project mutex
+- [x] #5 All git and backlog CLI operations against a project's main checkout go through one per-project mutex
 - [ ] #6 factory worktrees prune removes worktrees and branches of aborted or blocked runs older than a configured age
 - [x] #7 Merges are built in a temporary worktree of base and the main checkout is fast-forwarded only when it is clean and on base; factory never switches the main checkout's branch
 - [ ] #8 A main checkout on a branch other than base is reported as a project warning
@@ -50,6 +50,8 @@ Each run works in its own linked worktree outside the project repo so vsagent gr
 [301b3d17-c2f8-4862-b67e-c7e7e545eb42] Sonnet subagent, branch worktree-agent-a3e24e48696009d64 (9340ef4), merged as bc0e0c4. Verified on main: core 42 tests pass (git 11), build and typecheck clean. Orchestrator checked that the merged path deletes the pending-merge ref.
 Additions beyond design: refs/factory/pending-merge/<branch> keeps a waiting merge commit reachable (design section 6 updated); waiting reason untracked-overwrite.
 Open: AC5 until the backlog adapter (TASK-5) uses the same mutex key (realpath via checkoutKey); AC6 prune function exists, CLI wiring is TASK-9; AC8 getMainCheckoutStatus exists, the board warning comes with the watcher/web tasks.
+
+[301b3d17-c2f8-4862-b67e-c7e7e545eb42] AC5 closed: the backlog adapter (TASK-5) now keys mainCheckoutMutex by the checkout realpath, the same key as the git module; covered by a symlink-path test in the backlog suite.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

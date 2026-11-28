@@ -101,7 +101,10 @@ describe("backlog adapter against the real CLI", () => {
     expect(`${failure.stderr}${failure.stdout}`).toContain("Invalid status");
   });
 
-  it("retries real lock collisions between concurrent writers until all succeed", async () => {
+  // Whether any collision occurs depends on timing, so this test asserts only that
+  // every concurrent write lands; the retry logic itself is covered by the fake-exec
+  // tests in adapter.test.ts.
+  it("lands every write from concurrent writers on one task", async () => {
     const id = await createTask("Contended");
     const retries: string[] = [];
     // Separate mutexes so the writers genuinely overlap, as separate processes would.
@@ -116,8 +119,6 @@ describe("backlog adapter against the real CLI", () => {
     await Promise.all(writers.map(({ i, adapter }) => adapter.appendNotes(id, `writer-${i}`)));
     const notes = (await newAdapter().getTask(id)).implementationNotes ?? "";
     for (const { i } of writers) expect(notes).toContain(`writer-${i}`);
-    // The CLI fails a colliding edit at once, so overlapping writers force retries.
-    expect(retries.length).toBeGreaterThan(0);
   }, 60_000);
 
   it("holds writes while the checkout is off base and flushes them in order", async () => {

@@ -13,7 +13,8 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `store/`: SQLite (`node:sqlite`) migrations and the `Store` repository class.
   - `git/`: run worktrees, diff against merge base, merge in a temporary worktree
     with fast-forward of the main checkout, removal and prune.
-  - Planned: backlog adapter, engine, session runner, verifiers, evidence.
+  - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
+  - Planned: engine, session runner, verifiers, evidence.
 - `packages/daemon` (`@factory/daemon`): factoryd process, HTTP API and SSE,
   `factory` CLI (planned). Depends on core via `workspace:*`. Its
   `vitest.config.ts` aliases `@factory/core` to core's source, so daemon tests do

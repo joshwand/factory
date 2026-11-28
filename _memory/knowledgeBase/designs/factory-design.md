@@ -129,8 +129,9 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
   main checkout go through one per-project mutex, so factory's own task edits,
   auto_commit commits and merges never race each other.
 - **Locking**: Backlog.md takes a per-task lock and fails a colliding edit at once
-  ("being modified by another process"). The writer retries with backoff and records
-  each failure.
+  ("being modified by another process"). `task edit` has no JSON output and every
+  failure exits 1, so the collision is recognised by that documented text; the
+  writer retries with backoff and records each failure.
 - **Trigger rule**: a run is queued when a task has the trigger assignee and is in
   the `ready` status with no open run. The rule is evaluated on every change event
   and against current state at startup and when a project is added. The explicit

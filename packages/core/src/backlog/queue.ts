@@ -6,7 +6,7 @@ export type WriteOp =
   | { kind: "append-notes"; taskId: string; text: string }
   | { kind: "set-final-summary"; taskId: string; text: string };
 
-export interface HeldWrite {
+export interface QueuedWrite {
   /** Unique, increasing in enqueue order. */
   id: number;
   op: WriteOp;
@@ -15,25 +15,25 @@ export interface HeldWrite {
 
 /** Holds writes that could not run because the main checkout was off its base branch. */
 export interface WriteQueue {
-  enqueue(op: WriteOp): Promise<HeldWrite>;
+  enqueue(op: WriteOp): Promise<QueuedWrite>;
   /** Unflushed writes in enqueue order. */
-  list(): Promise<HeldWrite[]>;
+  list(): Promise<QueuedWrite[]>;
   markFlushed(id: number): Promise<void>;
 }
 
 export class InMemoryWriteQueue implements WriteQueue {
-  private readonly held: HeldWrite[] = [];
+  private readonly held: QueuedWrite[] = [];
   private nextId = 1;
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
-  async enqueue(op: WriteOp): Promise<HeldWrite> {
-    const entry: HeldWrite = { id: this.nextId++, op, enqueuedAt: this.now().toISOString() };
+  async enqueue(op: WriteOp): Promise<QueuedWrite> {
+    const entry: QueuedWrite = { id: this.nextId++, op, enqueuedAt: this.now().toISOString() };
     this.held.push(entry);
     return entry;
   }
 
-  async list(): Promise<HeldWrite[]> {
+  async list(): Promise<QueuedWrite[]> {
     return [...this.held];
   }
 

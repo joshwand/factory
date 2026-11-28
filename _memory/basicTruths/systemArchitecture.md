@@ -30,3 +30,16 @@ running process (no factoryd, watcher, engine or runner yet):
   at `refs/factory/pending-merge/<branch>`; a conflict leaves the main checkout
   untouched and returns the conflicted files. The main checkout's branch is never
   switched.
+- **Backlog adapter** (`backlog/`): runs the `backlog` CLI (resolved once as the
+  binary next to `process.execPath`, with `ASDF_NODEJS_VERSION` and `BACKLOG_CWD`
+  set, so it works from any cwd) against a project's main checkout, every call under
+  `mainCheckoutMutex` keyed by the checkout's realpath (the same key as the git
+  module). Reads parse `task list --json` and `task view --json` (schemaVersion 1,
+  extra fields tolerated). Writes (status, assignees, comment, append notes, final
+  summary) go through `task edit`, which has no JSON output. A lock collision is
+  recognised by a non-zero exit plus the CLI's documented "is being modified by
+  another process" text, because the CLI offers no structured signal, and retried
+  with exponential backoff and jitter (8 attempts). Before each write the adapter
+  checks the checkout's branch; off base, the write goes to a `WriteQueue` (only an
+  in-memory implementation so far) and is replayed in order, ahead of new writes,
+  once the checkout is back on base. A detached HEAD is an error.

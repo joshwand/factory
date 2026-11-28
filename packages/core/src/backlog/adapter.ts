@@ -7,7 +7,7 @@ import {
   flushWriteQueue,
   InMemoryWriteQueue,
   type FlushResult,
-  type HeldWrite,
+  type QueuedWrite,
   type WriteOp,
   type WriteQueue,
 } from "./queue.js";
@@ -54,7 +54,7 @@ export interface TaskListFilter {
   search?: string;
 }
 
-export type WriteResult = { status: "applied" } | { status: "held"; held: HeldWrite; branch: string };
+export type WriteResult = { status: "applied" } | { status: "held"; held: QueuedWrite; branch: string };
 
 export interface BacklogAdapterOptions {
   /** Absolute path of the project's main checkout. */
