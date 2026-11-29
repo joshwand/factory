@@ -1,0 +1,16 @@
+# Factory configuration for running factory on its own repo (dogfooding).
+statusMap:
+  ready: "Up Next"
+  active: "In Progress"
+  review: "Pending Review"
+  done: "Done"
+trigger:
+  assignee: "@factory"
+  status: ready
+baseBranch: main
+models: { implement: sonnet, review: opus, fix: sonnet }
+budgets: { perRunUsd: 5, perStepTurns: 80, perStepMinutes: 30 }
+worktree:
+  setup:
+    - "pnpm install --frozen-lockfile --prefer-offline"
+    - "pnpm -r build"
