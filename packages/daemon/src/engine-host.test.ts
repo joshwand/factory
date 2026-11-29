@@ -85,7 +85,7 @@ describe("factoryd run engine", () => {
     await makeProject(projectDir);
     await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
     const runner = new FakeRunner();
-    const daemon = await startFactoryd({ home, version: "test", log: silentLogger, runner });
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
     try {
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
       const finished = daemon.store.listRuns({})[0]!;
@@ -114,12 +114,12 @@ describe("factoryd run engine", () => {
           );
         }),
     );
-    const daemon1 = await startFactoryd({ home, version: "test", log: silentLogger, runner: first });
+    const daemon1 = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner: first });
     await started;
     await daemon1.shutdown();
 
     const second = new FakeRunner();
-    const daemon2 = await startFactoryd({ home, version: "test", log: silentLogger, runner: second });
+    const daemon2 = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner: second });
     try {
       await waitFor(() => daemon2.store.listRuns({}).some((r) => r.state === "awaiting-human"));
       const runId = daemon2.store.listRuns({})[0]!.id;

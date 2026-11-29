@@ -1,0 +1,106 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+export const JSON_CONTENT_TYPE = "application/json; charset=utf-8";
+
+/** An error a handler throws to answer with `{error: {code, message}}`. */
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = "HttpError";
+  }
+}
+
+export interface RouteContext {
+  req: IncomingMessage;
+  res: ServerResponse;
+  params: Record<string, string>;
+  query: URLSearchParams;
+}
+
+/**
+ * A handler returns a JSON-serialisable body (sent with 200), or undefined when it
+ * wrote the response itself (streams, files).
+ */
+export type RouteHandler = (ctx: RouteContext) => unknown;
+
+interface Route {
+  method: string;
+  segments: string[];
+  handler: RouteHandler;
+}
+
+export type RouteMatch =
+  | { kind: "found"; handler: RouteHandler; params: Record<string, string> }
+  | { kind: "method-not-allowed"; allowed: string[] }
+  | { kind: "not-found" };
+
+const PARAM_PREFIX = ":";
+const HEAD_METHOD = "HEAD";
+const GET_METHOD = "GET";
+
+function splitPath(pathname: string): string[] {
+  return pathname.split("/").filter((s) => s.length > 0);
+}
+
+/** Path patterns with `:name` segments; HEAD is answered by the GET handler. */
+export class Router {
+  private readonly routes: Route[] = [];
+
+  get(pattern: string, handler: RouteHandler): this {
+    return this.add(GET_METHOD, pattern, handler);
+  }
+
+  add(method: string, pattern: string, handler: RouteHandler): this {
+    this.routes.push({ method, segments: splitPath(pattern), handler });
+    return this;
+  }
+
+  match(method: string, pathname: string): RouteMatch {
+    const segments = splitPath(pathname);
+    const lookup = method === HEAD_METHOD ? GET_METHOD : method;
+    const allowed: string[] = [];
+    for (const route of this.routes) {
+      const params = matchSegments(route.segments, segments);
+      if (!params) continue;
+      if (route.method === lookup) return { kind: "found", handler: route.handler, params };
+      allowed.push(route.method);
+    }
+    return allowed.length > 0 ? { kind: "method-not-allowed", allowed } : { kind: "not-found" };
+  }
+}
+
+function matchSegments(pattern: string[], actual: string[]): Record<string, string> | undefined {
+  if (pattern.length !== actual.length) return undefined;
+  const params: Record<string, string> = {};
+  for (let i = 0; i < pattern.length; i++) {
+    const p = pattern[i]!;
+    let a: string;
+    try {
+      a = decodeURIComponent(actual[i]!);
+    } catch {
+      return undefined;
+    }
+    if (p.startsWith(PARAM_PREFIX)) params[p.slice(PARAM_PREFIX.length)] = a;
+    else if (p !== a) return undefined;
+  }
+  return params;
+}
+
+export function sendJson(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": JSON_CONTENT_TYPE,
+    "Content-Length": Buffer.byteLength(text),
+    "Cache-Control": "no-store",
+    ...headers,
+  });
+  res.end(text);
+}
+
+export function sendError(res: ServerResponse, status: number, code: string, message: string, headers: Record<string, string> = {}): void {
+  sendJson(res, status, { error: { code, message } }, headers);
+}

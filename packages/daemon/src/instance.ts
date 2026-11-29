@@ -9,7 +9,14 @@ export interface InstanceInfo {
   pid: number;
   version: string;
   startedAt: string;
+  /** HTTP port, present once the server is listening. */
+  port?: number;
+  /** API token for this start; present together with port. */
+  token?: string;
 }
+
+/** factoryd.json holds the API token, so only the owner may read it. */
+const INSTANCE_FILE_MODE = 0o600;
 
 export class InstanceAlreadyRunningError extends Error {
   constructor(readonly info: InstanceInfo) {
@@ -28,7 +35,13 @@ export async function readInstance(home: string): Promise<InstanceInfo | undefin
     if (typeof parsed.pid !== "number" || typeof parsed.version !== "string" || typeof parsed.startedAt !== "string") {
       return undefined;
     }
-    return { pid: parsed.pid, version: parsed.version, startedAt: parsed.startedAt };
+    return {
+      pid: parsed.pid,
+      version: parsed.version,
+      startedAt: parsed.startedAt,
+      ...(typeof parsed.port === "number" ? { port: parsed.port } : {}),
+      ...(typeof parsed.token === "string" ? { token: parsed.token } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -44,7 +57,7 @@ export async function isLiveInstance(info: InstanceInfo): Promise<boolean> {
 export async function writeInstanceAtomic(home: string, info: InstanceInfo): Promise<void> {
   const target = instanceFilePath(home);
   const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(temp, `${JSON.stringify(info, null, 2)}\n`);
+  await writeFile(temp, `${JSON.stringify(info, null, 2)}\n`, { mode: INSTANCE_FILE_MODE });
   try {
     await rename(temp, target);
   } catch (err) {

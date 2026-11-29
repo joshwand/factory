@@ -8,8 +8,10 @@ export function describeDaemon(): string {
 
 export * from "./config-watcher.js";
 export * from "./factoryd.js";
+export * from "./http/index.js";
 export * from "./instance.js";
 export * from "./logger.js";
+export * from "./open.js";
 export * from "./orphans.js";
 export * from "./process-info.js";
 export * from "./projects-config.js";

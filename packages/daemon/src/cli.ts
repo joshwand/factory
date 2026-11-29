@@ -4,6 +4,7 @@ import { Store, loadGlobalConfig, resolveFactoryHome } from "@factory/core";
 import path from "node:path";
 import { installSignalHandlers, startFactoryd, STATE_DB_FILENAME } from "./factoryd.js";
 import { InstanceAlreadyRunningError, stopInstance } from "./instance.js";
+import { OPEN_COMMAND_NAME, OPEN_PRINT_FLAG, OpenCommandError, runOpenCommand } from "./open.js";
 import { DEFAULT_PRUNE_MAX_AGE_MS, parseDuration, pruneWorktrees } from "./prune.js";
 import { addProject, removeProject } from "./projects-config.js";
 
@@ -11,6 +12,7 @@ const USAGE = `usage: factory <command>
 
   start                         run factoryd in the foreground
   stop                          stop the running factoryd
+  ${OPEN_COMMAND_NAME} [--${OPEN_PRINT_FLAG}]                open the web app (--${OPEN_PRINT_FLAG} only prints its URL)
   projects add <path>           add a project to config.yml
   projects list                 list configured projects
   projects remove <path>        remove a project from config.yml
@@ -52,6 +54,17 @@ async function main(argv: string[]): Promise<void> {
         // falls through
         case "stopped":
           process.stdout.write(`factoryd stopped (pid ${result.info.pid})\n`);
+      }
+      return;
+    }
+    case OPEN_COMMAND_NAME: {
+      const args = [sub, ...rest].filter((a): a is string => a !== undefined);
+      const { values } = parseArgs({ args, options: { [OPEN_PRINT_FLAG]: { type: "boolean" } } });
+      try {
+        await runOpenCommand({ home, print: values[OPEN_PRINT_FLAG] === true });
+      } catch (err) {
+        if (err instanceof OpenCommandError) fail(err.message);
+        throw err;
       }
       return;
     }
