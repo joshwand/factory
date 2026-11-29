@@ -65,7 +65,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
 
     const isApi = url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`);
     if (!isApi) return sendError(res, STATUS.notFound, "not-found", `no route for ${url.pathname}`);
-    if (!tokensMatch(options.token, presentedToken(req))) {
+    if (!tokensMatch(options.token, presentedToken(req, boundPort))) {
       return sendError(res, STATUS.unauthorized, "unauthorized", "missing or invalid token");
     }
 
@@ -95,7 +95,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
       if (!tokensMatch(options.token, token)) {
         return sendError(res, STATUS.unauthorized, "unauthorized", "invalid token");
       }
-      res.writeHead(STATUS.seeOther, { Location: ROOT_PATH, "Set-Cookie": tokenCookie(options.token) });
+      res.writeHead(STATUS.seeOther, { Location: ROOT_PATH, "Set-Cookie": tokenCookie(options.token, boundPort) });
       res.end();
       return;
     }

@@ -18,6 +18,17 @@ afterEach(() => {
 });
 
 describe("Store.onChange", () => {
+  it("does not report a step update whose patch sets nothing", () => {
+    const project = store.upsertProject({ mainPath: "/p/e", slug: "e" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "queued", factoryVersion: "v" });
+    const step = store.createStep({ runId: run.id, role: "claim", state: "running" });
+    const changes: StoreChange[] = [];
+    store.onChange((c) => changes.push(c));
+    store.updateStep(step.id, {});
+    store.updateStep(step.id, { state: undefined });
+    expect(changes).toEqual([]);
+  });
+
   it("reports run, step and event writes with their run, project and task", () => {
     const project = store.upsertProject({ mainPath: "/p/c", slug: "c" });
     const changes: StoreChange[] = [];

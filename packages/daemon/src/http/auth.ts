@@ -3,7 +3,12 @@ import type { IncomingMessage } from "node:http";
 
 export const HTTP_HOST = "127.0.0.1";
 export const LOCALHOST_NAME = "localhost";
-export const TOKEN_COOKIE_NAME = "factory_token";
+/** Cookies are not port-scoped, so the name carries the port to keep instances on different ports apart. */
+export const TOKEN_COOKIE_PREFIX = "factory_token_";
+
+export function tokenCookieName(port: number): string {
+  return `${TOKEN_COOKIE_PREFIX}${port}`;
+}
 export const TOKEN_QUERY_PARAM = "token";
 export const TOKEN_BYTES = 32;
 const BEARER_PREFIX = "Bearer ";
@@ -60,8 +65,8 @@ export function buildOpenUrl(port: number, token: string): string {
   return url.toString();
 }
 
-export function tokenCookie(token: string): string {
-  return `${TOKEN_COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/`;
+export function tokenCookie(token: string, port: number): string {
+  return `${tokenCookieName(port)}=${token}; HttpOnly; SameSite=Strict; Path=/`;
 }
 
 export function parseCookies(header: string | undefined): Map<string, string> {
@@ -76,10 +81,10 @@ export function parseCookies(header: string | undefined): Map<string, string> {
 }
 
 /** The token a request presents, from the Authorization bearer header or else the cookie. */
-export function presentedToken(req: IncomingMessage): string | undefined {
+export function presentedToken(req: IncomingMessage, port: number): string | undefined {
   const authorization = req.headers.authorization;
   if (authorization?.startsWith(BEARER_PREFIX)) return authorization.slice(BEARER_PREFIX.length).trim();
-  return parseCookies(req.headers.cookie).get(TOKEN_COOKIE_NAME);
+  return parseCookies(req.headers.cookie).get(tokenCookieName(port));
 }
 
 export type RequestRejection = { status: number; code: string; message: string };

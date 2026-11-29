@@ -443,7 +443,7 @@ export class Store {
     columns: Record<string, string>,
     patch: Record<string, unknown>,
     extra: Record<string, SQLInputValue> = {},
-  ): void {
+  ): boolean {
     const sets: string[] = [];
     const values: SQLInputValue[] = [];
     for (const [key, value] of Object.entries(patch)) {
@@ -457,8 +457,9 @@ export class Store {
       sets.push(`${column} = ?`);
       values.push(value);
     }
-    if (sets.length === 0) return;
+    if (sets.length === 0) return false;
     this.run(`UPDATE ${table} SET ${sets.join(", ")} WHERE id = ?`, ...values, id);
+    return true;
   }
 
   // Projects
@@ -638,8 +639,7 @@ export class Store {
   }
 
   updateStep(id: number, patch: StepPatch): void {
-    this.update("steps", id, STEP_COLUMNS, patch);
-    this.emitStepChange(id);
+    if (this.update("steps", id, STEP_COLUMNS, patch)) this.emitStepChange(id);
   }
 
   /** Records session identity and metrics on a step. */

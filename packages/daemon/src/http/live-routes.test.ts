@@ -181,6 +181,17 @@ describe("GET /api/runs/:id/diff", () => {
     }
     expect((await sendRaw(server.port, "/api/runs/999/diff", auth)).status).toBe(404);
   });
+
+  it("answers 409 project-unavailable when the main checkout no longer exists", async () => {
+    const project = store.upsertProject({ mainPath: path.join(home, "missing-repo"), slug: "gone" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "review", factoryVersion: "v" });
+    store.updateRun(run.id, { branch: "factory/TASK-1-r1" });
+    await start({ resolveBaseBranch: async () => "main" });
+
+    const reply = await sendRaw(server.port, `/api/runs/${run.id}/diff`, auth);
+    expect(reply.status).toBe(409);
+    expect(JSON.parse(reply.body.toString("utf8")).error.code).toBe("project-unavailable");
+  });
 });
 
 describe("evidence", () => {

@@ -8,7 +8,7 @@ import { instanceFilePath, readInstance } from "../instance.js";
 import { silentLogger } from "../logger.js";
 import { OpenCommandError, runOpenCommand } from "../open.js";
 import { makeTempHome, removeDir } from "../test-helpers.js";
-import { TOKEN_COOKIE_NAME, buildOpenUrl, generateToken, tokensMatch } from "./auth.js";
+import { buildOpenUrl, tokenCookieName, generateToken, tokensMatch } from "./auth.js";
 import { type FactoryHttpServer, startHttpServer } from "./server.js";
 
 interface Reply {
@@ -82,9 +82,15 @@ describe("auth", () => {
     const reply = await send(server.port, { path: `/?token=${encodeURIComponent(token)}` });
     expect(reply.status).toBe(303);
     expect(reply.headers.location).toBe("/");
-    expect(reply.headers["set-cookie"]).toEqual([`${TOKEN_COOKIE_NAME}=${token}; HttpOnly; SameSite=Strict; Path=/`]);
-    const withCookie = await send(server.port, { path: "/api/projects", headers: { cookie: `a=b; ${TOKEN_COOKIE_NAME}=${token}` } });
+    expect(reply.headers["set-cookie"]).toEqual([`${tokenCookieName(server.port)}=${token}; HttpOnly; SameSite=Strict; Path=/`]);
+    const withCookie = await send(server.port, { path: "/api/projects", headers: { cookie: `a=b; ${tokenCookieName(server.port)}=${token}` } });
     expect(withCookie.status).toBe(200);
+  });
+
+  it("ignores a token cookie named for another port", async () => {
+    const otherPort = server.port + 1;
+    const reply = await send(server.port, { path: "/api/projects", headers: { cookie: `${tokenCookieName(otherPort)}=${token}` } });
+    expect(reply.status).toBe(401);
   });
 
   it("rejects a wrong bootstrap token with 401 and no cookie", async () => {
@@ -105,7 +111,7 @@ describe("auth", () => {
     const wrong = await api("/api/projects", { authorization: `Bearer ${wrongSameLength}` });
     expect(wrong.status).toBe(401);
     expect(wrong.body).toEqual({ error: { code: "unauthorized", message: "missing or invalid token" } });
-    expect((await send(server.port, { path: "/api/projects", headers: { cookie: `${TOKEN_COOKIE_NAME}=bad` } })).status).toBe(401);
+    expect((await send(server.port, { path: "/api/projects", headers: { cookie: `${tokenCookieName(server.port)}=bad` } })).status).toBe(401);
     expect((await api("/api/projects")).status).toBe(200);
     expect((await api("/api/nothing")).status).toBe(404);
   });

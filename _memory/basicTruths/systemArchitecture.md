@@ -90,7 +90,7 @@ is no verify, review or web app yet.
   base64url) per start. Every request must have Host `127.0.0.1:<port>` or
   `localhost:<port>` (else 421) and, if it sends Origin, a matching origin (else
   403); methods other than GET and HEAD need Origin. `/api/*` needs the token as
-  `Authorization: Bearer` or the `factory_token` cookie (HttpOnly, SameSite=Strict),
+  `Authorization: Bearer` or the `factory_token_<port>` cookie (HttpOnly, SameSite=Strict),
   compared in constant time; otherwise 401. `/?token=<t>` sets the cookie and
   redirects to `/`; `factory open [--print]` builds that URL from `factoryd.json`.
   `/` itself answers 404 `no-web-app` until the web app is served. Routes, all GET
@@ -217,7 +217,8 @@ is no verify, review or web app yet.
   was found).
 - **Engine host** (`packages/daemon/src/engine-host.ts`): factoryd startup order is
   instance file, store, global config, `createEngine`, orphan cleanup, project sync,
-  `engine.start()` (resumes mid-flight runs, then queued ones), config watcher. The
+  HTTP server (a taken port fails startup here, before any run work) and factoryd.json
+  rewrite with port and token, `engine.start()` (resumes mid-flight runs, then queued ones), config watcher. The
   engine gets an `SdkSessionRunner`, the global budgets and models read once at start
   (schema defaults if config.yml is invalid; a later config.yml change needs a
   restart), and a `resolveProject` that reloads the project from its main checkout

@@ -1,4 +1,5 @@
 import { type Project, type Run, type Store, TERMINAL_RUN_STATES, diffRun, gitRaw, loadProject } from "@factory/core";
+import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
 import { evidenceRoot, listEvidence, openEvidenceFile, streamEvidence } from "./evidence.js";
 import type { SseFilter, SseHub } from "./events.js";
@@ -190,6 +191,9 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     const run = runById(params.id!);
     const project = store.getProject(run.projectId);
     if (!project) throw notFound("project", String(run.projectId));
+    if (!existsSync(project.mainPath)) {
+      throw new HttpError(STATUS.conflict, "project-unavailable", `main checkout ${project.mainPath} does not exist`);
+    }
     if (run.branch === null || !(await branchExists(project.mainPath, run.branch))) {
       throw new HttpError(STATUS.conflict, "branch-missing", `run ${run.id} has no branch in ${project.mainPath}`);
     }

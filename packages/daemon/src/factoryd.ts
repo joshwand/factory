@@ -90,8 +90,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     });
     const orphans = await cleanupOrphans(store, log);
     if (loaded.ok) await syncProjects(loaded.value, store, watchers, log);
-    // Resumes interrupted runs, then handles runs queued while factoryd was down.
-    engine.start();
+    // Binds the port before any run work starts, so a taken port fails startup cleanly.
     const token = generateToken();
     http = await startHttpServer({
       store,
@@ -101,6 +100,8 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       log,
     });
     await writeInstanceAtomic(home, { ...instance, port: http.port, token });
+    // Resumes interrupted runs, then handles runs queued while factoryd was down.
+    engine.start();
     log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;
