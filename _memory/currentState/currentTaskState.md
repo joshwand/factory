@@ -16,8 +16,7 @@ Done and merged on main. Nothing in progress; m2 not started (needs the user's g
 - Concurrency stays 1 until after the Studio pilot (projectScope.md).
 - Known gaps: a crash inside createRunWorktree before its path is saved blocks the
   rerun; global budgets/models are read once at factoryd start; the backlog check
-  runs only after a successful session; a killed step's cost is not recorded; node:sqlite ExperimentalWarning on every CLI
-  command.
+  runs only after a successful session; a killed step's cost is not recorded.
 - Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
 
 ## Next steps
