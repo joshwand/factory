@@ -4,7 +4,7 @@ title: Review step
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-28T06:41:23Z'
+updated_date: '2026-11-29T02:32:01Z'
 labels:
   - m2
   - review
@@ -29,6 +29,7 @@ Every change gets an adversarial review by a different model before a human sees
 - [ ] #3 The reviewer cannot modify the worktree (enforced by tool restrictions, checked by test)
 - [ ] #4 Findings are stored as review findings on the run and summarised in task notes
 - [ ] #5 Reviewer sessions are restricted with the SDK tools option to read-only tools, with the diff passed in the prompt; an opt-in live test shows a write attempt fails
+- [ ] #6 The reviewer also receives the verification plan, checks the project's CLAUDE.md/AGENTS.md and the task's DoD against the diff, calls out changes the task did not ask for, and notes what the plan missed
 <!-- AC:END -->
 
 ## Definition of Done

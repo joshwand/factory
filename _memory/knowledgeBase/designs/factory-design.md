@@ -99,10 +99,11 @@ worktree:
 verify:
   - kind: commands
     commands: ["python -m pytest -q"]
-  - kind: agent-checklist
+  - kind: driver
     start: "./dev-webui.sh --port {port}"
     url: "http://127.0.0.1:{port}"
-    checklistFrom: acceptance-criteria
+    instructions: "Use the verify-studio skill."
+    mcp: [chrome-devtools]
 ```
 
 `{port}` is a free port allocated per run, so a run's dev server does not collide
@@ -255,7 +256,8 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
 - MCP servers are passed explicitly per step with strict MCP config, so the user
   source's MCP servers (chrome-devtools, screenpipe) and claude.ai connectors do not
   load into every step; the `tools` option does not remove MCP tools (spike Q4/Q5).
-  The agent-checklist verifier adds chrome-devtools for its driver only.
+  A project's driver verifier adds the MCP servers it lists (for example
+  chrome-devtools) for the driver session only.
 - The user source also brings the user's skills, plugins, agents and SessionStart
   hooks (spike Q5: 83 slash commands with `user` against 56 without). Accepted for
   now under the 2026-11-28 decision; this is the first thing to drop if run metrics
@@ -367,12 +369,13 @@ produces items with status `pass | fail | blocked`, a note, and artifact paths.
 
 - `commands`: shell commands run in the worktree. Captures exit code, duration and
   output (bounded, written to files). One item per command.
-- `agent-checklist`: starts the project's dev server from the worktree, then runs a
-  driver session against it with browser tools (chrome-devtools MCP, including
-  screencast for recordings) and a shell for transcripts. It works through the
-  verification plan. Modelled on vsagent's verify-cloud: the driver cites an
-  artifact for each verdict, and a verdict without one is `fail`. Suits webapps
-  such as Studio.
+- `driver`: a verification session the project defines (decision 2026-11-28),
+  because how behaviour is proven differs by project: a webapp in a browser, a
+  desktop app in a VM, a CLI in a terminal. The project's config gives its
+  instructions (usually a pointer to its verification skill), tools and MCP
+  servers, and optionally a dev server command that factory starts first. The
+  driver works through the verification plan and cites an artifact (screenshot,
+  recording, transcript) for each result; a result without one is `fail`.
 - `external`: runs a project-owned script and reads its `report.json`. Intended for
   vsagent's `pnpm verify-cloud --checklist ... --task ...` (E2B desktop VM).
 
