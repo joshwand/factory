@@ -4,7 +4,7 @@ title: Commands verifier
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-28T06:41:37Z'
+updated_date: '2026-11-29T06:10:30Z'
 labels:
   - m2
   - verify
@@ -35,3 +35,9 @@ Factory runs verification itself rather than trusting agents (design section 8).
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Archived 2026-11-28: the command verifier was dropped from the design. The implementer runs the project's checks and saves their output as evidence (TASK-34), and the project's driver reruns the test suite as a backstop (TASK-15). Dependents TASK-12, TASK-13 and TASK-14 were re-pointed.
+<!-- SECTION:NOTES:END -->

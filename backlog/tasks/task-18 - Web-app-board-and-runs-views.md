@@ -4,7 +4,7 @@ title: 'Web app: board and runs views'
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-29T03:27:56Z'
+updated_date: '2026-11-29T06:10:31Z'
 labels:
   - m3
   - web
@@ -31,6 +31,7 @@ The user needs one place to see what factory is doing across projects (design se
 - [ ] #5 The board shows a prominent warning naming the branch when a project's main checkout is not on its base branch (from getMainCheckoutStatus)
 - [ ] #6 The board is the landing page; runs waiting on the human (ready for review, an agent question, blocked) are highlighted
 - [ ] #7 An agent question can be answered inline from the board, which resumes the run
+- [ ] #8 Every view spans all configured projects by default, can be filtered to one, and labels each task with its project
 <!-- AC:END -->
 
 ## Definition of Done

@@ -1,32 +1,31 @@
 ---
-id: TASK-19
-title: 'Web app: review page with task, timeline and diff'
+id: TASK-37
+title: Inline review comments on evidence and diff
 status: To Do
 assignee: []
-created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-29T03:27:56Z'
+created_date: '2026-11-29T06:10:31Z'
 labels:
-  - m3
+  - later
   - web
 dependencies:
-  - TASK-18
-  - TASK-14
+  - TASK-20
+  - TASK-29
 references:
   - _memory/knowledgeBase/designs/factory-design.md
-ordinal: 19000
+ordinal: 37000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The page where the user judges a run against their intent. One scrolling page ordered so a typical task can be decided in a few minutes (design sections 8.2 and 9).
+A single free-text send-back comment makes the user describe where each problem is. Commenting directly on an evidence item or a diff line, collected as a draft and submitted together like a GitHub pull request review, is faster and gives the fix step exact locations. Future work; send-back stays free text until then.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 One scrolling page: what changed from the user's point of view first, then the sections added by TASK-29, then the file-by-file diff against base, rendered in the app
-- [ ] #2 Task description and acceptance criteria, step timeline (session id, model, duration and cost per step) and decision history follow the diff
-- [ ] #3 Verified in a browser with screenshots in notes
+- [ ] #1 The user can comment on a diff line or an evidence item; comments are kept as a draft until submitted
+- [ ] #2 Submitting sends all draft comments at once as one send-back, and the fix step receives each with its location
+- [ ] #3 The next run presentation shows each comment with what changed in response
 <!-- AC:END -->
 
 ## Definition of Done

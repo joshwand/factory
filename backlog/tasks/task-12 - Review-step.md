@@ -4,12 +4,13 @@ title: Review step
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-29T03:01:06Z'
+updated_date: '2026-11-29T06:10:30Z'
 labels:
   - m2
   - review
 dependencies:
-  - TASK-11
+  - TASK-26
+  - TASK-34
 references:
   - _memory/knowledgeBase/designs/factory-design.md
   - _memory/knowledgeBase/reference/existing-workflow.md

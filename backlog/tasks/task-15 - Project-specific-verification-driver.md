@@ -4,7 +4,7 @@ title: Project-specific verification driver
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-29T02:32:01Z'
+updated_date: '2026-11-29T06:10:30Z'
 labels:
   - m2
   - verify
@@ -30,6 +30,7 @@ The checks that prove behaviour differ by project (a webapp in a browser, a desk
 - [ ] #2 The driver receives the verification plan and reports a result per check, each citing an artifact it captured (screenshot, recording or transcript); a result without one counts as fail
 - [ ] #3 Artifacts and driver cost go into the evidence bundle
 - [ ] #4 Demonstrated on a sample project with one passing and one failing check
+- [ ] #5 The driver reruns the project's configured test command as a backstop; a failing rerun blocks the run regardless of other results, and its transcript goes into the evidence
 <!-- AC:END -->
 
 ## Definition of Done

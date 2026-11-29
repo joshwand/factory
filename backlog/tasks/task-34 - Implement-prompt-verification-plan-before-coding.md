@@ -4,7 +4,7 @@ title: 'Implement prompt: verification plan before coding'
 status: To Do
 assignee: []
 created_date: '2026-11-29T02:31:53Z'
-updated_date: '2026-11-29T02:32:01Z'
+updated_date: '2026-11-29T06:10:30Z'
 labels:
   - m2
   - engine
@@ -28,6 +28,7 @@ Verification depends on the task, so most checks cannot be a fixed list in facto
 - [ ] #2 The plan is returned in the implement summary and factory writes it into the task Implementation Plan field
 - [ ] #3 The prompt tells the agent to ask the operator before coding when the plan involves a material product, architecture or workflow decision
 - [ ] #4 Demonstrated on one live run with the plan visible in the task
+- [ ] #5 The implementer saves the output of the checks it ran (tests, lint, type check) to the run's evidence folder and lists them in its summary
 <!-- AC:END -->
 
 ## Definition of Done

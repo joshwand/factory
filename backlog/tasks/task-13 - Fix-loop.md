@@ -4,11 +4,11 @@ title: Fix loop
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:53Z'
+updated_date: '2026-11-29T06:10:30Z'
 labels:
   - m2
   - engine
 dependencies:
-  - TASK-11
   - TASK-12
 references:
   - _memory/knowledgeBase/designs/factory-design.md

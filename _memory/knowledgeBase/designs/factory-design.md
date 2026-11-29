@@ -37,20 +37,49 @@ integration, Codex sessions, automatic task creation or planning.
   diff, review findings, evidence, decision history.
 - **Evidence bundle**: the verification results and artifacts for a run, and the
   material the human reviews it from (section 8).
+- **Session**: one provider session (Claude Code or Codex) with its native
+  transcript.
+
+Factory is multi-project: one factoryd serves every configured project, and
+every record is scoped to its project. Task IDs repeat across projects
+(Studio and vsagent both have a `TASK-12`), so a task's identity is project plus
+task ID everywhere: in the store, in URLs, in CLI arguments and in what the web
+app shows. Relationships: a project has many tasks; a task has many runs (a new
+run after an abort or a reopen; a send-back continues the same run); a run has
+many steps; a session belongs to one run and can span several steps, because fix
+steps resume the implement session. Review and driver steps each get their own
+session. The task is the unit the web app presents; runs and sessions are listed
+under it (section 9).
 
 ## 3. Components
 
-```text
-                      +------------------- factoryd (Node) -------------------+
- project A backlog/ --| watcher --> trigger --> engine --> session runner -----|--> Claude Agent SDK
- project B .backlog/ -|   (backlog --watch)       |    \-> git/worktrees       |      (sessions in ~/.claude,
-                      |                           |    \-> verifiers           |       visible in vsagent)
-                      |  backlog writer <---------+    \-> evidence writer     |
-                      |  store (SQLite)   <-------+                            |
-                      |  HTTP API + SSE --------------------------------------|--> web app (browser)
-                      +-------------------------------------------------------+
-factory home: ~/.factory (FACTORY_HOME override): config, state.db, runs/, worktrees/, logs
+```mermaid
+flowchart LR
+  subgraph projects["Projects (any number)"]
+    PA["project A backlog/"]
+    PB["project B .backlog/"]
+  end
+  subgraph factoryd["factoryd (Node)"]
+    W["watcher (backlog --watch, one per project)"] --> T[trigger] --> E[engine]
+    E --> R[session runner]
+    E --> G[git / worktrees]
+    E --> V[verify driver]
+    E --> EV[evidence writer]
+    E --> BW[backlog writer]
+    E --> S[("store (SQLite)")]
+    S --> H["HTTP API + SSE"]
+  end
+  PA --> W
+  PB --> W
+  BW --> PA
+  BW --> PB
+  R --> P["Claude Agent SDK / Codex CLI"]
+  P --> TR["native transcripts (visible in vsagent)"]
+  H --> UI["web app (browser)"]
 ```
+
+Factory home: `~/.factory` (`FACTORY_HOME` override) holds config, `state.db`,
+`runs/`, `worktrees/` and logs.
 
 - **factoryd**: the single long-running process. Started in the foreground with
   `factory start` for the proof of concept; a launchd agent can come later. Writes
@@ -90,6 +119,7 @@ trigger:
   status: ready
 baseBranch: main
 models: { implement: sonnet, review: opus, fix: sonnet }
+runners: { review: codex }       # default claude; see section 7
 budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
 review: { maxFixRounds: 2 }
 worktree:
@@ -97,9 +127,8 @@ worktree:
   setup: ["python -m venv .venv", ".venv/bin/pip install -r requirements.txt"]
   envAllow: ["HF_TOKEN"]         # variables passed through to sessions and commands
 verify:
-  - kind: commands
-    commands: ["python -m pytest -q"]
-  - kind: driver
+  tests: "python -m pytest -q"   # rerun by the driver as a backstop hard check
+  driver:
     start: "./dev-webui.sh --port {port}"
     url: "http://127.0.0.1:{port}"
     instructions: "Use the verify-studio skill."
@@ -161,14 +190,32 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
 
 ## 6. Workflow
 
-```text
-queued -> claimed -> worktree -> prepare -> implement -> sync -> verify -> review --(blocking findings, rounds left)--> fix -> sync -> verify -> review ...
-                                                          |
-                                                          +--(clean, or rounds exhausted)--> evidence -> awaiting-human
-awaiting-human --approve--> merge -> done
-awaiting-human --send back (comment)--> fix -> verify -> review -> ... -> awaiting-human
-any agent step --asks the operator--> awaiting-human (question) --reply--> same session resumes
-any step --error / budget exceeded / abort--> blocked (task gets a comment; run visible in web app)
+```mermaid
+stateDiagram-v2
+  [*] --> queued
+  queued --> claimed
+  claimed --> worktree
+  worktree --> prepare
+  prepare --> implement
+  implement --> sync
+  sync --> verify
+  verify --> review
+  review --> fix: blocking, rounds left
+  fix --> sync
+  review --> evidence: clean, or rounds exhausted
+  evidence --> awaiting_human
+  awaiting_human --> merge: approve
+  awaiting_human --> fix: send back (comment)
+  merge --> done
+  done --> [*]
+  note right of awaiting_human
+    Also entered when any agent step asks the operator a question;
+    the reply resumes that step's session.
+  end note
+  note left of verify
+    Any step: error, budget exceeded or abort leads to blocked
+    (task gets a comment; run visible in the web app).
+  end note
 ```
 
 - **claimed**: task set to `active`, provenance comment added.
@@ -187,13 +234,16 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
 - **implement**: a session with the task's description, acceptance criteria,
   definition of done and references, plus the project's own CLAUDE.md/AGENTS.md
   (loaded through the project setting source). The agent writes a verification
-  plan before coding (section 8.1), commits at checkpoints and ends with a
-  structured summary (what changed, what was verified, what is left, the plan).
+  plan before coding (section 8.1), runs the project's checks as it works and
+  saves their output to the run's evidence folder, commits at checkpoints and
+  ends with a structured summary (what changed, what was verified, what is left,
+  the plan).
   Until verify and review exist (m1), a finished implement step moves the task to
   `review`; afterwards the evidence step owns that transition.
-- **verify**: factory runs the project's verifiers itself, and the driver works
-  through the verification plan (section 8). An agent's claim that tests pass is never
-  taken as verification.
+- **verify**: the project's driver session reruns the test suite as a backstop
+  hard check and works through the verification plan (section 8). A bare claim
+  that tests pass is never taken as verification; the implementer's saved test
+  output and the driver's rerun are.
 - **review**: a separate session on a different model reads the diff against base,
   the task, the verification plan, the verify output and the project's
   CLAUDE.md/AGENTS.md. It returns a markdown review, calling out changes the
@@ -226,6 +276,27 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   and as a task comment; the reply goes through the same comment box as a
   send-back and resumes the same session. Step prompts tell agents to ask rather
   than guess, narrow scope or substitute an easier task.
+- **Human intervention and exception flows** (user, 2026-11-28). Work outside
+  factory is allowed; these rules keep it from conflicting with a run:
+  1. *Reopen a done task*: move it back to `ready` with the trigger assignee. A
+     new run starts from the current base; its prompt includes the previous
+     run's final summary and the user's comment on why it was reopened. Factory
+     unchecks the acceptance criteria it had checked.
+  2. *Continue a factory session interactively* (in vsagent or `claude
+     --resume`): allowed whenever no factory step is running on it (the run is
+     awaiting the human, blocked or done). Factory resumes a session only after
+     the user acts in the web app, so the two never drive it at once.
+  3. *Edit the worktree directly*: same rule as 2. On Approve or Send back,
+     factory compares the worktree to the last verify; if it changed, verify and
+     review run again first, as they do when base has moved.
+  4. *Discuss design or the plan*: done outside factory, in a normal session in
+     the main checkout, with the result recorded as task edits through the
+     backlog CLI. If a task changes while its run is open, the review page says
+     so and the next fix step gets the new version. Factory writes the
+     Implementation Plan field only at the end of implement, so later user edits
+     are kept.
+  5. *Change a task's status by hand while its run is open*: treated as Abort;
+     factory stops, comments, and leaves the worktree for pruning.
 - **Concurrency**: the engine runs one run at a time until the run queue task adds
   configurable limits.
 - **Restart**: steps are recorded before they start, with the claude child pid of
@@ -237,6 +308,19 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
 
 ## 7. Session runner
 
+- **Runners**: the Claude runner uses the Claude Agent SDK's `query()`, which
+  spawns the SDK's bundled `claude` binary as a child process, so each step is a
+  Claude Code subprocess driven over the SDK's stream. The reviewer should come
+  from a different model family; decision 2026-11-28: add a Codex CLI runner
+  (`codex exec` in a read-only sandbox, GPT models on the user's ChatGPT
+  sign-in) and use it for the review role (`runners.review: codex`). Codex
+  writes its native transcripts under `~/.codex/sessions/`, which vsagent reads.
+  Both runners sit behind the `SessionRunner` interface. Longer term the runner
+  should be provider-agnostic through a common protocol: candidates are ACP
+  (Agent Client Protocol, from Zed, an agent-level protocol with adapters for
+  Claude Code and Codex), AHP (Microsoft's Agent Host Protocol, a client-facing
+  host layer above agent implementations, used by VS Code and GitHub), and
+  vsagent's daemon JSON-RPC. Revisit when vsagent settles its own direction.
 - One `query()` per agent step, closed when the step ends. Factory holds no idle
   session open, which avoids two live drivers on one transcript if the user resumes
   the session from vsagent. vsagent refuses to resume a session only while its
@@ -268,8 +352,9 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   only after the turn that crosses the limit (`num_turns` reports limit + 1; the
   budget overshoots by one turn), so factory's wall-clock limit and its run-level
   budget check between steps remain the backstop.
-- Model per role from config. The reviewer uses a different model from the
-  implementer.
+- Model and runner per role from config. The reviewer uses a different model
+  from the implementer, and a different model family once the Codex runner
+  exists.
 - Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
   Factory aborts the query when a limit is crossed and moves the run to `blocked`.
 - Recorded per session: session id, model, start/end, `num_turns`, `duration_ms`,
@@ -293,6 +378,15 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   shared with the user's own sessions in that project. Decision 2026-11-28: auto
   memory is disabled for factory sessions, through the `autoMemoryEnabled: false`
   setting passed in the SDK's `settings` option (TASK-32).
+- **Session logs** (user requirement, 2026-11-28): every agent session, including
+  its subagents, keeps the provider's native transcript exactly as an interactive
+  session would (Claude Code: `~/.claude/projects/<slug>/<session-id>.jsonl` plus
+  its `subagents/` folder; Codex: `~/.codex/sessions/`), so the user can read
+  it in vsagent. The runner leaves
+  the SDK's `persistSession` at its default (true) and never redirects
+  `CLAUDE_CONFIG_DIR`. Each step records its session id, which is the link from
+  a run to its transcripts. Showing transcripts in factory's own task view comes
+  later.
 - vsagent shows a factory session as `running` while its process is alive and
   `done` after it exits, grouped under the main repo. Its `sessions.list` takes 2 to
   12 s with about 1,370 sessions, so factory tracks live status itself from the SDK
@@ -325,8 +419,10 @@ Before a run reaches the human, it should be checked for:
    Definition of Done were followed, for example updating docs or memory files.
 
 These depend on the task, so they cannot be a fixed list in `factory.yml`. The
-project's fixed commands (test suite, lint, type check) are one input. The rest
-comes from a **verification plan** the implementer writes before it starts
+implementer runs the project's checks (test suite, lint, type check) as part of
+its work and saves their output as evidence, and the driver reruns the test
+suite as a backstop hard check (decision 2026-11-28). The rest comes from a
+**verification plan** the implementer writes before it starts
 coding: how each acceptance criterion and DoD item will be shown, which edge
 cases it expects, which nearby features to re-check, and what evidence each
 check should produce. If the plan involves a material product, architecture or
@@ -365,22 +461,20 @@ surface for now.
 
 ### 8.3 Mechanisms (initial design)
 
-Each project lists verifiers in `factory.yml` and they run in order. Each verifier
-produces items with status `pass | fail | blocked`, a note, and artifact paths.
-
-- `commands`: shell commands run in the worktree. Captures exit code, duration and
-  output (bounded, written to files). One item per command.
-- `driver`: a verification session the project defines (decision 2026-11-28),
-  because how behaviour is proven differs by project: a webapp in a browser, a
-  desktop app in a VM, a CLI in a terminal. The project's config gives its
-  instructions (usually a pointer to its verification skill), tools and MCP
-  servers, and optionally a dev server command that factory starts first. The
-  driver works through the verification plan and cites an artifact (screenshot,
-  recording, transcript) for each result; a result without one is `fail`.
+There is no separate command verifier (decision 2026-11-28): running the checks
+is part of the implementer's deliverable. The verify step runs one `driver`, a
+verification session the project defines, because how behaviour is proven
+differs by project: a webapp in a browser, a desktop app in a VM, a CLI in a
+terminal. The project's config gives its instructions (usually a pointer to its
+verification skill), tools and MCP servers, its test command, and optionally a
+dev server command that factory starts first. The driver reruns the test suite
+as a backstop (a failure blocks the run regardless of anything else), works
+through the verification plan, and cites an artifact (screenshot, recording,
+transcript) for each result; a result without one is `fail`.
 
 A project-owned pipeline such as vsagent's `pnpm verify-cloud` (E2B desktop VM)
-runs either as a `commands` entry or from the project's driver instructions;
-there is no separate verifier kind for it (decision 2026-11-28).
+runs from the project's driver instructions; there is no separate verifier kind
+for it (decision 2026-11-28).
 
 Before and after comparisons against base are deferred.
 
@@ -394,8 +488,8 @@ the real user path, capture the action and the resulting state, verify side
 effects, and keep evidence after cleanup.
 
 The evidence for a run lives at `~/.factory/runs/<run-id>/evidence/`: the
-driver's markdown write-up, the artifacts it cites, and the command results
-factory captured itself. The only structured part is a pass or fail per
+driver's markdown write-up, the artifacts it cites (including the transcript of
+its test rerun), and the check output the implementer saved. The only structured part is a pass or fail per
 acceptance criterion and DoD item, each linked to its artifacts, which the review
 page arranges evidence by and which factory uses to check them in the task on
 Approve. Git sha and cost come from the run and its steps (decision 2026-11-28).
@@ -411,12 +505,18 @@ Served by factoryd on 127.0.0.1. Live updates over server-sent events. Every API
 request carries a token from `factoryd.json`, and Host and Origin headers are
 checked, so other pages open in the browser cannot trigger a merge.
 
-- **Board** (the landing page): projects, their factory-relevant tasks, run
-  state per task, warnings (invalid config, watcher down, auto_commit on). Runs
+- **Multi-project**: every view spans all configured projects by default and can
+  be filtered to one. Every task, run and question is labelled with its project,
+  and URLs carry the project (for example `/p/<project-slug>/t/TASK-12`).
+- **Board** (the landing page): projects, their factory-relevant tasks (one card
+  per task showing its current run's state), warnings (invalid config, watcher
+  down, auto_commit on, main checkout off base). Runs
   waiting on the human (ready for review, an agent question, blocked) are
   highlighted, and an agent question can be answered inline from the board.
 - **Runs**: active and recent runs with current step, elapsed time and cost.
-- **Review page** (one per run): a single scrolling page in the order section 8.2
+- **Task page** (one per task): the current run's review page, with earlier runs
+  listed and each step linking to its session. The review page is a single
+  scrolling page in the order section 8.2
   describes: what changed from the user's point of view; unrequested changes;
   evidence per acceptance criterion and DoD item; deviations and open questions
   from the agent; the reviewer's review; the diff against base, file by file, in
@@ -429,6 +529,8 @@ checked, so other pages open in the browser cannot trigger a merge.
   2026-11-28).
 - **Metrics**: per-step and per-run time and cost, grouped by factory version and
   project (section 10).
+- Later: inline comments on evidence and diff lines, collected as a draft and
+  submitted together like a GitHub pull request review.
 
 ## 10. Metrics
 
@@ -443,7 +545,7 @@ the CLI for offline analysis. Budgets per run are enforced from the same numbers
 pnpm workspace, TypeScript, vitest.
 
 - `packages/core`: config, backlog adapter, git/worktrees, store, engine, runner
-  interface and SDK runner, verifiers, evidence writer. No HTTP.
+  interface with Claude and Codex runners, verify driver, evidence writer. No HTTP.
 - `packages/daemon`: factoryd entry, process lifecycle, HTTP API and SSE, CLI.
 - `packages/web`: React + Vite single-page app, built into static files that
   factoryd serves.
@@ -461,3 +563,5 @@ pnpm workspace, TypeScript, vitest.
 6. Resolved 2026-11-28 for now: setting sources `project` and `user`.
 7. Adding `factory.yml` to a managed repo is a change to that repo and needs the
    user's approval per project.
+8. Runner protocol for a provider-agnostic runner: ACP, AHP or vsagent's daemon
+   JSON-RPC (section 7).

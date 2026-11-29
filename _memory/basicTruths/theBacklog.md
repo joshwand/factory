@@ -10,6 +10,7 @@ Labels `m1` to `m4` mark the milestone each task belongs to:
 - m2: verify, review, fix loop and evidence.
 - m3: web app and the human approve/send-back loop.
 - m4: metrics, budgets and the Studio pilot.
+- later: future work outside the proof-of-concept milestones.
 
 Architecture belongs in [systemArchitecture.md](systemArchitecture.md) and the
 design doc; enduring decisions in [projectScope.md](projectScope.md).

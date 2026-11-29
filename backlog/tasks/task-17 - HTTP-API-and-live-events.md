@@ -4,7 +4,7 @@ title: HTTP API and live events
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-28T06:41:23Z'
+updated_date: '2026-11-29T06:10:30Z'
 labels:
   - m3
   - api
@@ -29,6 +29,7 @@ The web app needs read access to projects, runs, steps, diffs and evidence, acti
 - [ ] #4 API tests run against a temporary store
 - [ ] #5 Every request carries a token from factoryd.json, and Host and Origin are checked, so other local web pages cannot trigger actions
 - [ ] #6 factoryd.json gains the port
+- [ ] #7 Every task and question is addressed by project and task ID; task IDs repeat across projects
 <!-- AC:END -->
 
 ## Definition of Done

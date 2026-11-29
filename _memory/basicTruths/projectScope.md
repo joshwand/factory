@@ -7,6 +7,12 @@ architecture and workflow. Backlog is the execution and status source of truth.
 
 - Factory runs Agent SDK sessions itself, one `query()` per step, closed at step
   end, behind a `SessionRunner` interface so a vsagent-daemon runner can be added.
+- Multi-project: one factoryd serves every configured project. A task's identity
+  is project plus task ID everywhere (store, URLs, CLI, UI); every view spans all
+  projects and can be filtered to one (user, 2026-11-28).
+- The reviewer runs on a different model family through a Codex CLI runner
+  (user, 2026-11-28). A provider-agnostic runner protocol (ACP, AHP or vsagent's
+  JSON-RPC) is open.
 - Trigger: assignee `@factory` plus the project's "ready" status.
 - Agents run with `bypassPermissions` inside their worktree.
 - On human Approve, factory merges into the base branch itself (`--no-ff`), building
@@ -17,10 +23,10 @@ architecture and workflow. Backlog is the execution and status source of truth.
   standing repo rules) and then presents the full scope of the change to the human,
   with evidence, so they can check it matches their intent and send it back with
   comments. The human review and correction loop is a core process factory must
-  support (user, 2026-11-28; design section 8). Fixed per-project verifiers
-  (`commands` and a project-defined `driver`) are one input; most checks are
-  per task. vsagent needs its cloud desktop verify; Studio is a webapp that can be
-  verified locally. The implementer writes a verification plan before coding
+  support (user, 2026-11-28; design section 8). There are no fixed command
+  verifiers: the implementer runs the checks, and a project-defined `driver`
+  reruns the suite and works through the plan. vsagent needs its cloud desktop
+  verify; Studio is a webapp that can be verified locally. The implementer writes a verification plan before coding
   that covers every acceptance criterion and DoD item.
 - Any agent step can stop and ask the operator a question; the run waits for the
   human and the reply resumes the same session (user, 2026-11-28).
@@ -44,8 +50,9 @@ architecture and workflow. Backlog is the execution and status source of truth.
   checkout and only through the `backlog` CLI. Agents never edit task files.
 - Factory never holds an idle Claude session open (avoids two drivers when the user
   resumes a session from vsagent).
-- Factory never treats an agent's claim of passing tests as verification; it runs
-  the verifiers itself.
+- Factory never treats a bare claim of passing tests as verification. The
+  implementer saves the output of the checks it ran as evidence, and the project's
+  driver reruns the test suite as a backstop hard check (user, 2026-11-28).
 - Factory does not change a managed project's config or git settings without the
   user's approval.
 
