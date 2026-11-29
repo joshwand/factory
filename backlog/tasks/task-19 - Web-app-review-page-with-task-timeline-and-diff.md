@@ -4,7 +4,7 @@ title: 'Web app: review page with task, timeline and diff'
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-28T06:41:23Z'
+updated_date: '2026-11-29T03:27:56Z'
 labels:
   - m3
   - web
@@ -19,15 +19,14 @@ ordinal: 19000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The lightweight PR page where the user judges a run: task, timeline, diff, findings, evidence (design section 9).
+The page where the user judges a run against their intent. One scrolling page ordered so a typical task can be decided in a few minutes (design sections 8.2 and 9).
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Shows task description and acceptance criteria
-- [ ] #2 Step timeline with session id, model, duration and cost per step
-- [ ] #3 File-by-file diff against base
-- [ ] #4 Verified in a browser with screenshots in notes
+- [ ] #1 One scrolling page: what changed from the user's point of view first, then the sections added by TASK-29, then the file-by-file diff against base, rendered in the app
+- [ ] #2 Task description and acceptance criteria, step timeline (session id, model, duration and cost per step) and decision history follow the diff
+- [ ] #3 Verified in a browser with screenshots in notes
 <!-- AC:END -->
 
 ## Definition of Done

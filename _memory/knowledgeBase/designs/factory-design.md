@@ -393,14 +393,17 @@ features to re-check. Its proof standards apply to factory's evidence: exercise
 the real user path, capture the action and the resulting state, verify side
 effects, and keep evidence after cleanup.
 
-The bundle lives at `~/.factory/runs/<run-id>/evidence/` with `report.json`
-(run id, git ref and sha, verifier items, artifacts, driver cost and turns,
-allPassed), `evidence.md` (header, item table, links) and artifacts. The summary
-goes into the task's Implementation Notes. Its links point at the run's page in the
-factory web app, because the bundle lives outside the repo; a project can instead
-commit cited artifacts into the branch (as vsagent does under
-`docs/verify-evidence/<task-id>/`), in which case links are relative. Notes never
-contain absolute or home paths.
+The evidence for a run lives at `~/.factory/runs/<run-id>/evidence/`: the
+driver's markdown write-up, the artifacts it cites, and the command results
+factory captured itself. The only structured part is a pass or fail per
+acceptance criterion and DoD item, each linked to its artifacts, which the review
+page arranges evidence by and which factory uses to check them in the task on
+Approve. Git sha and cost come from the run and its steps (decision 2026-11-28).
+A summary goes into the task's Implementation Notes, with links to the run's page
+in the factory web app; notes never contain absolute or home paths. Factory does
+not copy artifacts into the branch. A project that wants evidence committed, as
+vsagent does under `docs/verify-evidence/<task-id>/`, has its agents do it as one
+of its repo rules.
 
 ## 9. Web app
 
@@ -408,16 +411,22 @@ Served by factoryd on 127.0.0.1. Live updates over server-sent events. Every API
 request carries a token from `factoryd.json`, and Host and Origin headers are
 checked, so other pages open in the browser cannot trigger a merge.
 
-- **Board**: projects, their factory-relevant tasks, run state per task (runs
-  waiting on the human, including agent questions, shown first), warnings
-  (invalid config, watcher down, auto_commit on).
+- **Board** (the landing page): projects, their factory-relevant tasks, run
+  state per task, warnings (invalid config, watcher down, auto_commit on). Runs
+  waiting on the human (ready for review, an agent question, blocked) are
+  highlighted, and an agent question can be answered inline from the board.
 - **Runs**: active and recent runs with current step, elapsed time and cost.
-- **Review page** (one per run), ordered as section 8.2 describes: what changed
-  from the user's point of view; unrequested changes; evidence per acceptance
-  criterion (screenshots, recordings, transcripts); deviations and open questions
-  from the agent; reviewer findings; diff against base, file by file. Task
-  description, step timeline (session ids, model, duration, cost) and decision
-  history are available below or on demand. Actions: Approve (merge), Send back (comment, starts a fix round), Abort.
+- **Review page** (one per run): a single scrolling page in the order section 8.2
+  describes: what changed from the user's point of view; unrequested changes;
+  evidence per acceptance criterion and DoD item; deviations and open questions
+  from the agent; the reviewer's review; the diff against base, file by file, in
+  the app. Screenshots and recordings show inline next to the criterion they
+  prove, and open full size in a viewer. An open agent question, with a reply
+  box, sits at the top. Task description, step timeline (session ids, model,
+  duration, cost) and decision history follow below. Actions: Approve (merge),
+  Send back (comment, starts a fix round), Abort.
+- No notifications outside the app for now (decisions in this section: user,
+  2026-11-28).
 - **Metrics**: per-step and per-run time and cost, grouped by factory version and
   project (section 10).
 

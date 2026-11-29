@@ -4,6 +4,7 @@ title: 'Engine: approve, send back and abort'
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:41:37Z'
+updated_date: '2026-11-29T03:28:07Z'
 labels:
   - m3
   - engine
@@ -11,6 +12,7 @@ dependencies:
   - TASK-13
   - TASK-14
   - TASK-30
+  - TASK-33
 references:
   - _memory/knowledgeBase/designs/factory-design.md
 ordinal: 31000
@@ -29,6 +31,8 @@ The engine side of the human decision: merge and finish, rerun with the human's 
 - [ ] #3 Abort stops any running session, marks the run aborted and comments on the task
 - [ ] #4 Every decision is recorded with its time so human wait time is measurable
 - [ ] #5 Demonstrated end to end on a scratch repo
+- [ ] #6 Approve checks in the task the acceptance criteria and DoD items the evidence shows as passed
+- [ ] #7 A reply to an agent question resumes the asking session through the same path as the TASK-33 CLI command
 <!-- AC:END -->
 
 ## Definition of Done
