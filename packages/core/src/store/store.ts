@@ -174,6 +174,17 @@ export interface TaskHold {
   updatedAt: EpochMs;
 }
 
+/** What a committed write touched; delivered to Store.onChange listeners. */
+export interface StoreChange {
+  kind: "run" | "step" | "event";
+  id: number;
+  runId?: number;
+  projectId?: number;
+  taskId?: string;
+}
+
+export type StoreChangeListener = (change: StoreChange) => void;
+
 export interface HeldWrite {
   id: number;
   projectId: number;
@@ -336,6 +347,10 @@ export class Store {
     private readonly now: () => EpochMs = Date.now,
   ) {}
 
+  private readonly listeners = new Set<StoreChangeListener>();
+  /** Changes written inside the open transaction, delivered after its commit. */
+  private pendingChanges: StoreChange[] = [];
+
   static open(path: string, now?: () => EpochMs): Store {
     return new Store(openDatabase(path), now);
   }
@@ -347,7 +362,67 @@ export class Store {
   /** Runs fn in a transaction; a call made inside an open transaction joins it. */
   transaction<T>(fn: () => T): T {
     if (this.db.isTransaction) return fn();
-    return transaction(this.db, fn);
+    let result: T;
+    try {
+      result = transaction(this.db, fn);
+    } catch (err) {
+      this.pendingChanges = [];
+      throw err;
+    }
+    this.flushChanges();
+    return result;
+  }
+
+  /**
+   * Calls listener after each committed write to runs, steps or events. Writes inside
+   * transaction() are delivered after the outermost commit and dropped on rollback.
+   * A throwing listener is ignored. Returns a function that removes the listener.
+   */
+  onChange(listener: StoreChangeListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emitChange(change: StoreChange): void {
+    if (this.listeners.size === 0) return;
+    this.pendingChanges.push(change);
+    if (!this.db.isTransaction) this.flushChanges();
+  }
+
+  private flushChanges(): void {
+    const changes = this.pendingChanges;
+    this.pendingChanges = [];
+    for (const change of changes) {
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(change);
+        } catch {
+          // A listener failure must not affect the write that already committed.
+        }
+      }
+    }
+  }
+
+  private runChange(run: Pick<Run, "id" | "projectId" | "taskId">): StoreChange {
+    return { kind: "run", id: run.id, runId: run.id, projectId: run.projectId, taskId: run.taskId };
+  }
+
+  private emitStepChange(stepId: number): void {
+    if (this.listeners.size === 0) return;
+    const r = this.get(
+      "SELECT s.run_id, r.project_id, r.task_id FROM steps s JOIN runs r ON r.id = s.run_id WHERE s.id = ?",
+      stepId,
+    );
+    if (!r) return;
+    this.emitChange({
+      kind: "step",
+      id: stepId,
+      runId: r.run_id as number,
+      projectId: r.project_id as number,
+      taskId: r.task_id as string,
+    });
   }
 
   private all(sql: string, ...params: SQLInputValue[]): Row[] {
@@ -479,7 +554,9 @@ export class Store {
         now,
         now,
       );
-      return this.getRun(id)!;
+      const run = this.getRun(id)!;
+      this.emitChange(this.runChange(run));
+      return run;
     });
   }
 
@@ -490,6 +567,9 @@ export class Store {
 
   updateRun(id: number, patch: RunPatch): void {
     this.update("runs", id, RUN_COLUMNS, patch, { updated_at: this.now() });
+    if (this.listeners.size === 0) return;
+    const r = this.get("SELECT id, project_id, task_id FROM runs WHERE id = ?", id);
+    if (r) this.emitChange(this.runChange({ id, projectId: r.project_id as number, taskId: r.task_id as string }));
   }
 
   /** Runs for a task, oldest first. */
@@ -547,6 +627,7 @@ export class Store {
         input.model ?? null,
         input.settingSources ? json(input.settingSources) : null,
       );
+      this.emitStepChange(id);
       return this.getStep(id)!;
     });
   }
@@ -558,6 +639,7 @@ export class Store {
 
   updateStep(id: number, patch: StepPatch): void {
     this.update("steps", id, STEP_COLUMNS, patch);
+    this.emitStepChange(id);
   }
 
   /** Records session identity and metrics on a step. */
@@ -701,7 +783,16 @@ export class Store {
       json(input.payload ?? {}),
       this.now(),
     );
-    return toEvent(this.get("SELECT * FROM events WHERE id = ?", id)!);
+    const event = toEvent(this.get("SELECT * FROM events WHERE id = ?", id)!);
+    const payloadRunId = (event.payload as { runId?: unknown } | null)?.runId;
+    this.emitChange({
+      kind: "event",
+      id,
+      projectId: event.projectId,
+      ...(event.taskId === null ? {} : { taskId: event.taskId }),
+      ...(typeof payloadRunId === "number" ? { runId: payloadRunId } : {}),
+    });
+    return event;
   }
 
   listUnprocessedEvents(limit?: number): StoredEvent[] {
