@@ -18,7 +18,7 @@ architecture and workflow. Backlog is the execution and status source of truth.
   with evidence, so they can check it matches their intent and send it back with
   comments. The human review and correction loop is a core process factory must
   support (user, 2026-11-28; design section 8). Fixed per-project verifiers
-  (`commands`, a project-defined `driver`, `external`) are one input; most checks are
+  (`commands` and a project-defined `driver`) are one input; most checks are
   per task. vsagent needs its cloud desktop verify; Studio is a webapp that can be
   verified locally. The implementer writes a verification plan before coding
   that covers every acceptance criterion and DoD item.

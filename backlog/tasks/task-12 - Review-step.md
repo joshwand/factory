@@ -4,7 +4,7 @@ title: Review step
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:52Z'
-updated_date: '2026-11-29T02:32:01Z'
+updated_date: '2026-11-29T03:01:06Z'
 labels:
   - m2
   - review
@@ -24,12 +24,12 @@ Every change gets an adversarial review by a different model before a human sees
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Reviewer session gets the task, the diff against base and verify results, and must return findings matching a zod schema (severity blocking/minor/nit, file, line, summary, scenario)
+- [ ] #1 Reviewer session gets the task, the verification plan, the diff against base and verify results, and returns a markdown review plus one flag saying whether anything in it blocks merging
 - [ ] #2 Reviewer model differs from the implementer model; config that sets them equal is rejected
 - [ ] #3 The reviewer cannot modify the worktree (enforced by tool restrictions, checked by test)
-- [ ] #4 Findings are stored as review findings on the run and summarised in task notes
+- [ ] #4 The review is stored on the run and summarised in task notes
 - [ ] #5 Reviewer sessions are restricted with the SDK tools option to read-only tools, with the diff passed in the prompt; an opt-in live test shows a write attempt fails
-- [ ] #6 The reviewer also receives the verification plan, checks the project's CLAUDE.md/AGENTS.md and the task's DoD against the diff, calls out changes the task did not ask for, and notes what the plan missed
+- [ ] #6 The reviewer checks the project's CLAUDE.md/AGENTS.md and the task's DoD against the diff, calls out changes the task did not ask for, and notes what the plan missed
 <!-- AC:END -->
 
 ## Definition of Done

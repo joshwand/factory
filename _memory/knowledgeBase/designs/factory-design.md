@@ -196,9 +196,10 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   taken as verification.
 - **review**: a separate session on a different model reads the diff against base,
   the task, the verification plan, the verify output and the project's
-  CLAUDE.md/AGENTS.md, and returns findings as JSON
-  (`{severity: blocking|minor|nit, file, line, summary, scenario}`), calling out
-  changes the task did not ask for (section 8.2). The reviewer
+  CLAUDE.md/AGENTS.md. It returns a markdown review, calling out changes the
+  task did not ask for (section 8.2), and one flag saying whether anything in it
+  blocks merging; the flag is all the fix loop needs (decision 2026-11-28). The
+  reviewer
   cannot edit files: its session is restricted with the SDK `tools` option to
   read-only tools and the diff is passed in the prompt.
 - **fix**: resumes the implement session (`resume: <session-id>`) with the blocking
@@ -376,8 +377,10 @@ produces items with status `pass | fail | blocked`, a note, and artifact paths.
   servers, and optionally a dev server command that factory starts first. The
   driver works through the verification plan and cites an artifact (screenshot,
   recording, transcript) for each result; a result without one is `fail`.
-- `external`: runs a project-owned script and reads its `report.json`. Intended for
-  vsagent's `pnpm verify-cloud --checklist ... --task ...` (E2B desktop VM).
+
+A project-owned pipeline such as vsagent's `pnpm verify-cloud` (E2B desktop VM)
+runs either as a `commands` entry or from the project's driver instructions;
+there is no separate verifier kind for it (decision 2026-11-28).
 
 Before and after comparisons against base are deferred.
 
