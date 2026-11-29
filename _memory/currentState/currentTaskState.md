@@ -1,18 +1,28 @@
 # Task state
 
 ## Current goal
-Finish milestone m1: an `@factory` task in a watched project goes from queued run to a
-commit on its run branch and the task in Pending Review.
+Build the read-only web slice (TASK-17 HTTP API, TASK-18 board, TASK-19 task page)
+so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
 
 ## Current mode
-ACT. Milestone m1 is complete: TASK-1 to TASK-10, TASK-25 to TASK-28 and TASK-32 are
-Done and merged on main. Nothing in progress; m2 not started (needs the user's go).
+PLAN. Task info updated for the reorder (user, 2026-11-28); implementation not
+started. TASK-17, 18 and 19 are priority high; TASK-19 must be verified against
+factory run 1 (TASK-38).
 
 ## Current status
-- factoryd drives the engine end to end; proven live on a scratch repo (TASK-27):
-  four tasks to Pending Review, SIGKILL restart recovery, vsagent display confirmed.
-- Tests on main: core 152 passed + 2 skipped (opt-in live runner tests,
-  FACTORY_LIVE_TESTS=1), daemon 23, web 1; build and typecheck clean.
+- m1 complete. The design was reworked on 2026-11-28 (verification plan, human
+  review loop, operator questions, project-specific driver, Codex reviewer runner,
+  human intervention flows, multi-project, mermaid diagrams); see design sections
+  6 to 9 and projectScope.md.
+- Dogfooding works: this repo has factory.yml and is registered in ~/.factory.
+  Run 1 delivered TASK-38 unattended (76 s, $0.29); evidence in
+  ~/.factory/runs/1/evidence/evidence.md; merged as be20d9b. Run 1's store state
+  is still awaiting-human (no approve flow yet); its worktree and branch were
+  removed by hand.
+- factoryd is stopped. Start it with
+  `node packages/daemon/dist/cli.js start` from the repo (PATH with asdf shims);
+  its log does not record run transitions yet (TASK-39), so watch state.db events.
+- Tests on main: core 155 passed + 2 skipped, daemon 23, web 1.
 - Concurrency stays 1 until after the Studio pilot (projectScope.md).
 - Known gaps: a crash inside createRunWorktree before its path is saved blocks the
   rerun; global budgets/models are read once at factoryd start; the backlog check
@@ -20,10 +30,12 @@ Done and merged on main. Nothing in progress; m2 not started (needs the user's g
 - Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
 
 ## Next steps
-1. Propose the m2 batch to the user (verify, review, fix loop, evidence) and the
-   small fixes listed under known gaps.
+1. Implement TASK-17, then TASK-18, then TASK-19 (each via a subagent in its own
+   worktree, or as a factory dogfood run), verifying TASK-19 against run 1.
+2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
 
 ## Action log
+- 2026-11-28: design review decisions recorded; first dogfood run (TASK-38) merged be20d9b; TASK-39/40 filed; read-only UI slice (TASK-17/18/19) brought forward.
 - 2026-11-28: TASK-27 live runs and restart tests passed; user confirmed vsagent; m1 complete.
 - 2026-11-28: TASK-26 merged (briefs A f2176b0, B 2bc8181) and closed; factoryd now drives the engine.
 - 2026-11-28: TASK-10/25/28/32 merged and closed (main 0d9d588 and the state commit after it).
