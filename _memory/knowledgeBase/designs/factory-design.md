@@ -35,7 +35,8 @@ integration, Codex sessions, automatic task creation or planning.
   merge). Each agent step is one Claude Code session turn sequence.
 - **Review**: factory's lightweight pull-request record for a run: branch, base,
   diff, review findings, evidence, decision history.
-- **Evidence bundle**: the verification output for a run (section 8).
+- **Evidence bundle**: the verification results and artifacts for a run, and the
+  material the human reviews it from (section 8).
 
 ## 3. Components
 
@@ -115,8 +116,8 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
 
 - **Reading**: the watcher's `--json --watch` stream for change detection;
   `backlog task view <id> --json` for full task content when a run starts.
-- **Writing**: factory is the only writer of status, assignee, comments and notes
-  for tasks it runs, and always writes against the main checkout
+- **Writing**: factory is the only writer of status, assignee, comments, notes,
+  the implementation plan and acceptance criteria checks for tasks it runs, and always writes against the main checkout
   (`BACKLOG_CWD=<main checkout>`). An uncommitted task edit inside a worktree is
   invisible to the main checkout and to the watcher, so agents never edit task
   files. Project CLAUDE.md files often tell agents to update tasks through the CLI,
@@ -165,6 +166,7 @@ queued -> claimed -> worktree -> prepare -> implement -> sync -> verify -> revie
                                                           +--(clean, or rounds exhausted)--> evidence -> awaiting-human
 awaiting-human --approve--> merge -> done
 awaiting-human --send back (comment)--> fix -> verify -> review -> ... -> awaiting-human
+any agent step --asks the operator--> awaiting-human (question) --reply--> same session resumes
 any step --error / budget exceeded / abort--> blocked (task gets a comment; run visible in web app)
 ```
 
@@ -183,15 +185,19 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   the conflicted files listed, then verify and review again.
 - **implement**: a session with the task's description, acceptance criteria,
   definition of done and references, plus the project's own CLAUDE.md/AGENTS.md
-  (loaded through the project setting source). The agent commits at checkpoints and
-  ends with a structured summary (what changed, what was verified, what is left).
+  (loaded through the project setting source). The agent writes a verification
+  plan before coding (section 8.1), commits at checkpoints and ends with a
+  structured summary (what changed, what was verified, what is left, the plan).
   Until verify and review exist (m1), a finished implement step moves the task to
   `review`; afterwards the evidence step owns that transition.
-- **verify**: factory runs the project's verifiers itself (section 8). An agent's
-  claim that tests pass is never taken as verification.
+- **verify**: factory runs the project's verifiers itself, and the driver works
+  through the verification plan (section 8). An agent's claim that tests pass is never
+  taken as verification.
 - **review**: a separate session on a different model reads the diff against base,
-  the task and the verify output, and returns findings as JSON
-  (`{severity: blocking|minor|nit, file, line, summary, scenario}`). The reviewer
+  the task, the verification plan, the verify output and the project's
+  CLAUDE.md/AGENTS.md, and returns findings as JSON
+  (`{severity: blocking|minor|nit, file, line, summary, scenario}`), calling out
+  changes the task did not ask for (section 8.2). The reviewer
   cannot edit files: its session is restricted with the SDK `tools` option to
   read-only tools and the diff is passed in the prompt.
 - **fix**: resumes the implement session (`resume: <session-id>`) with the blocking
@@ -211,6 +217,13 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
   While the merge waits for the main checkout, the merge commit is kept at
   `refs/factory/pending-merge/<branch>`; a retry re-merges against the current base
   tip.
+- **Operator questions**: any agent step can stop and ask the operator a
+  question or raise an issue (user requirement, 2026-11-28), through a small
+  factory-provided MCP tool that records the question and tells the agent to end
+  its turn. The run waits in `awaiting-human` with the question shown on its page
+  and as a task comment; the reply goes through the same comment box as a
+  send-back and resumes the same session. Step prompts tell agents to ask rather
+  than guess, narrow scope or substitute an easier task.
 - **Concurrency**: the engine runs one run at a time until the run queue task adds
   configurable limits.
 - **Restart**: steps are recorded before they start, with the claude child pid of
@@ -284,22 +297,95 @@ any step --error / budget exceeded / abort--> blocked (task gets a comment; run 
 - The runner sits behind a `SessionRunner` interface so a vsagent-daemon-backed
   runner (factory as a vsagent JSON-RPC client) can replace it later.
 
-## 8. Verification and evidence
+## 8. Verification and the human review loop
 
-Verification varies per project, so each project lists verifiers in `factory.yml`
-and they run in order. Each verifier produces items with status
-`pass | fail | blocked`, a note, and artifact paths.
+Verification has two jobs. Factory checks that the agent did the work properly,
+and then it shows the work to the human so they can check it matches what they
+meant. The second job is the core loop factory exists to support; the first job
+makes it cheaper by catching what can be caught before a human spends time on it.
+
+Most of this is guidance in step prompts. Current agents follow instructions
+well enough that factory adds a schema, step or workflow state only where a
+failure has actually been seen (user, 2026-11-28).
+
+### 8.1 Checking the agent's work
+
+Before a run reaches the human, it should be checked for:
+
+1. **Completeness**: every part of the task is done, including each acceptance
+   criterion and Definition of Done item.
+2. **Edge cases**: the cases the task implies without listing them, such as empty
+   or invalid input, error paths, and other entry points to the same feature.
+3. **No regressions**: existing functionality still works, including behaviour
+   near the change that the test suite does not cover.
+4. **Standing repo rules**: the project's CLAUDE.md, AGENTS.md and the task's
+   Definition of Done were followed, for example updating docs or memory files.
+
+These depend on the task, so they cannot be a fixed list in `factory.yml`. The
+project's fixed commands (test suite, lint, type check) are one input. The rest
+comes from a **verification plan** the implementer writes before it starts
+coding: how each acceptance criterion and DoD item will be shown, which edge
+cases it expects, which nearby features to re-check, and what evidence each
+check should produce. If the plan involves a material product, architecture or
+workflow decision, the implementer asks the operator before coding (section 6,
+operator questions). The plan is part of the implement step's summary, and
+factory writes it into the task's Implementation Plan field. The verify step
+works through it; the reviewer judges the result against it, checks the
+standing rules (4) against the diff, and says what the plan missed.
+
+An agent's claim that a check passed is never accepted on its own; each result
+cites an artifact. The evidence reports a result per acceptance criterion and
+DoD item, and on Approve factory checks the ones shown as passed in the task.
+
+### 8.2 Presenting the work for the human's intent check
+
+Only the human can say whether the work matches their intent. A task description
+records intent imperfectly, and an agent can meet every listed criterion and
+still build something other than what was meant. Factory's part is to show the
+full scope of the change in a form that is fast to review, and to make
+correction cheap.
+
+- **Full scope**: everything the run changed, including changes the task did not
+  ask for (refactors, dependency or config changes, deleted code, docs). The
+  reviewer calls out the unrequested ones, and the presentation shows them first.
+- **Shown, with evidence**: each claim about behaviour is backed by whichever
+  artifact shows it fastest: a screenshot, a short screen recording, a terminal
+  transcript, test output.
+- **Easy to digest**: first what changed from the user's point of view, then
+  evidence per acceptance criterion, then deviations and judgment calls, then the
+  diff. A typical task should be decidable in a few minutes.
+- **Correction**: the human sends the run back with a free-text comment, and the
+  next presentation shows what changed in response.
+
+The run's review page in the web app (section 9) is the only presentation
+surface for now.
+
+### 8.3 Mechanisms (initial design)
+
+Each project lists verifiers in `factory.yml` and they run in order. Each verifier
+produces items with status `pass | fail | blocked`, a note, and artifact paths.
 
 - `commands`: shell commands run in the worktree. Captures exit code, duration and
   output (bounded, written to files). One item per command.
 - `agent-checklist`: starts the project's dev server from the worktree, then runs a
-  driver session with browser tools (chrome-devtools MCP) against it. The checklist
-  comes from the task's acceptance criteria or a file named in config. Modelled on
-  vsagent's verify-cloud: the driver must return one verdict per item citing a
-  screenshot it took, and an item without a valid citation is `fail`. Suits
-  webapps such as Studio.
+  driver session against it with browser tools (chrome-devtools MCP, including
+  screencast for recordings) and a shell for transcripts. It works through the
+  verification plan. Modelled on vsagent's verify-cloud: the driver cites an
+  artifact for each verdict, and a verdict without one is `fail`. Suits webapps
+  such as Studio.
 - `external`: runs a project-owned script and reads its `report.json`. Intended for
   vsagent's `pnpm verify-cloud --checklist ... --task ...` (E2B desktop VM).
+
+Before and after comparisons against base are deferred.
+
+A project-local verification skill, as produced by the user's
+`create-verification-skill` skill (`.claude/skills/verify-<app>/`), is optional
+but strongly recommended when onboarding a project. Factory does not parse it;
+sessions read it like any other skill. It documents how to launch, check and drive
+the real app and capture evidence, plus a feature map that helps pick nearby
+features to re-check. Its proof standards apply to factory's evidence: exercise
+the real user path, capture the action and the resulting state, verify side
+effects, and keep evidence after cleanup.
 
 The bundle lives at `~/.factory/runs/<run-id>/evidence/` with `report.json`
 (run id, git ref and sha, verifier items, artifacts, driver cost and turns,
@@ -316,13 +402,16 @@ Served by factoryd on 127.0.0.1. Live updates over server-sent events. Every API
 request carries a token from `factoryd.json`, and Host and Origin headers are
 checked, so other pages open in the browser cannot trigger a merge.
 
-- **Board**: projects, their factory-relevant tasks, run state per task, warnings
+- **Board**: projects, their factory-relevant tasks, run state per task (runs
+  waiting on the human, including agent questions, shown first), warnings
   (invalid config, watcher down, auto_commit on).
 - **Runs**: active and recent runs with current step, elapsed time and cost.
-- **Review page** (one per run): task description and acceptance criteria; step
-  timeline with session ids, model, duration, cost; diff against base, file by
-  file; reviewer findings; verify output; evidence with screenshots; decision
-  history. Actions: Approve (merge), Send back (comment, starts a fix round), Abort.
+- **Review page** (one per run), ordered as section 8.2 describes: what changed
+  from the user's point of view; unrequested changes; evidence per acceptance
+  criterion (screenshots, recordings, transcripts); deviations and open questions
+  from the agent; reviewer findings; diff against base, file by file. Task
+  description, step timeline (session ids, model, duration, cost) and decision
+  history are available below or on demand. Actions: Approve (merge), Send back (comment, starts a fix round), Abort.
 - **Metrics**: per-step and per-run time and cost, grouped by factory version and
   project (section 10).
 

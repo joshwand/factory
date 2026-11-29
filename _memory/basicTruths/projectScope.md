@@ -13,9 +13,20 @@ architecture and workflow. Backlog is the execution and status source of truth.
   the merge in a temporary worktree of base and fast-forwarding the main checkout
   only when it is clean and on base. The main checkout stays on main: factory never
   switches it and warns when it is on another branch.
-- Verification is configured per project (`commands`, `agent-checklist`,
-  `external`). vsagent needs its cloud desktop verify; Studio is a webapp that can
-  be verified locally.
+- Verification checks the agent's work (completeness, edge cases, no regressions,
+  standing repo rules) and then presents the full scope of the change to the human,
+  with evidence, so they can check it matches their intent and send it back with
+  comments. The human review and correction loop is a core process factory must
+  support (user, 2026-11-28; design section 8). Fixed per-project verifiers
+  (`commands`, `agent-checklist`, `external`) are one input; most checks are
+  per task. vsagent needs its cloud desktop verify; Studio is a webapp that can be
+  verified locally. The implementer writes a verification plan before coding
+  that covers every acceptance criterion and DoD item.
+- Any agent step can stop and ask the operator a question; the run waits for the
+  human and the reply resumes the same session (user, 2026-11-28).
+- Prefer guidance in step prompts over schemas, steps and workflow states; add
+  structure only where an agent failure has actually been seen (user,
+  2026-11-28).
 - Pilot project: Studio (`../drama-studio`, moved from `../misc/`
   and renamed from `comfyui-minimax-i2v-auto-prompt-hearmeman` on 2026-11-28).
 - Sessions load `project` and `user` setting sources for now.
