@@ -11,6 +11,9 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `config/`: factory home, global config and per-project `factory.yml` schemas
     (zod), Backlog.md config discovery and status-map validation.
   - `store/`: SQLite (`node:sqlite`) migrations and the `Store` repository class.
+    `sqlite.ts` loads `node:sqlite` through `createRequire` with `process.emitWarning`
+    wrapped for that one call, so its ExperimentalWarning is dropped; import
+    `DatabaseSync` from there, not from `node:sqlite` (type imports are fine).
   - `git/`: run worktrees, diff against merge base, merge in a temporary worktree
     with fast-forward of the main checkout, removal and prune.
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
