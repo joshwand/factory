@@ -39,6 +39,9 @@ export type RouteMatch =
   | { kind: "not-found" };
 
 const PARAM_PREFIX = ":";
+/** A final `*name` segment captures the rest of the path (one or more segments, joined by "/"). */
+const REST_PREFIX = "*";
+const PATH_SEPARATOR = "/";
 const HEAD_METHOD = "HEAD";
 const GET_METHOD = "GET";
 
@@ -46,7 +49,7 @@ function splitPath(pathname: string): string[] {
   return pathname.split("/").filter((s) => s.length > 0);
 }
 
-/** Path patterns with `:name` segments; HEAD is answered by the GET handler. */
+/** Path patterns with `:name` and a trailing `*name` segment; HEAD is answered by the GET handler. */
 export class Router {
   private readonly routes: Route[] = [];
 
@@ -73,19 +76,34 @@ export class Router {
   }
 }
 
+function decodeSegment(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
 function matchSegments(pattern: string[], actual: string[]): Record<string, string> | undefined {
-  if (pattern.length !== actual.length) return undefined;
+  const rest = pattern.at(-1)?.startsWith(REST_PREFIX) ? pattern.at(-1)! : undefined;
+  const fixed = rest ? pattern.length - 1 : pattern.length;
+  if (rest ? actual.length <= fixed : actual.length !== fixed) return undefined;
   const params: Record<string, string> = {};
-  for (let i = 0; i < pattern.length; i++) {
+  for (let i = 0; i < fixed; i++) {
     const p = pattern[i]!;
-    let a: string;
-    try {
-      a = decodeURIComponent(actual[i]!);
-    } catch {
-      return undefined;
-    }
+    const a = decodeSegment(actual[i]!);
+    if (a === undefined) return undefined;
     if (p.startsWith(PARAM_PREFIX)) params[p.slice(PARAM_PREFIX.length)] = a;
     else if (p !== a) return undefined;
+  }
+  if (rest) {
+    const decoded: string[] = [];
+    for (const segment of actual.slice(fixed)) {
+      const a = decodeSegment(segment);
+      if (a === undefined) return undefined;
+      decoded.push(a);
+    }
+    params[rest.slice(REST_PREFIX.length)] = decoded.join(PATH_SEPARATOR);
   }
   return params;
 }

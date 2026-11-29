@@ -2,8 +2,9 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
-import { API_PREFIX, registerApiRoutes } from "./api-routes.js";
+import { API_PREFIX, type BaseBranchResolver, registerApiRoutes } from "./api-routes.js";
 import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, presentedToken, tokenCookie, tokensMatch } from "./auth.js";
+import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
 import { HttpError, Router, sendError, sendJson } from "./router.js";
 
 const ROOT_PATH = "/";
@@ -13,6 +14,12 @@ export interface HttpServerOptions {
   token: string;
   /** Port to bind on 127.0.0.1; 0 picks a free port. */
   port: number;
+  /** FACTORY_HOME, where run evidence folders live. */
+  home: string;
+  /** Defaults to reading baseBranch from the project's factory.yml. */
+  resolveBaseBranch?: BaseBranchResolver;
+  /** Interval between SSE heartbeat comments; defaults to SSE_HEARTBEAT_MS. */
+  sseHeartbeatMs?: number;
   log?: Logger;
   now?: () => number;
 }
@@ -21,7 +28,9 @@ export interface FactoryHttpServer {
   /** The bound port (differs from the requested one when that was 0). */
   port: number;
   router: Router;
-  /** Stops listening and destroys open connections. */
+  /** Number of open /api/events streams (each holds one store change listener). */
+  sseClientCount(): number;
+  /** Ends open event streams, stops listening and destroys open connections. */
   close(): Promise<void>;
 }
 
@@ -29,7 +38,14 @@ export interface FactoryHttpServer {
 export async function startHttpServer(options: HttpServerOptions): Promise<FactoryHttpServer> {
   const log = options.log ?? silentLogger;
   const router = new Router();
-  registerApiRoutes(router, { store: options.store, ...(options.now ? { now: options.now } : {}) });
+  const sse = new SseHub(options.store, options.sseHeartbeatMs ?? SSE_HEARTBEAT_MS);
+  registerApiRoutes(router, {
+    store: options.store,
+    home: options.home,
+    sse,
+    ...(options.resolveBaseBranch ? { resolveBaseBranch: options.resolveBaseBranch } : {}),
+    ...(options.now ? { now: options.now } : {}),
+  });
 
   let boundPort = options.port;
   const server: Server = createServer((req, res) => {
@@ -99,10 +115,11 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
   let closing: Promise<void> | undefined;
   const close = (): Promise<void> => {
     closing ??= new Promise<void>((resolve) => {
+      sse.closeAll();
       server.close(() => resolve());
       server.closeAllConnections();
     });
     return closing;
   };
-  return { port: boundPort, router, close };
+  return { port: boundPort, router, sseClientCount: () => sse.clientCount, close };
 }

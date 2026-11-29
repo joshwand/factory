@@ -1,5 +1,7 @@
-import { type Project, type Run, type Store, TERMINAL_RUN_STATES } from "@factory/core";
+import { type Project, type Run, type Store, TERMINAL_RUN_STATES, diffRun, gitRaw, loadProject } from "@factory/core";
 import { STATUS } from "./auth.js";
+import { evidenceRoot, listEvidence, openEvidenceFile, streamEvidence } from "./evidence.js";
+import type { SseFilter, SseHub } from "./events.js";
 import { HttpError, type Router } from "./router.js";
 
 export const API_PREFIX = "/api";
@@ -7,9 +9,31 @@ export const API_PREFIX = "/api";
 export const TASK_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*-\d+(\.\d+)*$/;
 const RUN_ID_PATTERN = /^[1-9]\d*$/;
 
+/** The base branch a project's runs diff against, or undefined when the project cannot be loaded. */
+export type BaseBranchResolver = (project: Project) => Promise<string | undefined>;
+
+/** Reads the base branch from the project's factory.yml, the way the engine loads projects. */
+export const resolveBaseBranchFromConfig: BaseBranchResolver = async (project) => {
+  const loaded = await loadProject(project.mainPath);
+  return loaded.enabled ? loaded.config.baseBranch : undefined;
+};
+
 export interface ApiDeps {
   store: Store;
+  /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
+  home: string;
+  sse: SseHub;
+  resolveBaseBranch?: BaseBranchResolver;
   now?: () => number;
+}
+
+const HEAD_METHOD = "HEAD";
+const BRANCH_REF_PREFIX = "refs/heads/";
+
+/** True when `refs/heads/<branch>` exists in the checkout (exit status of rev-parse, not its output). */
+async function branchExists(checkout: string, branch: string): Promise<boolean> {
+  const result = await gitRaw(checkout, ["rev-parse", "--verify", "--quiet", `${BRANCH_REF_PREFIX}${branch}`]);
+  return result.code === 0;
 }
 
 export interface RunSummary {
@@ -74,6 +98,14 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   const { store } = deps;
   const now = deps.now ?? Date.now;
+  const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
+
+  const runById = (raw: string): Run => {
+    const id = validRunId(raw);
+    const run = store.getRun(id);
+    if (!run) throw notFound("run", String(id));
+    return run;
+  };
 
   router.get(`${API_PREFIX}/projects`, () => ({
     projects: store.listProjects().map((p) => {
@@ -152,5 +184,46 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       findings: store.listFindings(id),
       decisions: store.listDecisions(id),
     };
+  });
+
+  router.get(`${API_PREFIX}/runs/:id/diff`, async ({ params }) => {
+    const run = runById(params.id!);
+    const project = store.getProject(run.projectId);
+    if (!project) throw notFound("project", String(run.projectId));
+    if (run.branch === null || !(await branchExists(project.mainPath, run.branch))) {
+      throw new HttpError(STATUS.conflict, "branch-missing", `run ${run.id} has no branch in ${project.mainPath}`);
+    }
+    const baseBranch = await resolveBaseBranch(project);
+    if (baseBranch === undefined) {
+      throw new HttpError(STATUS.conflict, "project-unavailable", `project ${project.slug} could not be loaded`);
+    }
+    if (!(await branchExists(project.mainPath, baseBranch))) {
+      throw new HttpError(STATUS.conflict, "base-branch-missing", `base branch ${baseBranch} not found`);
+    }
+    const diff = await diffRun({ mainCheckout: project.mainPath, branch: run.branch, baseBranch });
+    return { mergeBase: diff.mergeBase, files: diff.files, unified: diff.unified };
+  });
+
+  router.get(`${API_PREFIX}/runs/:id/evidence`, async ({ params }) => {
+    const run = runById(params.id!);
+    return { runId: run.id, files: await listEvidence(evidenceRoot(deps.home, run.id)) };
+  });
+
+  router.get(`${API_PREFIX}/runs/:id/evidence/*path`, async ({ req, res, params }) => {
+    const run = runById(params.id!);
+    const file = await openEvidenceFile(evidenceRoot(deps.home, run.id), params.path!);
+    if (!file) throw new HttpError(STATUS.notFound, "not-found", "evidence file not found");
+    await streamEvidence(res, file, req.method === HEAD_METHOD);
+    return undefined;
+  });
+
+  router.get(`${API_PREFIX}/events`, ({ res, query }) => {
+    const filter: SseFilter = {};
+    const slug = query.get("project");
+    if (slug !== null) filter.projectId = projectBySlug(store, slug).id;
+    const runParam = query.get("run");
+    if (runParam !== null) filter.runId = runById(runParam).id;
+    deps.sse.open(res, filter);
+    return undefined;
   });
 }

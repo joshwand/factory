@@ -16,6 +16,7 @@ export const STATUS = {
   forbidden: 403,
   notFound: 404,
   methodNotAllowed: 405,
+  conflict: 409,
   misdirected: 421,
   internalError: 500,
 } as const;

@@ -1,0 +1,150 @@
+import type { ServerResponse } from "node:http";
+import type { Store, StoreChange } from "@factory/core";
+import { STATUS } from "./auth.js";
+
+/** Interval between SSE heartbeat comments that keep idle proxies and browsers connected. */
+export const SSE_HEARTBEAT_MS = 15_000;
+export const SSE_CONTENT_TYPE = "text/event-stream; charset=utf-8";
+const HEARTBEAT_COMMENT = ": heartbeat\n\n";
+const CONNECTED_COMMENT = ": connected\n\n";
+
+export interface RunChangeData {
+  kind: "run";
+  id: number;
+  projectSlug: string;
+  taskId: string;
+  state: string;
+  outcome: string | null;
+  updatedAt: number;
+}
+
+export interface StepChangeData {
+  kind: "step";
+  id: number;
+  runId: number;
+  role: string;
+  state: string;
+  model: string | null;
+  costUsd: number | null;
+  endedAt: number | null;
+}
+
+export interface EventChangeData {
+  kind: "event";
+  id: number;
+  runId: number | null;
+  projectSlug: string | null;
+  taskId: string | null;
+}
+
+export type ChangeData = RunChangeData | StepChangeData | EventChangeData;
+
+export interface SseFilter {
+  projectId?: number;
+  runId?: number;
+}
+
+/** Builds the payload for one change, or undefined when the row is gone. */
+export function changeData(store: Store, change: StoreChange): ChangeData | undefined {
+  const slugOf = (projectId: number | undefined): string | null =>
+    projectId === undefined ? null : (store.getProject(projectId)?.slug ?? null);
+  switch (change.kind) {
+    case "run": {
+      const run = store.getRun(change.id);
+      if (!run) return undefined;
+      return {
+        kind: "run",
+        id: run.id,
+        projectSlug: slugOf(run.projectId) ?? "",
+        taskId: run.taskId,
+        state: run.state,
+        outcome: run.outcome,
+        updatedAt: run.updatedAt,
+      };
+    }
+    case "step": {
+      const step = store.getStep(change.id);
+      if (!step) return undefined;
+      return {
+        kind: "step",
+        id: step.id,
+        runId: step.runId,
+        role: step.role,
+        state: step.state,
+        model: step.model,
+        costUsd: step.costUsd,
+        endedAt: step.endedAt,
+      };
+    }
+    case "event":
+      return {
+        kind: "event",
+        id: change.id,
+        runId: change.runId ?? null,
+        projectSlug: slugOf(change.projectId),
+        taskId: change.taskId ?? null,
+      };
+  }
+}
+
+function passes(filter: SseFilter, change: StoreChange): boolean {
+  if (filter.projectId !== undefined && change.projectId !== filter.projectId) return false;
+  if (filter.runId !== undefined && change.runId !== filter.runId) return false;
+  return true;
+}
+
+/** Formats one SSE message; event-kind changes carry their store event id as `id:`. */
+export function formatSseMessage(data: ChangeData): string {
+  const idLine = data.kind === "event" ? `id: ${data.id}\n` : "";
+  return `event: ${data.kind}\n${idLine}data: ${JSON.stringify(data)}\n\n`;
+}
+
+/** Tracks open SSE streams so they can be counted and ended when the server closes. */
+export class SseHub {
+  private readonly clients = new Set<() => void>();
+
+  constructor(
+    private readonly store: Store,
+    private readonly heartbeatMs: number = SSE_HEARTBEAT_MS,
+  ) {}
+
+  get clientCount(): number {
+    return this.clients.size;
+  }
+
+  /** Starts a stream on `res`, subscribed to store changes until the client or server closes it. */
+  open(res: ServerResponse, filter: SseFilter): void {
+    res.writeHead(STATUS.ok, {
+      "Content-Type": SSE_CONTENT_TYPE,
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.write(CONNECTED_COMMENT);
+
+    const unsubscribe = this.store.onChange((change) => {
+      if (!passes(filter, change)) return;
+      const data = changeData(this.store, change);
+      if (data) res.write(formatSseMessage(data));
+    });
+    const heartbeat = setInterval(() => res.write(HEARTBEAT_COMMENT), this.heartbeatMs);
+    heartbeat.unref();
+
+    let closed = false;
+    const close = (): void => {
+      if (closed) return;
+      closed = true;
+      clearInterval(heartbeat);
+      unsubscribe();
+      this.clients.delete(close);
+      if (!res.writableEnded) res.end();
+    };
+    this.clients.add(close);
+    res.on("close", close);
+  }
+
+  /** Ends every open stream. */
+  closeAll(): void {
+    for (const close of [...this.clients]) close();
+  }
+}

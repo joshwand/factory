@@ -1,0 +1,372 @@
+import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { type ClientRequest, request as httpRequest } from "node:http";
+import path from "node:path";
+import { Store, git } from "@factory/core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeTempHome, removeDir } from "../test-helpers.js";
+import { generateToken } from "./auth.js";
+import { formatSseMessage } from "./events.js";
+import { EVIDENCE_CSP, evidenceRoot, openEvidenceFile } from "./evidence.js";
+import { type FactoryHttpServer, type HttpServerOptions, startHttpServer } from "./server.js";
+
+interface RawReply {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: Buffer;
+}
+
+function sendRaw(port: number, reqPath: string, headers: Record<string, string>, method = "GET"): Promise<RawReply> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { host: "127.0.0.1", port, method, path: reqPath, headers: { host: `127.0.0.1:${port}`, ...headers } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c: Buffer) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(chunks) }));
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+interface SseMessage {
+  event?: string;
+  id?: string;
+  data?: any;
+  comment?: string;
+}
+
+interface SseClient {
+  status: Promise<number>;
+  messages: SseMessage[];
+  next(predicate: (m: SseMessage) => boolean): Promise<SseMessage>;
+  close(): void;
+  req: ClientRequest;
+}
+
+function parseBlock(block: string): SseMessage {
+  const msg: SseMessage = {};
+  for (const line of block.split("\n")) {
+    if (line.startsWith(":")) msg.comment = line.slice(1).trim();
+    else if (line.startsWith("event: ")) msg.event = line.slice("event: ".length);
+    else if (line.startsWith("id: ")) msg.id = line.slice("id: ".length);
+    else if (line.startsWith("data: ")) msg.data = JSON.parse(line.slice("data: ".length));
+  }
+  return msg;
+}
+
+function openSse(port: number, reqPath: string, headers: Record<string, string>): SseClient {
+  const messages: SseMessage[] = [];
+  const waiters: Array<{ predicate: (m: SseMessage) => boolean; resolve: (m: SseMessage) => void }> = [];
+  let buffer = "";
+  let resolveStatus!: (s: number) => void;
+  const status = new Promise<number>((r) => (resolveStatus = r));
+  const req = httpRequest(
+    { host: "127.0.0.1", port, path: reqPath, headers: { host: `127.0.0.1:${port}`, ...headers } },
+    (res) => {
+      resolveStatus(res.statusCode!);
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        buffer += chunk;
+        let cut = buffer.indexOf("\n\n");
+        while (cut !== -1) {
+          const msg = parseBlock(buffer.slice(0, cut));
+          buffer = buffer.slice(cut + 2);
+          messages.push(msg);
+          for (const w of [...waiters]) {
+            if (w.predicate(msg)) {
+              waiters.splice(waiters.indexOf(w), 1);
+              w.resolve(msg);
+            }
+          }
+          cut = buffer.indexOf("\n\n");
+        }
+      });
+    },
+  );
+  req.on("error", () => {});
+  req.end();
+  return {
+    status,
+    messages,
+    req,
+    next: (predicate) => {
+      const found = messages.find(predicate);
+      if (found) return Promise.resolve(found);
+      return new Promise((resolve) => waiters.push({ predicate, resolve }));
+    },
+    close: () => req.destroy(),
+  };
+}
+
+let home: string;
+let store: Store;
+let server: FactoryHttpServer;
+let token: string;
+let auth: Record<string, string>;
+const clients: SseClient[] = [];
+const extraDirs: string[] = [];
+
+async function start(extra: Partial<HttpServerOptions> = {}): Promise<void> {
+  server = await startHttpServer({ store, token, home, port: 0, ...extra });
+}
+
+beforeEach(async () => {
+  home = await makeTempHome();
+  store = Store.open(path.join(home, "state.db"));
+  token = generateToken();
+  auth = { authorization: `Bearer ${token}` };
+});
+
+afterEach(async () => {
+  for (const c of clients.splice(0)) c.close();
+  await server?.close();
+  store.close();
+  await removeDir(home);
+  for (const dir of extraDirs.splice(0)) await removeDir(dir);
+});
+
+const GIT_IDENTITY = ["-c", "user.name=factory-test", "-c", "user.email=factory-test@example.invalid"];
+
+async function makeRepo(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await git(dir, ["init", "-q", "-b", "main"]);
+  await writeFile(path.join(dir, "a.txt"), "one\n");
+  await git(dir, ["add", "."]);
+  await git(dir, [...GIT_IDENTITY, "commit", "-q", "-m", "base"]);
+  await git(dir, ["checkout", "-q", "-b", "factory/TASK-1-r1"]);
+  await writeFile(path.join(dir, "a.txt"), "one\ntwo\n");
+  await writeFile(path.join(dir, "b.txt"), "new\n");
+  await git(dir, ["add", "."]);
+  await git(dir, [...GIT_IDENTITY, "commit", "-q", "-m", "work"]);
+  await git(dir, ["checkout", "-q", "main"]);
+}
+
+describe("GET /api/runs/:id/diff", () => {
+  it("diffs the run branch against the merge base with the resolved base branch", async () => {
+    const repo = path.join(home, "repo");
+    await makeRepo(repo);
+    const project = store.upsertProject({ mainPath: repo, slug: "alpha" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "review", factoryVersion: "v" });
+    store.updateRun(run.id, { branch: "factory/TASK-1-r1" });
+    const resolveBaseBranch = vi.fn(async () => "main");
+    await start({ resolveBaseBranch });
+
+    const reply = await sendRaw(server.port, `/api/runs/${run.id}/diff`, auth);
+    expect(reply.status).toBe(200);
+    const body = JSON.parse(reply.body.toString("utf8"));
+    expect(resolveBaseBranch).toHaveBeenCalledWith(expect.objectContaining({ slug: "alpha" }));
+    expect(body.mergeBase).toBe((await git(repo, ["rev-parse", "main"])).trim());
+    expect(body.files).toEqual([
+      { path: "a.txt", status: "M", added: 1, deleted: 0 },
+      { path: "b.txt", status: "A", added: 1, deleted: 0 },
+    ]);
+    expect(body.unified).toContain("+two");
+  });
+
+  it("answers 409 branch-missing for a run without a branch or with a deleted branch, and 404 for an unknown run", async () => {
+    const repo = path.join(home, "repo");
+    await makeRepo(repo);
+    const project = store.upsertProject({ mainPath: repo, slug: "alpha" });
+    const noBranch = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "implement", factoryVersion: "v" });
+    const gone = store.createRun({ projectId: project.id, taskId: "TASK-2", state: "done", factoryVersion: "v" });
+    store.updateRun(gone.id, { branch: "factory/TASK-2-r1" });
+    await start({ resolveBaseBranch: async () => "main" });
+
+    for (const id of [noBranch.id, gone.id]) {
+      const reply = await sendRaw(server.port, `/api/runs/${id}/diff`, auth);
+      expect(reply.status).toBe(409);
+      expect(JSON.parse(reply.body.toString("utf8")).error.code).toBe("branch-missing");
+    }
+    expect((await sendRaw(server.port, "/api/runs/999/diff", auth)).status).toBe(404);
+  });
+});
+
+describe("evidence", () => {
+  const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+  let runId: number;
+  let root: string;
+  let outsideFile: string;
+
+  beforeEach(async () => {
+    const project = store.upsertProject({ mainPath: "/p/alpha", slug: "alpha" });
+    runId = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "review", factoryVersion: "v" }).id;
+    root = evidenceRoot(home, runId);
+    await mkdir(path.join(root, "artifacts"), { recursive: true });
+    await writeFile(path.join(root, "evidence.md"), "# Evidence\n");
+    await writeFile(path.join(root, "artifacts", "shot.png"), PNG_BYTES);
+    await writeFile(path.join(root, "artifacts", "page.html"), "<script>alert(1)</script>");
+    const outsideDir = await makeTempHome();
+    extraDirs.push(outsideDir);
+    outsideFile = path.join(outsideDir, "secret.txt");
+    await writeFile(outsideFile, "secret");
+    await symlink(outsideFile, path.join(root, "artifacts", "link.txt"));
+    await symlink(outsideDir, path.join(root, "outdir"));
+    await start();
+  });
+
+  it("lists regular files with relative paths, size and mtime, skipping symlinks", async () => {
+    const reply = await sendRaw(server.port, `/api/runs/${runId}/evidence`, auth);
+    expect(reply.status).toBe(200);
+    const body = JSON.parse(reply.body.toString("utf8"));
+    expect(body.files.map((f: { path: string }) => f.path)).toEqual(["artifacts/page.html", "artifacts/shot.png", "evidence.md"]);
+    expect(body.files[1].size).toBe(PNG_BYTES.length);
+    expect(typeof body.files[1].mtime).toBe("number");
+  });
+
+  it("lists nothing for a run with no evidence folder and 404s an unknown run", async () => {
+    const other = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-2", state: "implement", factoryVersion: "v" });
+    const reply = await sendRaw(server.port, `/api/runs/${other.id}/evidence`, auth);
+    expect(JSON.parse(reply.body.toString("utf8")).files).toEqual([]);
+    expect((await sendRaw(server.port, `/api/runs/${other.id}/evidence/evidence.md`, auth)).status).toBe(404);
+    expect((await sendRaw(server.port, "/api/runs/999/evidence", auth)).status).toBe(404);
+  });
+
+  it("serves a png and a markdown file with their content types and nosniff", async () => {
+    const png = await sendRaw(server.port, `/api/runs/${runId}/evidence/artifacts/shot.png`, auth);
+    expect(png.status).toBe(200);
+    expect(png.headers["content-type"]).toBe("image/png");
+    expect(png.headers["x-content-type-options"]).toBe("nosniff");
+    expect(png.headers["content-security-policy"]).toBe(EVIDENCE_CSP);
+    expect(png.body.equals(PNG_BYTES)).toBe(true);
+    const md = await sendRaw(server.port, `/api/runs/${runId}/evidence/evidence.md`, auth);
+    expect(md.headers["content-type"]).toBe("text/markdown; charset=utf-8");
+    expect(md.body.toString("utf8")).toBe("# Evidence\n");
+    const html = await sendRaw(server.port, `/api/runs/${runId}/evidence/artifacts/page.html`, auth);
+    expect(html.headers["content-type"]).toBe("text/plain; charset=utf-8");
+    const head = await sendRaw(server.port, `/api/runs/${runId}/evidence/evidence.md`, auth, "HEAD");
+    expect(head.status).toBe(200);
+    expect(head.headers["content-length"]).toBe(String("# Evidence\n".length));
+    expect(head.body.length).toBe(0);
+  });
+
+  it("answers 404 for every path outside the evidence root, missing, or not a regular file", async () => {
+    const attempts = [
+      "../../../state.db",
+      "%2e%2e%2f%2e%2e%2fstate.db",
+      "artifacts%2f..%2f..%2f..%2fstate.db",
+      "%252e%252e%252fstate.db",
+      `${encodeURIComponent(path.join(home, "state.db"))}`,
+      "..%5c..%5cstate.db",
+      "evidence.md%00.png",
+      "artifacts/link.txt",
+      "outdir/secret.txt",
+      "artifacts",
+      "missing.md",
+    ];
+    for (const attempt of attempts) {
+      const reply = await sendRaw(server.port, `/api/runs/${runId}/evidence/${attempt}`, auth);
+      expect({ attempt, status: reply.status }).toEqual({ attempt, status: 404 });
+      expect(reply.body.toString("utf8")).not.toContain("secret");
+    }
+  });
+
+  it("rejects traversal in the containment check itself, independent of URL normalisation", async () => {
+    for (const relative of ["../../state.db", "artifacts/../../state.db", path.join(home, "state.db"), "..\\state.db", "a\0b", "", "outdir/secret.txt", "artifacts/link.txt", "artifacts"]) {
+      expect(await openEvidenceFile(root, relative)).toBeUndefined();
+    }
+    const ok = await openEvidenceFile(root, "artifacts/../evidence.md");
+    expect(ok?.contentType).toBe("text/markdown; charset=utf-8");
+    await ok?.handle.close();
+  });
+});
+
+describe("GET /api/events", () => {
+  function seedTwo() {
+    const alpha = store.upsertProject({ mainPath: "/p/alpha", slug: "alpha" });
+    const beta = store.upsertProject({ mainPath: "/p/beta", slug: "beta" });
+    const run = store.createRun({ projectId: alpha.id, taskId: "TASK-1", state: "implement", factoryVersion: "v" });
+    const other = store.createRun({ projectId: beta.id, taskId: "TASK-1", state: "implement", factoryVersion: "v" });
+    return { alpha, beta, run, other };
+  }
+
+  function track(c: SseClient): SseClient {
+    clients.push(c);
+    return c;
+  }
+
+  it("requires the token", async () => {
+    await start();
+    const reply = await sendRaw(server.port, "/api/events", {});
+    expect(reply.status).toBe(401);
+    expect(server.sseClientCount()).toBe(0);
+  });
+
+  it("streams run and step changes with row summaries and event ids for events", async () => {
+    const { alpha, run } = seedTwo();
+    await start();
+    const sse = track(openSse(server.port, "/api/events", auth));
+    expect(await sse.status).toBe(200);
+    await vi.waitFor(() => expect(server.sseClientCount()).toBe(1));
+
+    store.updateRun(run.id, { state: "review" });
+    const runMsg = await sse.next((m) => m.event === "run");
+    expect(runMsg.data).toEqual({
+      kind: "run",
+      id: run.id,
+      projectSlug: "alpha",
+      taskId: "TASK-1",
+      state: "review",
+      outcome: null,
+      updatedAt: store.getRun(run.id)!.updatedAt,
+    });
+
+    const step = store.createStep({ runId: run.id, role: "review", state: "running", model: "sonnet" });
+    store.recordSessionMetrics(step.id, { costUsd: 0.75 });
+    const stepMsg = await sse.next((m) => m.event === "step" && m.data.costUsd === 0.75);
+    expect(stepMsg.data).toMatchObject({ kind: "step", id: step.id, runId: run.id, role: "review", state: "running", model: "sonnet", endedAt: null });
+
+    const event = store.appendEvent({ projectId: alpha.id, kind: "task-changed", taskId: "TASK-1", payload: { runId: run.id } });
+    const eventMsg = await sse.next((m) => m.event === "event");
+    expect(eventMsg.id).toBe(String(event.id));
+    expect(eventMsg.data).toEqual({ kind: "event", id: event.id, runId: run.id, projectSlug: "alpha", taskId: "TASK-1" });
+  });
+
+  it("filters by project and by run", async () => {
+    const { alpha, run, other } = seedTwo();
+    const second = store.createRun({ projectId: alpha.id, taskId: "TASK-2", state: "implement", factoryVersion: "v" });
+    await start();
+    const byProject = track(openSse(server.port, "/api/events?project=alpha", auth));
+    const byRun = track(openSse(server.port, `/api/events?run=${second.id}`, auth));
+    await vi.waitFor(() => expect(server.sseClientCount()).toBe(2));
+
+    store.updateRun(other.id, { state: "review" });
+    store.updateRun(run.id, { state: "review" });
+    store.updateRun(second.id, { state: "review" });
+    await byProject.next((m) => m.event === "run" && m.data.id === second.id);
+    await byRun.next((m) => m.event === "run" && m.data.id === second.id);
+    expect(byProject.messages.filter((m) => m.event === "run").map((m) => m.data.id)).toEqual([run.id, second.id]);
+    expect(byRun.messages.filter((m) => m.event === "run").map((m) => m.data.id)).toEqual([second.id]);
+
+    expect((await sendRaw(server.port, "/api/events?project=nope", auth)).status).toBe(404);
+    expect((await sendRaw(server.port, "/api/events?run=999", auth)).status).toBe(404);
+  });
+
+  it("sends heartbeats and unsubscribes when the client disconnects", async () => {
+    seedTwo();
+    await start({ sseHeartbeatMs: 20 });
+    const sse = openSse(server.port, "/api/events", auth);
+    await sse.next((m) => m.comment === "heartbeat");
+    expect(server.sseClientCount()).toBe(1);
+    sse.close();
+    await vi.waitFor(() => expect(server.sseClientCount()).toBe(0));
+  });
+
+  it("closes open streams when the server closes, without hanging", async () => {
+    seedTwo();
+    await start();
+    track(openSse(server.port, "/api/events", auth));
+    track(openSse(server.port, "/api/events", auth));
+    await vi.waitFor(() => expect(server.sseClientCount()).toBe(2));
+    await server.close();
+    expect(server.sseClientCount()).toBe(0);
+  });
+
+  it("formats event-kind messages with an id line and other kinds without", () => {
+    expect(formatSseMessage({ kind: "event", id: 7, runId: null, projectSlug: "a", taskId: null })).toBe(
+      'event: event\nid: 7\ndata: {"kind":"event","id":7,"runId":null,"projectSlug":"a","taskId":null}\n\n',
+    );
+    expect(formatSseMessage({ kind: "step", id: 1, runId: 2, role: "r", state: "s", model: null, costUsd: null, endedAt: null })).not.toContain("id: ");
+  });
+});

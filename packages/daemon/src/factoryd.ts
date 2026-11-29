@@ -96,6 +96,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     http = await startHttpServer({
       store,
       token,
+      home,
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
       log,
     });
