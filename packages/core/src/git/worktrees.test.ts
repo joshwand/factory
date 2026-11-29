@@ -89,6 +89,18 @@ describe("diffRun", () => {
     ]);
   });
 
+  it("still shows the run's changes after the branch is merged into base, given its fork point", async () => {
+    const wt = await create();
+    await commitFile(wt.path, "b.txt", "feature\n", "feature");
+    await git(repo, ["merge", "-q", "--no-ff", "-m", "merge run", wt.branch]);
+
+    const againstBranch = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    expect(againstBranch.files).toEqual([]);
+    const againstForkPoint = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main", baseSha: wt.baseSha });
+    expect(againstForkPoint.mergeBase).toBe(wt.baseSha);
+    expect(againstForkPoint.files).toEqual([{ path: "b.txt", status: "A", added: 1, deleted: 0 }]);
+  });
+
   it("reports deletions and renames", async () => {
     await commitFile(repo, "old.txt", "line 1\nline 2\nline 3\nline 4\n", "old");
     const wt = await create();

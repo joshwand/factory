@@ -100,7 +100,9 @@ is no verify, review or web app yet.
   `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`.
   The diff route runs `diffRun` in the project's main checkout with the run branch
   and a base branch from an injectable resolver (default: `baseBranch` from the
-  project's factory.yml via `loadProject`); a run with no branch, or whose
+  project's factory.yml via `loadProject`), starting from the run's `baseSha` when
+  set so a run already merged into base still shows its changes; a missing main
+  checkout gets 409 `project-unavailable`; a run with no branch, or whose
   `refs/heads/<branch>` fails `rev-parse --verify`, gets 409 `branch-missing`
   (`project-unavailable` and `base-branch-missing` are also 409). Evidence lives in
   `FACTORY_HOME/runs/<id>/evidence`; the listing walks regular files only (symlinks

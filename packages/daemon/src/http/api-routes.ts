@@ -204,7 +204,12 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!(await branchExists(project.mainPath, baseBranch))) {
       throw new HttpError(STATUS.conflict, "base-branch-missing", `base branch ${baseBranch} not found`);
     }
-    const diff = await diffRun({ mainCheckout: project.mainPath, branch: run.branch, baseBranch });
+    const diff = await diffRun({
+      mainCheckout: project.mainPath,
+      branch: run.branch,
+      baseBranch,
+      ...(run.baseSha ? { baseSha: run.baseSha } : {}),
+    });
     return { mergeBase: diff.mergeBase, files: diff.files, unified: diff.unified };
   });
 

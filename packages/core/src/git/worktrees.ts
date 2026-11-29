@@ -85,6 +85,11 @@ export interface DiffRunOptions extends MutexOption {
   mainCheckout: string;
   branch: string;
   baseBranch: string;
+  /**
+   * The run's fork point. When set, the diff starts from the merge base of this commit
+   * and the branch, so a run already merged into base still shows its own changes.
+   */
+  baseSha?: string;
 }
 
 function toStatus(letter: string): FileStatus {
@@ -136,11 +141,11 @@ function parseNumstat(raw: string): Map<string, { added: number; deleted: number
   return out;
 }
 
-/** Diff of a run branch against its merge base with the base branch. */
+/** Diff of a run branch against its merge base with the run's fork point, or else the base branch. */
 export function diffRun(options: DiffRunOptions): Promise<RunDiff> {
-  const { mainCheckout, branch, baseBranch } = options;
+  const { mainCheckout, branch, baseBranch, baseSha } = options;
   return withMainCheckout(mainCheckout, options.mutex, async () => {
-    const base = `refs/heads/${baseBranch}`;
+    const base = baseSha ?? `refs/heads/${baseBranch}`;
     const head = `refs/heads/${branch}`;
     const mergeBase = (await git(mainCheckout, ["merge-base", base, head])).trim();
     const range = [mergeBase, head];
