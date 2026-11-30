@@ -7,6 +7,27 @@ export interface ProjectWatchTarget {
   sync(projects: readonly WatchedProject[]): Promise<void>;
 }
 
+/** A project's Backlog statuses in config order, and the status that means done. */
+export interface ProjectStatuses {
+  statuses: string[];
+  doneStatus: string | null;
+}
+
+/** Statuses per project main path, as of the last project sync. */
+export class ProjectStatusRegistry {
+  private byPath = new Map<string, ProjectStatuses>();
+
+  /** Replaces everything known with the given entries. */
+  replace(entries: Iterable<[string, ProjectStatuses]>): void {
+    this.byPath = new Map(entries);
+  }
+
+  /** Empty statuses and no done status for a project that is disabled or unknown. */
+  get(mainPath: string): ProjectStatuses {
+    return this.byPath.get(mainPath) ?? { statuses: [], doneStatus: null };
+  }
+}
+
 export interface ProjectSyncSummary {
   watched: string[];
   disabled: { path: string; errors: string[] }[];
@@ -22,13 +43,16 @@ export async function syncProjects(
   store: Store,
   target: ProjectWatchTarget,
   log: Logger,
+  statusRegistry?: ProjectStatusRegistry,
 ): Promise<ProjectSyncSummary> {
   const results = await loadProjects(config.projects);
   const watched: WatchedProject[] = [];
   const disabled: ProjectSyncSummary["disabled"] = [];
+  const statusEntries: [string, ProjectStatuses][] = [];
   for (const result of results) {
     if (result.enabled) {
       watched.push({ path: result.path, config: result.config });
+      statusEntries.push([result.path, { statuses: result.statuses, doneStatus: result.config.statusMap.done }]);
       const row = store.upsertProject({ mainPath: result.path, slug: path.basename(result.path), enabled: true });
       if (result.autoCommit) store.setProjectWarning(row.id, WARNING_KINDS.autoCommit, AUTO_COMMIT_WARNING_MESSAGE);
       else store.clearProjectWarning(row.id, WARNING_KINDS.autoCommit);
@@ -49,6 +73,7 @@ export async function syncProjects(
     const row = store.getProjectByPath(project.path);
     if (row) store.setProjectError(row.id, null);
   }
+  statusRegistry?.replace(statusEntries);
   await target.sync(watched);
   log.info("projects synced", { watched: watched.map((p) => p.path), disabled: disabled.length });
   return { watched: watched.map((p) => p.path), disabled };

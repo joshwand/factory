@@ -1,0 +1,134 @@
+import { describe, expect, it } from "vitest";
+import { run, task } from "./fixtures.js";
+import { DONE_COLUMN_LIMIT, OTHER_COLUMN_TITLE, groupIntoColumns, parseSort, sortQuery, sortTasks } from "./kanban.js";
+import { parseRoute, routePath, withRouteProject } from "./route.js";
+import type { TaskItem } from "./types.js";
+
+const raw = (priority: string | null, ordinal: number | null) => ({ priority, ordinal });
+const ids = (tasks: TaskItem[]): string[] => tasks.map((t) => t.taskId);
+
+describe("groupIntoColumns", () => {
+  it("makes one column per status in each project's own order, even when status names differ", () => {
+    const alpha = { statuses: ["To Do", "Up Next", "Done"], doneStatus: "Done" };
+    const beta = { statuses: ["Backlog", "Next Up", "Shipped"], doneStatus: "Shipped" };
+    const alphaCols = groupIntoColumns(alpha, [task({ taskId: "A-1", status: "Up Next" })], "backlog");
+    const betaCols = groupIntoColumns(beta, [task({ taskId: "B-1", status: "Next Up" })], "backlog");
+    expect(alphaCols.map((c) => c.title)).toEqual(["To Do", "Up Next", "Done"]);
+    expect(betaCols.map((c) => c.title)).toEqual(["Backlog", "Next Up", "Shipped"]);
+    expect(ids(alphaCols[1]!.tasks)).toEqual(["A-1"]);
+    expect(ids(betaCols[1]!.tasks)).toEqual(["B-1"]);
+    expect(alphaCols.some((c) => c.other)).toBe(false);
+  });
+
+  it("puts tasks with a status outside the list in one extra column at the end", () => {
+    const columns = groupIntoColumns(
+      { statuses: ["To Do", "Done"], doneStatus: "Done" },
+      [task({ taskId: "T-1", status: "To Do" }), task({ taskId: "T-2", status: "Weird" }), task({ taskId: "T-3", status: "Odd" })],
+      "backlog",
+    );
+    expect(columns.map((c) => c.title)).toEqual(["To Do", "Done", OTHER_COLUMN_TITLE]);
+    expect(columns[2]!.other).toBe(true);
+    expect(ids(columns[2]!.tasks)).toEqual(["T-2", "T-3"]);
+  });
+
+  it("uses only the extra column when the project lists no statuses", () => {
+    const columns = groupIntoColumns({ statuses: [], doneStatus: null }, [task()], "backlog");
+    expect(columns.map((c) => c.title)).toEqual([OTHER_COLUMN_TITLE]);
+  });
+});
+
+describe("sortTasks", () => {
+  it("backlog: ordinal ascending, nulls last, ties by task number", () => {
+    const tasks = [
+      task({ taskId: "T-10", raw: raw(null, null) }),
+      task({ taskId: "T-3", raw: raw(null, 2) }),
+      task({ taskId: "T-2", raw: raw(null, null) }),
+      task({ taskId: "T-9", raw: raw(null, 1) }),
+      task({ taskId: "T-4", raw: raw(null, 2) }),
+    ];
+    expect(ids(sortTasks(tasks, "backlog"))).toEqual(["T-9", "T-3", "T-4", "T-2", "T-10"]);
+  });
+
+  it("priority: high, medium, low, none, ties by task number", () => {
+    const tasks = [
+      task({ taskId: "T-1" }),
+      task({ taskId: "T-2", raw: raw("low", null) }),
+      task({ taskId: "T-3", raw: raw("high", null) }),
+      task({ taskId: "T-4", raw: raw("medium", null) }),
+      task({ taskId: "T-5", raw: raw("high", null) }),
+    ];
+    expect(ids(sortTasks(tasks, "priority"))).toEqual(["T-3", "T-5", "T-4", "T-2", "T-1"]);
+  });
+
+  it("updated: newest first, ties by task number", () => {
+    const tasks = [task({ taskId: "T-1", updatedAt: 10 }), task({ taskId: "T-2", updatedAt: 30 }), task({ taskId: "T-3", updatedAt: 30 }), task({ taskId: "T-4", updatedAt: 20 })];
+    expect(ids(sortTasks(tasks, "updated"))).toEqual(["T-2", "T-3", "T-4", "T-1"]);
+  });
+
+  it("needs-you: runs waiting on the human, then other open runs, then the rest, each by task number", () => {
+    const tasks = [
+      task({ taskId: "T-1" }),
+      task({ taskId: "T-2", openRun: run({ state: "implement" }) }),
+      task({ taskId: "T-3", openRun: run({ state: "blocked" }) }),
+      task({ taskId: "T-4" }),
+      task({ taskId: "T-5", openRun: run({ state: "awaiting-human" }) }),
+      task({ taskId: "T-6", openRun: run({ state: "review" }) }),
+    ];
+    expect(ids(sortTasks(tasks, "needs-you"))).toEqual(["T-3", "T-5", "T-2", "T-6", "T-1", "T-4"]);
+  });
+
+  it("does not change the input array", () => {
+    const tasks = [task({ taskId: "T-2" }), task({ taskId: "T-1" })];
+    sortTasks(tasks, "backlog");
+    expect(ids(tasks)).toEqual(["T-2", "T-1"]);
+  });
+});
+
+describe("done column limit", () => {
+  const project = { statuses: ["To Do", "Done"], doneStatus: "Done" };
+  // T-1 is the oldest, T-12 the newest; ordinals put the oldest first in backlog order.
+  const done = Array.from({ length: 12 }, (_, i) => task({ taskId: `T-${i + 1}`, status: "Done", updatedAt: 1000 + i, raw: raw(null, i + 1) }));
+  const todo = Array.from({ length: 12 }, (_, i) => task({ taskId: `U-${i + 1}`, status: "To Do" }));
+
+  it("shows the 10 most recently updated, ordered by the sort, and reports the full count", () => {
+    const [todoCol, doneCol] = groupIntoColumns(project, [...todo, ...done], "backlog");
+    expect(DONE_COLUMN_LIMIT).toBe(10);
+    expect(doneCol!.tasks).toHaveLength(12);
+    expect(ids(doneCol!.visible)).toEqual(["T-3", "T-4", "T-5", "T-6", "T-7", "T-8", "T-9", "T-10", "T-11", "T-12"]);
+    expect(todoCol!.visible).toHaveLength(12);
+  });
+
+  it("shows every task when expanded", () => {
+    const doneCol = groupIntoColumns(project, done, "backlog", true)[1]!;
+    expect(doneCol.visible).toHaveLength(12);
+  });
+
+  it("does not limit a column whose name is not the done status", () => {
+    expect(groupIntoColumns({ statuses: ["To Do", "Done"], doneStatus: null }, done, "backlog")[1]!.visible).toHaveLength(12);
+  });
+});
+
+describe("sort in the URL", () => {
+  it("parses known modes and falls back to backlog", () => {
+    expect(parseSort("?sort=priority")).toBe("priority");
+    expect(parseSort("?sort=needs-you")).toBe("needs-you");
+    expect(parseSort("?sort=bogus")).toBe("backlog");
+    expect(parseSort("")).toBe("backlog");
+    expect(sortQuery("backlog")).toBe("");
+    expect(sortQuery("updated")).toBe("sort=updated");
+  });
+
+  it("round-trips board routes with and without a project", () => {
+    for (const route of [{ page: "board", sort: "updated" }, { page: "board", project: "alpha", sort: "needs-you" }, { page: "board", project: "alpha" }, { page: "board" }] as const) {
+      const [pathname, search] = routePath(route).split("?");
+      expect(parseRoute(pathname ?? "", search ? `?${search}` : "")).toEqual(route);
+    }
+    expect(routePath({ page: "board", project: "a", sort: "priority" })).toBe("/p/a?sort=priority");
+  });
+
+  it("keeps the sort when the project filter changes", () => {
+    expect(withRouteProject({ page: "board", sort: "priority" }, "beta")).toEqual({ page: "board", project: "beta", sort: "priority" });
+    expect(withRouteProject({ page: "board", project: "beta", sort: "priority" }, undefined)).toEqual({ page: "board", sort: "priority" });
+    expect(withRouteProject({ page: "board" }, "beta")).toEqual({ page: "board", project: "beta" });
+  });
+});

@@ -22,6 +22,9 @@ export const resolveBaseBranchFromConfig: BaseBranchResolver = async (project) =
 /** Watch state of the project whose main checkout is at the given path. */
 export type WatcherStatusFn = (mainPath: string) => "running" | "down" | "not-watched";
 
+/** Backlog statuses (config order) and the done status of the project at the given main path. */
+export type ProjectStatusesFn = (mainPath: string) => { statuses: string[]; doneStatus: string | null };
+
 export interface ApiDeps {
   store: Store;
   /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
@@ -29,6 +32,8 @@ export interface ApiDeps {
   sse: SseHub;
   /** Defaults to "not-watched" for every project. */
   watcherStatus?: WatcherStatusFn;
+  /** Defaults to no statuses for every project. */
+  projectStatuses?: ProjectStatusesFn;
   resolveBaseBranch?: BaseBranchResolver;
   now?: () => number;
 }
@@ -105,6 +110,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   const { store } = deps;
   const now = deps.now ?? Date.now;
   const watcherStatus = deps.watcherStatus ?? (() => "not-watched" as const);
+  const projectStatuses = deps.projectStatuses ?? (() => ({ statuses: [], doneStatus: null }));
   const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
 
   const runById = (raw: string): Run => {
@@ -125,6 +131,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
         mainPath: p.mainPath,
         enabled: p.enabled,
         lastError: p.lastError,
+        ...(p.enabled ? projectStatuses(p.mainPath) : { statuses: [], doneStatus: null }),
         watcher: p.enabled ? watcherStatus(p.mainPath) : "not-watched",
         warnings: store.listProjectWarnings(p.id),
         openRuns: { total: open.length, byState },

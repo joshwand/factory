@@ -1,6 +1,8 @@
 /** Routes of the web app, parsed from and formatted to URL paths. */
+import { DEFAULT_SORT, type SortMode, parseSort, sortQuery } from "./kanban.js";
+
 export type Route =
-  | { page: "board"; project?: string }
+  | { page: "board"; project?: string; sort?: SortMode }
   | { page: "runs"; project?: string }
   | { page: "task"; project: string; taskId: string }
   | { page: "not-found"; path: string };
@@ -15,7 +17,9 @@ const TASK_SEGMENT = "t";
 export function parseRoute(pathname: string, search: string): Route {
   const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
   const project = new URLSearchParams(search).get(PROJECT_PARAM) ?? undefined;
-  if (trimmed === BOARD_PATH) return project === undefined ? { page: "board" } : { page: "board", project };
+  const sort = parseSort(search);
+  const withSort = (route: { page: "board"; project?: string }): Route => (sort === DEFAULT_SORT ? route : { ...route, sort });
+  if (trimmed === BOARD_PATH) return withSort(project === undefined ? { page: "board" } : { page: "board", project });
   if (trimmed === RUNS_PATH) return project === undefined ? { page: "runs" } : { page: "runs", project };
   if (trimmed.startsWith(PROJECT_PREFIX)) {
     let parts: string[];
@@ -25,7 +29,7 @@ export function parseRoute(pathname: string, search: string): Route {
       return { page: "not-found", path: pathname };
     }
     const [slug, segment, taskId] = parts;
-    if (slug && parts.length === 1) return { page: "board", project: slug };
+    if (slug && parts.length === 1) return withSort({ page: "board", project: slug });
     if (slug && segment === TASK_SEGMENT && taskId && parts.length === 3) return { page: "task", project: slug, taskId };
   }
   return { page: "not-found", path: pathname };
@@ -34,8 +38,11 @@ export function parseRoute(pathname: string, search: string): Route {
 /** Formats a route as a URL path (with query string for the runs view). */
 export function routePath(route: Route): string {
   switch (route.page) {
-    case "board":
-      return route.project === undefined ? BOARD_PATH : `${PROJECT_PREFIX}${encodeURIComponent(route.project)}`;
+    case "board": {
+      const base = route.project === undefined ? BOARD_PATH : `${PROJECT_PREFIX}${encodeURIComponent(route.project)}`;
+      const query = sortQuery(route.sort ?? DEFAULT_SORT);
+      return query === "" ? base : `${base}?${query}`;
+    }
     case "runs":
       return route.project === undefined ? RUNS_PATH : `${RUNS_PATH}?${PROJECT_PARAM}=${encodeURIComponent(route.project)}`;
     case "task":
@@ -50,8 +57,9 @@ export function routeProject(route: Route): string | undefined {
   return route.page === "not-found" ? undefined : route.project;
 }
 
-/** The same page with a different project filter (a task page falls back to the board). */
+/** The same page with a different project filter (a task page falls back to the board); the board keeps its sort. */
 export function withRouteProject(route: Route, project: string | undefined): Route {
-  const page = route.page === "runs" ? "runs" : "board";
-  return project === undefined ? { page } : { page, project };
+  if (route.page === "runs") return project === undefined ? { page: "runs" } : { page: "runs", project };
+  const sort = route.page === "board" && route.sort !== undefined ? { sort: route.sort } : {};
+  return project === undefined ? { page: "board", ...sort } : { page: "board", project, ...sort };
 }
