@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T07:36:33Z'
+updated_date: '2026-11-30T07:42:22Z'
 labels:
   - m3
   - web
@@ -47,6 +47,19 @@ The user needs one place to see what factory is doing across projects (design se
 1. Brief A (daemon, Sonnet, worktree): serve packages/web/dist at / with SPA fallback for non-/api GETs; add project field watcher ("running" | "down" | "not-watched") from WatcherManager state; add an auto-commit project warning when the project Backlog config has auto_commit true. Tests in packages/daemon and packages/core.
 2. Brief B (web, Sonnet, worktree, in parallel): React board (landing page) and runs views over the existing API and /api/events SSE; project filter in the URL; project labels; highlight runs waiting on the human; warnings including main-off-base naming the branch; Vite dev proxy to factoryd that passes the Host and Origin checks and adds the token from factoryd.json. No new runtime dependencies.
 3. Lead: review both diffs, merge --no-ff, full build/test/typecheck on main, verify in a browser against the real factoryd with screenshots, update systemArchitecture.md, repoStructure.md and design section 9 if needed, write the review record.
+
+## Round 2: kanban and sorting (user, 2026-11-30)
+
+Decisions: the board becomes a kanban that replaces the card grid; one lane per project, columns from that project's own Backlog statuses in config order (a status not in the list gets its own column at the end); sort options Backlog order (default), priority then number, recently updated, needs you first, chosen in the board and kept in the URL; the Done column (the project's statusMap done status) shows the 10 most recently updated with a "show all N" link; "No factory tasks" becomes "No tasks". Work on a branch, merged only after approval.
+
+Verification plan:
+- Columns follow each project's statuses: unit test on the grouping function with two projects whose status names differ; screenshot of the real factory lane and a scratch project with different status names (for example "Next Up") side by side.
+- Unknown status column: unit test; scratch task with a status not in the list (set by editing a test fixture only, since the CLI refuses unknown statuses; if it cannot be produced live, say so).
+- Sorting: unit test per sort mode (ordinal with nulls last and ties by number; priority high to none; updatedAt; needs-you first); screenshots of the real board in each mode; sort survives reload via the URL.
+- Done column limit: unit test (10 newest, link shows N); screenshot of the real board with about 30 Done tasks, collapsed and expanded.
+- Needs you, warnings, holds, filter and live updates still work: existing tests pass; re-run the live recording on the kanban (task status edit moves a card between columns without reload).
+- No regressions: runs view, task stub page, project filter; full build, test and typecheck.
+- Edge cases: empty project, disabled project ("No tasks"), narrow window (columns scroll sideways), many columns.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
