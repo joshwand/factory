@@ -5,8 +5,9 @@ Build the read-only web slice (TASK-18 board, TASK-19 task page; TASK-17 HTTP AP
 done) so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
 
 ## Current mode
-TASK-18 in Pending Review (user checks the criteria). Next is TASK-19, which
-must be verified against factory run 1 (TASK-38).
+TASK-18 round 2 (kanban and sorting) in Pending Review on branch task-18-kanban,
+worktree .claude/worktrees/task-18-kanban; merge to main only after the user
+approves. Round 1 is on main. Next is TASK-19, verified against run 1 (TASK-38).
 
 ## Current status
 - m1 complete. The design was reworked on 2026-11-28 (verification plan, human
@@ -23,8 +24,9 @@ must be verified against factory run 1 (TASK-38).
   screenshots in _memory/knowledgeBase/evidence/TASK-18/. User decisions
   2026-11-30: the board lists every task; TASK-19 renders evidence.md with marked
   plus DOMPurify.
-- factoryd may be running (started from this repo on 2026-11-30, pid in
-  /tmp/factoryd-task18.pid). Start it with
+- factoryd is running from the task-18-kanban worktree build (pid in
+  /tmp/factoryd-task18.pid) so the user can review round 2; after merging, restart
+  it from the main checkout. Start it with
   `node packages/daemon/dist/cli.js start` from the repo (PATH with asdf shims);
   its log does not record run transitions yet (TASK-39), so watch state.db events.
 - TASK-17 done, merged 52b57e9: JSON API and SSE on 127.0.0.1:4747, token in
@@ -48,6 +50,7 @@ must be verified against factory run 1 (TASK-38).
 2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
 
 ## Action log
+- 2026-11-30: TASK-18 round 2 (kanban, sorting) built on task-18-kanban; Opus review; Pending Review. workingAgreements.md rewritten to follow design section 8. TASK-41 filed.
 - 2026-11-30: TASK-18 built by two Sonnet agents, Opus review, Sonnet fixes; merged 04a4f5b; Pending Review.
 - 2026-11-30: TASK-17 merged (52b57e9) after user review in the browser; closed; workingAgreements.md added.
 - 2026-11-28: design review decisions recorded; first dogfood run (TASK-38) merged be20d9b; TASK-39/40 filed; read-only UI slice (TASK-17/18/19) brought forward.
