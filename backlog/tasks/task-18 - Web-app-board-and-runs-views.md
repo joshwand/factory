@@ -1,11 +1,11 @@
 ---
 id: TASK-18
 title: 'Web app: board and runs views'
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T07:59:31Z'
+updated_date: '2026-11-30T19:20:45Z'
 labels:
   - m3
   - web
@@ -25,20 +25,20 @@ The user needs one place to see what factory is doing across projects (design se
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 packages/web builds to static files served by factoryd
-- [ ] #2 Board view lists projects with warnings (invalid config, watcher down, auto_commit on) and their factory tasks with run state
-- [ ] #3 Runs view shows active and recent runs with current step, elapsed time and cost, updating live
-- [ ] #4 Verified in a browser with screenshots in notes
-- [ ] #5 The board shows a prominent warning naming the branch when a project's main checkout is not on its base branch (from getMainCheckoutStatus)
-- [ ] #6 The board is the landing page; runs waiting on the human (ready for review, an agent question, blocked) are highlighted
-- [ ] #7 Every view spans all configured projects by default, can be filtered to one, and labels each task with its project
+- [x] #1 packages/web builds to static files served by factoryd
+- [x] #2 Board view lists projects with warnings (invalid config, watcher down, auto_commit on) and their factory tasks with run state
+- [x] #3 Runs view shows active and recent runs with current step, elapsed time and cost, updating live
+- [x] #4 Verified in a browser with screenshots in notes
+- [x] #5 The board shows a prominent warning naming the branch when a project's main checkout is not on its base branch (from getMainCheckoutStatus)
+- [x] #6 The board is the landing page; runs waiting on the human (ready for review, an agent question, blocked) are highlighted
+- [x] #7 Every view spans all configured projects by default, can be filtered to one, and labels each task with its project
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -300,3 +300,18 @@ starting: plan written; spawning brief A (daemon) and brief B (web) in parallel
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Approved by the user after three review rounds (2026-11-30) and merged to main: round 1 in b7ce601, fd8556d and 04a4f5b; rounds 2 and 3 in e9bf4af.
+
+factoryd serves the web app. The board is the landing page: a kanban with one lane per project and columns from that project's own Backlog statuses, plus "Other status" for unlisted ones. Within each column, runs waiting on the human come first, then Backlog order, priority or recently updated (kept in the URL). Cards show high and medium priority badges, holds and open runs. Done shows the 10 most recent tasks plus every open run, with "Show all N". A "Needs you" strip and live project warnings (invalid config, watcher down, auto_commit on, main checkout off base) sit on top. The runs view lists runs with step, elapsed time and cost. Live updates come over server-sent events and recover after a factoryd restart once the user runs factory open. A Vite dev proxy is included.
+
+Tests on main: core 164 passed and 2 skipped, daemon 76, web 61. Evidence (screenshots and recordings) is in the review section above.
+
+Known gaps:
+- TASK-41: project config reloads.
+- AC3: run and step live messages are covered by unit tests only, because no run happened during the browser checks.
+- TASK-33 must add its agent-question state to NEEDS_HUMAN_STATES.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -5,9 +5,9 @@ Build the read-only web slice (TASK-18 board, TASK-19 task page; TASK-17 HTTP AP
 done) so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
 
 ## Current mode
-TASK-18 round 2 (kanban and sorting) in Pending Review on branch task-18-kanban,
-worktree .claude/worktrees/task-18-kanban; merge to main only after the user
-approves. Round 1 is on main. Next is TASK-19, verified against run 1 (TASK-38).
+TASK-18 done (merged e9bf4af). Next is TASK-19 (task page), verified against
+run 1 (TASK-38); follow workingAgreements.md (verification plan first, task
+branch, review section with screenshots, merge only after approval).
 
 ## Current status
 - m1 complete. The design was reworked on 2026-11-28 (verification plan, human
@@ -24,9 +24,8 @@ approves. Round 1 is on main. Next is TASK-19, verified against run 1 (TASK-38).
   screenshots in _memory/knowledgeBase/evidence/TASK-18/. User decisions
   2026-11-30: the board lists every task; TASK-19 renders evidence.md with marked
   plus DOMPurify.
-- factoryd is running from the task-18-kanban worktree build (pid in
-  /tmp/factoryd-task18.pid) so the user can review round 2; after merging, restart
-  it from the main checkout. Start it with
+- factoryd is running from the main checkout at e9bf4af (pid in
+  /tmp/factoryd-main.pid). Start it with
   `node packages/daemon/dist/cli.js start` from the repo (PATH with asdf shims);
   its log does not record run transitions yet (TASK-39), so watch state.db events.
 - TASK-17 done, merged 52b57e9: JSON API and SSE on 127.0.0.1:4747, token in
@@ -35,7 +34,7 @@ approves. Round 1 is on main. Next is TASK-19, verified against run 1 (TASK-38).
   factory/TASK-38-r1 was recreated at caba81f so run 1's diff is served.
 - Process rule (user, 2026-11-29): every task ends with a review record in the task
   notes before reporting in chat; see _memory/basicTruths/workingAgreements.md.
-- Tests on main: core 164 passed + 2 skipped, daemon 74, web 36.
+- Tests on main: core 164 passed + 2 skipped, daemon 76, web 61.
 - Concurrency stays 1 until after the Studio pilot (projectScope.md).
 - Known gaps: a crash inside createRunWorktree before its path is saved blocks the
   rerun; global budgets/models are read once at factoryd start; the backlog check
@@ -43,13 +42,14 @@ approves. Round 1 is on main. Next is TASK-19, verified against run 1 (TASK-38).
 - Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
 
 ## Next steps
-1. User reviews TASK-18. Then TASK-19 (task page) via subagents in worktrees,
-   verified against run 1; the /p/<slug>/t/<id> route in packages/web is a stub
-   waiting for it. Playwright for screenshots is installed at /tmp/task18-shots
+1. TASK-19 (task page) via subagents in worktrees, verified against run 1; the
+   /p/<slug>/t/<id> route in packages/web is a stub waiting for it; render
+   evidence.md with marked plus DOMPurify (user decision). Playwright for screenshots is installed at /tmp/task18-shots
    (the chrome-devtools MCP timed out).
 2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
 
 ## Action log
+- 2026-11-30: TASK-18 approved after three review rounds and merged (e9bf4af); closed.
 - 2026-11-30: TASK-18 round 2 (kanban, sorting) built on task-18-kanban; Opus review; Pending Review. workingAgreements.md rewritten to follow design section 8. TASK-41 filed.
 - 2026-11-30: TASK-18 built by two Sonnet agents, Opus review, Sonnet fixes; merged 04a4f5b; Pending Review.
 - 2026-11-30: TASK-17 merged (52b57e9) after user review in the browser; closed; workingAgreements.md added.
