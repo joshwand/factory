@@ -1,11 +1,11 @@
 ---
 id: TASK-18
 title: 'Web app: board and runs views'
-status: In Progress
+status: Pending Review
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T07:57:21Z'
+updated_date: '2026-11-30T07:59:31Z'
 labels:
   - m3
   - web
@@ -77,7 +77,65 @@ Verification plan:
 <!-- SECTION:NOTES:BEGIN -->
 # Review: TASK-18 board and runs views
 
-## Round 2: kanban and sorting (ready for review)
+## Round 3: needs-you first under every sort, priority badges (ready for review)
+
+### 1. How to review
+
+- **Branch**: `task-18-kanban`, not merged.
+- **Round 3 commits**:
+  - 7746cc9: sort rule and badge.
+  - 5e8fc20: architecture note.
+- **See the round 3 code diff**: `git diff da6d798 7746cc9 -- packages`
+- **See the whole branch**: `git diff main...task-18-kanban -- packages`
+- **Try it**: the running factoryd at 127.0.0.1:4747 serves this branch build. Run `node packages/daemon/dist/cli.js open` from the repo.
+
+### 2. What changed for you
+
+- **"Needs you first" is no longer a sort.** Under every sort, tasks whose run waits on you (awaiting-human or blocked) lead their column. The rest follow the sort you chose. The Sort menu now has Backlog order, Priority and Recently updated. An old `?sort=needs-you` link shows Backlog order, though the old text stays in the address bar until you pick a sort.
+- **Priority badges.** Cards show a red "high" or yellow "medium" badge. Low priority and no priority show nothing.
+
+Priority sort: high tasks first in To Do, and TASK-38 still heads Done because its run waits on you.
+
+![Priority sort with badges](../../_memory/knowledgeBase/evidence/TASK-18/round-3/priority-sort-with-badges.png)
+
+Backlog order and Recently updated, with TASK-38 first in Done under both:
+
+![Backlog order](../../_memory/knowledgeBase/evidence/TASK-18/round-3/backlog-order-needs-you-first.png)
+
+![Recently updated](../../_memory/knowledgeBase/evidence/TASK-18/round-3/recently-updated-needs-you-first.png)
+
+### 3. Changes nobody asked for
+
+None. Other running tasks (not waiting on you) no longer get a place of their own in the order; they sort like any other task.
+
+### 4. Evidence per round 3 decision
+
+| Decision | Result | How it was shown |
+|---|---|---|
+| Waiting tasks first under every sort | Shown | Real board: TASK-38 first in Done under all three sorts (screenshots). Test: "puts runs waiting on the human first under every sort, then sorts the rest by the mode". |
+| Three sort options; old link falls back | Shown | Browser: the menu lists Backlog order, Priority, Recently updated, and `/?sort=needs-you` showed Backlog order. Test: "parses known modes and falls back to backlog". |
+| Priority badge for high and medium | Partly shown | Real board shows "high" badges (TASK-17, 18, 19, 39), and TASK-41 (low) has none. The real data has no medium task, so the medium badge is shown only by tests: "shows high and medium only" and "shows a priority badge for high and medium tasks only". |
+| Collapsed Done still keeps open runs | Shown | Existing test "keeps a task with an open run in the collapsed done column even when it is the oldest" passes. |
+| Full suite | Shown | On the branch at 7746cc9: core `Tests 164 passed, 2 skipped (166)`, daemon `Tests 76 passed (76)`, web `Tests 61 passed (61)`; typecheck and build clean. |
+
+### 5. Open questions
+
+None.
+
+### 6. Independent review
+
+An Opus reviewer read the round 3 diff and found no defects. It traced the comparator under all three sorts and confirmed that no references to the removed mode remain and that the collapsed Done column still keeps every open run. It also confirmed that the badge and the priority sort read priority the same way.
+
+## Response to round 2 review (2026-11-30)
+
+Your answers:
+
+1. Add a priority badge. Done in round 3.
+2. Column widths that differ between lanes are fine.
+3. Done expansion resetting on reload is fine.
+4. Changes required: needs-you first applies to every sort instead of being an option. Done in round 3.
+
+## Round 2: kanban and sorting (reviewed; sorting changed in round 3)
 
 ### 1. How to review
 
