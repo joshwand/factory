@@ -102,7 +102,9 @@ the web app's board and runs views. There is no verify or review step yet.
   `index.html`, `/` answers 404 `no-web-app`. Each project in `/api/projects` has
   `watcher`: `running` (the `backlog --watch` child is alive), `down` (stopped or in
   restart backoff) or `not-watched` (no watcher, or the project is disabled), from
-  `WatcherManager.statusOf(path)` and `ProjectWatcher.childAlive`. Routes, all GET
+  `WatcherManager.statusOf(path)` and `ProjectWatcher.childAlive`. Each project also has
+  `statuses` (Backlog config order) and `doneStatus` (factory.yml `statusMap.done`),
+  from a registry `syncProjects` refills on every sync (empty and null when disabled). Routes, all GET
   (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
   `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
   `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
@@ -131,12 +133,20 @@ the web app's board and runs views. There is no verify or review step yet.
   There is no replay of missed changes on reconnect (`Last-Event-ID` is ignored).
 - **Web app** (`packages/web`): React, built by Vite to static files that factoryd
   serves. A small History API router: `/` board (landing page), `/p/<slug>` board
-  for one project, `/runs` and `/runs?project=<slug>` runs view; `/p/<slug>/t/<id>`
-  is a stub until TASK-19. The board shows each project's warnings (disabled with
-  `lastError`, watcher down or not watched, every store warning such as
-  `auto-commit` and `main-off-base`), a card per task with status, hold and open
-  run, and a "Needs you" strip of runs in `awaiting-human` or `blocked`
-  (`NEEDS_HUMAN_STATES` in `src/lib/runs.ts`). The runs view lists runs with
+  for one project, `/runs` and `/runs?project=<slug>` runs view;
+  `/p/<slug>/t/<id>` is a stub until TASK-19. The board is a kanban
+  (`src/lib/kanban.ts`): one lane per project, one column per status from that
+  project's Backlog config in config order, plus an "Other status" column when a
+  task's status is not listed. Each lane shows the project's warnings (disabled
+  with `lastError`, watcher down or not watched, every store warning such as
+  `auto-commit` and `main-off-base`). Cards show the hold and open run. Sorting
+  within columns comes from `?sort=` (`backlog` default: Backlog ordinal, nulls
+  last; `priority`; `updated`: the task's own Backlog updatedAt, then createdAt,
+  then the snapshot time; `needs-you`), task number breaking ties; the Board link
+  keeps the last sort. The column named by the project's `doneStatus` shows every
+  task with an open run plus the most recently updated others up to 10
+  (`DONE_COLUMN_LIMIT`), with "Show all N". A "Needs you" strip lists runs in
+  `awaiting-human` or `blocked` (`NEEDS_HUMAN_STATES` in `src/lib/runs.ts`). The runs view lists runs with
   project, state, current step, elapsed time (ticking each second while active) and
   cost. One event stream on `/api/events` (`src/lib/stream.ts`) applies
   `run` and `step` messages to local state (the step label comes only from the
