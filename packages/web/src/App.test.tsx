@@ -118,6 +118,15 @@ describe("kanban board", () => {
     expect(html).not.toContain("No factory tasks");
   });
 
+  it("shows a priority badge for high and medium tasks only", () => {
+    const tasks = ["high", "medium", "low"].map((priority, i) => task({ taskId: `P-${i + 1}`, status: "Up Next", raw: { priority } }));
+    const html = render({ state: { ...twoProjects, tasks: { alpha: tasks, beta: [] } }, project: "alpha" });
+    expect(html).toContain("chip-priority-high");
+    expect(html).toContain("chip-priority-medium");
+    expect(html).not.toContain("chip-priority-low");
+    expect(html).not.toContain("Needs you first");
+  });
+
   it("hides the stored tasks of a disabled project", () => {
     const off = project({ slug: "off", enabled: false, statuses: [], doneStatus: null, lastError: "bad" });
     const state = { ...twoProjects, projects: [off], tasks: { off: [task({ taskId: "O-1", title: "Old task", status: "To Do" })] } };

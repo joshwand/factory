@@ -1,13 +1,15 @@
 import { formatCost } from "../lib/format.js";
+import { priorityBadge } from "../lib/kanban.js";
 import { needsHuman } from "../lib/runs.js";
 import type { TaskItem } from "../lib/types.js";
 import { Link } from "../lib/useRoute.js";
 
-/** One task: id, title, project label, status (only when asked, since the column names it), hold, and the open run's state and step. */
+/** One task: id, title, project label, priority badge (high or medium), status (only when asked, since the column names it), hold, and the open run's state and step. */
 export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatus?: boolean }) {
   const { task, projectSlug } = props;
   const run = task.openRun;
   const waiting = run !== null && needsHuman(run.state);
+  const priority = priorityBadge(task);
   return (
     <li className={`card${waiting ? " card-needs-you" : ""}`}>
       <div className="card-head">
@@ -15,6 +17,7 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
           {task.taskId}
         </Link>
         <span className="chip chip-project">{projectSlug}</span>
+        {priority ? <span className={`chip chip-priority-${priority}`}>{priority}</span> : null}
         {props.showStatus ? <span className="chip chip-status">{task.status}</span> : null}
       </div>
       <div className="card-title">{task.title}</div>

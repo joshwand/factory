@@ -2,7 +2,7 @@ import { sortTasksById } from "./state.js";
 import { needsHuman } from "./runs.js";
 import type { ProjectInfo, TaskItem } from "./types.js";
 
-export const SORT_MODES = ["backlog", "priority", "updated", "needs-you"] as const;
+export const SORT_MODES = ["backlog", "priority", "updated"] as const;
 export type SortMode = (typeof SORT_MODES)[number];
 export const DEFAULT_SORT: SortMode = "backlog";
 export const SORT_PARAM = "sort";
@@ -11,7 +11,6 @@ export const SORT_LABELS: Record<SortMode, string> = {
   backlog: "Backlog order",
   priority: "Priority",
   updated: "Recently updated",
-  "needs-you": "Needs you first",
 };
 
 /** How many tasks the done column shows until the user expands it. */
@@ -64,13 +63,22 @@ export function priorityRank(task: TaskItem): number {
   return typeof value === "string" ? (PRIORITY_RANK[value.toLowerCase()] ?? NO_PRIORITY_RANK) : NO_PRIORITY_RANK;
 }
 
-/** 0 when the open run waits on the human, 1 for any other open run, 2 for no open run. */
-export function attentionRank(task: TaskItem): number {
-  if (task.openRun === null) return 2;
-  return needsHuman(task.openRun.state) ? 0 : 1;
+/** 0 when the task's open run waits on the human, else 1; every sort puts these tasks first. */
+export function waitingRank(task: TaskItem): number {
+  return task.openRun !== null && needsHuman(task.openRun.state) ? 0 : 1;
 }
 
-/** Sorts a copy of the tasks by the mode; task number breaks every tie. */
+/** Priorities shown as a badge on the card; low and none are left off to keep cards quiet. */
+export const BADGE_PRIORITIES = ["high", "medium"] as const;
+
+/** The priority badge for a card, or null when the task's priority is low or unset. */
+export function priorityBadge(task: TaskItem): (typeof BADGE_PRIORITIES)[number] | null {
+  const value = rawField(task, "priority");
+  const lower = typeof value === "string" ? value.toLowerCase() : "";
+  return BADGE_PRIORITIES.find((p) => p === lower) ?? null;
+}
+
+/** Sorts a copy of the tasks: runs waiting on the human first, then by the mode; task number breaks every tie. */
 export function sortTasks(tasks: TaskItem[], mode: SortMode): TaskItem[] {
   const byNumber = sortTasksById(tasks);
   const rank = new Map(byNumber.map((t, i) => [t, i]));
@@ -89,11 +97,9 @@ export function sortTasks(tasks: TaskItem[], mode: SortMode): TaskItem[] {
         return priorityRank(a) - priorityRank(b);
       case "updated":
         return taskUpdatedTime(b) - taskUpdatedTime(a);
-      case "needs-you":
-        return attentionRank(a) - attentionRank(b);
     }
   };
-  return [...byNumber].sort((a, b) => compare(a, b) || tie(a, b));
+  return [...byNumber].sort((a, b) => waitingRank(a) - waitingRank(b) || compare(a, b) || tie(a, b));
 }
 
 /**

@@ -321,3 +321,15 @@ table.runs {
   padding: 0.2rem 0.5rem;
   cursor: pointer;
 }
+
+.chip-priority-high {
+  background: #fde2e1;
+  border-color: #e5a29f;
+  color: #8a1f17;
+}
+
+.chip-priority-medium {
+  background: #fdf3d8;
+  border-color: #e6cf8a;
+  color: #6b5210;
+}

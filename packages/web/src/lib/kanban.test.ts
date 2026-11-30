@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { run, task } from "./fixtures.js";
-import { DONE_COLUMN_LIMIT, OTHER_COLUMN_TITLE, columnStatuses, groupIntoColumns, parseSort, sortQuery, sortTasks } from "./kanban.js";
+import { DONE_COLUMN_LIMIT, OTHER_COLUMN_TITLE, columnStatuses, groupIntoColumns, priorityBadge, parseSort, sortQuery, sortTasks } from "./kanban.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
 import type { TaskItem } from "./types.js";
 
@@ -65,16 +65,17 @@ describe("sortTasks", () => {
     expect(ids(sortTasks(tasks, "updated"))).toEqual(["T-2", "T-3", "T-4", "T-1"]);
   });
 
-  it("needs-you: runs waiting on the human, then other open runs, then the rest, each by task number", () => {
+  it("puts runs waiting on the human first under every sort, then sorts the rest by the mode", () => {
     const tasks = [
-      task({ taskId: "T-1" }),
-      task({ taskId: "T-2", openRun: run({ state: "implement" }) }),
-      task({ taskId: "T-3", openRun: run({ state: "blocked" }) }),
-      task({ taskId: "T-4" }),
-      task({ taskId: "T-5", openRun: run({ state: "awaiting-human" }) }),
-      task({ taskId: "T-6", openRun: run({ state: "review" }) }),
+      task({ taskId: "T-1", updatedAt: 50, raw: { priority: "high", ordinal: 1 } }),
+      task({ taskId: "T-2", updatedAt: 40, raw: { priority: "medium", ordinal: 2 }, openRun: run({ state: "implement" }) }),
+      task({ taskId: "T-3", updatedAt: 10, raw: { priority: null, ordinal: 9 }, openRun: run({ state: "blocked" }) }),
+      task({ taskId: "T-4", updatedAt: 30, raw: { priority: "low", ordinal: 3 } }),
+      task({ taskId: "T-5", updatedAt: 5, raw: { priority: "low", ordinal: null }, openRun: run({ state: "awaiting-human" }) }),
     ];
-    expect(ids(sortTasks(tasks, "needs-you"))).toEqual(["T-3", "T-5", "T-2", "T-6", "T-1", "T-4"]);
+    expect(ids(sortTasks(tasks, "backlog"))).toEqual(["T-3", "T-5", "T-1", "T-2", "T-4"]);
+    expect(ids(sortTasks(tasks, "priority"))).toEqual(["T-5", "T-3", "T-1", "T-2", "T-4"]);
+    expect(ids(sortTasks(tasks, "updated"))).toEqual(["T-3", "T-5", "T-1", "T-2", "T-4"]);
   });
 
   it("does not change the input array", () => {
@@ -116,6 +117,15 @@ describe("done column limit", () => {
   });
 });
 
+describe("priorityBadge", () => {
+  it("shows high and medium only", () => {
+    expect(priorityBadge(task({ raw: { priority: "high" } }))).toBe("high");
+    expect(priorityBadge(task({ raw: { priority: "Medium" } }))).toBe("medium");
+    expect(priorityBadge(task({ raw: { priority: "low" } }))).toBeNull();
+    expect(priorityBadge(task({ raw: { priority: null } }))).toBeNull();
+  });
+});
+
 describe("columnStatuses", () => {
   it("uses the project's list when known, else the tasks' statuses in task-number order", () => {
     expect(columnStatuses({ statuses: ["A", "B"] }, [task({ status: "Z" })])).toEqual({ statuses: ["A", "B"], known: true });
@@ -136,7 +146,7 @@ describe("task updated time", () => {
 describe("sort in the URL", () => {
   it("parses known modes and falls back to backlog", () => {
     expect(parseSort("?sort=priority")).toBe("priority");
-    expect(parseSort("?sort=needs-you")).toBe("needs-you");
+    expect(parseSort("?sort=needs-you")).toBe("backlog");
     expect(parseSort("?sort=bogus")).toBe("backlog");
     expect(parseSort("")).toBe("backlog");
     expect(sortQuery("backlog")).toBe("");
@@ -144,7 +154,7 @@ describe("sort in the URL", () => {
   });
 
   it("round-trips board routes with and without a project", () => {
-    for (const route of [{ page: "board", sort: "updated" }, { page: "board", project: "alpha", sort: "needs-you" }, { page: "board", project: "alpha" }, { page: "board" }] as const) {
+    for (const route of [{ page: "board", sort: "updated" }, { page: "board", project: "alpha", sort: "priority" }, { page: "board", project: "alpha" }, { page: "board" }] as const) {
       const [pathname, search] = routePath(route).split("?");
       expect(parseRoute(pathname ?? "", search ? `?${search}` : "")).toEqual(route);
     }
