@@ -106,6 +106,23 @@ describe("done column limit", () => {
   it("does not limit a column whose name is not the done status", () => {
     expect(groupIntoColumns({ statuses: ["To Do", "Done"], doneStatus: null }, done, "backlog")[1]!.visible).toHaveLength(12);
   });
+
+  it("keeps a task with an open run in the collapsed done column even when it is the oldest", () => {
+    const waiting = task({ taskId: "T-0", status: "Done", updatedAt: 1, openRun: run({ state: "awaiting-human" }) });
+    const doneCol = groupIntoColumns(project, [...done, waiting], "backlog")[1]!;
+    expect(doneCol.visible).toHaveLength(10);
+    expect(ids(doneCol.visible)).toContain("T-0");
+    expect(ids(doneCol.visible)).not.toContain("T-3");
+  });
+});
+
+describe("task updated time", () => {
+  it("sorts by Backlog's own updatedAt date before the snapshot time", () => {
+    const older = task({ taskId: "T-1", updatedAt: 9_000, raw: { updatedAt: "2026-11-01T00:00:00Z" } });
+    const newer = task({ taskId: "T-2", updatedAt: 1_000, raw: { updatedAt: "2026-11-20T00:00:00Z" } });
+    const noDate = task({ taskId: "T-3", updatedAt: 5_000, raw: {} });
+    expect(ids(sortTasks([older, noDate, newer], "updated"))).toEqual(["T-2", "T-1", "T-3"]);
+  });
 });
 
 describe("sort in the URL", () => {

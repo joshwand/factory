@@ -72,6 +72,11 @@ main {
   padding: 1.5rem;
 }
 
+/* The kanban board uses the full window width so every status column fits. */
+main.main-wide {
+  max-width: none;
+}
+
 .error,
 .error-banner {
   color: var(--error-text);
@@ -279,7 +284,7 @@ table.runs {
 }
 
 .column {
-  flex: 0 0 280px;
+  flex: 1 0 220px;
   min-width: 0;
   padding: 0.5rem;
   background: var(--bg);

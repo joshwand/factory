@@ -45,6 +45,19 @@ export function ordinalOf(task: TaskItem): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/**
+ * When the task itself last changed: Backlog's own updatedAt (or createdAt) date, falling back
+ * to the time factory stored its snapshot.
+ */
+export function taskUpdatedTime(task: TaskItem): number {
+  for (const key of ["updatedAt", "createdAt"]) {
+    const value = rawField(task, key);
+    const time = typeof value === "string" ? Date.parse(value) : Number.NaN;
+    if (Number.isFinite(time)) return time;
+  }
+  return task.updatedAt;
+}
+
 /** 0 for high, 1 medium, 2 low, 3 for no priority. */
 export function priorityRank(task: TaskItem): number {
   const value = rawField(task, "priority");
@@ -75,7 +88,7 @@ export function sortTasks(tasks: TaskItem[], mode: SortMode): TaskItem[] {
       case "priority":
         return priorityRank(a) - priorityRank(b);
       case "updated":
-        return b.updatedAt - a.updatedAt;
+        return taskUpdatedTime(b) - taskUpdatedTime(a);
       case "needs-you":
         return attentionRank(a) - attentionRank(b);
     }
@@ -83,9 +96,14 @@ export function sortTasks(tasks: TaskItem[], mode: SortMode): TaskItem[] {
   return [...byNumber].sort((a, b) => compare(a, b) || tie(a, b));
 }
 
-/** The `limit` most recently updated tasks, regardless of any other order. */
+/**
+ * The tasks a collapsed done column shows: every task with an open run (so a run waiting on the
+ * human is never hidden), then the most recently updated others until `limit` is reached.
+ */
 export function mostRecentlyUpdated(tasks: TaskItem[], limit: number): TaskItem[] {
-  return sortTasks(tasks, "updated").slice(0, limit);
+  const withRun = tasks.filter((t) => t.openRun !== null);
+  const rest = sortTasks(tasks.filter((t) => t.openRun === null), "updated");
+  return [...withRun, ...rest.slice(0, Math.max(0, limit - withRun.length))];
 }
 
 export interface Column {
