@@ -1,0 +1,36 @@
+import { formatCost } from "../lib/format.js";
+import { needsHuman } from "../lib/runs.js";
+import type { TaskItem } from "../lib/types.js";
+import { Link } from "../lib/useRoute.js";
+
+/** One task: id, title, project label, status, hold, and the open run's state and step. */
+export function TaskCard(props: { projectSlug: string; task: TaskItem }) {
+  const { task, projectSlug } = props;
+  const run = task.openRun;
+  const waiting = run !== null && needsHuman(run.state);
+  return (
+    <li className={`card${waiting ? " card-needs-you" : ""}`}>
+      <div className="card-head">
+        <Link to={{ page: "task", project: projectSlug, taskId: task.taskId }} className="task-id">
+          {task.taskId}
+        </Link>
+        <span className="chip chip-project">{projectSlug}</span>
+        <span className="chip chip-status">{task.status}</span>
+      </div>
+      <div className="card-title">{task.title}</div>
+      {run ? (
+        <div className="card-run">
+          <span className={`chip ${waiting ? "chip-needs-you" : "chip-run"}`}>{run.state}</span>
+          {run.currentStepRole ? <span className="muted">{`step: ${run.currentStepRole}`}</span> : null}
+          <span className="muted">run {run.runNumber}</span>
+          <span className="muted">{formatCost(run.costUsd)}</span>
+        </div>
+      ) : null}
+      {task.hold ? (
+        <div className="hold">
+          Held ({task.hold.kind}): {task.hold.message}
+        </div>
+      ) : null}
+    </li>
+  );
+}

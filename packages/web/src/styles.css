@@ -1,0 +1,264 @@
+:root {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --text: #1f2933;
+  --muted: #6b7785;
+  --border: #d9dee5;
+  --accent: #2f5fb3;
+  --error-bg: #fde8e8;
+  --error-border: #d64545;
+  --error-text: #7a1f1f;
+  --warn-bg: #fff3d6;
+  --warn-border: #e0a100;
+  --warn-text: #6b4a00;
+  --info-bg: #eef1f5;
+  --needs-bg: #fff0e0;
+  --needs-border: #e8590c;
+  --ok-bg: #e3f4e8;
+  --ok-text: #1f5c33;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+a {
+  color: var(--accent);
+}
+
+h1,
+h2 {
+  margin: 0;
+}
+
+h2 {
+  font-size: 1.1rem;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 0.75rem 1.5rem;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.topbar h1 {
+  font-size: 1.25rem;
+}
+
+.topbar nav {
+  display: flex;
+  gap: 1rem;
+  flex: 1;
+}
+
+main {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.error,
+.error-banner {
+  color: var(--error-text);
+}
+
+.error-banner {
+  padding: 0.6rem 1.5rem;
+  background: var(--error-bg);
+  border-bottom: 2px solid var(--error-border);
+  font-weight: 600;
+}
+
+.chip {
+  display: inline-block;
+  padding: 0.05rem 0.5rem;
+  margin-left: 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--info-bg);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.chip-project {
+  background: #e8eefb;
+  border-color: #b9c9ea;
+}
+
+.chip-run {
+  background: #e1f0fb;
+  border-color: #9cc8ea;
+}
+
+.chip-done {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.chip-needs-you {
+  background: var(--needs-border);
+  border-color: var(--needs-border);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.needs-you {
+  margin-bottom: 1.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--needs-bg);
+  border: 2px solid var(--needs-border);
+  border-radius: 8px;
+}
+
+.needs-you ul {
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.needs-you li {
+  padding: 0.25rem 0;
+}
+
+.project {
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.project-warn {
+  border-color: var(--warn-border);
+}
+
+.alerts {
+  margin: 0.6rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.alert {
+  margin-bottom: 0.4rem;
+  padding: 0.5rem 0.75rem;
+  border-left: 5px solid;
+  border-radius: 4px;
+}
+
+.alert-error {
+  background: var(--error-bg);
+  border-color: var(--error-border);
+  color: var(--error-text);
+  font-weight: 600;
+}
+
+.alert-warning {
+  background: var(--warn-bg);
+  border-color: var(--warn-border);
+  color: var(--warn-text);
+  font-weight: 600;
+}
+
+.alert-info {
+  background: var(--info-bg);
+  border-color: var(--border);
+  color: var(--muted);
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 0.75rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.card-needs-you {
+  background: var(--needs-bg);
+  border: 2px solid var(--needs-border);
+}
+
+.card-head,
+.card-run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.card-head .chip,
+.card-run .chip {
+  margin-left: 0;
+}
+
+.task-id {
+  font-weight: 700;
+}
+
+.card-title {
+  margin: 0.35rem 0;
+}
+
+.hold {
+  margin-top: 0.4rem;
+  padding: 0.3rem 0.5rem;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-radius: 4px;
+  font-size: 0.9rem;
+}
+
+.filter select {
+  padding: 0.2rem 0.4rem;
+}
+
+table.runs {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.runs th,
+.runs td {
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.runs .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.runs .chip {
+  margin-left: 0;
+}
+
+.row-needs-you {
+  background: var(--needs-bg);
+  box-shadow: inset 4px 0 0 var(--needs-border);
+}

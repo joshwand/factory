@@ -1,0 +1,177 @@
+import { describe, expect, it } from "vitest";
+import { ApiError, getJson, withProject } from "./api.js";
+import { formatCost, formatDuration, runElapsedMs } from "./format.js";
+import { project, run, task } from "./fixtures.js";
+import { parseRoute, routePath, withRouteProject } from "./route.js";
+import { filterRuns, needsHuman, needsYou, sortRuns } from "./runs.js";
+import { applyRunMessage, applyStepMessage, emptyState, stepChangesCost } from "./state.js";
+import { projectAlerts } from "./warnings.js";
+
+describe("route", () => {
+  it("parses and formats every route", () => {
+    expect(parseRoute("/", "")).toEqual({ page: "board" });
+    expect(parseRoute("/p/alpha", "")).toEqual({ page: "board", project: "alpha" });
+    expect(parseRoute("/runs", "?project=alpha")).toEqual({ page: "runs", project: "alpha" });
+    expect(parseRoute("/p/alpha/t/TASK-3", "")).toEqual({ page: "task", project: "alpha", taskId: "TASK-3" });
+    expect(parseRoute("/nope", "")).toEqual({ page: "not-found", path: "/nope" });
+    for (const route of [
+      { page: "board" as const },
+      { page: "board" as const, project: "a b" },
+      { page: "runs" as const, project: "alpha" },
+      { page: "task" as const, project: "alpha", taskId: "TASK-3.1" },
+    ]) {
+      const path = routePath(route);
+      const [pathname, search = ""] = path.split("?");
+      expect(parseRoute(pathname ?? "", search ? `?${search}` : "")).toEqual(route);
+    }
+  });
+
+  it("switches the project filter and drops a task page to the board", () => {
+    expect(withRouteProject({ page: "runs", project: "a" }, undefined)).toEqual({ page: "runs" });
+    expect(withRouteProject({ page: "task", project: "a", taskId: "T-1" }, "b")).toEqual({ page: "board", project: "b" });
+  });
+});
+
+describe("needs-human classification", () => {
+  it("covers awaiting-human and blocked only", () => {
+    expect(needsHuman("awaiting-human")).toBe(true);
+    expect(needsHuman("blocked")).toBe(true);
+    expect(needsHuman("implement")).toBe(false);
+    expect(needsHuman("done")).toBe(false);
+  });
+
+  it("gathers waiting runs across projects, longest wait first", () => {
+    const items = needsYou({
+      alpha: [task({ taskId: "A-1", openRun: run({ id: 1, state: "blocked", updatedAt: 50 }) })],
+      beta: [
+        task({ taskId: "B-1", openRun: run({ id: 2, state: "awaiting-human", updatedAt: 10 }) }),
+        task({ taskId: "B-2", openRun: run({ id: 3, state: "implement" }) }),
+      ],
+    });
+    expect(items.map((i) => `${i.projectSlug}/${i.task.taskId}`)).toEqual(["beta/B-1", "alpha/A-1"]);
+  });
+});
+
+describe("runs filtering and ordering", () => {
+  it("filters by project and puts active runs first", () => {
+    const runs = [
+      run({ id: 1, state: "done", createdAt: 300 }),
+      run({ id: 2, state: "implement", createdAt: 100 }),
+      run({ id: 3, projectSlug: "beta", state: "implement", createdAt: 200 }),
+    ];
+    expect(filterRuns(runs, "alpha").map((r) => r.id)).toEqual([1, 2]);
+    expect(sortRuns(runs).map((r) => r.id)).toEqual([3, 2, 1]);
+  });
+});
+
+describe("formatting", () => {
+  it("formats durations and cost", () => {
+    expect(formatDuration(12_000)).toBe("12s");
+    expect(formatDuration(187_000)).toBe("3m 07s");
+    expect(formatDuration(3_725_000)).toBe("1h 02m 05s");
+    expect(formatCost(1.234)).toBe("$1.23");
+  });
+
+  it("ticks active runs from createdAt and freezes finished runs", () => {
+    expect(runElapsedMs(run({ createdAt: 1000 }), 6000)).toBe(5000);
+    expect(runElapsedMs(run({ state: "done", createdAt: 1000, elapsedMs: 2000 }), 99_000)).toBe(2000);
+  });
+});
+
+describe("project alerts", () => {
+  it("reports disabled config, watcher down and warnings by their message", () => {
+    const alerts = projectAlerts(
+      project({
+        enabled: false,
+        lastError: "bad yaml",
+        watcher: "down",
+        warnings: [
+          { projectId: 1, kind: "main-off-base", message: "main checkout is on branch feature/x, not main", updatedAt: 1 },
+          { projectId: 1, kind: "auto-commit", message: "auto_commit is on", updatedAt: 1 },
+        ],
+      }),
+    );
+    expect(alerts.map((a) => a.text)).toEqual([
+      "Project disabled: bad yaml",
+      "Watcher is down: factory is not picking up tasks",
+      "main checkout is on branch feature/x, not main",
+      "auto_commit is on",
+    ]);
+    expect(alerts[2]?.severity).toBe("error");
+  });
+
+  it("treats a missing watcher field as unknown and a running watcher as fine", () => {
+    expect(projectAlerts(project({ watcher: undefined })).map((a) => a.severity)).toEqual(["info"]);
+    expect(projectAlerts(project())).toEqual([]);
+  });
+});
+
+describe("SSE reducer", () => {
+  const base = {
+    ...emptyState,
+    runs: [run({ id: 1 })],
+    tasks: { alpha: [task({ openRun: run({ id: 1 }) })] },
+  };
+
+  it("updates a known run in the list and on its task card", () => {
+    const { state, known } = applyRunMessage(base, {
+      kind: "run", id: 1, projectSlug: "alpha", taskId: "TASK-1", state: "awaiting-human", outcome: null, updatedAt: 5,
+    });
+    expect(known).toBe(true);
+    expect(state.runs?.[0]?.state).toBe("awaiting-human");
+    expect(state.tasks.alpha?.[0]?.openRun?.state).toBe("awaiting-human");
+  });
+
+  it("clears the open run when it finishes and freezes elapsed time", () => {
+    const { state } = applyRunMessage(base, {
+      kind: "run", id: 1, projectSlug: "alpha", taskId: "TASK-1", state: "done", outcome: "merged", updatedAt: 1_005_000,
+    });
+    expect(state.tasks.alpha?.[0]?.openRun).toBeNull();
+    expect(state.runs?.[0]).toMatchObject({ state: "done", outcome: "merged", elapsedMs: 5000 });
+  });
+
+  it("flags an unknown run for fetching", () => {
+    const result = applyRunMessage(base, {
+      kind: "run", id: 9, projectSlug: "alpha", taskId: "TASK-9", state: "queued", outcome: null, updatedAt: 5,
+    });
+    expect(result.known).toBe(false);
+  });
+
+  it("sets the current step from a step message", () => {
+    const state = applyStepMessage(base, {
+      kind: "step", id: 4, runId: 1, role: "review", state: "running", model: null, costUsd: null, endedAt: null,
+    });
+    expect(state.runs?.[0]?.currentStepRole).toBe("review");
+    expect(state.tasks.alpha?.[0]?.openRun?.currentStepRole).toBe("review");
+  });
+
+  it("asks for a cost refetch only when a finished step has a cost", () => {
+    const step = { kind: "step" as const, id: 1, runId: 1, role: "x", state: "done", model: null };
+    expect(stepChangesCost({ ...step, costUsd: 0.1, endedAt: 5 })).toBe(true);
+    expect(stepChangesCost({ ...step, costUsd: null, endedAt: 5 })).toBe(false);
+  });
+});
+
+describe("api client", () => {
+  it("sends same-origin credentials and builds project queries", async () => {
+    let seen: RequestInit | undefined;
+    const data = await getJson<{ ok: boolean }>("/api/x", async (_url, init) => {
+      seen = init;
+      return new Response(JSON.stringify({ ok: true }));
+    });
+    expect(data.ok).toBe(true);
+    expect(seen?.credentials).toBe("same-origin");
+    expect(withProject("/api/runs", "a b")).toBe("/api/runs?project=a%20b");
+  });
+
+  it("turns error responses and network failures into readable ApiErrors", async () => {
+    const failing = getJson("/api/x", async () => new Response(JSON.stringify({ message: "nope" }), { status: 409 }));
+    await expect(failing).rejects.toThrow("/api/x failed with 409: nope");
+    await expect(failing).rejects.toBeInstanceOf(ApiError);
+    await expect(
+      getJson("/api/x", async () => {
+        throw new Error("offline");
+      }),
+    ).rejects.toThrow("Cannot reach factoryd for /api/x: offline");
+  });
+});

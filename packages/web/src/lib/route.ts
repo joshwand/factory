@@ -1,0 +1,52 @@
+/** Routes of the web app, parsed from and formatted to URL paths. */
+export type Route =
+  | { page: "board"; project?: string }
+  | { page: "runs"; project?: string }
+  | { page: "task"; project: string; taskId: string }
+  | { page: "not-found"; path: string };
+
+const PROJECT_PARAM = "project";
+const BOARD_PATH = "/";
+const RUNS_PATH = "/runs";
+const PROJECT_PREFIX = "/p/";
+const TASK_SEGMENT = "t";
+
+/** Parses a pathname and query string into a route. */
+export function parseRoute(pathname: string, search: string): Route {
+  const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  const project = new URLSearchParams(search).get(PROJECT_PARAM) ?? undefined;
+  if (trimmed === BOARD_PATH) return project === undefined ? { page: "board" } : { page: "board", project };
+  if (trimmed === RUNS_PATH) return project === undefined ? { page: "runs" } : { page: "runs", project };
+  if (trimmed.startsWith(PROJECT_PREFIX)) {
+    const parts = trimmed.slice(PROJECT_PREFIX.length).split("/").map(decodeURIComponent);
+    const [slug, segment, taskId] = parts;
+    if (slug && parts.length === 1) return { page: "board", project: slug };
+    if (slug && segment === TASK_SEGMENT && taskId && parts.length === 3) return { page: "task", project: slug, taskId };
+  }
+  return { page: "not-found", path: pathname };
+}
+
+/** Formats a route as a URL path (with query string for the runs view). */
+export function routePath(route: Route): string {
+  switch (route.page) {
+    case "board":
+      return route.project === undefined ? BOARD_PATH : `${PROJECT_PREFIX}${encodeURIComponent(route.project)}`;
+    case "runs":
+      return route.project === undefined ? RUNS_PATH : `${RUNS_PATH}?${PROJECT_PARAM}=${encodeURIComponent(route.project)}`;
+    case "task":
+      return `${PROJECT_PREFIX}${encodeURIComponent(route.project)}/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
+    case "not-found":
+      return route.path;
+  }
+}
+
+/** The project a route is filtered to, if any. */
+export function routeProject(route: Route): string | undefined {
+  return route.page === "not-found" ? undefined : route.project;
+}
+
+/** The same page with a different project filter (a task page falls back to the board). */
+export function withRouteProject(route: Route, project: string | undefined): Route {
+  const page = route.page === "runs" ? "runs" : "board";
+  return project === undefined ? { page } : { page, project };
+}
