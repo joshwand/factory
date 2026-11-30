@@ -5,6 +5,7 @@ import {
   type SessionRunner,
   Store,
   WatcherManager,
+  type WatcherStatus,
   ensureFactoryHome,
   loadGlobalConfig,
 } from "@factory/core";
@@ -28,7 +29,7 @@ export interface Factoryd {
   /** Emits a Result<GlobalConfig> whenever config.yml changes on disk. */
   config: ConfigWatcher;
   /** One backlog watcher per enabled project; re-synced when config.yml changes. */
-  watchers: ProjectWatchTarget & { stopAll(): Promise<void> };
+  watchers: ProjectWatchTarget & { stopAll(): Promise<void>; statusOf?(path: string): WatcherStatus };
   /** Processes queued runs; started after orphan cleanup and project sync. */
   engine: RunEngine;
   /** JSON API on 127.0.0.1; started after the engine. */
@@ -45,7 +46,7 @@ export interface StartOptions {
   cleanupTimeoutMs?: number;
   log?: Logger;
   /** Replaces the WatcherManager (tests). */
-  watchers?: ProjectWatchTarget & { stopAll(): Promise<void> };
+  watchers?: ProjectWatchTarget & { stopAll(): Promise<void>; statusOf?(path: string): WatcherStatus };
   /** Replaces the SDK session runner (tests). */
   runner?: SessionRunner;
   /** Replaces config.yml's webPort; 0 picks a free port (tests). */
@@ -96,6 +97,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       store,
       token,
       home,
+      watcherStatus: (mainPath) => watchers.statusOf?.(mainPath) ?? "not-watched",
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
       log,
     });

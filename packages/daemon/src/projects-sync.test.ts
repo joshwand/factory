@@ -1,9 +1,10 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { WatchedProject } from "@factory/core";
+import { AUTO_COMMIT_WARNING_MESSAGE, type GlobalConfig, Store, WARNING_KINDS, type WatchedProject } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startFactoryd } from "./factoryd.js";
 import { silentLogger } from "./logger.js";
+import { syncProjects } from "./projects-sync.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
 
 const STATUSES = '["To Do", "Up Next", "In Progress", "Pending Review", "Done"]';
@@ -46,6 +47,31 @@ beforeEach(async () => {
 afterEach(async () => {
   await removeDir(home);
   await removeDir(projectsRoot);
+});
+
+describe("auto_commit warning", () => {
+  it("sets the auto-commit project warning when Backlog auto_commit is on and clears it when off", async () => {
+    const dir = await makeProject(projectsRoot, "ac", FACTORY_YML);
+    const backlogConfig = path.join(dir, "backlog", "config.yml");
+    const store = Store.open(":memory:");
+    try {
+      const sync = () => syncProjects({ projects: [dir] } as GlobalConfig, store, new FakeWatchers(), silentLogger);
+      const warnings = () => store.listProjectWarnings(store.getProjectByPath(dir)!.id);
+
+      await sync();
+      expect(warnings()).toEqual([]);
+
+      await writeFile(backlogConfig, `statuses: ${STATUSES}\nauto_commit: true\n`);
+      await sync();
+      expect(warnings().map((w) => [w.kind, w.message])).toEqual([[WARNING_KINDS.autoCommit, AUTO_COMMIT_WARNING_MESSAGE]]);
+
+      await writeFile(backlogConfig, `statuses: ${STATUSES}\nauto_commit: false\n`);
+      await sync();
+      expect(warnings()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
 });
 
 describe("factoryd project syncing", () => {

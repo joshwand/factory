@@ -68,6 +68,18 @@ describe("factory home", () => {
   });
 });
 
+describe("loadProject auto_commit", () => {
+  const withSetting = (line: string) => `statuses: ${JSON.stringify(STATUSES)}\n${line}`;
+
+  it("reads Backlog's auto_commit setting, defaulting to false", async () => {
+    const on = await loadProject(await project("on", { backlogAt: "backlog/config.yml", backlogYml: withSetting("auto_commit: true\n") }));
+    const off = await loadProject(await project("off", { backlogAt: "backlog/config.yml", backlogYml: withSetting("auto_commit: false\n") }));
+    const unset = await loadProject(await project("unset", { backlogAt: "backlog/config.yml" }));
+    const text = await loadProject(await project("text", { backlogAt: "backlog/config.yml", backlogYml: withSetting('auto_commit: "true"\n') }));
+    expect([on, off, unset, text].map((r) => r.enabled && r.autoCommit)).toEqual([true, false, false, false]);
+  });
+});
+
 describe("loadProject", () => {
   it("loads a valid project with defaults applied", async () => {
     const root = await project("a", { backlogAt: "backlog/config.yml" });

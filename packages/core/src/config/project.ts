@@ -17,6 +17,8 @@ export interface LoadedProject {
   backlogConfigPath: string;
   /** The backlog folder relative to the project root (honours backlog_directory). */
   backlogDir: string;
+  /** True when Backlog.md's `auto_commit` setting is on. */
+  autoCommit: boolean;
 }
 
 export interface DisabledProject {
@@ -31,7 +33,10 @@ interface BacklogConfig {
   file: string;
   statuses: string[];
   backlogDir: string;
+  autoCommit: boolean;
 }
+
+export const BACKLOG_AUTO_COMMIT_KEY = "auto_commit";
 
 /** Backlog.md's folder when the config does not name one. */
 export const DEFAULT_BACKLOG_DIR = "backlog";
@@ -77,7 +82,13 @@ function statusesOf(file: string, doc: unknown, backlogDir: string): Result<Back
       ],
     };
   }
-  return { ok: true, value: { file, statuses: statuses as string[], backlogDir } };
+  return { ok: true, value: {
+      file,
+      statuses: statuses as string[],
+      backlogDir,
+      autoCommit: (doc as Record<string, unknown>)[BACKLOG_AUTO_COMMIT_KEY] === true,
+    },
+  };
 }
 
 /** Finds and parses the project's Backlog.md config, honouring backlog_directory. */
@@ -151,6 +162,7 @@ export async function loadProject(projectPath: string): Promise<ProjectLoadResul
     statuses: backlog.value.statuses,
     backlogConfigPath: backlog.value.file,
     backlogDir: backlog.value.backlogDir,
+    autoCommit: backlog.value.autoCommit,
   };
 }
 

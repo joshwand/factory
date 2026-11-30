@@ -118,13 +118,25 @@ export async function openEvidenceFile(root: string, relative: string): Promise<
 
 /** Writes headers for an opened evidence file and streams its body (none for HEAD). */
 export function streamEvidence(res: ServerResponse, file: OpenedEvidence, headOnly: boolean): Promise<void> {
-  res.writeHead(STATUS.ok, {
+  return streamFile(res, file, headOnly, {
     "Content-Type": file.contentType,
+    "Content-Security-Policy": EVIDENCE_CSP,
+    "Cache-Control": "no-store",
+  });
+}
+
+/** Writes 200 with the given headers (plus length, mtime and nosniff) and streams the file (no body for HEAD). */
+export function streamFile(
+  res: ServerResponse,
+  file: OpenedEvidence,
+  headOnly: boolean,
+  headers: Record<string, string>,
+): Promise<void> {
+  res.writeHead(STATUS.ok, {
+    ...headers,
     "Content-Length": file.size,
     "Last-Modified": new Date(file.mtime).toUTCString(),
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy": EVIDENCE_CSP,
-    "Cache-Control": "no-store",
   });
   if (headOnly) {
     res.end();

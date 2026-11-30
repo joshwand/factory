@@ -51,7 +51,7 @@ beforeEach(async () => {
   home = await makeTempHome();
   store = Store.open(path.join(home, "state.db"));
   token = generateToken();
-  server = await startHttpServer({ store, token, home, port: 0, now: () => NOW });
+  server = await startHttpServer({ store, token, home, port: 0, now: () => NOW, webDistDir: path.join(home, "no-dist") });
 });
 
 afterEach(async () => {

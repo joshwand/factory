@@ -100,4 +100,26 @@ describe("WatcherManager", () => {
     await manager.sync([{ path: a, config: testConfig() }]);
     await waitFor(() => readFileSync(log, "utf8").split("\n").filter(Boolean).length >= 3);
   });
+
+  it("reports running while the child is alive, down while it is restarting, not-watched otherwise", async () => {
+    const [a, b] = repos as [string, string];
+    expect(manager.statusOf(a)).toBe("not-watched");
+    await manager.sync([{ path: a, config: testConfig() }]);
+    expect(manager.statusOf(a)).toBe("running");
+    expect(manager.statusOf(b)).toBe("not-watched");
+
+    const watcher = manager.getWatcher(a)!;
+    await manager.sync([]);
+    expect(manager.statusOf(a)).toBe("not-watched");
+    expect(watcher.childAlive).toBe(false);
+  });
+
+  it("reports down once the child has exited and is waiting to restart", async () => {
+    const [a] = repos as [string, string];
+    process.env.FAKE_EXIT = "1";
+    manager = new WatcherManager({ store, factoryVersion: "v1", backlogExecutable: fake, restartBaseMs: 60_000, restartMaxMs: 60_000 });
+    await manager.sync([{ path: a, config: testConfig() }]);
+    await waitFor(() => manager.statusOf(a) === "down");
+    expect(manager.getWatcher(a)!.running).toBe(true);
+  });
 });
