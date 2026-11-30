@@ -176,7 +176,7 @@ export interface TaskHold {
 
 /** What a committed write touched; delivered to Store.onChange listeners. */
 export interface StoreChange {
-  kind: "run" | "step" | "event";
+  kind: "run" | "step" | "event" | "project";
   id: number;
   runId?: number;
   projectId?: number;
@@ -466,6 +466,7 @@ export class Store {
 
   /** Inserts a project, or returns the existing one with the same main checkout path. */
   upsertProject(input: { mainPath: string; slug: string; enabled?: boolean }): Project {
+    const before = this.getProjectByPath(input.mainPath);
     this.run(
       `INSERT INTO projects (main_path, slug, enabled) VALUES (?, ?, ?)
        ON CONFLICT(main_path) DO UPDATE SET slug = excluded.slug, enabled = excluded.enabled`,
@@ -473,7 +474,13 @@ export class Store {
       input.slug,
       input.enabled === false ? 0 : 1,
     );
-    return this.getProjectByPath(input.mainPath)!;
+    const project = this.getProjectByPath(input.mainPath)!;
+    if (!before || before.enabled !== project.enabled || before.slug !== project.slug) this.emitProjectChange(project.id);
+    return project;
+  }
+
+  private emitProjectChange(projectId: number): void {
+    this.emitChange({ kind: "project", id: projectId, projectId });
   }
 
   getProject(id: number): Project | undefined {
@@ -491,11 +498,16 @@ export class Store {
   }
 
   setProjectEnabled(id: number, enabled: boolean): void {
+    if (this.getProject(id)?.enabled === enabled) return;
     this.run("UPDATE projects SET enabled = ? WHERE id = ?", enabled ? 1 : 0, id);
+    this.emitProjectChange(id);
   }
 
+  /** Records the project's last error; emits a project change only when the value changed. */
   setProjectError(id: number, lastError: string | null): void {
+    if (this.getProject(id)?.lastError === lastError) return;
     this.run("UPDATE projects SET last_error = ? WHERE id = ?", lastError, id);
+    this.emitProjectChange(id);
   }
 
   // Task snapshots
@@ -727,10 +739,13 @@ export class Store {
       message,
       this.now(),
     );
+    this.emitProjectChange(projectId);
   }
 
+  /** Removes a warning; emits a project change only when a row was removed. */
   clearProjectWarning(projectId: number, kind: string): void {
-    this.run("DELETE FROM project_warnings WHERE project_id = ? AND kind = ?", projectId, kind);
+    const result = this.db.prepare("DELETE FROM project_warnings WHERE project_id = ? AND kind = ?").run(projectId, kind);
+    if (Number(result.changes) > 0) this.emitProjectChange(projectId);
   }
 
   listProjectWarnings(projectId: number): ProjectWarning[] {

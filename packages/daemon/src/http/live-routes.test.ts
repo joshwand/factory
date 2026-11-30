@@ -334,6 +334,19 @@ describe("GET /api/events", () => {
     expect(eventMsg.data).toEqual({ kind: "event", id: event.id, runId: run.id, projectSlug: "alpha", taskId: "TASK-1" });
   });
 
+  it("streams project changes with slug and id, respecting the project filter", async () => {
+    const { alpha, other } = seedTwo();
+    await start();
+    const byProject = track(openSse(server.port, "/api/events?project=alpha", auth));
+    await vi.waitFor(() => expect(server.sseClientCount()).toBe(1));
+
+    store.setProjectWarning(other.id, "k", "other warning");
+    store.setProjectWarning(alpha.id, "k", "alpha warning");
+    const msg = await byProject.next((m) => m.event === "project");
+    expect(msg.data).toEqual({ kind: "project", id: alpha.id, slug: "alpha" });
+    expect(byProject.messages.filter((m) => m.event === "project")).toHaveLength(1);
+  });
+
   it("filters by project and by run", async () => {
     const { alpha, run, other } = seedTwo();
     const second = store.createRun({ projectId: alpha.id, taskId: "TASK-2", state: "implement", factoryVersion: "v" });

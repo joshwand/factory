@@ -37,8 +37,13 @@ export async function syncProjects(
     const errors = result.errors.map((e) => `${e.file}${e.field ? ` ${e.field}` : ""}: ${e.message}`);
     const row = store.upsertProject({ mainPath: result.path, slug: path.basename(result.path), enabled: false });
     store.setProjectError(row.id, errors.join("; "));
+    store.clearProjectWarning(row.id, WARNING_KINDS.autoCommit);
     disabled.push({ path: result.path, errors });
     log.warn("project disabled", { path: result.path, errors });
+  }
+  const configured = new Set(results.map((r) => r.path));
+  for (const row of store.listProjects()) {
+    if (!configured.has(row.mainPath) && row.enabled) store.setProjectEnabled(row.id, false);
   }
   for (const project of watched) {
     const row = store.getProjectByPath(project.path);

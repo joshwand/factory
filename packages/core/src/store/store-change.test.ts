@@ -82,6 +82,30 @@ describe("Store.onChange", () => {
     expect(seen).toHaveLength(3);
   });
 
+  it("reports project changes only when warnings, errors or enabled state actually change", () => {
+    const project = store.upsertProject({ mainPath: "/p/pc", slug: "pc" });
+    const changes: StoreChange[] = [];
+    store.onChange((c) => changes.push(c));
+    const count = (): number => changes.filter((c) => c.kind === "project" && c.id === project.id).length;
+
+    store.setProjectWarning(project.id, "k", "m");
+    expect(count()).toBe(1);
+    store.setProjectWarning(project.id, "k", "m");
+    expect(count()).toBe(1);
+    store.clearProjectWarning(project.id, "other");
+    expect(count()).toBe(1);
+    store.clearProjectWarning(project.id, "k");
+    expect(count()).toBe(2);
+    store.setProjectError(project.id, "boom");
+    expect(count()).toBe(3);
+    store.setProjectError(project.id, "boom");
+    expect(count()).toBe(3);
+    store.upsertProject({ mainPath: "/p/pc", slug: "pc" });
+    expect(count()).toBe(3);
+    store.upsertProject({ mainPath: "/p/pc", slug: "pc", enabled: false });
+    expect(count()).toBe(4);
+  });
+
   it("keeps the write and other listeners when a listener throws", () => {
     const project = store.upsertProject({ mainPath: "/p/e", slug: "e" });
     const seen: number[] = [];
