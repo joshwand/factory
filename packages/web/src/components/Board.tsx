@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DEFAULT_SORT, DONE_COLUMN_LIMIT, SORT_LABELS, SORT_MODES, type SortMode, groupIntoColumns } from "../lib/kanban.js";
+import { DEFAULT_SORT, DONE_COLUMN_LIMIT, SORT_LABELS, SORT_MODES, type SortMode, columnStatuses, groupIntoColumns } from "../lib/kanban.js";
 import { needsYou } from "../lib/runs.js";
 import { type DataState } from "../lib/state.js";
 import type { ProjectInfo, TaskItem } from "../lib/types.js";
@@ -66,6 +66,18 @@ function Lane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode }
   );
 }
 
+/** A lane whose columns come from the project's statuses, or from its tasks' statuses with a note when those are unknown. */
+function KnownLane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode }) {
+  const { project, tasks, sort } = props;
+  const { statuses, known } = columnStatuses(project, tasks);
+  return (
+    <>
+      {known ? null : <p className="muted">Status order unknown (project config not loaded); columns follow the tasks' statuses.</p>}
+      <Lane project={{ ...project, statuses }} tasks={tasks} sort={sort} />
+    </>
+  );
+}
+
 function ProjectSection(props: { project: ProjectInfo; tasks: TaskItem[] | undefined; sort: SortMode }) {
   const { project, tasks, sort } = props;
   const alerts = projectAlerts(project);
@@ -79,10 +91,10 @@ function ProjectSection(props: { project: ProjectInfo; tasks: TaskItem[] | undef
       <Alerts alerts={alerts} />
       {tasks === undefined ? (
         <p className="muted">Loading tasks</p>
-      ) : tasks.length === 0 ? (
+      ) : !project.enabled || tasks.length === 0 ? (
         <p className="muted">No tasks</p>
       ) : (
-        <Lane project={project} tasks={tasks} sort={sort} />
+        <KnownLane project={project} tasks={tasks} sort={sort} />
       )}
     </section>
   );

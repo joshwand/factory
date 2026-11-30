@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { run, task } from "./fixtures.js";
-import { DONE_COLUMN_LIMIT, OTHER_COLUMN_TITLE, groupIntoColumns, parseSort, sortQuery, sortTasks } from "./kanban.js";
+import { DONE_COLUMN_LIMIT, OTHER_COLUMN_TITLE, columnStatuses, groupIntoColumns, parseSort, sortQuery, sortTasks } from "./kanban.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
 import type { TaskItem } from "./types.js";
 
@@ -113,6 +113,14 @@ describe("done column limit", () => {
     expect(doneCol.visible).toHaveLength(10);
     expect(ids(doneCol.visible)).toContain("T-0");
     expect(ids(doneCol.visible)).not.toContain("T-3");
+  });
+});
+
+describe("columnStatuses", () => {
+  it("uses the project's list when known, else the tasks' statuses in task-number order", () => {
+    expect(columnStatuses({ statuses: ["A", "B"] }, [task({ status: "Z" })])).toEqual({ statuses: ["A", "B"], known: true });
+    const tasks = [task({ taskId: "T-3", status: "Done" }), task({ taskId: "T-1", status: "To Do" }), task({ taskId: "T-2", status: "Done" })];
+    expect(columnStatuses({ statuses: [] }, tasks)).toEqual({ statuses: ["To Do", "Done"], known: false });
   });
 });
 

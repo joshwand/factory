@@ -106,6 +106,16 @@ export function mostRecentlyUpdated(tasks: TaskItem[], limit: number): TaskItem[
   return [...withRun, ...rest.slice(0, Math.max(0, limit - withRun.length))];
 }
 
+/**
+ * The statuses to lay out as columns: the project's own list when factoryd has it, otherwise the
+ * distinct statuses of its tasks in task-number order (`known` false), so a project whose config
+ * was not loaded still shows real columns rather than one "Other status" pile.
+ */
+export function columnStatuses(project: Pick<ProjectInfo, "statuses">, tasks: TaskItem[]): { statuses: string[]; known: boolean } {
+  if (project.statuses && project.statuses.length > 0) return { statuses: project.statuses, known: true };
+  return { statuses: [...new Set(sortTasksById(tasks).map((t) => t.status))], known: false };
+}
+
 export interface Column {
   /** The Backlog status, or OTHER_COLUMN_TITLE for the extra column. */
   title: string;

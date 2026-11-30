@@ -118,6 +118,23 @@ describe("kanban board", () => {
     expect(html).not.toContain("No factory tasks");
   });
 
+  it("hides the stored tasks of a disabled project", () => {
+    const off = project({ slug: "off", enabled: false, statuses: [], doneStatus: null, lastError: "bad" });
+    const state = { ...twoProjects, projects: [off], tasks: { off: [task({ taskId: "O-1", title: "Old task", status: "To Do" })] } };
+    const html = render({ state, project: undefined });
+    expect(html).toContain("No tasks");
+    expect(html).not.toContain("Old task");
+  });
+
+  it("builds columns from the tasks' statuses when the project's statuses are unknown", () => {
+    const unknown = project({ slug: "u", statuses: [], doneStatus: null });
+    const tasks = [task({ taskId: "U-2", title: "Second", status: "Done" }), task({ taskId: "U-1", title: "First", status: "To Do" })];
+    const html = render({ state: { ...twoProjects, projects: [unknown], tasks: { u: tasks } }, project: undefined });
+    expect(html).toContain("Status order unknown");
+    expect(html.indexOf('aria-label="To Do"')).toBeLessThan(html.indexOf('aria-label="Done"'));
+    expect(html).not.toContain("Other status");
+  });
+
   it("limits the done column to 10 with a Show all control, and has a sort control", () => {
     const done = Array.from({ length: 13 }, (_, i) => task({ taskId: `D-${i + 1}`, status: "Done", title: `Done ${i + 1}`, updatedAt: i }));
     const state = { ...twoProjects, tasks: { alpha: done, beta: [] } };
