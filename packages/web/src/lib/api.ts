@@ -23,9 +23,9 @@ export async function getJson<T>(path: string, fetcher: Fetcher = fetch): Promis
   if (!response.ok) {
     let detail = "";
     try {
-      const body = (await response.json()) as { message?: unknown; error?: unknown };
-      const text = body.message ?? body.error;
-      if (typeof text === "string") detail = `: ${text}`;
+      const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
+      const { code, message } = body.error ?? {};
+      if (typeof message === "string") detail = `: ${message}${typeof code === "string" ? ` (${code})` : ""}`;
     } catch {
       // The body was not JSON; the status line is enough.
     }

@@ -18,7 +18,12 @@ export function parseRoute(pathname: string, search: string): Route {
   if (trimmed === BOARD_PATH) return project === undefined ? { page: "board" } : { page: "board", project };
   if (trimmed === RUNS_PATH) return project === undefined ? { page: "runs" } : { page: "runs", project };
   if (trimmed.startsWith(PROJECT_PREFIX)) {
-    const parts = trimmed.slice(PROJECT_PREFIX.length).split("/").map(decodeURIComponent);
+    let parts: string[];
+    try {
+      parts = trimmed.slice(PROJECT_PREFIX.length).split("/").map(decodeURIComponent);
+    } catch {
+      return { page: "not-found", path: pathname };
+    }
     const [slug, segment, taskId] = parts;
     if (slug && parts.length === 1) return { page: "board", project: slug };
     if (slug && segment === TASK_SEGMENT && taskId && parts.length === 3) return { page: "task", project: slug, taskId };

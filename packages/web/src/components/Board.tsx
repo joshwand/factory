@@ -1,5 +1,5 @@
 import { needsYou } from "../lib/runs.js";
-import type { DataState } from "../lib/state.js";
+import { type DataState, sortTasksById } from "../lib/state.js";
 import type { ProjectInfo, TaskItem } from "../lib/types.js";
 import { projectAlerts } from "../lib/warnings.js";
 import { Link } from "../lib/useRoute.js";
@@ -24,7 +24,7 @@ function ProjectSection(props: { project: ProjectInfo; tasks: TaskItem[] | undef
         <p className="muted">No factory tasks</p>
       ) : (
         <ul className="cards">
-          {tasks.map((task) => (
+          {sortTasksById(tasks).map((task) => (
             <TaskCard key={task.taskId} projectSlug={project.slug} task={task} />
           ))}
         </ul>

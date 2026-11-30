@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { EVENTS_PATH, fetchProjectTasks, fetchProjects, fetchRuns, withProject } from "./api.js";
+import { RequestSequence, openStream } from "./stream.js";
 import { type DataState, applyRunMessage, applyStepMessage, emptyState, stepChangesCost } from "./state.js";
 import type { EventMessage, ProjectInfo, RunMessage, RunSummary, StepMessage, TaskItem } from "./types.js";
 
@@ -28,6 +29,10 @@ export interface FactoryData {
   error: string | undefined;
 }
 
+/** Banner text for a stream the browser closed for good, which usually means factoryd restarted with a new token. */
+export const SIGN_IN_AGAIN_MESSAGE = (retryInMs: number): string =>
+  `Live updates stopped (the session may have expired after a factoryd restart). Run \`factory open\` to sign in again; retrying in ${Math.round(retryInMs / 1000)}s`;
+
 const parse = <T,>(event: MessageEvent): T => JSON.parse(String(event.data)) as T;
 
 /**
@@ -41,6 +46,8 @@ export function useFactoryData(project: string | undefined): FactoryData {
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  const sequences = useRef(new RequestSequence());
+
   const guard = useCallback(async (work: () => Promise<void>): Promise<void> => {
     try {
       await work();
@@ -50,65 +57,92 @@ export function useFactoryData(project: string | undefined): FactoryData {
     }
   }, []);
 
-  const loadTasks = useCallback(
-    (slug: string) =>
-      guard(async () => dispatch({ type: "tasks", slug, tasks: await fetchProjectTasks(slug) })),
-    [guard],
-  );
+  /** Fetches the projects list; a response older than the newest request is returned but not applied. */
+  const fetchProjectsLatest = useCallback(async (): Promise<ProjectInfo[]> => {
+    const isLatest = sequences.current.begin("projects");
+    const projects = await fetchProjects();
+    if (isLatest()) dispatch({ type: "projects", projects });
+    return projects;
+  }, []);
 
-  const loadRuns = useCallback(
-    () => guard(async () => dispatch({ type: "runs", runs: await fetchRuns(project) })),
-    [guard, project],
-  );
+  const fetchRunsLatest = useCallback(async (): Promise<void> => {
+    const isLatest = sequences.current.begin("runs");
+    const runs = await fetchRuns(project);
+    if (isLatest()) dispatch({ type: "runs", runs });
+  }, [project]);
+
+  const fetchTasksLatest = useCallback(async (slug: string): Promise<void> => {
+    const isLatest = sequences.current.begin(`tasks:${slug}`);
+    const tasks = await fetchProjectTasks(slug);
+    if (isLatest()) dispatch({ type: "tasks", slug, tasks });
+  }, []);
+
+  const loadTasks = useCallback((slug: string) => guard(() => fetchTasksLatest(slug)), [guard, fetchTasksLatest]);
+  const loadRuns = useCallback(() => guard(fetchRunsLatest), [guard, fetchRunsLatest]);
+  const loadProjects = useCallback(() => guard(async () => void (await fetchProjectsLatest())), [guard, fetchProjectsLatest]);
 
   const loadAll = useCallback(
     () =>
       guard(async () => {
-        const all = await fetchProjects();
+        const all = await fetchProjectsLatest();
         const shown = project === undefined ? all : all.filter((p) => p.slug === project);
-        dispatch({ type: "projects", projects: all });
-        dispatch({ type: "runs", runs: await fetchRuns(project) });
-        await Promise.all(
-          shown.map(async (p) => dispatch({ type: "tasks", slug: p.slug, tasks: await fetchProjectTasks(p.slug) })),
-        );
+        await Promise.all([fetchRunsLatest(), ...shown.map((p) => fetchTasksLatest(p.slug))]);
       }),
-    [guard, project],
+    [guard, project, fetchProjectsLatest, fetchRunsLatest, fetchTasksLatest],
   );
 
   useEffect(() => {
-    void loadAll();
-    const source = new EventSource(withProject(EVENTS_PATH, project), { withCredentials: true });
-    let hadError = false;
-
-    source.addEventListener("open", () => {
-      if (hadError) void loadAll();
-      hadError = false;
-    });
-    source.addEventListener("error", () => {
-      hadError = true;
-      setError("Live updates disconnected; reconnecting");
-    });
-    source.addEventListener("run", (event) => {
-      const msg = parse<RunMessage>(event as MessageEvent);
-      const result = applyRunMessage(stateRef.current, msg);
-      dispatch({ type: "replace", update: (s) => applyRunMessage(s, msg).state });
-      if (!result.known) {
-        void loadRuns();
-        void loadTasks(msg.projectSlug);
-      }
-    });
-    source.addEventListener("step", (event) => {
-      const msg = parse<StepMessage>(event as MessageEvent);
-      dispatch({ type: "replace", update: (s) => applyStepMessage(s, msg) });
-      if (stepChangesCost(msg)) void loadRuns();
-    });
-    source.addEventListener("event", (event) => {
-      const msg = parse<EventMessage>(event as MessageEvent);
-      if (msg.projectSlug !== null) void loadTasks(msg.projectSlug);
-      else for (const slug of Object.keys(stateRef.current.tasks)) void loadTasks(slug);
-    });
-    return () => source.close();
-  }, [project, loadAll, loadRuns, loadTasks]);
+    let loadedOnce = false;
+    const messages: Record<string, (event: MessageEvent) => void> = {
+      run: (event) => {
+        const msg = parse<RunMessage>(event);
+        const result = applyRunMessage(stateRef.current, msg);
+        dispatch({ type: "replace", update: (s) => applyRunMessage(s, msg).state });
+        if (!result.known) {
+          void loadRuns();
+          void loadTasks(msg.projectSlug);
+        }
+      },
+      step: (event) => {
+        const msg = parse<StepMessage>(event);
+        dispatch({ type: "replace", update: (s) => applyStepMessage(s, msg) });
+        if (stepChangesCost(msg)) void loadRuns();
+      },
+      event: (event) => {
+        const msg = parse<EventMessage>(event);
+        if (msg.projectSlug !== null) void loadTasks(msg.projectSlug);
+        else for (const slug of Object.keys(stateRef.current.tasks)) void loadTasks(slug);
+      },
+      project: () => void loadProjects(),
+    };
+    // The first load happens when the stream opens, so changes between load and subscription are not
+    // missed; if the stream cannot open at all, the first error triggers a plain load instead.
+    const stop = openStream(
+      () => new EventSource(withProject(EVENTS_PATH, project), { withCredentials: true }),
+      {
+        onOpen: () => {
+          loadedOnce = true;
+          void loadAll();
+        },
+        onReconnecting: () => {
+          setError("Live updates disconnected; reconnecting");
+          if (!loadedOnce) {
+            loadedOnce = true;
+            void loadAll();
+          }
+        },
+        onClosed: (retryInMs) => {
+          setError(SIGN_IN_AGAIN_MESSAGE(retryInMs));
+          if (!loadedOnce) {
+            loadedOnce = true;
+            void loadAll();
+          }
+        },
+        messages,
+      },
+    );
+    return stop;
+  }, [project, loadAll, loadRuns, loadTasks, loadProjects]);
 
   return { state, error };
 }

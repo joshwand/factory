@@ -37,7 +37,13 @@ export interface EventChangeData {
   taskId: string | null;
 }
 
-export type ChangeData = RunChangeData | StepChangeData | EventChangeData;
+export interface ProjectChangeData {
+  kind: "project";
+  id: number;
+  slug: string;
+}
+
+export type ChangeData = RunChangeData | StepChangeData | EventChangeData | ProjectChangeData;
 
 export interface SseFilter {
   projectId?: number;
@@ -75,6 +81,10 @@ export function changeData(store: Store, change: StoreChange): ChangeData | unde
         costUsd: step.costUsd,
         endedAt: step.endedAt,
       };
+    }
+    case "project": {
+      const project = store.getProject(change.id);
+      return project ? { kind: "project", id: project.id, slug: project.slug } : undefined;
     }
     case "event":
       return {

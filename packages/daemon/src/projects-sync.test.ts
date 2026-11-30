@@ -74,6 +74,41 @@ describe("auto_commit warning", () => {
   });
 });
 
+describe("project cleanup in syncProjects", () => {
+  it("clears the auto-commit warning when the project becomes disabled", async () => {
+    const dir = await makeProject(projectsRoot, "dis", FACTORY_YML);
+    await writeFile(path.join(dir, "backlog", "config.yml"), `statuses: ${STATUSES}\nauto_commit: true\n`);
+    const store = Store.open(":memory:");
+    try {
+      const sync = () => syncProjects({ projects: [dir] } as GlobalConfig, store, new FakeWatchers(), silentLogger);
+      await sync();
+      const id = store.getProjectByPath(dir)!.id;
+      expect(store.listProjectWarnings(id)).toHaveLength(1);
+      await writeFile(path.join(dir, "factory.yml"), "statusMap: [broken\n");
+      await sync();
+      expect(store.getProjectByPath(dir)?.enabled).toBe(false);
+      expect(store.listProjectWarnings(id)).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("marks store rows whose path left config.yml as disabled", async () => {
+    const keep = await makeProject(projectsRoot, "keep", FACTORY_YML);
+    const gone = await makeProject(projectsRoot, "gone", FACTORY_YML);
+    const store = Store.open(":memory:");
+    try {
+      await syncProjects({ projects: [keep, gone] } as GlobalConfig, store, new FakeWatchers(), silentLogger);
+      expect(store.getProjectByPath(gone)?.enabled).toBe(true);
+      await syncProjects({ projects: [keep] } as GlobalConfig, store, new FakeWatchers(), silentLogger);
+      expect(store.getProjectByPath(gone)?.enabled).toBe(false);
+      expect(store.getProjectByPath(keep)?.enabled).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("factoryd project syncing", () => {
   it("watches valid projects at startup and records invalid ones as disabled", async () => {
     const good = await makeProject(projectsRoot, "good", FACTORY_YML);
