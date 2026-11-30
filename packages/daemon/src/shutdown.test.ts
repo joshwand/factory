@@ -61,7 +61,7 @@ describe("markRunningStepsInterrupted", () => {
 
 describe("factoryd shutdown", () => {
   it("interrupts running steps, calls callbacks and removes factoryd.json", async () => {
-    const daemon = await startFactoryd({ home, version: "test", log: silentLogger });
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger });
     expect(existsSync(instanceFilePath(home))).toBe(true);
     const stepId = seedRunningStep(daemon.store, "running");
     const callback = vi.fn();

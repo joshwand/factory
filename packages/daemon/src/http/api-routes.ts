@@ -1,0 +1,238 @@
+import { type Project, type Run, type Store, TERMINAL_RUN_STATES, diffRun, gitRaw, loadProject } from "@factory/core";
+import { existsSync } from "node:fs";
+import { STATUS } from "./auth.js";
+import { evidenceRoot, listEvidence, openEvidenceFile, streamEvidence } from "./evidence.js";
+import type { SseFilter, SseHub } from "./events.js";
+import { HttpError, type Router } from "./router.js";
+
+export const API_PREFIX = "/api";
+/** Task ids are Backlog.md ids such as TASK-17 or TASK-17.2. */
+export const TASK_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]*-\d+(\.\d+)*$/;
+const RUN_ID_PATTERN = /^[1-9]\d*$/;
+
+/** The base branch a project's runs diff against, or undefined when the project cannot be loaded. */
+export type BaseBranchResolver = (project: Project) => Promise<string | undefined>;
+
+/** Reads the base branch from the project's factory.yml, the way the engine loads projects. */
+export const resolveBaseBranchFromConfig: BaseBranchResolver = async (project) => {
+  const loaded = await loadProject(project.mainPath);
+  return loaded.enabled ? loaded.config.baseBranch : undefined;
+};
+
+export interface ApiDeps {
+  store: Store;
+  /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
+  home: string;
+  sse: SseHub;
+  resolveBaseBranch?: BaseBranchResolver;
+  now?: () => number;
+}
+
+const HEAD_METHOD = "HEAD";
+const BRANCH_REF_PREFIX = "refs/heads/";
+
+/** True when `refs/heads/<branch>` exists in the checkout (exit status of rev-parse, not its output). */
+async function branchExists(checkout: string, branch: string): Promise<boolean> {
+  const result = await gitRaw(checkout, ["rev-parse", "--verify", "--quiet", `${BRANCH_REF_PREFIX}${branch}`]);
+  return result.code === 0;
+}
+
+export interface RunSummary {
+  id: number;
+  projectSlug: string;
+  taskId: string;
+  runNumber: number;
+  state: string;
+  outcome: string | null;
+  branch: string | null;
+  currentStepRole: string | null;
+  createdAt: number;
+  updatedAt: number;
+  elapsedMs: number;
+  costUsd: number;
+}
+
+function notFound(what: string, id: string): HttpError {
+  return new HttpError(STATUS.notFound, "not-found", `${what} ${id} not found`);
+}
+
+function projectBySlug(store: Store, slug: string): Project {
+  const project = store.listProjects().find((p) => p.slug === slug);
+  if (!project) throw notFound("project", slug);
+  return project;
+}
+
+function validTaskId(taskId: string): string {
+  if (!TASK_ID_PATTERN.test(taskId)) throw new HttpError(STATUS.badRequest, "invalid-task-id", `invalid task id: ${taskId}`);
+  return taskId;
+}
+
+function validRunId(raw: string): number {
+  if (!RUN_ID_PATTERN.test(raw)) throw new HttpError(STATUS.badRequest, "invalid-run-id", `invalid run id: ${raw}`);
+  return Number(raw);
+}
+
+function isTerminal(run: Run): boolean {
+  return TERMINAL_RUN_STATES.includes(run.state);
+}
+
+function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSummary {
+  const steps = store.listSteps(run.id);
+  const end = isTerminal(run) ? run.updatedAt : now;
+  return {
+    id: run.id,
+    projectSlug: slug,
+    taskId: run.taskId,
+    runNumber: run.runNumber,
+    state: run.state,
+    outcome: run.outcome,
+    branch: run.branch,
+    currentStepRole: steps.at(-1)?.role ?? null,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    elapsedMs: Math.max(0, end - run.createdAt),
+    costUsd: store.getRunCostUsd(run.id),
+  };
+}
+
+/** Registers the read-only JSON routes under /api. */
+export function registerApiRoutes(router: Router, deps: ApiDeps): void {
+  const { store } = deps;
+  const now = deps.now ?? Date.now;
+  const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
+
+  const runById = (raw: string): Run => {
+    const id = validRunId(raw);
+    const run = store.getRun(id);
+    if (!run) throw notFound("run", String(id));
+    return run;
+  };
+
+  router.get(`${API_PREFIX}/projects`, () => ({
+    projects: store.listProjects().map((p) => {
+      const open = store.listOpenRuns(p.id);
+      const byState: Record<string, number> = {};
+      for (const run of open) byState[run.state] = (byState[run.state] ?? 0) + 1;
+      return {
+        id: p.id,
+        slug: p.slug,
+        mainPath: p.mainPath,
+        enabled: p.enabled,
+        lastError: p.lastError,
+        warnings: store.listProjectWarnings(p.id),
+        openRuns: { total: open.length, byState },
+      };
+    }),
+  }));
+
+  router.get(`${API_PREFIX}/projects/:slug/tasks`, ({ params }) => {
+    const project = projectBySlug(store, params.slug!);
+    const holds = new Map(store.listTaskHolds(project.id).map((h) => [h.taskId, h]));
+    const openRuns = new Map<string, Run>();
+    for (const run of store.listOpenRuns(project.id)) openRuns.set(run.taskId, run);
+    const at = now();
+    return {
+      project: { id: project.id, slug: project.slug },
+      tasks: store.listTaskSnapshots(project.id).map((t) => {
+        const open = openRuns.get(t.taskId);
+        return {
+          ...t,
+          hold: holds.get(t.taskId) ?? null,
+          openRun: open ? summarizeRun(store, open, project.slug, at) : null,
+        };
+      }),
+    };
+  });
+
+  router.get(`${API_PREFIX}/projects/:slug/tasks/:taskId`, ({ params }) => {
+    const project = projectBySlug(store, params.slug!);
+    const taskId = validTaskId(params.taskId!);
+    const snapshot = store.getTaskSnapshot(project.id, taskId);
+    if (!snapshot) throw notFound("task", `${project.slug}/${taskId}`);
+    const at = now();
+    return {
+      project: { id: project.id, slug: project.slug },
+      task: snapshot,
+      hold: store.getTaskHold(project.id, taskId) ?? null,
+      runs: store.listRunsForTask(project.id, taskId).map((r) => summarizeRun(store, r, project.slug, at)),
+    };
+  });
+
+  router.get(`${API_PREFIX}/runs`, ({ query }) => {
+    const slug = query.get("project");
+    const state = query.get("state");
+    const project = slug === null ? undefined : projectBySlug(store, slug);
+    const slugs = new Map(store.listProjects().map((p) => [p.id, p.slug]));
+    const at = now();
+    return {
+      runs: store
+        .listRuns({
+          ...(project ? { projectId: project.id } : {}),
+          ...(state === null ? {} : { state }),
+        })
+        .map((r) => summarizeRun(store, r, slugs.get(r.projectId) ?? "", at)),
+    };
+  });
+
+  router.get(`${API_PREFIX}/runs/:id`, ({ params }) => {
+    const id = validRunId(params.id!);
+    const run = store.getRun(id);
+    if (!run) throw notFound("run", String(id));
+    const project = store.getProject(run.projectId);
+    return {
+      run: { ...run, ...summarizeRun(store, run, project?.slug ?? "", now()) },
+      steps: store.listSteps(id),
+      findings: store.listFindings(id),
+      decisions: store.listDecisions(id),
+    };
+  });
+
+  router.get(`${API_PREFIX}/runs/:id/diff`, async ({ params }) => {
+    const run = runById(params.id!);
+    const project = store.getProject(run.projectId);
+    if (!project) throw notFound("project", String(run.projectId));
+    if (!existsSync(project.mainPath)) {
+      throw new HttpError(STATUS.conflict, "project-unavailable", `main checkout ${project.mainPath} does not exist`);
+    }
+    if (run.branch === null || !(await branchExists(project.mainPath, run.branch))) {
+      throw new HttpError(STATUS.conflict, "branch-missing", `run ${run.id} has no branch in ${project.mainPath}`);
+    }
+    const baseBranch = await resolveBaseBranch(project);
+    if (baseBranch === undefined) {
+      throw new HttpError(STATUS.conflict, "project-unavailable", `project ${project.slug} could not be loaded`);
+    }
+    if (!(await branchExists(project.mainPath, baseBranch))) {
+      throw new HttpError(STATUS.conflict, "base-branch-missing", `base branch ${baseBranch} not found`);
+    }
+    const diff = await diffRun({
+      mainCheckout: project.mainPath,
+      branch: run.branch,
+      baseBranch,
+      ...(run.baseSha ? { baseSha: run.baseSha } : {}),
+    });
+    return { mergeBase: diff.mergeBase, files: diff.files, unified: diff.unified };
+  });
+
+  router.get(`${API_PREFIX}/runs/:id/evidence`, async ({ params }) => {
+    const run = runById(params.id!);
+    return { runId: run.id, files: await listEvidence(evidenceRoot(deps.home, run.id)) };
+  });
+
+  router.get(`${API_PREFIX}/runs/:id/evidence/*path`, async ({ req, res, params }) => {
+    const run = runById(params.id!);
+    const file = await openEvidenceFile(evidenceRoot(deps.home, run.id), params.path!);
+    if (!file) throw new HttpError(STATUS.notFound, "not-found", "evidence file not found");
+    await streamEvidence(res, file, req.method === HEAD_METHOD);
+    return undefined;
+  });
+
+  router.get(`${API_PREFIX}/events`, ({ res, query }) => {
+    const filter: SseFilter = {};
+    const slug = query.get("project");
+    if (slug !== null) filter.projectId = projectBySlug(store, slug).id;
+    const runParam = query.get("run");
+    if (runParam !== null) filter.runId = runById(runParam).id;
+    deps.sse.open(res, filter);
+    return undefined;
+  });
+}

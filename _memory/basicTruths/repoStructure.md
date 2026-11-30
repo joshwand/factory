@@ -26,8 +26,12 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager
-  (`projects-sync.ts`), prune, logger. HTTP API and SSE
-  planned. Depends on core via `workspace:*`. Its
+  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`). `src/http/` holds
+  the HTTP server: `auth.ts` (token, cookie, Host and Origin checks), `router.ts`
+  (`Router` with `:param` and trailing `*rest` segments), `api-routes.ts` (JSON
+  routes, diff), `evidence.ts` (evidence listing, containment, streaming),
+  `events.ts` (`SseHub` for `/api/events`), `server.ts` (`startHttpServer`).
+  Depends on core via `workspace:*`. Its
   `vitest.config.ts` aliases `@factory/core` to core's source, so daemon tests do
   not need core built first.
 - `packages/web` (`@factory/web`): React + Vite app, Bundler module resolution.

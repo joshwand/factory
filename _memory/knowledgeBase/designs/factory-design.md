@@ -505,6 +505,15 @@ Served by factoryd on 127.0.0.1. Live updates over server-sent events. Every API
 request carries a token from `factoryd.json`, and Host and Origin headers are
 checked, so other pages open in the browser cannot trigger a merge.
 
+- **Auth**: the token is presented as a bearer header or as an HttpOnly,
+  SameSite=Strict cookie. `factory open` opens `/?token=<t>`, which sets the cookie
+  and redirects to `/`, so the token never stays in the address bar (user decision,
+  2026-11-28).
+- **Live events**: `/api/events` sends one SSE message per committed store write,
+  named `run`, `step` or `event`. Run and step messages carry the row summary the
+  UI shows, so it does not refetch; event messages use the store event id as the
+  SSE id.
+
 - **Multi-project**: every view spans all configured projects by default and can
   be filtered to one. Every task, run and question is labelled with its project,
   and URLs carry the project (for example `/p/<project-slug>/t/TASK-12`).

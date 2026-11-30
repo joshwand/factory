@@ -54,7 +54,7 @@ describe("factoryd project syncing", () => {
     const bad = await makeProject(projectsRoot, "bad", null);
     await writeFile(path.join(home, "config.yml"), `projects:\n  - ${good}\n  - ${bad}\n`);
     const watchers = new FakeWatchers();
-    const daemon = await startFactoryd({ home, version: "test", log: silentLogger, watchers });
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, watchers });
     try {
       expect(watchers.calls).toEqual([[good]]);
       const badRow = daemon.store.getProjectByPath(bad);
@@ -71,7 +71,7 @@ describe("factoryd project syncing", () => {
     const b = await makeProject(projectsRoot, "b", FACTORY_YML);
     await writeFile(path.join(home, "config.yml"), `projects:\n  - ${a}\n`);
     const watchers = new FakeWatchers();
-    const daemon = await startFactoryd({ home, version: "test", log: silentLogger, watchers });
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, watchers });
     try {
       expect(watchers.calls).toEqual([[a]]);
       await writeFile(path.join(home, "config.yml"), `projects:\n  - ${a}\n  - ${b}\n`);

@@ -1,8 +1,17 @@
 import path from "node:path";
-import { type RunEngine, type SessionRunner, Store, WatcherManager, ensureFactoryHome, loadGlobalConfig } from "@factory/core";
+import {
+  DEFAULT_WEB_PORT,
+  type RunEngine,
+  type SessionRunner,
+  Store,
+  WatcherManager,
+  ensureFactoryHome,
+  loadGlobalConfig,
+} from "@factory/core";
 import { createEngine } from "./engine-host.js";
 import { ConfigWatcher } from "./config-watcher.js";
-import { acquireInstance, releaseInstance } from "./instance.js";
+import { type FactoryHttpServer, generateToken, startHttpServer } from "./http/index.js";
+import { type InstanceInfo, acquireInstance, releaseInstance, writeInstanceAtomic } from "./instance.js";
 import { type Logger, createLogger, logFilePath } from "./logger.js";
 import { cleanupOrphans } from "./orphans.js";
 import { type ProjectWatchTarget, syncProjects } from "./projects-sync.js";
@@ -22,6 +31,8 @@ export interface Factoryd {
   watchers: ProjectWatchTarget & { stopAll(): Promise<void> };
   /** Processes queued runs; started after orphan cleanup and project sync. */
   engine: RunEngine;
+  /** JSON API on 127.0.0.1; started after the engine. */
+  http: FactoryHttpServer;
   version: string;
   /** Marks running steps interrupted, runs cleanup callbacks, releases the instance file. Idempotent. */
   shutdown(): Promise<void>;
@@ -37,6 +48,8 @@ export interface StartOptions {
   watchers?: ProjectWatchTarget & { stopAll(): Promise<void> };
   /** Replaces the SDK session runner (tests). */
   runner?: SessionRunner;
+  /** Replaces config.yml's webPort; 0 picks a free port (tests). */
+  webPort?: number;
 }
 
 /** Starts factoryd in this process. Throws InstanceAlreadyRunningError if a live instance holds the home. */
@@ -45,17 +58,15 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   await ensureFactoryHome(home);
   const log = options.log ?? createLogger({ file: logFilePath(home), stdout: options.stdout });
   const version = options.version ?? (await resolveVersion());
-  const { recoveredStale } = await acquireInstance(home, {
-    pid: process.pid,
-    version,
-    startedAt: new Date().toISOString(),
-  });
+  const instance: InstanceInfo = { pid: process.pid, version, startedAt: new Date().toISOString() };
+  const { recoveredStale } = await acquireInstance(home, instance);
   if (recoveredStale) log.warn("recovered stale factoryd.json", { ...recoveredStale });
 
   const store = Store.open(path.join(home, STATE_DB_FILENAME));
   const registry = new ShutdownRegistry();
   const config = new ConfigWatcher(home, log);
   let engine: RunEngine | undefined;
+  let http: FactoryHttpServer | undefined;
   const watchers =
     options.watchers ??
     new WatcherManager({
@@ -79,9 +90,19 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     });
     const orphans = await cleanupOrphans(store, log);
     if (loaded.ok) await syncProjects(loaded.value, store, watchers, log);
+    // Binds the port before any run work starts, so a taken port fails startup cleanly.
+    const token = generateToken();
+    http = await startHttpServer({
+      store,
+      token,
+      home,
+      port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
+      log,
+    });
+    await writeInstanceAtomic(home, { ...instance, port: http.port, token });
     // Resumes interrupted runs, then handles runs queued while factoryd was down.
     engine.start();
-    log.info("factoryd started", { pid: process.pid, version, home, orphansChecked: orphans.length });
+    log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;
       syncProjects(result.value, store, watchers, log).catch((err: unknown) =>
@@ -90,6 +111,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     });
     config.start();
   } catch (err) {
+    await http?.close();
     await engine?.stop();
     await watchers.stopAll();
     store.close();
@@ -97,6 +119,8 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     throw err;
   }
   const runEngine = engine!;
+  const httpServer = http!;
+  registry.register("http-server", () => httpServer.close());
   registry.register("config-watcher", () => config.stop());
   registry.register("run-engine", () => runEngine.stop());
   registry.register("project-watchers", () => watchers.stopAll());
@@ -114,7 +138,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     })();
     return shuttingDown;
   };
-  return { home, store, log, registry, config, watchers, engine: runEngine, version, shutdown };
+  return { home, store, log, registry, config, watchers, engine: runEngine, http: httpServer, version, shutdown };
 }
 
 /** SIGTERM and SIGINT run the graceful shutdown, then exit 0. */

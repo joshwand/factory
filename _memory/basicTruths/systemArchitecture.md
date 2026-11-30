@@ -8,7 +8,8 @@ Implemented so far: library modules in `packages/core` and the `factoryd` proces
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
 run engine takes each run through claim, worktree, prepare and implement to
-awaiting-human. There is no verify, review or web app yet.
+awaiting-human. factoryd also serves a read-only HTTP API with live events. There
+is no verify, review or web app yet.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -72,7 +73,7 @@ awaiting-human. There is no verify, review or web app yet.
   the output tool call.
 - **factoryd and CLI** (`packages/daemon`): `factory start|stop`, `projects
   add|list|remove`, `worktrees prune [--max-age]`. State is `FACTORY_HOME/state.db`;
-  `factoryd.json` {pid, version, startedAt} is written atomically and a second start
+  `factoryd.json` {pid, version, startedAt, port, token} is written atomically and a second start
   is refused while a live factoryd holds it (pid alive and `ps` command line matches
   factoryd). The version is the factory repo's short git sha (+`-dirty`), resolved
   at start. SIGTERM/SIGINT mark running steps interrupted (keeping their child pid),
@@ -83,6 +84,41 @@ awaiting-human. There is no verify, review or web app yet.
   yaml Document API, keeping comments; a config watcher reloads it on change and
   publishes the result. Logs: `FACTORY_HOME/logs/factoryd.log` and stdout. Prune
   uses a terminal run's `updated_at` as its end time.
+- **HTTP API** (`packages/daemon/src/http/`): factoryd starts it after
+  `engine.start()` on 127.0.0.1 at config `webPort` (tests pass 0), then rewrites
+  `factoryd.json` (mode 0600) with `port` and a fresh random `token` (32 bytes,
+  base64url) per start. Every request must have Host `127.0.0.1:<port>` or
+  `localhost:<port>` (else 421) and, if it sends Origin, a matching origin (else
+  403); methods other than GET and HEAD need Origin. `/api/*` needs the token as
+  `Authorization: Bearer` or the `factory_token_<port>` cookie (HttpOnly, SameSite=Strict),
+  compared in constant time; otherwise 401. `/?token=<t>` sets the cookie and
+  redirects to `/`; `factory open [--print]` builds that URL from `factoryd.json`.
+  `/` itself answers 404 `no-web-app` until the web app is served. Routes, all GET
+  (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
+  `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
+  `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
+  `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`.
+  The diff route runs `diffRun` in the project's main checkout with the run branch
+  and a base branch from an injectable resolver (default: `baseBranch` from the
+  project's factory.yml via `loadProject`), starting from the run's `baseSha` when
+  set so a run already merged into base still shows its changes; a missing main
+  checkout gets 409 `project-unavailable`; a run with no branch, or whose
+  `refs/heads/<branch>` fails `rev-parse --verify`, gets 409 `branch-missing`
+  (`project-unavailable` and `base-branch-missing` are also 409). Evidence lives in
+  `FACTORY_HOME/runs/<id>/evidence`; the listing walks regular files only (symlinks
+  skipped; a missing folder lists nothing). A file request decodes each path
+  segment once, rejects NUL and backslash, `realpath`s root and target, and serves
+  only a regular file strictly inside the root, streamed from an open handle, with
+  a content type by extension (HTML as text/plain, unknown as octet-stream),
+  `X-Content-Type-Options: nosniff` and a `sandbox` CSP. Anything else is 404
+  without saying why. `/api/events` is SSE: each committed store change from
+  `Store.onChange` becomes an `event: run|step|event` message with JSON data (run:
+  id, projectSlug, taskId, state, outcome, updatedAt; step: id, runId, role, state,
+  model, costUsd, endedAt; event: id, runId, projectSlug, taskId, with `id:` set to
+  the store event id), filtered by `?project=<slug>` and `?run=<id>`. A heartbeat
+  comment goes out every 15 s (`SSE_HEARTBEAT_MS`). Client disconnect or server
+  close unsubscribes and ends the stream; `sseClientCount()` reports open streams.
+  There is no replay of missed changes on reconnect (`Last-Event-ID` is ignored).
 - **Watcher and trigger** (`watcher/`): one `ProjectWatcher` per project runs
   `backlog task list --json --watch` in the main checkout. Each emission is a full
   pretty-printed JSON document (not NDJSON), split by brace depth. The child restarts
@@ -183,7 +219,8 @@ awaiting-human. There is no verify, review or web app yet.
   was found).
 - **Engine host** (`packages/daemon/src/engine-host.ts`): factoryd startup order is
   instance file, store, global config, `createEngine`, orphan cleanup, project sync,
-  `engine.start()` (resumes mid-flight runs, then queued ones), config watcher. The
+  HTTP server (a taken port fails startup here, before any run work) and factoryd.json
+  rewrite with port and token, `engine.start()` (resumes mid-flight runs, then queued ones), config watcher. The
   engine gets an `SdkSessionRunner`, the global budgets and models read once at start
   (schema defaults if config.yml is invalid; a later config.yml change needs a
   restart), and a `resolveProject` that reloads the project from its main checkout
