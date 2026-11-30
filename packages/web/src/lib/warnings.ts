@@ -25,7 +25,11 @@ export function projectAlerts(project: ProjectInfo): Alert[] {
   }
   switch (project.watcher) {
     case "down":
-      alerts.push({ key: "watcher", severity: "error", text: "Watcher is down: factory is not picking up tasks" });
+      alerts.push({
+        key: "watcher",
+        severity: "error",
+        text: `Watcher is down: factory is not picking up tasks${project.lastError ? ` (${project.lastError})` : ""}`,
+      });
       break;
     case "not-watched":
       alerts.push({ key: "watcher", severity: "warning", text: "Project is not being watched" });

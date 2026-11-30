@@ -4,7 +4,8 @@ import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
 import { filterRuns, needsHuman, needsYou, sortRuns } from "./runs.js";
-import { applyRunMessage, applyStepMessage, emptyState, stepChangesCost } from "./state.js";
+import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
+import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
 
 describe("route", () => {
@@ -93,7 +94,7 @@ describe("project alerts", () => {
     );
     expect(alerts.map((a) => a.text)).toEqual([
       "Project disabled: bad yaml",
-      "Watcher is down: factory is not picking up tasks",
+      "Watcher is down: factory is not picking up tasks (bad yaml)",
       "main checkout is on branch feature/x, not main",
       "auto_commit is on",
     ]);
@@ -165,13 +166,115 @@ describe("api client", () => {
   });
 
   it("turns error responses and network failures into readable ApiErrors", async () => {
-    const failing = getJson("/api/x", async () => new Response(JSON.stringify({ message: "nope" }), { status: 409 }));
-    await expect(failing).rejects.toThrow("/api/x failed with 409: nope");
+    const failing = getJson("/api/x", async () => new Response(JSON.stringify({ error: { code: "conflict", message: "nope" } }), { status: 409 }));
+    await expect(failing).rejects.toThrow("/api/x failed with 409: nope (conflict)");
     await expect(failing).rejects.toBeInstanceOf(ApiError);
     await expect(
       getJson("/api/x", async () => {
         throw new Error("offline");
       }),
     ).rejects.toThrow("Cannot reach factoryd for /api/x: offline");
+  });
+});
+
+describe("route parsing of malformed input", () => {
+  it("returns not-found for a malformed percent-encoding instead of throwing", () => {
+    expect(parseRoute("/p/%E0", "")).toEqual({ page: "not-found", path: "/p/%E0" });
+    expect(parseRoute("/p/a/t/%E0%A4", "")).toMatchObject({ page: "not-found" });
+  });
+});
+
+describe("task ordering", () => {
+  it("sorts by the numeric part of the id, ties by id", () => {
+    const ids = ["TASK-10", "TASK-2", "TASK-1", "TASK-12", "ALT-2", "TASK-9"].map((taskId) => task({ taskId }));
+    expect(sortTasksById(ids).map((t) => t.taskId)).toEqual(["TASK-1", "ALT-2", "TASK-2", "TASK-9", "TASK-10", "TASK-12"]);
+  });
+});
+
+describe("step messages", () => {
+  it("keeps the label of the highest step seen when an earlier step updates", () => {
+    const base = { ...emptyState, runs: [run({ id: 1, currentStepRole: "claim" })], tasks: {} };
+    const step = (id: number, role: string) => ({
+      kind: "step" as const, id, runId: 1, role, state: "running", model: null, costUsd: null, endedAt: null,
+    });
+    const s1 = applyStepMessage(base, step(5, "implement"));
+    expect(s1.runs?.[0]?.currentStepRole).toBe("implement");
+    const s2 = applyStepMessage(s1, step(3, "claim"));
+    expect(s2.runs?.[0]?.currentStepRole).toBe("implement");
+    expect(applyStepMessage(s2, step(6, "review")).runs?.[0]?.currentStepRole).toBe("review");
+  });
+});
+
+describe("request sequence", () => {
+  it("reports only the newest request per key as latest", () => {
+    const seq = new RequestSequence();
+    const first = seq.begin("runs");
+    const other = seq.begin("projects");
+    const second = seq.begin("runs");
+    expect(first()).toBe(false);
+    expect(second()).toBe(true);
+    expect(other()).toBe(true);
+  });
+});
+
+describe("event stream reconnect", () => {
+  class FakeSource implements StreamSource {
+    readyState = 0;
+    closed = false;
+    listeners = new Map<string, (e: MessageEvent) => void>();
+    addEventListener(type: string, listener: (e: MessageEvent) => void): void {
+      this.listeners.set(type, listener);
+    }
+    close(): void {
+      this.closed = true;
+    }
+    fire(type: string): void {
+      this.listeners.get(type)?.({} as MessageEvent);
+    }
+  }
+
+  it("doubles the delay up to the cap", () => {
+    expect(nextBackoffMs(RECONNECT_INITIAL_MS)).toBe(4000);
+    expect(nextBackoffMs(20_000)).toBe(RECONNECT_MAX_MS);
+  });
+
+  it("recreates a permanently closed source with backoff, and resets the delay after an open", () => {
+    const sources: FakeSource[] = [];
+    const timeouts: number[] = [];
+    let pending: (() => void) | undefined;
+    const events: string[] = [];
+    openStream(
+      () => {
+        const s = new FakeSource();
+        sources.push(s);
+        return s;
+      },
+      {
+        onOpen: () => events.push("open"),
+        onReconnecting: () => events.push("reconnecting"),
+        onClosed: (ms) => events.push(`closed:${ms}`),
+        messages: {},
+      },
+      { setTimeout: (fn, ms) => ((pending = fn), timeouts.push(ms)), clearTimeout: () => undefined },
+    );
+    sources[0]!.readyState = 0;
+    sources[0]!.fire("error");
+    expect(events).toEqual(["reconnecting"]);
+
+    sources[0]!.readyState = 2;
+    sources[0]!.fire("error");
+    pending?.();
+    sources[1]!.readyState = 2;
+    sources[1]!.fire("error");
+    pending?.();
+    expect(timeouts).toEqual([2000, 4000]);
+    expect(sources).toHaveLength(3);
+    expect(sources[0]!.closed).toBe(true);
+
+    sources[2]!.fire("open");
+    sources[2]!.readyState = 2;
+    sources[2]!.fire("error");
+    expect(timeouts).toEqual([2000, 4000, 2000]);
+    expect(events).toContain("open");
   });
 });

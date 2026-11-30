@@ -5,9 +5,11 @@ export interface DataState {
   projects: ProjectInfo[] | null;
   tasks: Record<string, TaskItem[]>;
   runs: RunSummary[] | null;
+  /** The highest step id seen in a `step` message, per run id. */
+  highestStepId: Record<number, number>;
 }
 
-export const emptyState: DataState = { projects: null, tasks: {}, runs: null };
+export const emptyState: DataState = { projects: null, tasks: {}, runs: null, highestStepId: {} };
 
 function mapTaskRuns(state: DataState, runId: number, change: (run: RunSummary) => RunSummary | null): DataState {
   const tasks: Record<string, TaskItem[]> = {};
@@ -44,10 +46,26 @@ export function applyRunMessage(state: DataState, msg: RunMessage): { state: Dat
   return { state: mapTaskRuns(withRuns, msg.id, (run) => (isActive(msg.state) ? update(run) : null)), known };
 }
 
-/** Applies a `step` message: the run's current step becomes the step that just changed. */
+/**
+ * Applies a `step` message: the run's current step role follows the highest step id seen for
+ * the run (the server summarizes a run by its last step), so an update to an earlier step
+ * leaves the label alone.
+ */
 export function applyStepMessage(state: DataState, msg: StepMessage): DataState {
+  if (msg.id < (state.highestStepId[msg.runId] ?? 0)) return state;
   const update = (run: RunSummary): RunSummary => ({ ...run, currentStepRole: msg.role });
-  return mapTaskRuns(mapRuns(state, msg.runId, update), msg.runId, update);
+  const next = mapTaskRuns(mapRuns(state, msg.runId, update), msg.runId, update);
+  return { ...next, highestStepId: { ...next.highestStepId, [msg.runId]: msg.id } };
+}
+
+const taskNumber = (taskId: string): number => {
+  const match = /(\d+)(?!.*\d)/.exec(taskId);
+  return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
+};
+
+/** Orders tasks by the numeric part of their id (TASK-2 before TASK-10), ties by id. */
+export function sortTasksById(tasks: TaskItem[]): TaskItem[] {
+  return [...tasks].sort((a, b) => taskNumber(a.taskId) - taskNumber(b.taskId) || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
 }
 
 /** True when a finished step carries a cost, which the message cannot add to the run total by itself. */
