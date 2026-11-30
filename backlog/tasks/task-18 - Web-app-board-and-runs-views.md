@@ -1,11 +1,11 @@
 ---
 id: TASK-18
 title: 'Web app: board and runs views'
-status: In Progress
+status: Pending Review
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T07:42:22Z'
+updated_date: '2026-11-30T07:53:08Z'
 labels:
   - m3
   - web
@@ -67,115 +67,155 @@ Verification plan:
 <!-- SECTION:NOTES:BEGIN -->
 # Review: TASK-18 board and runs views
 
-## 1. How to review
+## Round 2: kanban and sorting (ready for review)
 
-- **Merge state**: already on main. This breaks the rule that work stays on a branch until you approve (added to workingAgreements.md afterwards). Code merges: b7ce601 (daemon side), fd8556d (web app), 04a4f5b (review fixes). Docs and evidence: ac51d1d, 62e043b, 330e558, 88d2119.
-- **See the code diff**: `git diff 799b358 04a4f5b -- packages`
-- **Try it**: factoryd is running on this build. Run `node packages/daemon/dist/cli.js open` from the repo, or open `http://127.0.0.1:4747/?token=...` as printed by `open --print`.
-- **Dev mode**: `pnpm --filter @factory/web dev` serves the app with hot reload and proxies `/api` to the running factoryd.
+### 1. How to review
 
-## 2. What changed for you
+- **Branch**: `task-18-kanban`, not merged. Main gets it only after you approve.
+- **Commits**:
+  - 8e30368: API adds each project's statuses.
+  - 165ef77: kanban (merged into the branch as 1b5fa02).
+  - 67d67e0: Board link keeps the sort.
+  - 5673423: full width, task dates, open runs kept in Done.
+  - 0394354: notes.
+  - da6d798: disabled and unknown-status projects.
+- **See the code diff**: `git diff main...task-18-kanban -- packages`
+- **Try it**: the running factoryd at 127.0.0.1:4747 now runs the branch build, from the worktree `.claude/worktrees/task-18-kanban`. Run `node packages/daemon/dist/cli.js open` from the repo.
 
-**The board is the landing page.** `factory open` now opens the web app instead of a 404. The board lists every project and every task in it, sorted by task number. Each card shows the task's project, its status, any hold and its open run. Runs waiting on you are orange and also collected in the "Needs you" strip at the top. "Waiting on you" means the run states awaiting-human and blocked.
+### 2. What changed for you
 
-![Board against the real factoryd: run 1 of TASK-38 in Needs you](../../_memory/knowledgeBase/evidence/TASK-18/board-real.png)
+**The board is a kanban.** Each project gets its own lane. Its columns are the project's own Backlog statuses in their configured order, so this repo shows "Up Next" and a Studio-style project shows "Next Up". A task whose status is not in the list goes to an "Other status" column at the end. The "Needs you" strip stays on top, and the board uses the full window width.
 
-**Project warnings.** Each project shows a warning when:
+![Board sorted by Needs you first: TASK-38 heads the Done column](../../_memory/knowledgeBase/evidence/TASK-18/round-2/board-needs-you-sort.png)
 
-- its config is invalid (the project is disabled; the error is shown);
-- its Backlog watcher is down (with the reason);
-- it is not being watched;
-- Backlog `auto_commit` is on;
-- its main checkout is off the base branch (naming the branch).
+![A project with different status names and a task in an unlisted status](../../_memory/knowledgeBase/evidence/TASK-18/round-2/studio-lane-own-statuses.png)
 
-These were checked on a scratch factoryd with two throwaway projects: `alpha`, which has auto_commit on and its main checkout on branch `feature-x`, and `broken`, whose factory.yml is invalid. The card shows a hold that appeared after the task was moved to In Progress by hand.
+**Sorting.** A Sort menu above the lanes sorts the cards within each column:
 
-![Warnings on the scratch board](../../_memory/knowledgeBase/evidence/TASK-18/board-warnings-and-live-hold.png)
+- **Backlog order** (default): Backlog's own manual order.
+- **Priority**: high, medium, low, then none.
+- **Recently updated**: the task's own Backlog update date.
+- **Needs you first**: tasks whose run waits on you, then other tasks with a run, then the rest.
 
-**Live updates.** The board and runs view update without a reload when tasks, runs, steps or project warnings change. When factoryd restarts it issues a new token, so the page asks you to run `factory open`. Once you have, the page reconnects by itself. The recording below shows this with captions. Its 30-second wait for the reconnect is cut; the full recording is [live-updates-full.mp4](../../_memory/knowledgeBase/evidence/TASK-18/live-updates-full.mp4).
+Task number breaks ties. The sort is kept in the URL (`?sort=priority`), survives a reload, is kept when you change the project filter, and is kept by the Board link when you come back from Runs.
 
-![Live updates: task edit, watcher down and back, factoryd restart and sign-in](../../_memory/knowledgeBase/evidence/TASK-18/live-updates.gif)
+**Done column.** It shows the 10 most recently updated tasks, plus any task with an open run, so a run waiting on you is never hidden. "Show all N" expands it and "Show fewer" collapses it again. Left image: collapsed (TASK-38 kept although it is older). Right: expanded.
 
-**Runs view** (`/runs`). Every run with its project, task and run number, state, current step, elapsed time and cost. The elapsed time ticks each second while a run is active.
+![Done column collapsed and expanded](../../_memory/knowledgeBase/evidence/TASK-18/round-2/done-collapsed-and-expanded.png)
 
-![Runs view against the real factoryd](../../_memory/knowledgeBase/evidence/TASK-18/runs-real.png)
+**Live updates move cards.** Changing a task's status in a terminal moves its card to the new column without a reload:
 
-**Project filter.** The Project menu, or a URL of the form `/p/<project>` or `/runs?project=<project>`, limits every view to one project.
+![Cards moving between columns live](../../_memory/knowledgeBase/evidence/TASK-18/round-2/kanban-live.gif)
 
-**Task page link.** Task cards link to `/p/<project>/t/<TASK-ID>`. That page is a stub saying it is not built yet; TASK-19 builds it.
+Full recording: [kanban-live.mp4](../../_memory/knowledgeBase/evidence/TASK-18/round-2/kanban-live.mp4).
 
-## 3. Changes nobody asked for
+**Disabled project.** It shows its error and "No tasks" (previously "No factory tasks").
 
-1. **`/api/projects`** has a new `watcher` field: running, down or not-watched.
-2. **`/api/events`** sends a new `project` message when a project's warnings, error or enabled flag change. This was needed so warnings update live.
-3. **Projects removed from config.yml** are now marked disabled in the store. Before, a removed project stayed enabled forever and, with the new watcher field, showed a permanent "not watched" warning.
-4. **The dev proxy** refuses requests that carry another site's Origin header (403). Otherwise any website could act through it once TASK-20 adds approve and abort.
-5. **Static files** get cache headers: index.html is revalidated, hashed assets are cached.
-6. **No new dependencies.**
+![Disabled project](../../_memory/knowledgeBase/evidence/TASK-18/round-2/disabled-project.png)
 
-## 4. Evidence per criterion
+**Narrow window.** Columns scroll sideways inside the lane; the page itself does not scroll sideways.
 
-| # | Criterion | Result | How it was shown |
-|---|---|---|---|
-| AC1 | packages/web builds to static files served by factoryd | Shown | Real factoryd serves the board (screenshot above). Tests: static.test.ts covers fallback to index.html, content types, HEAD, `..` and symlink escapes, no token needed for static files, the Host check and the 404 when the app is not built. |
-| AC2 | Board lists projects with warnings and their tasks with run state | Shown | Warnings screenshot and recording. Tests: projects-sync.test.ts (auto-commit set, cleared, cleared when disabled; removed projects disabled), manager.test.ts (watcher status), App.test.tsx (alerts). |
-| AC3 | Runs view with current step, elapsed time and cost, updating live | Partly shown | Runs screenshot shows run 1: awaiting-human, implement, $0.29. Live updates were shown in the recording for task, project and stream recovery. Not shown live: run and step messages from a real run, because no run happened during the check. Unit tests cover them ("step messages" and the reducer tests in lib.test.ts). |
-| AC4 | Verified in a browser with screenshots in notes | Shown | This section. Captured with Playwright's headless Chromium, because the Chrome DevTools connection timed out. |
-| AC5 | Prominent warning naming the branch when main is off base | Shown | Warnings screenshot: 'Main checkout is on branch "feature-x", not base branch "main"'. |
-| AC6 | Board is the landing page; runs waiting on the human highlighted | Shown | Board screenshot: TASK-38 run 1 in "Needs you" and an orange card. Agent questions are not a run state yet (see question 1). |
-| AC7 | Every view spans all projects, can be filtered, labels each task with its project | Shown | Scratch board shows two projects together; every card and row carries a project badge. App.test.tsx covers filtered rendering. |
-| DoD1 | Review systemArchitecture.md and repoStructure.md | Done | Updated: HTTP API, Web app, Project sync and Config entries; the web package layout. |
-| DoD2 | Reconcile the design | Done | Section 9 now says the board lists every task (your decision, 2026-11-30). No other deviation. |
-| DoD3 | Narrow tests, then the full run | Shown | Full run on main at 04a4f5b: core `Tests 164 passed, 2 skipped (166)`, daemon `Tests 74 passed (74)`, web `Tests 36 passed (36)`. Typecheck and build clean. |
+![Narrow window](../../_memory/knowledgeBase/evidence/TASK-18/round-2/narrow-window.png)
 
-Dev proxy, checked live: 200 before and after a factoryd restart, 403 for a foreign Origin, 200 for its own origin.
+### 3. Changes nobody asked for
 
-## 5. Deviations, judgment calls and open questions
+1. `/api/projects` gains `statuses` and `doneStatus` for each project. The board needs them for its columns.
+2. If factoryd has no status list for an enabled project (for example the global config failed to load at startup), the lane builds its columns from the tasks' own statuses. A note says the order is unknown.
+3. The task card no longer shows its status, since the column says it. It still shows the status in the "Other status" column.
 
-1. **Agent questions in "Needs you"**: the engine has no run state for an agent question yet, so the strip shows awaiting-human and blocked only. TASK-33 should add its state to `NEEDS_HUMAN_STATES` in packages/web/src/lib/runs.ts.
-2. **Config changes need a reload**: a change to a project's Backlog config (such as auto_commit) or its factory.yml shows only after a config.yml edit or a factoryd restart, because nothing watches those files. Fix now, or leave it as a known gap?
-3. **Wording**: a disabled project says "No factory tasks", although the board lists every task. A small wording fix if you want it.
-4. **Merged before review**: see "How to review". Revert main to a branch, or review it on main?
+### 4. Evidence per round 2 decision
 
-## 6. Independent review
+| Decision or plan item | Result | How it was shown |
+|---|---|---|
+| Lane per project, columns from its own statuses | Shown | Screenshots above (factory and studio lanes). Tests: "makes one column per status in each project's own order, even when status names differ"; "stacks a lane per project with columns named by that project's statuses". |
+| Unknown status column | Shown | Studio screenshot ("Blocked upstream" was set by editing the scratch task file, since the CLI refuses unknown statuses). Test: "puts tasks with a status outside the list in one extra column at the end". |
+| Kanban replaces the grid | Shown | Screenshots. |
+| Sort options in the URL | Shown | Checked in the browser: each mode reorders the columns, for example Recently updated puts TASK-41 first in To Do and Needs you first puts TASK-38 first in Done; the Board link returned to `/?sort=priority`. Tests: one per mode under "sortTasks", the "sort in the URL" tests, "sorts by Backlog's own updatedAt date before the snapshot time". |
+| Done shows 10 recent with Show all N | Shown | Side-by-side screenshot; "Show all 17" then "Show fewer" clicked in the browser. Tests: "done column limit" tests, including "keeps a task with an open run in the collapsed done column even when it is the oldest". |
+| "No tasks" wording | Shown | Disabled-project screenshot. Tests: "says No tasks for an empty or disabled project", "hides the stored tasks of a disabled project". |
+| Live updates, Needs you, warnings, filter still work | Shown | Recording; all earlier tests pass. |
+| Edge cases: empty project, narrow window, many columns | Shown | Narrow-window screenshot (lane 1380 px wide inside 618 px, page does not overflow); "No tasks" test. |
+| Full suite | Shown | On the branch at da6d798: core `Tests 164 passed, 2 skipped (166)`, daemon `Tests 76 passed (76)`, web `Tests 59 passed (59)`; typecheck and build clean. |
 
-An Opus reviewer read the merged diff (799b358 to fd8556d). It found no way to read files outside the web app folder, skip the Host and Origin checks, or reach the API without the token. It reported ten defects. A Sonnet agent fixed nine in 04a4f5b, and the fixes were re-checked live (recording above).
+Browser checks ran against a separate factoryd using a copy of the real factory state and a scratch Studio-style project, captured with Playwright's headless Chromium.
+
+### 5. Judgment calls and open questions
+
+1. **Priority on cards**: cards do not show their priority, so the Priority sort is hard to see working. Add a small priority badge (high and medium only)?
+2. **Column widths**: lanes with more columns get narrower columns, so the columns of two projects do not line up. Fine as is?
+3. **Expanded Done**: whether Done is expanded is not kept in the URL; it resets on reload.
+4. **Config changes**: changing a project's statuses or done status shows on the board only after a config.yml edit or a factoryd restart. This is part of TASK-41, and I added the two related review findings there.
+
+### 6. Independent review
+
+An Opus reviewer read the round 2 diff. It found the sorting, the Done limit, the URL handling and the live updates correct.
 
 | Finding | What was done |
 |---|---|
-| Warnings and watcher status never refreshed live | New `project` live message; the board refetches projects on it |
-| Live updates stopped for good after a factoryd restart | Banner asking for `factory open`; reconnect with backoff from 2 s to 30 s |
-| An older fetch response could overwrite a newer live update | Responses older than the latest request are dropped; the first load waits for the stream to open |
-| Step label could go back to an earlier step | Label taken only from the run's latest step |
-| auto_commit warning left on a project that became invalid | Cleared when the project is disabled |
-| Removed projects showed "not watched" forever | Marked disabled on sync |
-| API error messages dropped | Message and code shown |
-| Malformed URL blanked the page | Shows "not found" |
-| Dev proxy kept a stale token; another site could act through it | Token re-read per request; foreign Origin refused |
-| auto_commit change in a project's Backlog config not picked up | Not fixed; question 2 |
+| A disabled project showed its stored tasks under "Other status" | Shows "No tasks"; test and screenshot |
+| Every project showed only "Other status" if the global config failed to load at startup | Columns come from the tasks' statuses, with a note; test |
+| A done-status-only config change does not reach an open board | Not fixed; added to TASK-41 |
+| Overlapping config reloads can leave an older status list | Not fixed; added to TASK-41 (the watchers share this race) |
 
-## 7. Diff summary
+Found in my own browser check and fixed before the review: the board sat in a narrow centered column, which hid Done on wide screens; "Recently updated" used factory's snapshot time instead of the task's date; the collapsed Done column could hide TASK-38.
 
-45 files, about 2,300 lines added, most of them in the web app and tests.
+### 7. Diff summary
 
-- **packages/web** (new views): `components/` holds the board, task card, Needs you strip, runs view, alerts and project filter. `lib/` holds the API client, router, live-update state, stream reconnect, run and warning rules, and formatting, with tests in `lib.test.ts`. `fixtures.ts` is used by tests only. `proxy.ts` is the dev proxy. `styles.css` is the one stylesheet.
+16 files, about 640 lines added, more than half of them tests.
+
+- **packages/web**:
+  - `lib/kanban.ts`: columns, sorts, Done limit, sort in the URL.
+  - `components/Board.tsx`: lanes, columns and the sort menu.
+  - `TaskCard.tsx`: no status except in the Other column.
+  - `App.tsx`: full width, Board link keeps the sort.
+  - `route.ts`: `?sort=`.
+  - `styles.css`: lanes and columns.
 - **packages/daemon**:
-  - `http/static.ts`: serves the built app.
-  - `server.ts`: routes non-API paths to the app.
-  - `api-routes.ts`: adds the watcher field.
-  - `events.ts`: adds the project message.
-  - `evidence.ts`: shares the file-streaming code.
-  - `projects-sync.ts`: auto_commit warning and disabling removed projects.
-- **packages/core**:
-  - `config/project.ts`: reads auto_commit.
-  - `store.ts`: emits project changes.
-  - `watcher/`: watcher status and the auto-commit warning kind.
+  - `projects-sync.ts`: keeps each project's statuses and done status from the last sync.
+  - `api-routes.ts`, `server.ts`, `factoryd.ts`: serve them.
 
-## Response to review (2026-11-30, round 1)
+## Response to round 1 review (2026-11-30)
 
-Your answers: 1. reviewing on main is fine. 2. config reload stays a known gap, filed as TASK-41. 3. change "No factory tasks" to "No tasks".
+Your answers:
 
-Sent back: you expected a kanban view, and the board needs more sorting options. Questions on both are pending in chat before any code.
+1. Reviewing round 1 on main is fine.
+2. The config reload gap stays open, filed as TASK-41.
+3. "No factory tasks" becomes "No tasks". Done in round 2.
+
+You also asked for a kanban and more sorting options, and chose a lane per project, the kanban replacing the grid, all four sorts, and Done showing the 10 most recent. That is round 2 above.
+
+## Round 1: board, runs view and live updates (reviewed, on main)
+
+Merges b7ce601, fd8556d, 04a4f5b; diff `git diff 799b358 04a4f5b -- packages`.
+
+- **Served by factoryd**: `factory open` opens the web app.
+- **Runs view**: lists runs with state, step, elapsed time and cost.
+- **Project warnings**: invalid config, watcher down with the reason, not watched, auto_commit on, main checkout off base. They update live.
+- **Recovery after a restart**: after a factoryd restart the page asks for `factory open` and then reconnects.
+- **Dev proxy**: `pnpm --filter @factory/web dev` proxies the API.
+
+![Warnings](../../_memory/knowledgeBase/evidence/TASK-18/board-warnings-and-live-hold.png)
+
+![Live updates in round 1](../../_memory/knowledgeBase/evidence/TASK-18/live-updates.gif)
+
+![Runs view](../../_memory/knowledgeBase/evidence/TASK-18/runs-real.png)
+
+Round 1 criteria evidence:
+
+| # | Result | Evidence |
+|---|---|---|
+| AC1 | Shown | Served live; static.test.ts. |
+| AC2 | Shown | Warnings screenshot and recording; projects-sync, manager and alert tests. |
+| AC3 | Partly shown | Runs screenshot; run and step live messages covered by unit tests only, since no run happened during the check. |
+| AC4 | Shown | Screenshots and recordings in this section. |
+| AC5 | Shown | 'Main checkout is on branch "feature-x"' in the warnings screenshot. |
+| AC6 | Shown | TASK-38 in "Needs you" and highlighted. |
+| AC7 | Shown | Two projects together, filter, project badges. |
+| DoD1 | Done | systemArchitecture.md and repoStructure.md updated in both rounds. |
+| DoD2 | Done | Design section 9: the board lists every task. |
+| DoD3 | Shown | Round 1 on main: core 164 passed and 2 skipped, daemon 74, web 36. Round 2 figures are above. |
+
+Round 1's independent review: an Opus reviewer found ten defects, nine fixed in 04a4f5b (live project warnings, stream recovery after restart, out-of-order fetches, step label, error messages, malformed URLs, dev proxy token and Origin, stale and removed-project warnings). The tenth, the per-project config reload, is TASK-41. Agent questions are not a run state yet, so TASK-33 must add its state to `NEEDS_HUMAN_STATES` in packages/web/src/lib/runs.ts.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

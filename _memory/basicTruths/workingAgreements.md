@@ -65,7 +65,8 @@ read in a few minutes and decide. Order (design 8.2 and section 9):
 Write it in plain English. Expand every abbreviation the first time it appears.
 
 Artifacts go in `_memory/knowledgeBase/evidence/<TASK-ID>/` and are committed on
-the task branch. The notes link them with paths relative to the task file
+main, together with the task's review notes, because the task file lives on main
+and its images must load there; only code waits on the task branch. The notes link them with paths relative to the task file
 (`../../_memory/knowledgeBase/evidence/<TASK-ID>/<file>`), so images show inline
 in a markdown preview. Use PNG for screenshots, GIF for a short recording that
 should play inline, and MP4 for anything longer. Notes never contain absolute or
