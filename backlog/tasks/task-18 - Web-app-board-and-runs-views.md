@@ -1,11 +1,11 @@
 ---
 id: TASK-18
 title: 'Web app: board and runs views'
-status: Pending Review
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T07:53:08Z'
+updated_date: '2026-11-30T07:57:21Z'
 labels:
   - m3
   - web
@@ -60,6 +60,16 @@ Verification plan:
 - Needs you, warnings, holds, filter and live updates still work: existing tests pass; re-run the live recording on the kanban (task status edit moves a card between columns without reload).
 - No regressions: runs view, task stub page, project filter; full build, test and typecheck.
 - Edge cases: empty project, disabled project ("No tasks"), narrow window (columns scroll sideways), many columns.
+
+## Round 3 (user, 2026-11-30)
+
+Decisions: cards show a priority badge for high and medium; "needs you first" is not a sort option but applies under every sort (within each column, tasks whose open run waits on the human come first, then the chosen sort); column widths and Done expansion stay as they are. Sort options become Backlog order, Priority, Recently updated; an old `?sort=needs-you` URL falls back to the default.
+
+Verification plan:
+- Needs-you first under every sort: unit test per mode with a waiting task that would otherwise sort last; browser check that TASK-38 heads Done under Backlog order, Priority and Recently updated (screenshot of each).
+- Sort menu has three options; `?sort=needs-you` gives Backlog order: unit test on parseSort; browser check.
+- Priority badge: render test (high and medium shown, low and none not); screenshot with the Priority sort on the studio scratch project.
+- No regressions: full build, test and typecheck on the branch; Done limit still keeps open runs.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
