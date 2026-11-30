@@ -124,7 +124,8 @@ the web app's board and runs views. There is no verify or review step yet.
   `Store.onChange` becomes an `event: run|step|event` message with JSON data (run:
   id, projectSlug, taskId, state, outcome, updatedAt; step: id, runId, role, state,
   model, costUsd, endedAt; event: id, runId, projectSlug, taskId, with `id:` set to
-  the store event id), filtered by `?project=<slug>` and `?run=<id>`. A heartbeat
+  the store event id; project: kind, id, slug, sent when a project's warnings,
+  `last_error` or `enabled` actually change), filtered by `?project=<slug>` and `?run=<id>`. A heartbeat
   comment goes out every 15 s (`SSE_HEARTBEAT_MS`). Client disconnect or server
   close unsubscribes and ends the stream; `sseClientCount()` reports open streams.
   There is no replay of missed changes on reconnect (`Last-Event-ID` is ignored).
@@ -137,12 +138,21 @@ the web app's board and runs views. There is no verify or review step yet.
   run, and a "Needs you" strip of runs in `awaiting-human` or `blocked`
   (`NEEDS_HUMAN_STATES` in `src/lib/runs.ts`). The runs view lists runs with
   project, state, current step, elapsed time (ticking each second while active) and
-  cost. One `EventSource` on `/api/events` applies `run` and `step` messages to
-  local state and refetches a project's tasks on `event` messages, the runs list
-  when a run is unknown or a step reports cost, and everything after a reconnect.
+  cost. One event stream on `/api/events` (`src/lib/stream.ts`) applies
+  `run` and `step` messages to local state (the step label comes only from the
+  run's highest step id), refetches projects on `project` messages, a project's
+  tasks on `event` messages, the runs list when a run is unknown or a step reports
+  cost, and everything on each open (the first load waits for the first open).
+  When the browser closes the stream for good (a 401 after a factoryd restart
+  mints a new token) a banner says to run `factory open` and a new stream is tried
+  after 2 s, doubling to 30 s. `RequestSequence` drops fetch responses older than
+  the latest request for the same resource. Task cards sort by task number.
   Fetches use the cookie. `proxy.ts` gives `vite dev` an `/api` proxy to the
-  factoryd in `$FACTORY_HOME/factoryd.json` that adds the bearer token and sets Host
-  and Origin to `127.0.0.1:<port>`; without that file the proxy is off.
+  factoryd in `$FACTORY_HOME/factoryd.json`: it rereads the file per request (the
+  port is fixed at start; a change is only warned about), adds the bearer token and
+  sets Host and Origin to `127.0.0.1:<port>` only when the request's Origin is
+  absent or the dev server's own (another Origin gets 403, an unreadable file
+  502); without the file at start the proxy is off.
 - **Watcher and trigger** (`watcher/`): one `ProjectWatcher` per project runs
   `backlog task list --json --watch` in the main checkout. Each emission is a full
   pretty-printed JSON document (not NDJSON), split by brace depth. The child restarts
@@ -164,8 +174,12 @@ the web app's board and runs views. There is no verify or review step yet.
 - **Project sync** (`packages/daemon/src/projects-sync.ts`): at start and on every
   `config.yml` change factoryd loads each listed project; valid ones go to the
   `WatcherManager` (upserted and enabled), invalid ones are stored disabled with
-  their errors in `last_error`. Shutdown stops all watchers. A change to a project's
-  own `factory.yml` is picked up only on the next `config.yml` change or restart.
+  their errors in `last_error` (and their `auto-commit` warning cleared). Valid
+  projects with Backlog `auto_commit: true` get an `auto-commit` project warning.
+  Store rows whose path is no longer in `config.yml` are set disabled. Shutdown
+  stops all watchers. A change to a project's own `factory.yml` or Backlog config
+  (including `auto_commit`) is picked up only on the next `config.yml` change or
+  restart.
 - **Dev server** (`devserver/`): `startDevServer({start, url, cwd, env, logPath,
   readyTimeoutMs?, pollIntervalMs?, stopGraceMs?})` allocates a free 127.0.0.1 port
   (bind port 0, read, close), substitutes `{port}` with `substitutePort`, and spawns
