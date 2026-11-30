@@ -139,11 +139,12 @@ the web app's board and runs views. There is no verify or review step yet.
   project's Backlog config in config order, plus an "Other status" column when a
   task's status is not listed. Each lane shows the project's warnings (disabled
   with `lastError`, watcher down or not watched, every store warning such as
-  `auto-commit` and `main-off-base`). Cards show the hold and open run. Sorting
-  within columns comes from `?sort=` (`backlog` default: Backlog ordinal, nulls
-  last; `priority`; `updated`: the task's own Backlog updatedAt, then createdAt,
-  then the snapshot time; `needs-you`), task number breaking ties; the Board link
-  keeps the last sort. The column named by the project's `doneStatus` shows every
+  `auto-commit` and `main-off-base`). Cards show a priority badge (high and medium
+  only), the hold and the open run. Within each column, tasks whose open run waits
+  on the human come first under every sort; the rest follow `?sort=` (`backlog`
+  default: Backlog ordinal, nulls last; `priority`; `updated`: the task's own
+  Backlog updatedAt, then createdAt, then the snapshot time; anything else gives
+  the default), task number breaking ties; the Board link keeps the last sort. The column named by the project's `doneStatus` shows every
   task with an open run plus the most recently updated others up to 10
   (`DONE_COLUMN_LIMIT`), with "Show all N". A "Needs you" strip lists runs in
   `awaiting-human` or `blocked` (`NEEDS_HUMAN_STATES` in `src/lib/runs.ts`). The runs view lists runs with
