@@ -4,7 +4,7 @@ import { AUTO_COMMIT_WARNING_MESSAGE, type GlobalConfig, Store, WARNING_KINDS, t
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startFactoryd } from "./factoryd.js";
 import { silentLogger } from "./logger.js";
-import { syncProjects } from "./projects-sync.js";
+import { ProjectStatusRegistry, syncProjects } from "./projects-sync.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
 
 const STATUSES = '["To Do", "Up Next", "In Progress", "Pending Review", "Done"]';
@@ -140,6 +140,22 @@ describe("factoryd project syncing", () => {
       expect(watchers.calls.at(-1)).toEqual([a, b]);
     } finally {
       await daemon.shutdown();
+    }
+  });
+});
+
+describe("project statuses for the API", () => {
+  it("records each enabled project's statuses in Backlog order with its done status, and none for disabled ones", async () => {
+    const good = await makeProject(projectsRoot, "good", FACTORY_YML);
+    const bad = await makeProject(projectsRoot, "bad", "statusMap: [broken\n");
+    const store = Store.open(":memory:");
+    try {
+      const registry = new ProjectStatusRegistry();
+      await syncProjects({ projects: [good, bad] } as GlobalConfig, store, new FakeWatchers(), silentLogger, registry);
+      expect(registry.get(good)).toEqual({ statuses: ["To Do", "Up Next", "In Progress", "Pending Review", "Done"], doneStatus: "Done" });
+      expect(registry.get(bad)).toEqual({ statuses: [], doneStatus: null });
+    } finally {
+      store.close();
     }
   });
 });
