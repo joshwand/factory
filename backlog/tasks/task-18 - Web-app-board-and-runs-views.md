@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T06:54:05Z'
+updated_date: '2026-11-30T07:11:04Z'
 labels:
   - m3
   - web
@@ -53,6 +53,8 @@ The user needs one place to see what factory is doing across projects (design se
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-11-28: brought forward ahead of the rest of m2 so dogfood runs can be reviewed in the app (user decision after the TASK-38 dogfood run). Read-only: answering agent questions inline moved to TASK-20.
+
+2026-11-30 decision (user): the board lists every task in each project, not only factory-relevant ones. Design section 9 updated.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

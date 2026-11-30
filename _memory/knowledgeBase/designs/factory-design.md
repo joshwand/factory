@@ -517,8 +517,9 @@ checked, so other pages open in the browser cannot trigger a merge.
 - **Multi-project**: every view spans all configured projects by default and can
   be filtered to one. Every task, run and question is labelled with its project,
   and URLs carry the project (for example `/p/<project-slug>/t/TASK-12`).
-- **Board** (the landing page): projects, their factory-relevant tasks (one card
-  per task showing its current run's state), warnings (invalid config, watcher
+- **Board** (the landing page): projects, all their tasks (one card per task
+  showing its current run's state; every task, not only factory's: user,
+  2026-11-30), warnings (invalid config, watcher
   down, auto_commit on, main checkout off base). Runs
   waiting on the human (ready for review, an agent question, blocked) are
   highlighted, and an agent question can be answered inline from the board.

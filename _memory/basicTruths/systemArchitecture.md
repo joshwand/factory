@@ -8,14 +8,15 @@ Implemented so far: library modules in `packages/core` and the `factoryd` proces
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
 run engine takes each run through claim, worktree, prepare and implement to
-awaiting-human. factoryd also serves a read-only HTTP API with live events. There
-is no verify, review or web app yet.
+awaiting-human. factoryd also serves a read-only HTTP API with live events and
+the web app's board and runs views. There is no verify or review step yet.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
   `projects` (paths), `webPort` (4747), `concurrencyLimit` (1), `models`, `budgets`.
   A project is loaded from its main checkout: `factory.yml` at the root plus the
-  Backlog.md config found at `backlog.config.yml`, `backlog/config.yml` or
+  Backlog.md config (its `auto_commit` is read into `LoadedProject.autoCommit`)
+  found at `backlog.config.yml`, `backlog/config.yml` or
   `.backlog/config.yml` (honouring `backlog_directory`). Every `statusMap` value must
   be one of the project's statuses. An invalid project comes back disabled with typed
   errors naming file and field; other projects still load. Per-project `models` and
@@ -93,7 +94,15 @@ is no verify, review or web app yet.
   `Authorization: Bearer` or the `factory_token_<port>` cookie (HttpOnly, SameSite=Strict),
   compared in constant time; otherwise 401. `/?token=<t>` sets the cookie and
   redirects to `/`; `factory open [--print]` builds that URL from `factoryd.json`.
-  `/` itself answers 404 `no-web-app` until the web app is served. Routes, all GET
+  Any other non-`/api` GET or HEAD is the web app (`static.ts`): a regular file
+  from `@factory/web`'s `dist/` (option `webDistDir`; default resolved from the
+  module path as `../../../web/dist`), else `index.html` so client routes survive a
+  reload; containment reuses the evidence route's `openEvidenceFile`; no token is
+  needed; `index.html` is `no-cache`, `assets/*` immutable. With no built
+  `index.html`, `/` answers 404 `no-web-app`. Each project in `/api/projects` has
+  `watcher`: `running` (the `backlog --watch` child is alive), `down` (stopped or in
+  restart backoff) or `not-watched` (no watcher, or the project is disabled), from
+  `WatcherManager.statusOf(path)` and `ProjectWatcher.childAlive`. Routes, all GET
   (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
   `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
   `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
@@ -119,6 +128,21 @@ is no verify, review or web app yet.
   comment goes out every 15 s (`SSE_HEARTBEAT_MS`). Client disconnect or server
   close unsubscribes and ends the stream; `sseClientCount()` reports open streams.
   There is no replay of missed changes on reconnect (`Last-Event-ID` is ignored).
+- **Web app** (`packages/web`): React, built by Vite to static files that factoryd
+  serves. A small History API router: `/` board (landing page), `/p/<slug>` board
+  for one project, `/runs` and `/runs?project=<slug>` runs view; `/p/<slug>/t/<id>`
+  is a stub until TASK-19. The board shows each project's warnings (disabled with
+  `lastError`, watcher down or not watched, every store warning such as
+  `auto-commit` and `main-off-base`), a card per task with status, hold and open
+  run, and a "Needs you" strip of runs in `awaiting-human` or `blocked`
+  (`NEEDS_HUMAN_STATES` in `src/lib/runs.ts`). The runs view lists runs with
+  project, state, current step, elapsed time (ticking each second while active) and
+  cost. One `EventSource` on `/api/events` applies `run` and `step` messages to
+  local state and refetches a project's tasks on `event` messages, the runs list
+  when a run is unknown or a step reports cost, and everything after a reconnect.
+  Fetches use the cookie. `proxy.ts` gives `vite dev` an `/api` proxy to the
+  factoryd in `$FACTORY_HOME/factoryd.json` that adds the bearer token and sets Host
+  and Origin to `127.0.0.1:<port>`; without that file the proxy is off.
 - **Watcher and trigger** (`watcher/`): one `ProjectWatcher` per project runs
   `backlog task list --json --watch` in the main checkout. Each emission is a full
   pretty-printed JSON document (not NDJSON), split by brace depth. The child restarts
