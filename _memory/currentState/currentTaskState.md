@@ -5,8 +5,8 @@ Build the read-only web slice (TASK-18 board, TASK-19 task page; TASK-17 HTTP AP
 done) so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
 
 ## Current mode
-PLAN for TASK-18. TASK-18 and 19 are priority high; TASK-19 must be verified
-against factory run 1 (TASK-38).
+TASK-18 in Pending Review (user checks the criteria). Next is TASK-19, which
+must be verified against factory run 1 (TASK-38).
 
 ## Current status
 - m1 complete. The design was reworked on 2026-11-28 (verification plan, human
@@ -18,7 +18,13 @@ against factory run 1 (TASK-38).
   ~/.factory/runs/1/evidence/evidence.md; merged as be20d9b. Run 1's store state
   is still awaiting-human (no approve flow yet); its worktree and branch were
   removed by hand.
-- factoryd is stopped. Start it with
+- TASK-18 merged (main 04a4f5b plus docs 62e043b): factoryd serves the web app
+  (board landing page, runs view, live updates); review record in the task notes,
+  screenshots in _memory/knowledgeBase/evidence/TASK-18/. User decisions
+  2026-11-30: the board lists every task; TASK-19 renders evidence.md with marked
+  plus DOMPurify.
+- factoryd may be running (started from this repo on 2026-11-30, pid in
+  /tmp/factoryd-task18.pid). Start it with
   `node packages/daemon/dist/cli.js start` from the repo (PATH with asdf shims);
   its log does not record run transitions yet (TASK-39), so watch state.db events.
 - TASK-17 done, merged 52b57e9: JSON API and SSE on 127.0.0.1:4747, token in
@@ -27,7 +33,7 @@ against factory run 1 (TASK-38).
   factory/TASK-38-r1 was recreated at caba81f so run 1's diff is served.
 - Process rule (user, 2026-11-29): every task ends with a review record in the task
   notes before reporting in chat; see _memory/basicTruths/workingAgreements.md.
-- Tests on main: core 160 passed + 2 skipped, daemon 58, web 1.
+- Tests on main: core 164 passed + 2 skipped, daemon 74, web 36.
 - Concurrency stays 1 until after the Studio pilot (projectScope.md).
 - Known gaps: a crash inside createRunWorktree before its path is saved blocks the
   rerun; global budgets/models are read once at factoryd start; the backlog check
@@ -35,12 +41,14 @@ against factory run 1 (TASK-38).
 - Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
 
 ## Next steps
-1. Implement TASK-18, then TASK-19 (each via a subagent in its own worktree, or as
-   a factory dogfood run), verifying TASK-19 against run 1. Vite dev needs a proxy
-   to factoryd that passes the Host and Origin checks.
+1. User reviews TASK-18. Then TASK-19 (task page) via subagents in worktrees,
+   verified against run 1; the /p/<slug>/t/<id> route in packages/web is a stub
+   waiting for it. Playwright for screenshots is installed at /tmp/task18-shots
+   (the chrome-devtools MCP timed out).
 2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
 
 ## Action log
+- 2026-11-30: TASK-18 built by two Sonnet agents, Opus review, Sonnet fixes; merged 04a4f5b; Pending Review.
 - 2026-11-30: TASK-17 merged (52b57e9) after user review in the browser; closed; workingAgreements.md added.
 - 2026-11-28: design review decisions recorded; first dogfood run (TASK-38) merged be20d9b; TASK-39/40 filed; read-only UI slice (TASK-17/18/19) brought forward.
 - 2026-11-28: TASK-27 live runs and restart tests passed; user confirmed vsagent; m1 complete.
