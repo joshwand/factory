@@ -1,11 +1,11 @@
 ---
 id: TASK-18
 title: 'Web app: board and runs views'
-status: Pending Review
+status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T07:29:51Z'
+updated_date: '2026-11-30T07:36:33Z'
 labels:
   - m3
   - web
@@ -157,6 +157,12 @@ An Opus reviewer read the merged diff (799b358 to fd8556d). It found no way to r
   - `config/project.ts`: reads auto_commit.
   - `store.ts`: emits project changes.
   - `watcher/`: watcher status and the auto-commit warning kind.
+
+## Response to review (2026-11-30, round 1)
+
+Your answers: 1. reviewing on main is fine. 2. config reload stays a known gap, filed as TASK-41. 3. change "No factory tasks" to "No tasks".
+
+Sent back: you expected a kanban view, and the board needs more sorting options. Questions on both are pending in chat before any code.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
