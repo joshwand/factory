@@ -19,11 +19,16 @@ export const resolveBaseBranchFromConfig: BaseBranchResolver = async (project) =
   return loaded.enabled ? loaded.config.baseBranch : undefined;
 };
 
+/** Watch state of the project whose main checkout is at the given path. */
+export type WatcherStatusFn = (mainPath: string) => "running" | "down" | "not-watched";
+
 export interface ApiDeps {
   store: Store;
   /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
   home: string;
   sse: SseHub;
+  /** Defaults to "not-watched" for every project. */
+  watcherStatus?: WatcherStatusFn;
   resolveBaseBranch?: BaseBranchResolver;
   now?: () => number;
 }
@@ -99,6 +104,7 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   const { store } = deps;
   const now = deps.now ?? Date.now;
+  const watcherStatus = deps.watcherStatus ?? (() => "not-watched" as const);
   const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
 
   const runById = (raw: string): Run => {
@@ -119,6 +125,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
         mainPath: p.mainPath,
         enabled: p.enabled,
         lastError: p.lastError,
+        watcher: p.enabled ? watcherStatus(p.mainPath) : "not-watched",
         warnings: store.listProjectWarnings(p.id),
         openRuns: { total: open.length, byState },
       };

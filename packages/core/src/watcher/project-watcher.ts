@@ -56,6 +56,11 @@ export class ProjectWatcher {
     return !this.stopped;
   }
 
+  /** True while the `backlog --watch` child process is alive (false while stopped or waiting to restart). */
+  get childAlive(): boolean {
+    return !this.stopped && this.child !== undefined;
+  }
+
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;

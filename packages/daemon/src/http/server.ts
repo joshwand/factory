@@ -2,9 +2,10 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
-import { API_PREFIX, type BaseBranchResolver, registerApiRoutes } from "./api-routes.js";
+import { API_PREFIX, type BaseBranchResolver, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
 import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, presentedToken, tokenCookie, tokensMatch } from "./auth.js";
 import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
+import { defaultWebDistDir, serveWebApp } from "./static.js";
 import { HttpError, Router, sendError, sendJson } from "./router.js";
 
 const ROOT_PATH = "/";
@@ -18,6 +19,10 @@ export interface HttpServerOptions {
   home: string;
   /** Defaults to reading baseBranch from the project's factory.yml. */
   resolveBaseBranch?: BaseBranchResolver;
+  /** Folder holding the built web app; defaults to the `@factory/web` package's `dist/`. */
+  webDistDir?: string;
+  /** Watch state per project main path; defaults to "not-watched" for every project. */
+  watcherStatus?: WatcherStatusFn;
   /** Interval between SSE heartbeat comments; defaults to SSE_HEARTBEAT_MS. */
   sseHeartbeatMs?: number;
   log?: Logger;
@@ -43,10 +48,12 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     store: options.store,
     home: options.home,
     sse,
+    ...(options.watcherStatus ? { watcherStatus: options.watcherStatus } : {}),
     ...(options.resolveBaseBranch ? { resolveBaseBranch: options.resolveBaseBranch } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
 
+  const webDistDir = options.webDistDir ?? defaultWebDistDir();
   let boundPort = options.port;
   const server: Server = createServer((req, res) => {
     void handle(req, res).catch((err: unknown) => {
@@ -61,10 +68,10 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     if (rejection) return sendError(res, rejection.status, rejection.code, rejection.message);
 
     const url = new URL(req.url ?? ROOT_PATH, `http://${req.headers.host}`);
-    if (url.pathname === ROOT_PATH) return handleRoot(url, res);
+    if (url.pathname === ROOT_PATH && url.searchParams.has(TOKEN_QUERY_PARAM)) return handleRootToken(url, res);
 
     const isApi = url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`);
-    if (!isApi) return sendError(res, STATUS.notFound, "not-found", `no route for ${url.pathname}`);
+    if (!isApi) return handleWebApp(req, url, res);
     if (!tokensMatch(options.token, presentedToken(req, boundPort))) {
       return sendError(res, STATUS.unauthorized, "unauthorized", "missing or invalid token");
     }
@@ -85,21 +92,28 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     }
   }
 
-  /**
-   * `/?token=<t>` sets the auth cookie and redirects to `/`. The web app is not served
-   * yet, so `/` itself answers 404 JSON.
-   */
-  function handleRoot(url: URL, res: ServerResponse): void {
-    const token = url.searchParams.get(TOKEN_QUERY_PARAM);
-    if (token !== null) {
-      if (!tokensMatch(options.token, token)) {
-        return sendError(res, STATUS.unauthorized, "unauthorized", "invalid token");
-      }
-      res.writeHead(STATUS.seeOther, { Location: ROOT_PATH, "Set-Cookie": tokenCookie(options.token, boundPort) });
-      res.end();
-      return;
+  /** `/?token=<t>` sets the auth cookie and redirects to `/`. */
+  function handleRootToken(url: URL, res: ServerResponse): void {
+    if (!tokensMatch(options.token, url.searchParams.get(TOKEN_QUERY_PARAM) ?? "")) {
+      return sendError(res, STATUS.unauthorized, "unauthorized", "invalid token");
     }
-    sendError(res, STATUS.notFound, "no-web-app", "the web app is not served yet; use /api");
+    res.writeHead(STATUS.seeOther, { Location: ROOT_PATH, "Set-Cookie": tokenCookie(options.token, boundPort) });
+    res.end();
+  }
+
+  /**
+   * Serves the built web app (no token needed) for GET and HEAD: a real file under the
+   * dist folder, otherwise index.html so client-side routes load on reload.
+   */
+  async function handleWebApp(req: IncomingMessage, url: URL, res: ServerResponse): Promise<void> {
+    const method = req.method ?? "";
+    if (method === "GET" || method === "HEAD") {
+      if (await serveWebApp(webDistDir, url.pathname, res, method === "HEAD")) return;
+      if (url.pathname === ROOT_PATH) {
+        return sendError(res, STATUS.notFound, "no-web-app", "the web app is not built; run the web package build or use /api");
+      }
+    }
+    sendError(res, STATUS.notFound, "not-found", `no route for ${url.pathname}`);
   }
 
   await new Promise<void>((resolve, reject) => {

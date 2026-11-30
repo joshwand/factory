@@ -24,6 +24,9 @@ interface Entry {
   configKey: string;
 }
 
+/** Watch state of a project: child alive, restarting after an exit, or no watcher at all. */
+export type WatcherStatus = "running" | "down" | "not-watched";
+
 /** Starts and stops one watcher per enabled project as the project list changes. */
 export class WatcherManager {
   private readonly entries = new Map<string, Entry>();
@@ -36,6 +39,13 @@ export class WatcherManager {
 
   getWatcher(path: string): ProjectWatcher | undefined {
     return this.entries.get(path)?.watcher;
+  }
+
+  /** Watch state of the project at `path`, from the live watcher and its child process. */
+  statusOf(path: string): WatcherStatus {
+    const watcher = this.entries.get(path)?.watcher;
+    if (!watcher) return "not-watched";
+    return watcher.childAlive ? "running" : "down";
   }
 
   /**

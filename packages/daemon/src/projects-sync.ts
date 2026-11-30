@@ -1,5 +1,5 @@
 import path from "node:path";
-import { type GlobalConfig, type Store, type WatchedProject, loadProjects } from "@factory/core";
+import { AUTO_COMMIT_WARNING_MESSAGE, type GlobalConfig, type Store, type WatchedProject, WARNING_KINDS, loadProjects } from "@factory/core";
 import type { Logger } from "./logger.js";
 
 /** The part of WatcherManager that project syncing needs. */
@@ -29,6 +29,9 @@ export async function syncProjects(
   for (const result of results) {
     if (result.enabled) {
       watched.push({ path: result.path, config: result.config });
+      const row = store.upsertProject({ mainPath: result.path, slug: path.basename(result.path), enabled: true });
+      if (result.autoCommit) store.setProjectWarning(row.id, WARNING_KINDS.autoCommit, AUTO_COMMIT_WARNING_MESSAGE);
+      else store.clearProjectWarning(row.id, WARNING_KINDS.autoCommit);
       continue;
     }
     const errors = result.errors.map((e) => `${e.file}${e.field ? ` ${e.field}` : ""}: ${e.message}`);

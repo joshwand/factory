@@ -8,7 +8,11 @@ export const HOLD_KINDS = {
 
 export const WARNING_KINDS = {
   mainOffBase: "main-off-base",
+  autoCommit: "auto-commit",
 } as const;
+
+export const AUTO_COMMIT_WARNING_MESSAGE =
+  "Backlog auto_commit is on; each task edit makes a commit on the main checkout's current branch.";
 
 export interface TriggerRule {
   assignee: string;
