@@ -3,8 +3,8 @@ import { needsHuman } from "../lib/runs.js";
 import type { TaskItem } from "../lib/types.js";
 import { Link } from "../lib/useRoute.js";
 
-/** One task: id, title, project label, status, hold, and the open run's state and step. */
-export function TaskCard(props: { projectSlug: string; task: TaskItem }) {
+/** One task: id, title, project label, status (only when asked, since the column names it), hold, and the open run's state and step. */
+export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatus?: boolean }) {
   const { task, projectSlug } = props;
   const run = task.openRun;
   const waiting = run !== null && needsHuman(run.state);
@@ -15,7 +15,7 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem }) {
           {task.taskId}
         </Link>
         <span className="chip chip-project">{projectSlug}</span>
-        <span className="chip chip-status">{task.status}</span>
+        {props.showStatus ? <span className="chip chip-status">{task.status}</span> : null}
       </div>
       <div className="card-title">{task.title}</div>
       {run ? (

@@ -1,6 +1,7 @@
 import { Board } from "./components/Board.js";
 import { ProjectFilter } from "./components/ProjectFilter.js";
 import { RunsView } from "./components/RunsView.js";
+import { DEFAULT_SORT } from "./lib/kanban.js";
 import { type Route, routeProject } from "./lib/route.js";
 import { Link, useRoute } from "./lib/useRoute.js";
 import { useFactoryData, useNow } from "./lib/useFactoryData.js";
@@ -25,7 +26,7 @@ function Page(props: { route: Route; data: ReturnType<typeof useFactoryData>; no
   const { route, data, now } = props;
   switch (route.page) {
     case "board":
-      return <Board state={data.state} project={route.project} />;
+      return <Board state={data.state} project={route.project} sort={route.sort ?? DEFAULT_SORT} />;
     case "runs":
       return <RunsView runs={data.state.runs} project={route.project} now={now} />;
     case "task":

@@ -36,6 +36,8 @@ export const project = (over: Partial<ProjectInfo> = {}): ProjectInfo => ({
   enabled: true,
   lastError: null,
   watcher: "running",
+  statuses: ["To Do", "In Progress", "Done"],
+  doneStatus: "Done",
   warnings: [],
   openRuns: { total: 0, byState: {} },
   ...over,

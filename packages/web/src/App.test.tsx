@@ -79,3 +79,52 @@ describe("runs view", () => {
     expect(renderToString(<RunsView runs={runs} project="beta" now={0} />)).not.toContain("TASK-1");
   });
 });
+
+describe("kanban board", () => {
+  const twoProjects = {
+    ...emptyState,
+    projects: [
+      project({ id: 1, slug: "alpha", statuses: ["To Do", "Up Next", "Done"], doneStatus: "Done" }),
+      project({ id: 2, slug: "beta", mainPath: "/repos/beta", statuses: ["Backlog", "Next Up", "Shipped"], doneStatus: "Shipped" }),
+    ],
+    tasks: {
+      alpha: [task({ taskId: "A-1", title: "Alpha task", status: "Up Next" }), task({ taskId: "A-2", title: "Stray task", status: "Mystery" })],
+      beta: [task({ projectId: 2, taskId: "B-1", title: "Beta task", status: "Next Up" })],
+    },
+  };
+  const render = (props: Parameters<typeof Board>[0]) => renderToString(<Board {...props} />).replaceAll("<!-- -->", "");
+
+  it("stacks a lane per project with columns named by that project's statuses", () => {
+    const html = render({ state: twoProjects, project: undefined });
+    expect(html.match(/class="lane"/g)).toHaveLength(2);
+    expect(html).toContain('aria-label="Up Next"');
+    expect(html).toContain('aria-label="Next Up"');
+    expect(html).toContain('aria-label="Shipped"');
+    expect(html.indexOf('aria-label="Up Next"')).toBeLessThan(html.indexOf('aria-label="Next Up"'));
+    expect(html).toContain("Other status");
+    expect(html).toContain("Stray task");
+  });
+
+  it("shows one lane when filtered", () => {
+    const html = render({ state: twoProjects, project: "beta" });
+    expect(html.match(/class="lane"/g)).toHaveLength(1);
+    expect(html).not.toContain("Alpha task");
+  });
+
+  it("says No tasks for an empty or disabled project", () => {
+    const state = { ...twoProjects, projects: [project({ slug: "off", enabled: false, statuses: [], doneStatus: null, lastError: "bad" })], tasks: { off: [] } };
+    const html = render({ state, project: undefined });
+    expect(html).toContain("No tasks");
+    expect(html).not.toContain("No factory tasks");
+  });
+
+  it("limits the done column to 10 with a Show all control, and has a sort control", () => {
+    const done = Array.from({ length: 13 }, (_, i) => task({ taskId: `D-${i + 1}`, status: "Done", title: `Done ${i + 1}`, updatedAt: i }));
+    const state = { ...twoProjects, tasks: { alpha: done, beta: [] } };
+    const html = render({ state, project: "alpha", sort: "updated" });
+    expect(html).toContain("Show all 13");
+    expect(html).not.toContain("Done 1<");
+    expect(html).toContain("Done 13<");
+    expect(html).toContain("Recently updated");
+  });
+});
