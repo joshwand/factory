@@ -26,6 +26,10 @@ export interface ProjectInfo {
   lastError: string | null;
   /** Absent when the daemon predates the field. */
   watcher?: WatcherStatus;
+  /** Backlog statuses in config order; empty for a disabled project. Absent when the daemon predates the field. */
+  statuses?: string[];
+  /** The status that means done (factory.yml statusMap.done), or null. */
+  doneStatus?: string | null;
   warnings: ProjectWarning[];
   openRuns: { total: number; byState: Record<string, number> };
 }
@@ -52,6 +56,8 @@ export interface TaskItem {
   assignees: string[];
   title: string;
   updatedAt: number;
+  /** The Backlog task as parsed by the watcher; carries priority and ordinal. */
+  raw?: unknown;
   hold: TaskHold | null;
   openRun: RunSummary | null;
 }

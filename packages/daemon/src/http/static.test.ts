@@ -129,6 +129,22 @@ describe("web app serving", () => {
   });
 });
 
+describe("GET /api/projects statuses field", () => {
+  it("reports statuses and the done status from the lookup, and none for disabled projects", async () => {
+    store.upsertProject({ mainPath: "/p/on", slug: "on", enabled: true });
+    store.upsertProject({ mainPath: "/p/off", slug: "off", enabled: false });
+    const lookup = () => ({ statuses: ["Next Up", "Shipped"], doneStatus: "Shipped" });
+    const withStatuses = await startHttpServer({ store, token, home, port: 0, webDistDir: dist, projectStatuses: lookup });
+    try {
+      const reply = await send(withStatuses.port, "/api/projects", "GET", { authorization: `Bearer ${token}` });
+      const bySlug = Object.fromEntries(JSON.parse(reply.text).projects.map((p: any) => [p.slug, [p.statuses, p.doneStatus]]));
+      expect(bySlug).toEqual({ on: [["Next Up", "Shipped"], "Shipped"], off: [[], null] });
+    } finally {
+      await withStatuses.close();
+    }
+  });
+});
+
 describe("GET /api/projects watcher field", () => {
   it("reports the injected watcher status, and not-watched for disabled projects", async () => {
     store.upsertProject({ mainPath: "/p/up", slug: "up", enabled: true });

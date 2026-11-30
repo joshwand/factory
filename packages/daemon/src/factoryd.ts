@@ -15,7 +15,7 @@ import { type FactoryHttpServer, generateToken, startHttpServer } from "./http/i
 import { type InstanceInfo, acquireInstance, releaseInstance, writeInstanceAtomic } from "./instance.js";
 import { type Logger, createLogger, logFilePath } from "./logger.js";
 import { cleanupOrphans } from "./orphans.js";
-import { type ProjectWatchTarget, syncProjects } from "./projects-sync.js";
+import { ProjectStatusRegistry, type ProjectWatchTarget, syncProjects } from "./projects-sync.js";
 import { DEFAULT_CLEANUP_TIMEOUT_MS, ShutdownRegistry, markRunningStepsInterrupted } from "./shutdown.js";
 import { resolveVersion } from "./version.js";
 
@@ -66,6 +66,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   const store = Store.open(path.join(home, STATE_DB_FILENAME));
   const registry = new ShutdownRegistry();
   const config = new ConfigWatcher(home, log);
+  const statusRegistry = new ProjectStatusRegistry();
   let engine: RunEngine | undefined;
   let http: FactoryHttpServer | undefined;
   const watchers =
@@ -90,13 +91,14 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       ...(loaded.ok ? { budgets: loaded.value.budgets, models: loaded.value.models } : {}),
     });
     const orphans = await cleanupOrphans(store, log);
-    if (loaded.ok) await syncProjects(loaded.value, store, watchers, log);
+    if (loaded.ok) await syncProjects(loaded.value, store, watchers, log, statusRegistry);
     // Binds the port before any run work starts, so a taken port fails startup cleanly.
     const token = generateToken();
     http = await startHttpServer({
       store,
       token,
       home,
+      projectStatuses: (mainPath) => statusRegistry.get(mainPath),
       watcherStatus: (mainPath) => watchers.statusOf?.(mainPath) ?? "not-watched",
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
       log,
@@ -107,7 +109,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;
-      syncProjects(result.value, store, watchers, log).catch((err: unknown) =>
+      syncProjects(result.value, store, watchers, log, statusRegistry).catch((err: unknown) =>
         log.error("project sync failed", { error: (err as Error).message }),
       );
     });
