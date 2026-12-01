@@ -19,7 +19,7 @@ function Page(props: { route: Route; data: ReturnType<typeof useFactoryData>; no
     case "runs":
       return <RunsView runs={data.state.runs} project={route.project} now={now} />;
     case "task":
-      return <TaskPage route={route} state={data.state} now={now} />;
+      return <TaskPage key={`${route.project}/${route.taskId}`} route={route} state={data.state} now={now} />;
     case "not-found":
       return (
         <p className="error">

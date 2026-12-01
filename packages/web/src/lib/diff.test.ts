@@ -154,3 +154,40 @@ index 1..2 100644
     expect(result.files[0]!.newPath).toBe("a.txt");
   });
 });
+
+describe("parseDiff with a type change", () => {
+  // Real `git diff --cached -M` output for a file replaced by a symlink (name-status `T`).
+  const TYPECHANGE = `diff --git a/f b/f
+deleted file mode 100644
+index 45b983b..0000000
+--- a/f
++++ /dev/null
+@@ -1 +0,0 @@
+-hi
+diff --git a/f b/f
+new file mode 120000
+index 0000000..1de5659
+--- /dev/null
++++ b/f
+@@ -0,0 +1 @@
++target
+\\ No newline at end of file
+`;
+  it("pairs a T entry with its two blocks as one file", () => {
+    const stats = [
+      { path: "f", status: "T", added: 1, deleted: 1 },
+      { path: "z.txt", status: "A", added: 0, deleted: 0 },
+    ];
+    const extra = "diff --git a/z.txt b/z.txt\nnew file mode 100644\nindex 0000000..e69de29\n";
+    const { files, matched } = parseDiff(TYPECHANGE + extra, stats);
+    expect(matched).toBe(true);
+    expect(files.map((f) => [f.newPath, f.status, f.additions, f.deletions])).toEqual([
+      ["f", "typechange", 1, 1],
+      ["z.txt", "added", 0, 0],
+    ]);
+    expect(files[0]!.hunks).toHaveLength(2);
+  });
+  it("stays unmatched when the counts still disagree", () => {
+    expect(parseDiff(TYPECHANGE, [{ path: "f", status: "M", added: 1, deleted: 1 }]).matched).toBe(false);
+  });
+});

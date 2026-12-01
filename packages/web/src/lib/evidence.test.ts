@@ -92,6 +92,19 @@ describe("renderEvidenceHtml", () => {
   });
 });
 
+describe("legacy attributes", () => {
+  it("drops background on tables and cite on blockquotes", () => {
+    const html = renderEvidenceHtml(
+      '<table background="https://evil.example/t.png"><tr><td>x</td></tr></table>\n\n<blockquote cite="intent://x">q</blockquote>',
+      1,
+      (p) => p,
+    );
+    expect(html).not.toMatch(/background=/);
+    expect(html).not.toMatch(/cite=/);
+    expect(html).toContain("<blockquote>");
+  });
+});
+
 describe("resolveEvidencePath", () => {
   it("normalises dot segments and rejects escapes", () => {
     expect(resolveEvidencePath("./a/./b/../c.txt")).toBe("a/c.txt");

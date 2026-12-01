@@ -17,7 +17,7 @@ interface Loaded {
   summary: string | null;
 }
 
-type State = { kind: "loading" } | { kind: "error"; message: string } | ({ kind: "ready" } & Loaded);
+type State = { kind: "loading" } | { kind: "error"; message: string } | ({ kind: "ready"; refreshError?: string } & Loaded);
 
 export interface EvidencePanelProps {
   runId: number;
@@ -47,7 +47,7 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
         : null;
       if (!cancelled) setState({ kind: "ready", files: listing.files, summary });
     })().catch((error: unknown) => {
-      if (!cancelled) setState((previous) => (previous.kind === "ready" ? previous : { kind: "error", message: errorMessage(error) }));
+      if (!cancelled) setState((previous) => (previous.kind === "ready" ? { ...previous, refreshError: errorMessage(error) } : { kind: "error", message: errorMessage(error) }));
     });
     return () => {
       cancelled = true;
@@ -61,10 +61,12 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
 
   if (state.kind === "loading") return <p className="evidence-status">Loading evidence...</p>;
   if (state.kind === "error") return <p className="evidence-error" role="alert">Could not load evidence: {state.message}</p>;
-  if (state.files.length === 0) return <p className="evidence-status">This run has no evidence yet.</p>;
+  const refreshNotice = state.refreshError !== undefined ? <p className="error">Could not refresh: {state.refreshError}</p> : null;
+  if (state.files.length === 0) return <>{refreshNotice}<p className="evidence-status">This run has no evidence yet.</p></>;
 
   return (
     <section className="evidence-panel" aria-label="Evidence">
+      {refreshNotice}
       {html !== null && <div className="evidence-markdown" onClick={handleAppLinkClick} dangerouslySetInnerHTML={{ __html: html }} />}
       <h3 className="evidence-files-heading">Evidence files</h3>
       <ul className="evidence-files">

@@ -20,7 +20,10 @@ interface DiffResponse {
   unified: string;
 }
 
-type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; files: DiffFile[]; matched: boolean };
+type State =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; files: DiffFile[]; matched: boolean; refreshError?: string };
 
 export const UNMATCHED_FILE_LIST_MESSAGE = "The server's file list could not be matched to the diff, so file names and counts below are read from the diff text and may be incomplete.";
 
@@ -108,7 +111,7 @@ export function DiffView({ runId, reloadKey = "" }: DiffViewProps) {
         if (!cancelled) setState({ kind: "ready", ...parseDiff(diff.unified, diff.files) });
       },
       (error: unknown) => {
-        if (!cancelled) setState((previous) => (previous.kind === "ready" ? previous : { kind: "error", message: describeError(error) }));
+        if (!cancelled) setState((previous) => (previous.kind === "ready" ? { ...previous, refreshError: describeError(error) } : { kind: "error", message: describeError(error) }));
       },
     );
     return () => {
@@ -120,10 +123,12 @@ export function DiffView({ runId, reloadKey = "" }: DiffViewProps) {
 
   if (state.kind === "loading") return <p className="diff-status">Loading diff...</p>;
   if (state.kind === "error") return <p className="diff-error" role="alert">{state.message}</p>;
-  if (files.length === 0) return <p className="diff-status">This run has no changes.</p>;
+  const refreshNotice = state.refreshError !== undefined ? <p className="error">Could not refresh: {state.refreshError}</p> : null;
+  if (files.length === 0) return <>{refreshNotice}<p className="diff-status">This run has no changes.</p></>;
 
   return (
     <section className="diff-view" aria-label="Diff">
+      {refreshNotice}
       {state.kind === "ready" && !state.matched && <p className="warning">{UNMATCHED_FILE_LIST_MESSAGE}</p>}
       <ul className="diff-file-list">
         {files.map((file, index) => (

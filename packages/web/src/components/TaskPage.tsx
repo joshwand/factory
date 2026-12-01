@@ -70,6 +70,7 @@ function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): Loaded
     const sequence = ++latest.current;
     if (load === undefined) {
       keyRef.current = undefined;
+      setState({ kind: "loading" });
       return;
     }
     if (keyRef.current !== undefined && keyRef.current.split("#")[0] !== key.split("#")[0]) setState({ kind: "loading" });
