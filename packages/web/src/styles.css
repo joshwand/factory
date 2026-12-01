@@ -333,3 +333,135 @@ table.runs {
   border-color: #e6cf8a;
   color: #6b5210;
 }
+
+/* ===== Evidence and diff (task page components) ===== */
+
+.evidence-status,
+.diff-status {
+  color: var(--muted);
+}
+
+.evidence-error,
+.diff-error {
+  background: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+  padding: 8px 12px;
+  border-radius: 4px;
+}
+
+.evidence-markdown {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 4px 16px;
+  overflow-x: auto;
+}
+
+.evidence-markdown table {
+  border-collapse: collapse;
+}
+
+.evidence-markdown th,
+.evidence-markdown td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+}
+
+.evidence-markdown img,
+.evidence-files img,
+.artifact-image {
+  max-width: 100%;
+}
+
+.evidence-markdown pre,
+.artifact-text {
+  background: var(--info-bg);
+  padding: 8px 12px;
+  border-radius: 4px;
+  overflow-x: auto;
+  font-size: 12px;
+}
+
+.evidence-files {
+  list-style: none;
+  padding: 0;
+}
+
+.evidence-file {
+  margin: 4px 0;
+}
+
+.diff-file-list {
+  list-style: none;
+  padding: 0;
+}
+
+.diff-file {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  margin: 8px 0;
+  background: var(--panel);
+}
+
+.diff-file > summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  background: var(--info-bg);
+}
+
+.diff-status-tag {
+  font-size: 11px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.diff-count-add {
+  color: var(--ok-text);
+}
+
+.diff-count-del {
+  color: var(--error-text);
+}
+
+.diff-hunk {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.diff-line-hunk td {
+  background: var(--info-bg);
+  color: var(--muted);
+  padding: 2px 8px;
+}
+
+.diff-no {
+  width: 1%;
+  min-width: 40px;
+  padding: 0 6px;
+  text-align: right;
+  color: var(--muted);
+  user-select: none;
+}
+
+.diff-text {
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 0 8px;
+}
+
+.diff-line-add {
+  background: var(--ok-bg);
+}
+
+.diff-line-del {
+  background: var(--error-bg);
+}
+
+.diff-line-meta .diff-text {
+  color: var(--muted);
+  font-style: italic;
+}

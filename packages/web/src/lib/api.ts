@@ -3,7 +3,18 @@ import type { ProjectInfo, RunSummary, TaskItem } from "./types.js";
 export const API_PREFIX = "/api";
 export const EVENTS_PATH = `${API_PREFIX}/events`;
 
-export class ApiError extends Error {}
+/** A failed API call. `status` is the HTTP status (0 when the daemon was unreachable); `code` is the `{error:{code}}` body code when there was one. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+
+  constructor(message: string, status = 0, code?: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
 
 export type Fetcher = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -12,26 +23,42 @@ export function withProject(path: string, project: string | undefined): string {
   return project === undefined ? path : `${path}?project=${encodeURIComponent(project)}`;
 }
 
-/** GETs a JSON path with the cookie credentials; throws ApiError with a readable message on any failure. */
-export async function getJson<T>(path: string, fetcher: Fetcher = fetch): Promise<T> {
+/** GETs a path with the cookie credentials and returns the successful response; throws ApiError on any failure. */
+async function getOk(path: string, accept: string, fetcher: Fetcher): Promise<Response> {
   let response: Response;
   try {
-    response = await fetcher(path, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    response = await fetcher(path, { credentials: "same-origin", headers: { Accept: accept } });
   } catch (error) {
     throw new ApiError(`Cannot reach factoryd for ${path}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
-      const { code, message } = body.error ?? {};
-      if (typeof message === "string") detail = `: ${message}${typeof code === "string" ? ` (${code})` : ""}`;
-    } catch {
-      // The body was not JSON; the status line is enough.
-    }
-    throw new ApiError(`${path} failed with ${response.status}${detail}`);
+  if (response.ok) return response;
+  let detail = "";
+  let errorCode: string | undefined;
+  try {
+    const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
+    const { code, message } = body.error ?? {};
+    if (typeof code === "string") errorCode = code;
+    if (typeof message === "string") detail = `: ${message}${errorCode ? ` (${errorCode})` : ""}`;
+  } catch {
+    // The body was not JSON; the status line is enough.
   }
-  return (await response.json()) as T;
+  throw new ApiError(`${path} failed with ${response.status}${detail}`, response.status, errorCode);
+}
+
+/** GETs a JSON path with the cookie credentials; throws ApiError with a readable message on any failure. */
+export async function getJson<T>(path: string, fetcher: Fetcher = fetch): Promise<T> {
+  return (await (await getOk(path, "application/json", fetcher)).json()) as T;
+}
+
+/** GETs a text path with the cookie credentials; same error handling as getJson. */
+export async function getText(path: string, fetcher: Fetcher = fetch): Promise<string> {
+  return (await getOk(path, "text/plain, */*", fetcher)).text();
+}
+
+/** URL of a file under a run's evidence folder; every path segment is URI-encoded. */
+export function evidenceFileUrl(runId: number, path: string): string {
+  const encoded = path.split("/").map(encodeURIComponent).join("/");
+  return `${API_PREFIX}/runs/${runId}/evidence/${encoded}`;
 }
 
 export async function fetchProjects(fetcher?: Fetcher): Promise<ProjectInfo[]> {
