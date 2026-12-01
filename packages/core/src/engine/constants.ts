@@ -5,6 +5,7 @@ export const RUN_STATE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  evidence: "evidence",
   awaitingHuman: "awaiting-human",
   blocked: "blocked",
 } as const;
@@ -15,6 +16,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.worktree,
   RUN_STATE.prepare,
   RUN_STATE.implement,
+  RUN_STATE.evidence,
 ];
 
 /** Step states. A step left `running` or `interrupted` in the store is an interrupted step. */
@@ -33,6 +35,9 @@ export const STEP_ROLE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  /** The verify agent's step; it saves its report on the step row for the evidence step to read. */
+  verify: "verify",
+  evidence: "evidence",
 } as const;
 
 /** Event kinds the engine appends. */

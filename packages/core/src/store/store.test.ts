@@ -69,6 +69,36 @@ describe("migrations", () => {
     expect(store.openQuestions(run.id)).toHaveLength(0);
   });
 
+  it("saves a step's output and reads the newest one of a role", () => {
+    const { run } = seedRun();
+    const first = store.createStep({ runId: run.id, role: "verify", state: "done" });
+    const second = store.createStep({ runId: run.id, role: "verify", state: "done" });
+    const other = store.createStep({ runId: run.id, role: "implement", state: "done" });
+    expect(store.latestStepOutput(run.id, "verify")).toBeUndefined();
+    store.saveStepOutput(first.id, { writeUp: "one" });
+    store.saveStepOutput(other.id, { writeUp: "other" });
+    expect(store.latestStepOutput(run.id, "verify")).toEqual({ writeUp: "one" });
+    store.saveStepOutput(second.id, { writeUp: "two" });
+    expect(store.latestStepOutput(run.id, "verify")).toEqual({ writeUp: "two" });
+  });
+
+  it("round-trips evidence results, replaces them wholesale and cascades with the run", () => {
+    const { project, run } = seedRun();
+    const rows = [
+      { kind: "ac" as const, number: 1, name: null, text: "It works", result: "pass" as const, artifacts: ["a/b.log"], note: "ok" },
+      { kind: "check" as const, number: null, name: "lint", text: "lint", result: "fail" as const, artifacts: [], note: "bad" },
+    ];
+    store.replaceEvidenceResults(run.id, rows);
+    expect(store.listEvidenceResults(run.id)).toMatchObject(rows.map((r, i) => ({ ...r, runId: run.id, ordinal: i + 1 })));
+    store.replaceEvidenceResults(run.id, [rows[0]!]);
+    expect(store.listEvidenceResults(run.id)).toHaveLength(1);
+    store.replaceEvidenceResults(run.id, []);
+    expect(store.listEvidenceResults(run.id)).toEqual([]);
+    store.replaceEvidenceResults(run.id, rows);
+    store.db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM evidence_results").get()).toEqual({ n: 0 });
+  });
+
   it("rejects a foreign-key violation", () => {
     expect(() => store.createRun({ projectId: 999, taskId: "TASK-1", state: "queued", factoryVersion: "v" })).toThrow(/FOREIGN KEY/);
   });

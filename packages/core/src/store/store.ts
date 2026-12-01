@@ -143,6 +143,30 @@ export interface NewFinding {
   scenario?: string;
 }
 
+/** Kinds of evidence result: an acceptance criterion, a definition of done item, or a named check. */
+export type EvidenceKind = "ac" | "dod" | "check";
+export type EvidenceOutcome = "pass" | "fail";
+
+/** One stored result of a run's evidence: per criterion, DoD item or check. */
+export interface EvidenceResult {
+  id: number;
+  runId: number;
+  kind: EvidenceKind;
+  /** 1-based position for ac and dod; null for a check. */
+  number: number | null;
+  /** Name of a check; null for ac and dod. */
+  name: string | null;
+  /** The criterion text at evidence time, or the check name. */
+  text: string;
+  result: EvidenceOutcome;
+  /** Paths relative to the run's evidence folder. */
+  artifacts: string[];
+  note: string;
+  ordinal: number;
+}
+
+export type NewEvidenceResult = Omit<EvidenceResult, "id" | "runId" | "ordinal">;
+
 export interface Decision {
   id: number;
   runId: number;
@@ -301,6 +325,21 @@ function toStep(r: Row): Step {
     costUsd: r.cost_usd as number | null,
     exitSubtype: r.exit_subtype as string | null,
     error: r.error as string | null,
+  };
+}
+
+function toEvidenceResult(r: Row): EvidenceResult {
+  return {
+    id: r.id as number,
+    runId: r.run_id as number,
+    kind: r.kind as EvidenceKind,
+    number: r.number as number | null,
+    name: r.name as string | null,
+    text: r.text as string,
+    result: r.result as EvidenceOutcome,
+    artifacts: JSON.parse(r.artifacts as string) as string[],
+    note: r.note as string,
+    ordinal: r.ordinal as number,
   };
 }
 
@@ -694,6 +733,51 @@ export class Store {
   /** Sum of recorded step cost for a run, for budget checks. */
   getRunCostUsd(runId: number): number {
     return this.get("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM steps WHERE run_id = ?", runId)!.c as number;
+  }
+
+  /** Saves a step's structured report (any JSON value) on its row. */
+  saveStepOutput(stepId: number, output: unknown): void {
+    this.run("UPDATE steps SET output = ? WHERE id = ?", json(output), stepId);
+    this.emitStepChange(stepId);
+  }
+
+  /** The newest saved report of the run's steps with this role, or undefined when none has one. */
+  latestStepOutput(runId: number, role: string): unknown {
+    const r = this.get(
+      "SELECT output FROM steps WHERE run_id = ? AND role = ? AND output IS NOT NULL ORDER BY ordinal DESC LIMIT 1",
+      runId,
+      role,
+    );
+    return r === undefined ? undefined : JSON.parse(r.output as string);
+  }
+
+  // Evidence results
+
+  /** Replaces every evidence result of a run with these, in order. */
+  replaceEvidenceResults(runId: number, results: readonly NewEvidenceResult[]): void {
+    this.transaction(() => {
+      this.run("DELETE FROM evidence_results WHERE run_id = ?", runId);
+      results.forEach((r, index) => {
+        this.run(
+          `INSERT INTO evidence_results (run_id, kind, number, name, text, result, artifacts, note, ordinal)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          runId,
+          r.kind,
+          r.number,
+          r.name,
+          r.text,
+          r.result,
+          json(r.artifacts),
+          r.note,
+          index + 1,
+        );
+      });
+      this.emitRunChangeById(runId);
+    });
+  }
+
+  listEvidenceResults(runId: number): EvidenceResult[] {
+    return this.all("SELECT * FROM evidence_results WHERE run_id = ? ORDER BY ordinal", runId).map(toEvidenceResult);
   }
 
   // Operator questions
