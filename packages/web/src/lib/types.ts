@@ -149,6 +149,8 @@ export interface QuestionRecord {
   askedAt: number;
   reply: string | null;
   repliedAt: number | null;
+  /** True while a reply can answer this question (the run waits for it). */
+  open: boolean;
 }
 
 /** Response of GET /api/runs/:id. */

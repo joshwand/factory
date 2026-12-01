@@ -3,7 +3,7 @@ import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
-import type { RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
+import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
 import { ArtifactViewer } from "./ArtifactViewer.js";
@@ -49,6 +49,11 @@ export function taskRunsKey(state: DataState, project: string, taskId: string): 
     .filter((r) => r.projectSlug === project && r.taskId === taskId)
     .map((r) => `${r.id}:${r.state}`)
     .join("|");
+}
+
+/** The questions of the loaded run, or none while it is not the shown run (right after switching runs). */
+export function shownRunQuestions(shownId: number | undefined, data: RunResponse): QuestionRecord[] {
+  return shownId !== undefined && data.run.id === shownId ? (data.questions ?? []) : [];
 }
 
 /** Reload key for the shown run's evidence and diff: its state and highest step id. */
@@ -171,10 +176,10 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
       </section>
-      {shown !== undefined && runData.kind === "ready" && (runData.data.questions?.length ?? 0) > 0 ? (
+      {runData.kind === "ready" && shownRunQuestions(shown?.id, runData.data).length > 0 ? (
         <section className="task-section">
           <h3>Questions</h3>
-          <QuestionList runId={shown.id} runState={runData.data.run.state} questions={runData.data.questions ?? []} />
+          <QuestionList runId={runData.data.run.id} runState={runData.data.run.state} questions={shownRunQuestions(shown?.id, runData.data)} />
         </section>
       ) : null}
       {shown !== undefined ? (

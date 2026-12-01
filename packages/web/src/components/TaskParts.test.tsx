@@ -1,12 +1,14 @@
 import { renderToString } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { run } from "../lib/fixtures.js";
 import type { DecisionRecord, QuestionRecord, StepRecord } from "../lib/types.js";
-import { pickShownRun, runContentKey, taskLiveKey, taskRunsKey } from "./TaskPage.js";
+import { pickShownRun, runContentKey, shownRunQuestions, taskLiveKey, taskRunsKey } from "./TaskPage.js";
 import {
   DecisionHistory,
   NO_DECISIONS_MESSAGE,
   QuestionList,
+  REPLY_COMMAND_HINT,
+  replyCommand,
   WAITING_FOR_REPLY_MESSAGE,
   RunFacts,
   RunsList,
@@ -135,25 +137,37 @@ describe("DecisionHistory", () => {
 });
 
 describe("QuestionList", () => {
-  const asked: QuestionRecord = { id: 1, stepId: 4, question: "Which <b>branch</b>?", askedAt: 1_000_000, reply: null, repliedAt: null };
+  const unanswered: QuestionRecord = { id: 1, stepId: 4, question: "Which <b>branch</b>?", askedAt: 1_000_000, reply: null, repliedAt: null, open: false };
+  const asked: QuestionRecord = { ...unanswered, open: true };
 
   it("renders nothing without questions", () => {
     expect(renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[]} />)).toBe("");
   });
 
   it("shows the reply and its time for an answered question", () => {
-    const answered = { ...asked, reply: "Use main", repliedAt: 2_000_000 };
+    const answered = { ...unanswered, reply: "Use main", repliedAt: 2_000_000 };
     const html = renderToString(<QuestionList runId={7} runState="running" questions={[answered]} />);
     expect(html).toContain("Use main");
     expect(html).toContain("Replied");
     expect(html).not.toContain(WAITING_FOR_REPLY_MESSAGE);
   });
 
-  it("shows the waiting line, the reply command for the run and a Copy button", () => {
+  it("shows the waiting line, the stdin reply command for the run, the hint and a Copy button for an open question", () => {
     const html = renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[asked]} />);
     expect(html).toContain(WAITING_FOR_REPLY_MESSAGE);
-    expect(html).toContain("factory reply 7 &quot;&lt;your answer&gt;&quot;");
+    expect(html).toContain("factory reply 7 -</code>");
+    expect(html).toContain(REPLY_COMMAND_HINT);
+    expect(html).not.toContain("&lt;your answer&gt;");
     expect(html).toContain("Copy</button>");
+  });
+
+  it("copies exactly the command", () => {
+    const onCopy = vi.fn();
+    const tree = QuestionList({ runId: 7, runState: "awaiting-human", questions: [asked], onCopy }) as any;
+    const button = findButton(tree.props.children);
+    button.props.onClick();
+    expect(onCopy).toHaveBeenCalledWith(replyCommand(7));
+    expect(replyCommand(7)).toBe("factory reply 7 -");
   });
 
   it("renders the question as plain text", () => {
@@ -162,11 +176,32 @@ describe("QuestionList", () => {
     expect(html).not.toContain("<b>");
   });
 
-  it("says not answered, without a command, on a run that is not awaiting-human", () => {
-    const html = renderToString(<QuestionList runId={7} runState="blocked" questions={[asked]} />);
-    expect(html).toContain("Not answered (run blocked)");
-    expect(html).not.toContain("factory reply");
-    expect(html).not.toContain("Copy");
+  it("says not answered, without a command, for an unanswered question that is not open", () => {
+    for (const state of ["blocked", "awaiting-human"]) {
+      const html = renderToString(<QuestionList runId={7} runState={state} questions={[unanswered]} />);
+      expect(html).toContain(`Not answered (run ${state})`);
+      expect(html).not.toContain("factory reply");
+      expect(html).not.toContain("Copy");
+    }
+  });
+});
+
+/** Finds the first button element in a rendered React element tree. */
+function findButton(node: any): any {
+  if (node === null || typeof node !== "object") return undefined;
+  if (Array.isArray(node)) return node.map(findButton).find((n) => n !== undefined);
+  if (node.type === "button") return node;
+  return findButton(node.props?.children);
+}
+
+describe("shownRunQuestions", () => {
+  const q: QuestionRecord = { id: 1, stepId: 4, question: "q", askedAt: 1, reply: null, repliedAt: null, open: true };
+  const data = { run: run({ id: 10 }), steps: [], findings: [], decisions: [], questions: [q] };
+
+  it("returns the questions only for the run that is shown", () => {
+    expect(shownRunQuestions(10, data)).toEqual([q]);
+    expect(shownRunQuestions(11, data)).toEqual([]);
+    expect(shownRunQuestions(undefined, data)).toEqual([]);
   });
 });
 

@@ -11,8 +11,9 @@ export const NO_DESCRIPTION_MESSAGE = "No description.";
 const FILE_URL_PREFIX = "file://";
 const EMPTY_CELL = "-";
 const STEP_RUNNING_STATE = "running";
-const AWAITING_HUMAN_STATE = "awaiting-human";
 export const WAITING_FOR_REPLY_MESSAGE = "Waiting for your reply";
+export const REPLY_COMMAND_HINT = "Run it, type your answer, then press Ctrl-D.";
+const REPLY_COMMAND_STDIN_ARG = "-";
 
 type TaskRoute = Extract<Route, { page: "task" }>;
 
@@ -244,15 +245,15 @@ export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
   );
 }
 
-/** The shell command that answers a waiting run. */
+/** The shell command that answers a waiting run; it reads the answer from stdin so the shell never expands it. */
 export function replyCommand(runId: number): string {
-  return `factory reply ${runId} "<your answer>"`;
+  return `factory reply ${runId} ${REPLY_COMMAND_STDIN_ARG}`;
 }
 
 /**
  * Questions the run's agent asked the operator, oldest first, as plain text. An answered
- * question shows its reply; an unanswered one on an awaiting-human run shows the reply
- * command with a Copy button; an unanswered one on any other run says it was not answered.
+ * question shows its reply; an open one (the run waits for it) shows the reply command with a
+ * Copy button and a hint; any other unanswered one says it was not answered.
  * Renders nothing when there are no questions.
  */
 export function QuestionList(props: {
@@ -275,12 +276,13 @@ export function QuestionList(props: {
               <p className="question-reply">{q.reply}</p>
               <span className="muted">Replied {q.repliedAt === null ? EMPTY_CELL : formatTime(q.repliedAt)}</span>
             </>
-          ) : props.runState === AWAITING_HUMAN_STATE ? (
+          ) : q.open ? (
             <p className="question-waiting">
               <strong>{WAITING_FOR_REPLY_MESSAGE}</strong> <code className="reply-command">{command}</code>{" "}
               <button type="button" className="copy-path" onClick={() => onCopy(command)}>
                 Copy
-              </button>
+              </button>{" "}
+              <span className="muted">{REPLY_COMMAND_HINT}</span>
             </p>
           ) : (
             <p className="muted">{`Not answered (run ${props.runState})`}</p>

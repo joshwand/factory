@@ -11,6 +11,7 @@ import {
   diffRun,
   gitRaw,
   loadProject,
+  replyableQuestions,
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
@@ -301,6 +302,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     const run = store.getRun(id);
     if (!run) throw notFound("run", String(id));
     const project = store.getProject(run.projectId);
+    const openIds = new Set(replyableQuestions(store, run).map((q) => q.id));
     return {
       run: { ...run, ...summarizeRun(store, run, project?.slug ?? "", now()) },
       steps: await Promise.all(
@@ -315,6 +317,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
         askedAt: q.askedAt,
         reply: q.reply,
         repliedAt: q.repliedAt,
+        open: openIds.has(q.id),
       })),
     };
   };

@@ -32,6 +32,7 @@ import {
   replyPrompt,
   type ReplyErrorCode,
 } from "./constants.js";
+import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { BlockRun, prepareWorktree } from "./prepare.js";
 import {
@@ -311,8 +312,8 @@ export class RunEngine {
     if (last?.state === STEP_STATE.interrupted && openOnLast.length > 0) {
       // The session asked and was then stopped before the step could end as asked; finish that hand-off now.
       store.updateStep(last.id, { state: STEP_STATE.asked });
-      await this.commentQuestions(runId, openOnLast.map((q) => q.question), ctx);
       this.setRunState(runId, RUN_STATE.awaitingHuman);
+      await this.commentQuestions(runId, openOnLast.map((q) => q.question), ctx);
       return;
     }
     const lastAskedIndex = previous.findLastIndex((s) => s.state === STEP_STATE.asked);
@@ -369,8 +370,6 @@ export class RunEngine {
         });
         if (result.kind === "result") {
           await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
-        } else {
-          await this.commentQuestions(runId, result.questions, ctx);
         }
         return result;
       },
@@ -378,7 +377,9 @@ export class RunEngine {
     );
 
     if (outcome.kind === "asked") {
+      // Awaiting-human first: the comment write waits on the backlog CLI and the run is already replyable.
       this.setRunState(runId, RUN_STATE.awaitingHuman);
+      await this.commentQuestions(runId, outcome.questions, ctx);
       return;
     }
     await this.handOffToReview(runId, run.taskId, ctx);
@@ -449,11 +450,7 @@ export class RunEngine {
     if (run.state !== RUN_STATE.awaitingHuman) {
       throw new ReplyError(REPLY_ERROR_CODE.notWaiting, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
     }
-    const lastImplement = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.implement).at(-1);
-    const open =
-      lastImplement?.state === STEP_STATE.asked
-        ? store.openQuestions(runId).filter((q) => q.stepId === lastImplement.id)
-        : [];
+    const open = replyableQuestions(store, run);
     if (open.length === 0) {
       throw new ReplyError(REPLY_ERROR_CODE.noOpenQuestion, `run ${runId} has no open question`);
     }
