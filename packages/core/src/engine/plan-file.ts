@@ -4,6 +4,9 @@ import { git } from "../git/exec.js";
 import { MS_PER_SECOND, PLAN_FILE_NOTE } from "./constants.js";
 import { VERIFICATION_PLAN_FILE } from "./prompt.js";
 
+/** Log format that prints a commit's author time in whole seconds. */
+const COMMIT_AUTHOR_TIME_FORMAT = "%at";
+
 export interface PlanFileCheckInput {
   /** The run's evidence folder. */
   evidenceDir: string;
@@ -16,7 +19,9 @@ export interface PlanFileCheckInput {
 /**
  * The notes line about verification-plan.md: whether it exists in the evidence folder and whether its
  * modification time is earlier than the first commit on the run branch after the base commit
- * (compared in whole seconds, the resolution of git commit times).
+ * (compared in whole seconds, the resolution of git commit times). The first commit is the oldest
+ * on the first-parent chain from HEAD back to the base commit, by author time (`%at`): a merge of
+ * the base branch into the run branch is not counted, and amending a commit keeps its author time.
  */
 export async function checkPlanFile(input: PlanFileCheckInput): Promise<string> {
   const file = path.join(input.evidenceDir, VERIFICATION_PLAN_FILE);
@@ -27,7 +32,7 @@ export async function checkPlanFile(input: PlanFileCheckInput): Promise<string> 
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return PLAN_FILE_NOTE.missing;
     throw err;
   }
-  const log = await git(input.worktreePath, ["log", "--reverse", "--format=%ct", `${input.baseSha}..HEAD`]);
+  const log = await git(input.worktreePath, ["log", "--reverse", "--first-parent", `--format=${COMMIT_AUTHOR_TIME_FORMAT}`, `${input.baseSha}..HEAD`]);
   const firstCommit = log.split("\n").find((line) => line.trim() !== "");
   if (firstCommit === undefined) return PLAN_FILE_NOTE.noCommits;
   const commitMs = Number(firstCommit) * MS_PER_SECOND;

@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { mergeRunPlan } from "../backlog/plan.js";
+import { mergeRunPlan, runPlanEndMarker, runPlanHeading } from "../backlog/plan.js";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
 import type { SessionResult, SessionRunInput, SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
@@ -124,9 +124,10 @@ afterEach(async () => {
   await rm(repo, { recursive: true, force: true });
 });
 
-function engine(runner: SessionRunner, config: Record<string, unknown> = {}, setupTimeoutMs?: number) {
+function engine(runner: SessionRunner, config: Record<string, unknown> = {}, setupTimeoutMs?: number, log?: (message: string) => void) {
   return new RunEngine({
     setupTimeoutMs,
+    log,
     env: process.env,
     store,
     runner,
@@ -373,7 +374,7 @@ describe("RunEngine", () => {
       expect(backlog.plans).toEqual([
         {
           taskId: "TASK-34C",
-          text: `1. Operator step: check the CLI\n\n## Run ${finished!.id} verification plan\n\n- Run tests`,
+          text: `1. Operator step: check the CLI\n\n${runPlanHeading(finished!.id)}\n\n- Run tests\n\n${runPlanEndMarker(finished!.id)}`,
         },
       ]);
     });
@@ -388,7 +389,7 @@ describe("RunEngine", () => {
       );
       const finished = await engine(runner).processNext();
       expect(backlog.plans).toEqual([
-        { taskId: "TASK-34D", text: `intro\n\n- Run tests\n\n## Run ${finished!.id} verification plan\n\n- Run tests` },
+        { taskId: "TASK-34D", text: `intro\n\n- Run tests\n\n${runPlanHeading(finished!.id)}\n\n- Run tests\n\n${runPlanEndMarker(finished!.id)}` },
       ]);
     });
 
@@ -441,6 +442,23 @@ describe("RunEngine", () => {
         expect(planLine()).toBe("Plan file: saved (no commits to compare)");
       });
 
+      it("leaves the plan file line out and logs when the check cannot run", async () => {
+        queue("TASK-34I");
+        const logged: string[] = [];
+        // A file where the evidence folder should be makes the plan file path fail with ENOTDIR, not ENOENT.
+        const runner = new FakeRunner(
+          planFileBehavior(async (_cwd, file) => {
+            const folder = dirname(file);
+            await rm(folder, { recursive: true, force: true });
+            await writeFile(folder, "not a folder");
+          }),
+        );
+        await engine(runner, {}, undefined, (message) => logged.push(message)).processNext();
+        expect(backlog.notes).toHaveLength(1);
+        expect(planLine()).toBeUndefined();
+        expect(logged.some((m) => m.startsWith("could not check the plan file for run"))).toBe(true);
+      });
+
       it("tells a resumed step that the plan file may exist", () => {
         expect(INTERRUPTED_NOTE).toContain("verification-plan.md");
         expect(INTERRUPTED_NOTE).toContain("`test -e`");
@@ -460,7 +478,7 @@ describe("RunEngine", () => {
         }),
       );
       const finished = await engine(runner).processNext();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-35", text: `## Run ${finished!.id} verification plan\n\n1. AC1: run tests` }]);
+      expect(backlog.plans).toEqual([{ taskId: "TASK-35", text: `${runPlanHeading(finished!.id)}\n\n1. AC1: run tests\n\n${runPlanEndMarker(finished!.id)}` }]);
       expect(backlog.notes[0]!.text).toContain("Evidence: tests.log: test run");
     });
 
@@ -632,7 +650,9 @@ describe("RunEngine", () => {
     expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
     expect(runner.inputs).toHaveLength(1);
     expect(runner.inputs[0]!.resumeSessionId).toBe("sess-prev");
-    expect(runner.inputs[0]!.prompt).toContain("previous turn of this step was interrupted");
+    expect(runner.inputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+    expect(runner.inputs[0]!.prompt).toContain("verification-plan.md");
+    expect(runner.inputs[0]!.prompt).toContain("do not overwrite it");
     const implement = store.listSteps(run.id).filter((s) => s.role === "implement");
     expect(implement.map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
     // Claim and worktree are not repeated.
@@ -1042,7 +1062,7 @@ describe("operator questions", () => {
       await eng.reply(run.id, "Use v2.");
       eng.start();
       await eng.idle();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: `## Run ${run.id} verification plan\n\nfinal plan` }]);
+      expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: `${runPlanHeading(run.id)}\n\nfinal plan\n\n${runPlanEndMarker(run.id)}` }]);
       expect(backlog.notes).toHaveLength(1);
     });
 
