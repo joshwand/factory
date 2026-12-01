@@ -168,7 +168,7 @@ describe("step transcript path", () => {
 
   it("answers the task route with a timeout message when the Backlog CLI hangs", async () => {
     const { createTaskDetailReader } = await import("./api-routes.js");
-    const project = { mainPath: "/some/project" } as never;
+    const project = { mainPath: home } as never;
     const exec = (_f: string, args: readonly string[], opts?: { timeoutMs?: number }) =>
       new Promise<never>((_resolve, reject) => {
         if (args[0] === "-C") return;
