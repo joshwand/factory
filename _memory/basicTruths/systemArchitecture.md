@@ -214,11 +214,23 @@ verify or review step yet.
   criteria, definition of done, references; or the `detailError` text), Steps and
   Decisions. Questions (`QuestionList` in `TaskParts.tsx`, from the run response's
   `questions`) lists each question as plain text with its asked time, then either the
-  reply with its time, or for an `open` question "Waiting for your reply" with
-  `factory reply <run id> -` (the answer is read from stdin, so the shell never expands
-  it), a Copy button that copies exactly that command (same clipboard helper as the
-  transcript path) and the hint "Run it, type your answer, then press Ctrl-D.", or for
-  any other unanswered question "Not answered (run <state>)". The section renders only
+  reply with its time, or for an `open` question "Waiting for your reply", or for
+  any other unanswered question "Not answered (run <state>)". The whole section is a
+  callout (`admonition` classes in `styles.css`, colours as CSS variables): a title
+  ("Question from the agent" or "Questions from the agent"), a tinted box with a thick
+  left border, amber (`admonition-attention`) while any question is open and blue
+  (`admonition-info`) once all are answered or the run is no longer waiting. While the
+  run is `awaiting-human` with an open question, the callout also holds one reply form
+  (`ReplyForm` in `ReplyForm.tsx`): a textarea labelled "Your reply" and a Send button,
+  disabled while the text is blank or sending (Ctrl/Cmd+Enter also sends), which calls
+  `postReply` in `lib/api.ts` (`POST /api/runs/:id/reply`, cookie credentials). On success
+  the box clears and `TaskPage` puts the returned run response into the shown run's data
+  at once; on failure the text stays and a message chosen by the `ApiError` code appears
+  (`no-open-question`, `not-waiting`, `stopping`, 401 sign-in guidance, else the server's
+  message). Below the form, "Or from a terminal:" shows `factory reply <run id> -` (the
+  answer is read from stdin, so the shell never expands it) with a Copy button (same
+  clipboard helper as the transcript path) and the hint "Run it, type your answer, then
+  press Ctrl-D.". The section renders only
   when the loaded run response is for the shown run (`shownRunQuestions` in
   `TaskPage.tsx`), and the command uses the loaded run's id. It
   needs no extra live-update code: the run response refetches whenever the task's
