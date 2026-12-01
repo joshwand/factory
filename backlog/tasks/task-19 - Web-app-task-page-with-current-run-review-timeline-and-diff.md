@@ -1,11 +1,11 @@
 ---
 id: TASK-19
 title: 'Web app: task page with current run review, timeline and diff'
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-12-01T05:08:21Z'
+updated_date: '2026-12-01T06:28:13Z'
 labels:
   - m3
   - web
@@ -25,18 +25,18 @@ The page where the user judges a run against their intent, one per task (design 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The page is per task (URL carries project and task ID): it shows the current run, lists earlier runs, and links each step to its session
-- [ ] #2 It renders the run's evidence/evidence.md as markdown at the top, with links into its artifacts (text artifacts viewable in the app, images inline)
-- [ ] #3 The file-by-file diff of the run branch against its base, rendered in the app
-- [ ] #4 Task description and acceptance criteria, step timeline (session id, model, duration and cost per step) and decision history follow the diff
-- [ ] #5 Verified in a browser against factory run 1 (TASK-38) with screenshots in notes
+- [x] #1 The page is per task (URL carries project and task ID): it shows the current run, lists earlier runs, and links each step to its session
+- [x] #2 It renders the run's evidence/evidence.md as markdown at the top, with links into its artifacts (text artifacts viewable in the app, images inline)
+- [x] #3 The file-by-file diff of the run branch against its base, rendered in the app
+- [x] #4 Task description and acceptance criteria, step timeline (session id, model, duration and cost per step) and decision history follow the diff
+- [x] #5 Verified in a browser against factory run 1 (TASK-38) with screenshots in notes
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -146,4 +146,12 @@ Two review rounds by Opus (the code was written by Sonnet agents):
 - Docs: systemArchitecture.md, repoStructure.md, factory-design.md.
 
 Decision 2026-11-30 (user): render evidence.md with marked, sanitized with DOMPurify (new web dependencies approved).
+
+Approved by the user 2026-11-30 and merged into main as c433179 (no-ff). Earlier-runs list stays covered by the render test only (user: 2b). A clickable transcript through a token-protected route goes to TASK-42 (user: 3a). On main after merge: web Tests 117 passed (117); core Tests 170 passed | 2 skipped (172); daemon Tests 85 passed (85); build and typecheck clean.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Task page at /p/<project>/t/<task>: current run with earlier runs (?run=), evidence.md rendered with marked and DOMPurify plus an in-app text artifact viewer (?artifact=), file-by-file diff paired with the server's file list, live task description and criteria from Backlog, step timeline with transcript path and Copy path, and decision history, refreshing as the run moves. factoryd's task route gained detail/detailError (backlog CLI, 10 s timeout) and the run route a per-step transcriptPath (read-only lookup with caches); diffRun no longer depends on the user's git config. Built by Sonnet agents, two Opus review rounds with all findings fixed, browser-checked against run 1. Gaps accepted by the user: earlier-runs list and live updates covered by tests only; the file transcript link is blocked by browsers, so Copy path is the working route until TASK-42.
+<!-- SECTION:FINAL_SUMMARY:END -->

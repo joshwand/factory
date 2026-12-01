@@ -4,6 +4,7 @@ title: 'Web app: session transcript viewer'
 status: To Do
 assignee: []
 created_date: '2026-12-01T04:43:54Z'
+updated_date: '2026-12-01T06:28:13Z'
 labels:
   - later
   - web
@@ -26,6 +27,7 @@ Show a step's Claude Code session transcript inside factory's task page instead 
 - [ ] #2 Subagent transcripts of the session are reachable from the parent session's view
 - [ ] #3 factoryd reads transcripts only by session id from the Claude Code projects folder, never writes under ~/.claude, and a missing transcript shows a message instead of an error
 - [ ] #4 Verified in a browser against a real factory run's implement session with screenshots in notes
+- [ ] #5 factoryd serves a step's transcript through a token-protected API route, so the task page's transcript link is clickable (replacing the file:// link that browsers block from an http page)
 <!-- AC:END -->
 
 ## Definition of Done

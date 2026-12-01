@@ -5,9 +5,7 @@ Build the read-only web slice (TASK-18 board, TASK-19 task page; TASK-17 HTTP AP
 done) so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
 
 ## Current mode
-TASK-19 (task page) is Pending Review on branch task-19 (d86c1b2, worktree
-.claude/worktrees/task-19, built); review section and screenshots in the task.
-Merge into main only after the user approves; then restart factoryd from main.
+TASK-19 (task page) done, merged c433179. Next: m2 starting with TASK-33.
 
 ## Current status
 - m1 complete. The design was reworked on 2026-11-28 (verification plan, human
@@ -49,6 +47,7 @@ Merge into main only after the user approves; then restart factoryd from main.
 2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
 
 ## Action log
+- 2026-11-30: TASK-19 approved and merged (c433179); closed.
 - 2026-11-30: TASK-19 built by Sonnet agents in three waves plus two fix rounds after two Opus reviews; browser-checked against run 1; Pending Review. TASK-42 (in-app transcript viewer) filed.
 - 2026-11-30: TASK-18 approved after three review rounds and merged (e9bf4af); closed.
 - 2026-11-30: TASK-18 round 2 (kanban, sorting) built on task-18-kanban; Opus review; Pending Review. workingAgreements.md rewritten to follow design section 8. TASK-41 filed.
