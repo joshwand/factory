@@ -20,9 +20,11 @@ import {
   SETUP_COMMAND_TIMEOUT_MS,
   STEP_ROLE,
   STEP_STATE,
+  STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
   UNKNOWN_SESSION_ID,
   backlogRevertedComment,
   blockedComment,
+  blockedWithQuestionsReason,
   claimComment,
   minutesToMs,
   questionComment,
@@ -83,6 +85,10 @@ export class RunEngine {
   private readonly createWorktree: CreateWorktreeFn;
   private loop: Promise<void> | undefined;
   private stopped = true;
+  /** Set when kick() is called during a drain, so the drain looks for new work before it ends. */
+  private kickPending = false;
+  /** Set by stop() and cleared by start(); reply() refuses while it is set. */
+  private stopping = false;
   private abort: AbortController | undefined;
 
   constructor(private readonly options: RunEngineOptions) {
@@ -92,6 +98,7 @@ export class RunEngine {
   /** Allows kick() to process runs. */
   start(): void {
     this.stopped = false;
+    this.stopping = false;
     this.kick();
   }
 
@@ -101,16 +108,32 @@ export class RunEngine {
    */
   async stop(): Promise<void> {
     this.stopped = true;
+    this.stopping = true;
     this.abort?.abort();
     await this.loop;
   }
 
   /** Call when a run was queued (or at startup); begins draining unless a drain is in progress. */
   kick(): void {
-    if (this.stopped || this.loop) return;
-    this.loop = this.drain().finally(() => {
+    if (this.stopped) return;
+    if (this.loop) {
+      this.kickPending = true;
+      return;
+    }
+    this.loop = this.drainUntilQuiet();
+  }
+
+  /** Drains again for as long as kick() was called during the previous pass; clears the loop handle with no gap after the last check. */
+  private async drainUntilQuiet(): Promise<void> {
+    try {
+      do {
+        this.kickPending = false;
+        await this.drain();
+      } while (this.kickPending && !this.stopped);
+    } finally {
+      this.kickPending = false;
       this.loop = undefined;
-    });
+    }
   }
 
   /** Resolves when the current drain (if any) has finished. */
@@ -284,6 +307,14 @@ export class RunEngine {
       return;
     }
     const last = previous.at(-1);
+    const openOnLast = last ? store.openQuestions(runId).filter((q) => q.stepId === last.id) : [];
+    if (last?.state === STEP_STATE.interrupted && openOnLast.length > 0) {
+      // The session asked and was then stopped before the step could end as asked; finish that hand-off now.
+      store.updateStep(last.id, { state: STEP_STATE.asked });
+      await this.commentQuestions(runId, openOnLast.map((q) => q.question), ctx);
+      this.setRunState(runId, RUN_STATE.awaitingHuman);
+      return;
+    }
     const lastAskedIndex = previous.findLastIndex((s) => s.state === STEP_STATE.asked);
     const lastAsked = lastAskedIndex >= 0 ? previous[lastAskedIndex] : undefined;
     const reply = lastAsked ? this.replyTo(runId, lastAsked.id) : undefined;
@@ -362,8 +393,9 @@ export class RunEngine {
 
   /**
    * Runs one agent session for a step row with the factory question server attached. Questions the
-   * agent asked are stored even when the session failed or hit a limit; a failure or limit blocks the
-   * run, otherwise questions end the step as asked and anything else returns the session result.
+   * agent asked are stored even when the session failed, hit a limit or was aborted. A failure or limit
+   * blocks the run (its reason lists the questions); a missing structured summary does not block a
+   * session that asked. Otherwise questions end the step as asked and anything else returns the session result.
    */
   private async runAgentStep<T>(
     step: Step,
@@ -378,13 +410,18 @@ export class RunEngine {
       mcpServers: collector.mcpServers,
       signal: this.abort?.signal,
     });
-    if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
     for (const question of collector.questions) {
       this.options.store.addQuestion({ runId: step.runId, stepId: step.id, question });
     }
+    if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+    const asked = collector.questions.length > 0;
     const reason = failureReason(result);
-    if (reason) throw new BlockRun(reason);
-    if (collector.questions.length > 0) return { kind: "asked", questions: [...collector.questions] };
+    // A session that asked and then could not produce its structured summary still counts as asked.
+    const onlyStructuredOutputFailed = !result.limitHit && result.exitSubtype === STRUCTURED_OUTPUT_FAILURE_SUBTYPE;
+    if (reason && !(asked && onlyStructuredOutputFailed)) {
+      throw new BlockRun(asked ? blockedWithQuestionsReason(reason, collector.questions) : reason);
+    }
+    if (asked) return { kind: "asked", questions: [...collector.questions] };
     return { kind: "result", result };
   }
 
@@ -399,29 +436,35 @@ export class RunEngine {
   }
 
   /**
-   * Records the operator's reply to a run that is awaiting-human with an open question, puts the run
+   * Records the operator's reply to the open questions of a run's asked implement step, puts the run
    * back in the implement state and starts the engine; the next implement step resumes the asking session.
    * Throws ReplyError when the run cannot take a reply.
    */
   async reply(runId: number, text: string): Promise<void> {
     const { store } = this.options;
+    if (this.stopping) throw new ReplyError(REPLY_ERROR_CODE.stopping, "the engine is shutting down");
     const run = store.getRun(runId);
     if (!run) throw new ReplyError(REPLY_ERROR_CODE.notFound, `run ${runId} does not exist`);
     if (text.trim().length === 0) throw new ReplyError(REPLY_ERROR_CODE.emptyReply, "the reply is empty");
     if (run.state !== RUN_STATE.awaitingHuman) {
       throw new ReplyError(REPLY_ERROR_CODE.notWaiting, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
     }
-    if (store.openQuestions(runId).length === 0) {
+    const lastImplement = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.implement).at(-1);
+    const open =
+      lastImplement?.state === STEP_STATE.asked
+        ? store.openQuestions(runId).filter((q) => q.stepId === lastImplement.id)
+        : [];
+    if (open.length === 0) {
       throw new ReplyError(REPLY_ERROR_CODE.noOpenQuestion, `run ${runId} has no open question`);
     }
     store.transaction(() => {
-      const answered = store.answerQuestions(runId, text);
+      for (const q of open) store.answerQuestion(q.id, text);
       this.setRunState(runId, RUN_STATE.implement);
       store.appendEvent({
         projectId: run.projectId,
         taskId: run.taskId,
         kind: RUN_REPLIED_EVENT,
-        payload: { runId, questionIds: answered.map((q) => q.id), reply: text },
+        payload: { runId, questionIds: open.map((q) => q.id), reply: text },
       });
     });
     try {

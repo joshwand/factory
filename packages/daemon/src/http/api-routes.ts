@@ -110,6 +110,7 @@ const REPLY_STATUS: Record<string, number> = {
   [REPLY_ERROR_CODE.emptyReply]: STATUS.badRequest,
   [REPLY_ERROR_CODE.notWaiting]: STATUS.conflict,
   [REPLY_ERROR_CODE.noOpenQuestion]: STATUS.conflict,
+  [REPLY_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
 export interface ApiDeps {

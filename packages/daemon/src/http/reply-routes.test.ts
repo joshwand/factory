@@ -74,6 +74,7 @@ describe("POST /api/runs/:id/reply", () => {
     [REPLY_ERROR_CODE.notFound, 404],
     [REPLY_ERROR_CODE.notWaiting, 409],
     [REPLY_ERROR_CODE.noOpenQuestion, 409],
+    [REPLY_ERROR_CODE.stopping, 503],
   ] as const)("maps engine error %s to %i", async (code, status) => {
     replyImpl = async () => {
       throw new ReplyError(code, `refused: ${code}`);

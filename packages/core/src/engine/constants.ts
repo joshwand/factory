@@ -123,5 +123,13 @@ export const REPLY_ERROR_CODE = {
   notWaiting: "not-waiting",
   noOpenQuestion: "no-open-question",
   emptyReply: "empty-reply",
+  stopping: "stopping",
 } as const;
 export type ReplyErrorCode = (typeof REPLY_ERROR_CODE)[keyof typeof REPLY_ERROR_CODE];
+
+/** exitSubtype of a session whose structured final output could not be produced. */
+export const STRUCTURED_OUTPUT_FAILURE_SUBTYPE = "error_max_structured_output_retries";
+
+/** Blocked reason that keeps the questions the agent asked before it failed readable on the task. */
+export const blockedWithQuestionsReason = (reason: string, questions: readonly string[]): string =>
+  `${reason}\nunanswered questions:\n${questions.map((q, i) => `${i + 1}. ${q}`).join("\n")}`;
