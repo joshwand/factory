@@ -2,7 +2,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { run } from "../lib/fixtures.js";
 import type { DecisionRecord, StepRecord } from "../lib/types.js";
-import { pickShownRun, taskLiveKey } from "./TaskPage.js";
+import { pickShownRun, runContentKey, taskLiveKey, taskRunsKey } from "./TaskPage.js";
 import {
   DecisionHistory,
   NO_DECISIONS_MESSAGE,
@@ -11,6 +11,7 @@ import {
   StepTimeline,
   TaskDetailSections,
   stepDurationMs,
+  runTimeFacts,
   transcriptUrl,
 } from "./TaskParts.js";
 import { emptyState } from "../lib/state.js";
@@ -84,6 +85,7 @@ describe("StepTimeline", () => {
     expect(stepDurationMs(step({ durationMs: 5000 }))).toBe(5000);
     expect(stepDurationMs(step({ endedAt: null }))).toBeNull();
     expect(transcriptUrl("/a b")).toBe("file:///a%20b");
+    expect(transcriptUrl("/a#b/c?d.jsonl")).toBe("file:///a%23b/c%3Fd.jsonl");
   });
 });
 
@@ -148,5 +150,41 @@ describe("run selection and live key", () => {
     const changed = { ...state, runs: [run({ id: 11, state: "review" }), state.runs[1]!] };
     expect(taskLiveKey(changed, "alpha", "TASK-1")).not.toBe(key);
     expect(taskLiveKey(emptyState, "alpha", "TASK-1")).toBe("");
+  });
+});
+
+describe("run time on the task page", () => {
+  const waiting = run({ state: "awaiting-human", createdAt: 1_000, elapsedMs: 0 });
+  it("ticks from the claim while a step is running", () => {
+    expect(runTimeFacts(waiting, [step({ state: "running", endedAt: null })], 11_000)).toEqual({ label: "Elapsed", ms: 10_000 });
+  });
+
+  it("stops at the latest step end when no step runs", () => {
+    const steps = [step({ endedAt: 20_000 }), step({ endedAt: 77_000 })];
+    expect(runTimeFacts(waiting, steps, 999_999_999)).toEqual({ label: "Run time", ms: 76_000 });
+    const html = renderToString(<RunFacts run={waiting} now={999_999_999} steps={steps} />);
+    expect(html).toContain("Run time");
+    expect(html).toContain("1m 16s");
+  });
+
+  it("uses the server's figure for a finished run and nothing while steps are unknown", () => {
+    expect(runTimeFacts(run({ state: "done", elapsedMs: 5_000 }), undefined, 1).ms).toBe(5_000);
+    expect(runTimeFacts(waiting, undefined, 1).ms).toBeNull();
+  });
+});
+
+describe("reload keys", () => {
+  const state = { ...emptyState, runs: [run({ id: 11, state: "implement", costUsd: 1 })], highestStepId: { 11: 5 } };
+  it("task key ignores cost, step and update changes but follows state and added runs", () => {
+    const key = taskRunsKey(state, "alpha", "TASK-1");
+    expect(taskRunsKey({ ...state, runs: [run({ id: 11, state: "implement", costUsd: 2, updatedAt: 9 })], highestStepId: { 11: 6 } }, "alpha", "TASK-1")).toBe(key);
+    expect(taskRunsKey({ ...state, runs: [run({ id: 11, state: "review" })] }, "alpha", "TASK-1")).not.toBe(key);
+    expect(taskRunsKey({ ...state, runs: [...state.runs, run({ id: 12 })] }, "alpha", "TASK-1")).not.toBe(key);
+  });
+
+  it("content key follows the run's state and highest step id", () => {
+    expect(runContentKey(state, 11, "x")).toBe("implement:5");
+    expect(runContentKey({ ...state, highestStepId: { 11: 6 } }, 11, "x")).toBe("implement:6");
+    expect(runContentKey(emptyState, 11, "review")).toBe("review:0");
   });
 });

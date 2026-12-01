@@ -22,7 +22,40 @@ export const TEXT_ARTIFACT_EXTENSIONS: ReadonlySet<string> = new Set([
 export const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 const SAFE_EXTERNAL_PROTOCOLS: ReadonlySet<string> = new Set(["http:", "https:"]);
-const SCHEME_PATTERN = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+/** Text before the first colon, when no `/`, `?` or `#` comes first. */
+const SCHEME_PREFIX = /^([^/?#:]*):/;
+/** Characters browsers ignore inside a URL scheme (controls and spaces). */
+// eslint-disable-next-line no-control-regex
+const URL_IGNORED_CHARS = /[\u0000-\u0020]/g;
+/** Schemes that make a reference external; any other `name:rest` is a relative file name containing a colon. */
+export const KNOWN_URL_SCHEMES: ReadonlySet<string> = new Set([
+  "http", "https", "javascript", "data", "file", "mailto", "vbscript", "blob", "ftp", "tel", "sms", "about", "chrome", "view-source", "ws", "wss",
+]);
+
+const ALLOWED_EXTERNAL_SCHEMES: ReadonlySet<string> = new Set(["http", "https"]);
+/**
+ * URI attribute filter for DOMPurify: rejects every known scheme except http(s). Anything
+ * else (such as `foo:bar.txt`) is a relative file name; link and image targets are then
+ * rewritten or removed by the hook in renderEvidenceHtml.
+ */
+const ALLOWED_URI_REGEXP = new RegExp(
+  `^(?!(?:${[...KNOWN_URL_SCHEMES].filter((scheme) => !ALLOWED_EXTERNAL_SCHEMES.has(scheme)).join("|")}):)`,
+  "i",
+);
+
+/** Tags dropped from evidence HTML: forms, media and image maps can submit data or fetch remote content. */
+export const FORBIDDEN_TAGS: readonly string[] = [
+  "form", "input", "button", "textarea", "select", "video", "audio", "source", "track", "area", "map",
+];
+
+/** Attributes dropped from evidence HTML: inline styles, responsive image sources and download or submit targets. */
+export const FORBIDDEN_ATTRIBUTES: readonly string[] = ["style", "srcset", "poster", "download", "action"];
+
+/** True when the reference starts with a known URL scheme (after ignoring characters browsers skip). */
+function hasKnownScheme(value: string): boolean {
+  const match = SCHEME_PREFIX.exec(value.replace(URL_IGNORED_CHARS, ""));
+  return match !== null && KNOWN_URL_SCHEMES.has(match[1]!.toLowerCase());
+}
 const QUERY_OR_FRAGMENT = /[?#]/;
 const EXTERNAL_REL = "noopener noreferrer";
 const URL_PARSE_BASE = "http://placeholder.invalid";
@@ -72,7 +105,7 @@ function rewriteAttribute(el: Element, attr: "href" | "src", runId: number, arti
   if (value === null) return;
   const isImage = el.tagName === "IMG";
   if (value.startsWith("#") && !isImage) return;
-  if (SCHEME_PATTERN.test(value) || value.startsWith("//")) {
+  if (hasKnownScheme(value) || value.startsWith("//")) {
     let protocol: string | null = null;
     try {
       protocol = new URL(value, URL_PARSE_BASE).protocol;
@@ -108,7 +141,7 @@ export function renderEvidenceHtml(markdown: string, runId: number, artifactHref
   };
   DOMPurify.addHook("afterSanitizeAttributes", hook);
   try {
-    return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true } });
+    return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true }, ALLOWED_URI_REGEXP, FORBID_TAGS: [...FORBIDDEN_TAGS], FORBID_ATTR: [...FORBIDDEN_ATTRIBUTES] });
   } finally {
     DOMPurify.removeHook("afterSanitizeAttributes", hook);
   }

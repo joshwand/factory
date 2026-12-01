@@ -1,6 +1,7 @@
 import { formatCost, formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
+import { isActive } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
 
 export const NO_RUNS_MESSAGE = "No runs yet.";
@@ -9,6 +10,7 @@ export const NO_STEPS_MESSAGE = "No steps yet.";
 export const NO_DESCRIPTION_MESSAGE = "No description.";
 const FILE_URL_PREFIX = "file://";
 const EMPTY_CELL = "-";
+const STEP_RUNNING_STATE = "running";
 
 type TaskRoute = Extract<Route, { page: "task" }>;
 
@@ -20,7 +22,7 @@ export function runRoute(base: TaskRoute, runId: number | undefined): TaskRoute 
 
 /** Link target for a session transcript file. */
 export function transcriptUrl(path: string): string {
-  return `${FILE_URL_PREFIX}${encodeURI(path)}`;
+  return `${FILE_URL_PREFIX}${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 /** Duration of a step: the recorded figure, else ended minus started, else null. */
@@ -30,9 +32,23 @@ export function stepDurationMs(step: StepRecord): number | null {
   return null;
 }
 
+/**
+ * The run's time on the task page: claim to now while a step is running, else claim to the
+ * latest step end (labelled "Run time"). A finished run uses the server's figure; a run
+ * whose steps are not known yet has no figure.
+ */
+export function runTimeFacts(run: RunSummary, steps: StepRecord[] | undefined, now: number): { label: string; ms: number | null } {
+  if (steps?.some((s) => s.state === STEP_RUNNING_STATE)) return { label: "Elapsed", ms: Math.max(0, now - run.createdAt) };
+  if (!isActive(run.state)) return { label: "Run time", ms: runElapsedMs(run, now) };
+  if (steps === undefined) return { label: "Run time", ms: null };
+  const lastEnd = steps.reduce<number | null>((latest, s) => (s.endedAt !== null && (latest === null || s.endedAt > latest) ? s.endedAt : latest), null);
+  return { label: "Run time", ms: lastEnd === null ? null : Math.max(0, lastEnd - run.createdAt) };
+}
+
 /** Facts about the shown run: number, state, outcome, branch, elapsed time and cost. */
-export function RunFacts(props: { run: RunSummary; now: number }) {
-  const { run, now } = props;
+export function RunFacts(props: { run: RunSummary; now: number; steps?: StepRecord[] }) {
+  const { run, now, steps } = props;
+  const time = runTimeFacts(run, steps, now);
   return (
     <dl className="task-facts">
       <dt>Run</dt>
@@ -45,8 +61,8 @@ export function RunFacts(props: { run: RunSummary; now: number }) {
       <dd>{run.outcome ?? EMPTY_CELL}</dd>
       <dt>Branch</dt>
       <dd>{run.branch ?? EMPTY_CELL}</dd>
-      <dt>Elapsed</dt>
-      <dd>{formatDuration(runElapsedMs(run, now))}</dd>
+      <dt>{time.label}</dt>
+      <dd>{time.ms === null ? EMPTY_CELL : formatDuration(time.ms)}</dd>
       <dt>Cost</dt>
       <dd>{formatCost(run.costUsd)}</dd>
     </dl>

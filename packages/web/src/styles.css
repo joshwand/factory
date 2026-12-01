@@ -548,3 +548,18 @@ table.runs {
   margin: 0.25rem 0 0;
   white-space: pre-wrap;
 }
+
+/* A markdown table whose header row has no text shows no header row. */
+.evidence-markdown thead:not(:has(th:not(:empty))) {
+  display: none;
+}
+
+.step-timeline td:nth-child(6),
+.step-timeline th:nth-child(6) {
+  white-space: nowrap;
+}
+
+.diff-mode {
+  color: var(--muted, inherit);
+  font-size: 0.85em;
+}
