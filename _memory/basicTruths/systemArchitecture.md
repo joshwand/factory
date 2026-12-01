@@ -382,12 +382,24 @@ verify or review step yet.
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
-  `Session <id>:` with `Changed/Verified/Left/Evidence` lines (and `setPlan` stores the
-  existing Implementation Plan followed by `verificationPlan` under a `## Run <id>
-  verification plan` heading, or just the plan when none existed, skipping text already
-  stored; nothing is written for an asked step, an empty plan or a failed read; a failed
-  write is logged), or a missing-summary note with
-  the result text (a failed notes write is logged). The guard check runs only after
+  `Session <id>:` with `Changed/Verified/Left/Evidence` lines and one `Plan file:` line
+  (`checkPlanFile`: `missing`, `saved before the first commit`, `written after the first
+  commit (file <time>, first commit <time>)` or `saved (no commits to compare)`; it
+  compares the mtime of `verification-plan.md` in the evidence folder, in whole seconds,
+  with the first commit after baseSha, and never blocks the run). The plan is written
+  with `BacklogAdapter.mergePlan` (write op `merge-plan {taskId, runId, text}`): when the
+  write is applied, under the checkout mutex and also when replayed from the held-write
+  queue, it reads the task and `mergeRunPlan` (`backlog/plan.ts`) stores the plan under
+  `## Run <id> verification plan`, including the first run's. A section for the same run id
+  is replaced (it ends at the next level 1 or 2 heading, so the agent is told to use
+  level 3 or deeper headings), otherwise a section is appended; text outside run sections
+  is the operator's and is kept unchanged; a plan is never skipped because its text
+  appears in the existing plan. Nothing is written for an asked step or an empty plan; a
+  failed write is logged. `setPlan` (full replacement) still exists on the adapter but the
+  engine does not use it. A missing-summary note carries the result text instead of the
+  summary lines (a failed notes write is logged). The prompt tells the agent to return only
+  its own run's plan and not restate the existing one; the interrupted-step note says
+  `verification-plan.md` may already exist and must not be overwritten (check with `test -e`). The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
   A finished implement that asked nothing sets the task to `review` and the run to
   `awaiting-human`; the engine writes only `active` and `review`, never the ready status. A thrown

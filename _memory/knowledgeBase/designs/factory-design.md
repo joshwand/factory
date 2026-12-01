@@ -432,9 +432,16 @@ cases it expects, which nearby features to re-check, and what evidence each
 check should produce. If the plan involves a material product, architecture or
 workflow decision, the implementer asks the operator before coding (section 6,
 operator questions). The plan is part of the implement step's summary, and
-factory writes it into the task's Implementation Plan field (as of TASK-34 it is
-written when the step ends, from the summary, replacing any earlier plan; the
-agent saves check output to the run's evidence folder from the shell). The verify step
+factory writes it into the task's Implementation Plan field when the step ends.
+Each run's plan is stored under its own `## Run <id> verification plan` heading:
+a rerun of the same run replaces only its own section, a new run appends one, and
+text outside those sections (the operator's) is never changed. The merge happens
+when the write is applied, so it also holds for writes queued while the main
+checkout was off its base branch. The agent also saves the plan as
+`verification-plan.md` in the run's evidence folder before editing; after the
+step factory notes whether that file exists and whether it is older than the first
+commit on the run branch (information only, it never blocks the run). The agent
+saves check output to the run's evidence folder from the shell. The verify step
 works through it; the reviewer judges the result against it, checks the
 standing rules (4) against the diff, and says what the plan missed.
 
