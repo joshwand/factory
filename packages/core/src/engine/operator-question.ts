@@ -21,13 +21,16 @@ export interface QuestionCollector {
   readonly askOperator: SdkMcpToolDefinition<typeof askOperatorShape>;
 }
 
-/** Builds a per-step collector and the in-process MCP server whose `ask_operator` tool fills it. */
+/**
+ * Builds a per-step collector and the in-process MCP server whose `ask_operator` tool fills it.
+ * The server is always loaded, so the tool is in the agent's first prompt instead of deferred behind tool search.
+ */
 export function createQuestionCollector(): QuestionCollector {
   const questions: string[] = [];
   const askOperator = tool(OPERATOR_QUESTION_TOOL, OPERATOR_QUESTION_TOOL_DESCRIPTION, askOperatorShape, async ({ question }) => {
     questions.push(question);
     return { content: [{ type: "text" as const, text: OPERATOR_QUESTION_RECORDED_TEXT }] };
   });
-  const server = createSdkMcpServer({ name: OPERATOR_QUESTION_SERVER, tools: [askOperator] });
+  const server = createSdkMcpServer({ name: OPERATOR_QUESTION_SERVER, tools: [askOperator], alwaysLoad: true });
   return { questions, mcpServers: { [OPERATOR_QUESTION_SERVER]: server }, askOperator };
 }

@@ -275,7 +275,7 @@ stateDiagram-v2
   the agent to end its turn. The step ends in state `asked` and the run waits in
   `awaiting-human`; the task stays in its active status. Several questions in one
   turn get one reply. The question is on the run's API response and in a task
-  comment (the web page display comes with the web review work). The reply goes
+  comment; the task page shows the question and the `factory reply` command. The reply goes
   to `POST /api/runs/:id/reply`, for now through `factory reply`, later the web
   comment box (TASK-20), and resumes the same session. Step prompts tell agents to
   ask rather than guess, narrow scope or substitute an easier task.

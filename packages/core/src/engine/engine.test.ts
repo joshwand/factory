@@ -22,6 +22,7 @@ import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
 import { prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
+const ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad";
 
 function okResult(overrides: Partial<SessionResult> = {}): SessionResult {
   return {
@@ -606,6 +607,14 @@ describe("operator questions", () => {
       expect(result.content).toEqual([{ type: "text", text: OPERATOR_QUESTION_RECORDED_TEXT }]);
       expect(Object.keys(collector.mcpServers)).toEqual([OPERATOR_QUESTION_SERVER]);
     });
+  });
+
+  it("marks the ask_operator tool as always loaded so it is not deferred behind tool search", () => {
+    const collector = createQuestionCollector();
+    const server = collector.mcpServers[OPERATOR_QUESTION_SERVER] as unknown as {
+      instance: { _registeredTools: Record<string, { _meta?: Record<string, unknown> }> };
+    };
+    expect(server.instance._registeredTools[OPERATOR_QUESTION_TOOL]?._meta?.[ALWAYS_LOAD_META_KEY]).toBe(true);
   });
 
   it("passes the factory MCP server and the ask instruction to the implement step", async () => {

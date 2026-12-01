@@ -351,7 +351,9 @@ verify or review step yet.
   makes the rerun fail on the existing branch and block. Started by factoryd (see below).
   Operator questions: `runAgentStep` runs every agent step (implement today) with
   `mcpServers` holding an in-process MCP server named `factory` (`operator-question.ts`)
-  whose one tool, `ask_operator` (argument `question`), stores the text in a per-step
+  whose one tool, `ask_operator` (argument `question`; the server is created with
+  `alwaysLoad: true`, so the tool is in the first prompt and not deferred behind
+  tool search), stores the text in a per-step
   collector and answers that the question was recorded and the agent should end its
   turn. The step prompt also tells the agent to ask rather than guess, narrow scope
   or substitute an easier task. After the session, the collected questions are
