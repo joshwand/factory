@@ -45,6 +45,25 @@ import {
   type ImplementSummary,
 } from "./prompt.js";
 
+/** Fields attached to a log line. */
+export type EngineLogFields = Record<string, unknown>;
+
+/** Where the engine writes run and step transitions; factoryd passes its own logger. */
+export interface EngineLogger {
+  info(message: string, fields?: EngineLogFields): void;
+  warn(message: string, fields?: EngineLogFields): void;
+  error(message: string, fields?: EngineLogFields): void;
+}
+
+/** Message text of the transition log lines. */
+export const ENGINE_LOG = {
+  runState: "run state changed",
+  stepStarted: "step started",
+  stepEnded: "step ended",
+  stepFailed: "step failed",
+  runBlocked: "run blocked",
+} as const;
+
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan">;
 
@@ -77,6 +96,8 @@ export interface RunEngineOptions {
   env?: NodeJS.ProcessEnv;
   /** Called for engine diagnostics that have no other home (such as a failed comment write). */
   log?: (message: string) => void;
+  /** Receives one structured line per run state change, step start and step end, and for blocked runs and step errors. */
+  logger?: EngineLogger;
 }
 
 /**
@@ -271,24 +292,52 @@ export class RunEngine {
       this.setRunState(runId, runState);
       return store.createStep({ runId, role, state: STEP_STATE.running, startedAt: Date.now() });
     });
+    const logger = this.options.logger;
+    const logStep = (level: "info" | "error", message: string): void => {
+      const run = store.getRun(runId)!;
+      logger?.[level](message, this.stepFields(run, store.getStep(step.id)!));
+    };
+    logStep("info", ENGINE_LOG.stepStarted);
     try {
       const result = await fn(step);
       store.updateStep(step.id, { state: endState(result), endedAt: Date.now() });
+      logStep("info", ENGINE_LOG.stepEnded);
       return result;
     } catch (err) {
       if (err instanceof EngineAborted || this.abort?.signal.aborted) {
         store.updateStep(step.id, { state: STEP_STATE.interrupted, endedAt: Date.now() });
+        logStep("info", ENGINE_LOG.stepEnded);
       } else {
         store.updateStep(step.id, { state: STEP_STATE.failed, endedAt: Date.now(), error: describe(err) });
+        logStep("error", ENGINE_LOG.stepFailed);
       }
       throw err;
     }
+  }
+
+  /** The identifying fields every transition line carries: project, task ID and run ID. */
+  private runFields(run: Run): EngineLogFields {
+    return { project: this.options.store.getProject(run.projectId)?.slug ?? run.projectId, taskId: run.taskId, runId: run.id };
+  }
+
+  /** The step's fields for a log line; session, model, turns and cost appear once the step row has them. */
+  private stepFields(run: Run, step: Step): EngineLogFields {
+    const fields: EngineLogFields = { ...this.runFields(run), step: step.role, stepId: step.id, state: step.state };
+    if (step.sessionId !== null) fields.sessionId = step.sessionId;
+    if (step.model !== null) fields.model = step.model;
+    if (step.turns !== null) fields.turns = step.turns;
+    if (step.costUsd !== null) fields.costUsd = step.costUsd;
+    if (step.durationMs !== null) fields.durationMs = step.durationMs;
+    if (step.startedAt !== null && step.endedAt !== null) fields.elapsedMs = step.endedAt - step.startedAt;
+    if (step.error !== null) fields.error = step.error;
+    return fields;
   }
 
   private setRunState(runId: number, state: string): void {
     const { store } = this.options;
     const run = store.getRun(runId)!;
     if (run.state === state) return;
+    this.options.logger?.info(ENGINE_LOG.runState, { ...this.runFields(run), from: run.state, to: state });
     store.transaction(() => {
       store.updateRun(runId, { state });
       store.appendEvent({
@@ -546,6 +595,7 @@ export class RunEngine {
   private async block(runId: number, step: string, reason: string, project: Project | undefined): Promise<void> {
     const { store } = this.options;
     const run = store.getRun(runId)!;
+    this.options.logger?.warn(ENGINE_LOG.runBlocked, { ...this.runFields(run), step, reason });
     store.transaction(() => {
       store.updateRun(runId, { outcome: reason });
       this.setRunState(runId, RUN_STATE.blocked);

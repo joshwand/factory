@@ -55,6 +55,7 @@ export function createEngine(options: EngineHostOptions): RunEngine {
     budgets: options.budgets ?? budgetsSchema.parse({}),
     models: options.models ?? modelsSchema.parse({}),
     log: (message) => log.warn(message),
+    logger: log,
     resolveProject: async (project: Project): Promise<EngineProject | undefined> => {
       const loaded = await loadProject(project.mainPath);
       if (!loaded.enabled) {

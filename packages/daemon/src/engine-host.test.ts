@@ -12,7 +12,7 @@ import {
 } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { startFactoryd } from "./factoryd.js";
-import { silentLogger } from "./logger.js";
+import { silentLogger, type Logger } from "./logger.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
 
 const run = promisify(execFile);
@@ -95,6 +95,27 @@ describe("factoryd run engine", () => {
       expect(runner.inputs).toHaveLength(1);
       expect(runner.inputs[0]!.cwd).toBe(finished.worktreePath);
       expect(runner.inputs[0]!.signal).toBeDefined();
+    } finally {
+      await daemon.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("writes run and step transitions to the daemon log", async () => {
+    await makeProject(projectDir);
+    await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
+    const lines: string[] = [];
+    const record = (level: string) => (message: string, fields?: Record<string, unknown>) => {
+      lines.push(`${level} ${message} ${JSON.stringify(fields ?? {})}`);
+    };
+    const log: Logger = { debug: record("debug"), info: record("info"), warn: record("warn"), error: record("error") };
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log, runner: new FakeRunner() });
+    try {
+      await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
+      const runId = daemon.store.listRuns({})[0]!.id;
+      const logged = (text: string) => lines.some((l) => l.includes(text) && l.includes(`"taskId":"TASK-1"`) && l.includes(`"runId":${runId}`));
+      expect(logged(`info run state changed`)).toBe(true);
+      expect(lines.some((l) => l.includes(`"to":"awaiting-human"`))).toBe(true);
+      expect(lines.some((l) => l.startsWith("info step ended") && l.includes(`"step":"implement"`) && l.includes(`"model":`))).toBe(true);
     } finally {
       await daemon.shutdown();
     }
