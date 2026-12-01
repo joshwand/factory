@@ -414,7 +414,7 @@ verify or review step yet.
   A finished implement that asked nothing runs the `evidence` step (run state `evidence`, plain
   code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds
   after the engine is built). It (1) empties and refills `<evidence>/factory/` with
-  `git-log.txt` (`git log --oneline <base>..HEAD`), `diffstat.txt` and a copy of the prepare logs
+  `git-log.txt` (`git log --oneline <base>..HEAD`), `diffstat.txt`, `git-status.txt` and a copy of the prepare logs
   (a symlink planted at `factory/` or `evidence.md` is removed, never written through; an
   evidence folder that is itself a symlink, or sits below one, blocks the run); (2) reads the
   newest `verify` step's `output` (`verifyReportSchema`; TASK-15 writes it, nothing does yet, so
@@ -425,7 +425,7 @@ verify or review step yet.
   taken from the task at that moment); (3) replaces the run's `evidence_results` rows; (4) writes
   `evidence.md` (facts, write-up, results table, links to captured files; all links relative to
   the evidence folder); (5) appends `Evidence for run N: x pass, y fail` plus the failing items and
-  `http://127.0.0.1:<port>/p/<slug>/t/<task>?run=<id>` to the task notes (a failed write is
+  `http://127.0.0.1:<port>/p/<slug>/t/<task>?run=<id>` to the task notes (once per run, recorded by the event `run.evidenceNotesWritten`; a failed write is
   logged); (6) sets the task to `review`, then the run goes to `awaiting-human`. An error blocks the
   run as step `evidence` and leaves the task `active`. GET /api/runs/:id returns the rows as
   `evidenceResults`. The engine writes only `active` and `review`, never the ready status. A thrown
