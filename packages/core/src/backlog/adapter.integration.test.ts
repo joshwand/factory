@@ -8,7 +8,10 @@ import { KeyedMutex } from "../util/keyed-mutex.js";
 import { BacklogAdapter } from "./adapter.js";
 import { BacklogCommandError } from "./errors.js";
 import { backlogEnv, type ExecFn, resolveBacklogExecutable } from "./exec.js";
+import { runPlanEndMarker, runPlanHeading } from "./plan.js";
 import { InMemoryWriteQueue } from "./queue.js";
+
+const runSection = (runId: number, body: string): string => `${runPlanHeading(runId)}\n\n${body}\n\n${runPlanEndMarker(runId)}`;
 
 const run = promisify(execFile);
 const BASE = "main";
@@ -191,12 +194,29 @@ describe("backlog adapter against the real CLI", () => {
 
     expect(await adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
     expect((await adapter.getTask(id)).implementationPlan).toBe(
-      "Operator edit\n\n## Run 1 verification plan\n\nplan for run 1\n\n## Run 2 verification plan\n\nplan for run 2",
+      `Operator edit\n\n${runSection(1, "plan for run 1")}\n\n${runSection(2, "plan for run 2")}`,
     );
 
     await adapter.mergePlan(id, 1, "rewritten plan for run 1");
     expect((await adapter.getTask(id)).implementationPlan).toBe(
-      "Operator edit\n\n## Run 1 verification plan\n\nrewritten plan for run 1\n\n## Run 2 verification plan\n\nplan for run 2",
+      `Operator edit\n\n${runSection(1, "rewritten plan for run 1")}\n\n${runSection(2, "plan for run 2")}`,
+    );
+  }, 60_000);
+
+  it("keeps the end marker through a plan edit and a later notes append, and replaces only its own section", async () => {
+    const adapter = newAdapter();
+    const id = await createTask("Marker survives");
+    await adapter.mergePlan(id, 1, "```bash\n# run the unit tests\npnpm test\n```");
+    await adapter.appendNotes(id, "a note after the plan");
+    await adapter.mergePlan(id, 2, "plan for run 2");
+    const stored = (await adapter.getTask(id)).implementationPlan ?? "";
+    expect(stored).toContain(runPlanEndMarker(1));
+    expect(stored).toContain(runPlanEndMarker(2));
+
+    await sh(executable, ["task", "edit", id, "--plan", `${stored}\n\noperator text after`]);
+    await adapter.mergePlan(id, 1, "second plan for run 1");
+    expect((await adapter.getTask(id)).implementationPlan).toBe(
+      `${runSection(1, "second plan for run 1")}\n\n${runSection(2, "plan for run 2")}\n\noperator text after`,
     );
   }, 60_000);
 

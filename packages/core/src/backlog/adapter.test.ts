@@ -126,3 +126,80 @@ describe("held writes", () => {
     expect((await queue.list()).map((h) => (h.op.kind === "set-status" ? h.op.status : ""))).toEqual(["B", "C"]);
   });
 });
+
+function viewJson(plan: string | null): ExecResult {
+  const task = { id: "TASK-1", title: "t", status: "To Do", implementationPlan: plan };
+  return { exitCode: 0, stdout: JSON.stringify({ schemaVersion: 1, kind: "task-view", task }), stderr: "" };
+}
+
+const offBase: ExecResult = { exitCode: 0, stdout: "feature\n", stderr: "" };
+
+/** Fake CLI: `task view` answers come from `views`, `task edit` answers from `edits` (default ok). */
+function scriptedPlan(views: ExecResult[], edits: ExecResult[], onBranch: ExecResult = onBase) {
+  const calls: (readonly string[])[] = [];
+  const dropped: { reason: string }[] = [];
+  const exec: ExecFn = async (file, args) => {
+    if (file === "git") return onBranch;
+    calls.push(args);
+    if (args[1] === "view") return views.shift() ?? views.at(-1) ?? ok;
+    return edits.shift() ?? ok;
+  };
+  const queue = new InMemoryWriteQueue();
+  const adapter = new BacklogAdapter({
+    projectPath: PROJECT,
+    baseBranch: "main",
+    exec,
+    queue,
+    mutex: new KeyedMutex(),
+    backlogExecutable: "backlog",
+    sleep: async () => undefined,
+    random: () => 0,
+    onDroppedWrite: ({ reason }) => dropped.push({ reason }),
+  });
+  return { adapter, calls, queue, dropped };
+}
+
+describe("merge-plan writes", () => {
+  it("reads and merges again on every lock retry, so an edit made between attempts is kept", async () => {
+    const { adapter, calls } = scriptedPlan([viewJson("first plan"), viewJson("operator edit")], [lockFailure, ok]);
+    expect(await adapter.mergePlan("TASK-1", 3, "run three")).toEqual({ status: "applied" });
+    const edits = calls.filter((args) => args[1] === "edit").map((args) => args[4]);
+    expect(edits).toHaveLength(2);
+    expect(edits[0]).toContain("first plan");
+    expect(edits[1]).toContain("operator edit");
+    expect(edits[1]).not.toContain("first plan");
+    expect(edits[1]).toContain("run three");
+  });
+
+  it("drops a held merge whose task cannot be read and applies the writes behind it", async () => {
+    const missing: ExecResult = { exitCode: 1, stdout: "", stderr: "Task not found" };
+    const { adapter, queue, calls, dropped } = scriptedPlan([missing], [], offBase);
+    await adapter.mergePlan("TASK-1", 1, "lost");
+    await adapter.setStatus("TASK-1", "Done");
+    expect(await queue.list()).toHaveLength(2);
+
+    const back = scriptedPlan([missing], []);
+    for (const held of await queue.list()) await back.queue.enqueue(held.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect(await back.queue.list()).toEqual([]);
+    expect(back.dropped).toHaveLength(1);
+    expect(back.dropped[0]?.reason).toContain("Task not found");
+    expect(back.calls.filter((args) => args[1] === "edit")).toEqual([["task", "edit", "TASK-1", "--status", "Done"]]);
+    expect(calls.filter((args) => args[1] === "edit")).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
+  it("drops a held merge whose task view fails validation", async () => {
+    const bad: ExecResult = { exitCode: 0, stdout: JSON.stringify({ schemaVersion: 1, kind: "task-view", task: {} }), stderr: "" };
+    const { adapter, queue, dropped } = scriptedPlan([bad], []);
+    await queue.enqueue({ kind: "merge-plan", taskId: "TASK-1", runId: 1, text: "x" });
+    expect(await adapter.flushHeld()).toEqual({ flushed: 1, remaining: 0 });
+    expect(dropped).toHaveLength(1);
+  });
+
+  it("keeps other merge failures queued", async () => {
+    const { adapter, queue } = scriptedPlan([viewJson(null)], [{ exitCode: 2, stdout: "", stderr: "boom" }]);
+    await queue.enqueue({ kind: "merge-plan", taskId: "TASK-1", runId: 1, text: "x" });
+    expect(await adapter.flushHeld()).toMatchObject({ flushed: 0, remaining: 1 });
+  });
+});

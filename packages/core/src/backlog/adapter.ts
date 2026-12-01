@@ -70,6 +70,8 @@ export interface BacklogAdapterOptions {
   retry?: Partial<RetryPolicy>;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
+  /** Called when a held merge-plan write is dropped because its task cannot be read. */
+  onDroppedWrite?: (info: { op: WriteOp; reason: string }) => void;
   /** Called before each lock-collision retry sleep. */
   onLockRetry?: (info: { args: readonly string[]; attempt: number; delayMs: number; stderr: string }) => void;
 }
@@ -87,6 +89,7 @@ export class BacklogAdapter {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly random: () => number;
   private readonly onLockRetry: BacklogAdapterOptions["onLockRetry"];
+  private readonly onDroppedWrite: BacklogAdapterOptions["onDroppedWrite"];
 
   constructor(options: BacklogAdapterOptions) {
     this.projectPath = options.projectPath;
@@ -99,6 +102,7 @@ export class BacklogAdapter {
     this.sleep = options.sleep ?? delay;
     this.random = options.random ?? Math.random;
     this.onLockRetry = options.onLockRetry;
+    this.onDroppedWrite = options.onDroppedWrite;
   }
 
   // ---- reads ----
@@ -164,7 +168,7 @@ export class BacklogAdapter {
       }
       const backlog = await this.queue.list();
       if (backlog.length > 0) {
-        const flush = await flushWriteQueue(this.queue, (queued) => this.applyWrite(queued));
+        const flush = await flushWriteQueue(this.queue, (queued) => this.applyHeld(queued));
         if (flush.error !== undefined) {
           const held = await this.queue.enqueue(op);
           return { status: "held", held, branch };
@@ -182,7 +186,7 @@ export class BacklogAdapter {
       if (branch !== this.baseBranch) {
         return { flushed: 0, remaining: (await this.queue.list()).length };
       }
-      return flushWriteQueue(this.queue, (op) => this.applyWrite(op));
+      return flushWriteQueue(this.queue, (op) => this.applyHeld(op));
     });
   }
 
@@ -217,20 +221,50 @@ export class BacklogAdapter {
     return parseEnvelope(args, stdout, taskViewEnvelopeSchema).task;
   }
 
-  /** Applies one write; the caller holds the checkout mutex. A merge-plan op reads the current plan first. */
-  private async applyWrite(op: WriteOp): Promise<void> {
-    if (op.kind === "merge-plan") {
-      const current = await this.readTask(op.taskId);
-      const text = mergeRunPlan(current.implementationPlan, op.runId, op.text);
-      await this.runWithLockRetry(editArgs({ kind: "set-plan", taskId: op.taskId, text }));
-      return;
+  /**
+   * Replays one held write. A merge-plan write whose task cannot be read (missing, archived, or a
+   * view that fails validation) is logged and dropped so it cannot block the writes behind it.
+   */
+  private async applyHeld(op: WriteOp): Promise<void> {
+    try {
+      await this.applyWrite(op);
+    } catch (error) {
+      if (!(error instanceof PlanTaskUnreadableError)) throw error;
+      this.onDroppedWrite?.({ op, reason: error.message });
     }
-    await this.runWithLockRetry(editArgs(op));
   }
 
-  private async runWithLockRetry(args: readonly string[]): Promise<ExecResult> {
+  /**
+   * Applies one write; the caller holds the checkout mutex. A merge-plan op reads the task's
+   * current plan, merges and writes inside every attempt, so a retry after a lock collision does
+   * not overwrite an edit made in between.
+   */
+  private async applyWrite(op: WriteOp): Promise<void> {
+    if (op.kind === "merge-plan") {
+      await this.runWithLockRetry(async () => {
+        let current: TaskDetail;
+        try {
+          current = await this.readTask(op.taskId);
+        } catch (error) {
+          if (error instanceof BacklogCommandError || error instanceof BacklogParseError) {
+            throw new PlanTaskUnreadableError(error.message);
+          }
+          throw error;
+        }
+        const text = mergeRunPlan(current.implementationPlan, op.runId, op.text);
+        return editArgs({ kind: "set-plan", taskId: op.taskId, text });
+      });
+      return;
+    }
+    const args = editArgs(op);
+    await this.runWithLockRetry(() => args);
+  }
+
+  /** Runs the command that `buildArgs` returns, building it again for every attempt. */
+  private async runWithLockRetry(buildArgs: () => readonly string[] | Promise<readonly string[]>): Promise<ExecResult> {
     let delayMs = this.retry.initialDelayMs;
     for (let attempt = 1; ; attempt++) {
+      const args = await buildArgs();
       const result = await this.run(args);
       if (result.exitCode === 0) return result;
       const init = { args, exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
@@ -257,6 +291,14 @@ export class BacklogAdapter {
       env: backlogEnv(this.projectPath),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     });
+  }
+}
+
+/** A merge-plan write found that its task could not be read. */
+class PlanTaskUnreadableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PlanTaskUnreadableError";
   }
 }
 

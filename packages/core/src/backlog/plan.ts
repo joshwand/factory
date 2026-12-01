@@ -1,35 +1,68 @@
 /** Heading of the section that holds one run's verification plan in a task's Implementation Plan. */
 export const runPlanHeading = (runId: number): string => `## Run ${runId} verification plan`;
 
-/** A section ends at the next heading of level 1 or 2; deeper headings belong to the section's body. */
-const SECTION_END = /^#{1,2} /m;
+/** Line that closes one run's section; factory writes it after the section's body. */
+export const runPlanEndMarker = (runId: number): string => `<!-- factory:end run ${runId} plan -->`;
+
+/** Any run section heading; it ends an earlier run section that has no end marker. */
+const RUN_HEADING = /^## Run \d+ verification plan$/;
+const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})/;
+
+interface Line {
+  /** Line text without its line terminator and trailing whitespace. */
+  text: string;
+  /** Offset of the line's first character in the whole text. */
+  start: number;
+  /** Offset just after the last non-whitespace character of the line. */
+  end: number;
+  /** True when the line is inside (or opens or closes) a fenced code block. */
+  fenced: boolean;
+}
+
+/** Splits text into lines (LF or CRLF) and marks the ones that belong to fenced code blocks. */
+function scanLines(text: string): Line[] {
+  const lines: Line[] = [];
+  let offset = 0;
+  let fence: string | undefined;
+  for (const raw of text.split("\n")) {
+    const trimmed = raw.trimEnd();
+    const open = FENCE_OPEN.exec(trimmed)?.[1];
+    let fenced = fence !== undefined;
+    if (fence === undefined && open !== undefined) {
+      fence = open;
+      fenced = true;
+    } else if (fence !== undefined && open !== undefined && open[0] === fence[0] && open.length >= fence.length && trimmed.trim() === open) {
+      fence = undefined;
+    }
+    lines.push({ text: trimmed, start: offset, end: offset + trimmed.length, fenced });
+    offset += raw.length + 1;
+  }
+  return lines;
+}
 
 /**
  * The text to store as a task's Implementation Plan after a run: this run's plan under its own
- * heading. When the text already has a section for the same run, that section's body is replaced;
- * otherwise the section is appended. Everything outside factory's run sections is kept unchanged.
+ * heading, closed by an end marker line. When the text already has a section for the same run,
+ * only the text between its heading and its end marker changes. A section written without an end
+ * marker ends at the next run section heading or the end of the text. Headings and markers inside
+ * fenced code blocks are ignored, and everything outside factory's run sections is kept unchanged.
  */
 export function mergeRunPlan(existing: string | null | undefined, runId: number, plan: string): string {
   const current = existing ?? "";
   const heading = runPlanHeading(runId);
-  const section = `${heading}\n\n${plan.trim()}`;
-  const start = findHeadingLine(current, heading);
-  if (start < 0) {
+  const marker = runPlanEndMarker(runId);
+  const section = `${heading}\n\n${plan.trim()}\n\n${marker}`;
+  const lines = scanLines(current);
+  const headingIndex = lines.findIndex((line) => !line.fenced && line.text === heading);
+  if (headingIndex < 0) {
     const kept = current.trimEnd();
     return kept ? `${kept}\n\n${section}` : section;
   }
-  const rest = current.slice(start + heading.length);
-  const end = rest.search(SECTION_END);
-  const tail = end < 0 ? "" : rest.slice(end);
-  return `${current.slice(0, start)}${section}${tail ? `\n\n${tail}` : ""}`;
-}
-
-/** Offset of the first line that is exactly `heading`, or -1. */
-function findHeadingLine(text: string, heading: string): number {
-  let offset = 0;
-  for (const line of text.split("\n")) {
-    if (line.trimEnd() === heading) return offset;
-    offset += line.length + 1;
+  const start = lines[headingIndex]!.start;
+  for (let i = headingIndex + 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.text === marker) return `${current.slice(0, start)}${section}${current.slice(line.end)}`;
+    if (!line.fenced && RUN_HEADING.test(line.text)) return `${current.slice(0, start)}${section}\n\n${current.slice(line.start)}`;
   }
-  return -1;
+  return `${current.slice(0, start)}${section}`;
 }

@@ -37,7 +37,12 @@ export function createEngine(options: EngineHostOptions): RunEngine {
     const key = `${projectPath}\0${baseBranch}`;
     let adapter = adapters.get(key);
     if (!adapter) {
-      adapter = new BacklogAdapter({ projectPath, baseBranch });
+      adapter = new BacklogAdapter({
+        projectPath,
+        baseBranch,
+        onDroppedWrite: ({ op, reason }) =>
+          log.warn("dropped a held plan write because its task cannot be read", { kind: op.kind, taskId: op.taskId, reason }),
+      });
       adapters.set(key, adapter);
     }
     return adapter;
