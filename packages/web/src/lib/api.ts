@@ -1,4 +1,4 @@
-import type { ProjectInfo, RunSummary, TaskItem } from "./types.js";
+import type { ProjectInfo, RunResponse, RunSummary, TaskItem, TaskResponse } from "./types.js";
 
 export const API_PREFIX = "/api";
 export const EVENTS_PATH = `${API_PREFIX}/events`;
@@ -72,4 +72,12 @@ export async function fetchProjectTasks(slug: string, fetcher?: Fetcher): Promis
 
 export async function fetchRuns(project: string | undefined, fetcher?: Fetcher): Promise<RunSummary[]> {
   return (await getJson<{ runs: RunSummary[] }>(withProject(`${API_PREFIX}/runs`, project), fetcher)).runs;
+}
+
+export async function fetchTask(slug: string, taskId: string, fetcher?: Fetcher): Promise<TaskResponse> {
+  return getJson<TaskResponse>(`${API_PREFIX}/projects/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(taskId)}`, fetcher);
+}
+
+export async function fetchRun(runId: number, fetcher?: Fetcher): Promise<RunResponse> {
+  return getJson<RunResponse>(`${API_PREFIX}/runs/${runId}`, fetcher);
 }

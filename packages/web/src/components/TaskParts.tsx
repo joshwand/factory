@@ -1,0 +1,227 @@
+import { formatCost, formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
+import type { Route } from "../lib/route.js";
+import type { ChecklistItem, DecisionRecord, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
+import { Link } from "../lib/useRoute.js";
+
+export const NO_RUNS_MESSAGE = "No runs yet.";
+export const NO_DECISIONS_MESSAGE = "No decisions yet.";
+export const NO_STEPS_MESSAGE = "No steps yet.";
+export const NO_DESCRIPTION_MESSAGE = "No description.";
+const FILE_URL_PREFIX = "file://";
+const EMPTY_CELL = "-";
+
+type TaskRoute = Extract<Route, { page: "task" }>;
+
+/** The URL target for a run of this task; the latest run needs no `run` parameter. */
+export function runRoute(base: TaskRoute, runId: number | undefined): TaskRoute {
+  const { run: _run, artifact: _artifact, ...rest } = base;
+  return runId === undefined ? rest : { ...rest, run: runId };
+}
+
+/** Link target for a session transcript file. */
+export function transcriptUrl(path: string): string {
+  return `${FILE_URL_PREFIX}${encodeURI(path)}`;
+}
+
+/** Duration of a step: the recorded figure, else ended minus started, else null. */
+export function stepDurationMs(step: StepRecord): number | null {
+  if (step.durationMs !== null) return step.durationMs;
+  if (step.startedAt !== null && step.endedAt !== null) return Math.max(0, step.endedAt - step.startedAt);
+  return null;
+}
+
+/** Facts about the shown run: number, state, outcome, branch, elapsed time and cost. */
+export function RunFacts(props: { run: RunSummary; now: number }) {
+  const { run, now } = props;
+  return (
+    <dl className="task-facts">
+      <dt>Run</dt>
+      <dd>{`#${run.runNumber}`}</dd>
+      <dt>State</dt>
+      <dd>
+        <span className="chip chip-run">{run.state}</span>
+      </dd>
+      <dt>Outcome</dt>
+      <dd>{run.outcome ?? EMPTY_CELL}</dd>
+      <dt>Branch</dt>
+      <dd>{run.branch ?? EMPTY_CELL}</dd>
+      <dt>Elapsed</dt>
+      <dd>{formatDuration(runElapsedMs(run, now))}</dd>
+      <dt>Cost</dt>
+      <dd>{formatCost(run.costUsd)}</dd>
+    </dl>
+  );
+}
+
+/** Every run of the task, newest first; the shown run is marked and the others link to `?run=<id>`. */
+export function RunsList(props: { runs: RunSummary[]; shownId: number | undefined; base: TaskRoute }) {
+  if (props.runs.length === 0) return <p className="muted">{NO_RUNS_MESSAGE}</p>;
+  const ordered = [...props.runs].sort((a, b) => b.runNumber - a.runNumber);
+  return (
+    <table className="runs task-runs">
+      <thead>
+        <tr>
+          <th>Run</th>
+          <th>State</th>
+          <th>Outcome</th>
+          <th className="num">Cost</th>
+          <th>Started</th>
+        </tr>
+      </thead>
+      <tbody>
+        {ordered.map((run) => {
+          const current = run.id === props.shownId;
+          return (
+            <tr key={run.id} className={current ? "run-current" : undefined} aria-current={current ? "true" : undefined}>
+              <td>
+                <Link to={runRoute(props.base, run.id)}>Run {run.runNumber}</Link>
+                {current ? <span className="chip chip-run">current</span> : null}
+              </td>
+              <td>{run.state}</td>
+              <td>{run.outcome ?? EMPTY_CELL}</td>
+              <td className="num">{formatCost(run.costUsd)}</td>
+              <td>{formatTime(run.createdAt)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+function Checklist(props: { title: string; items: ChecklistItem[] }) {
+  return (
+    <section className="task-section">
+      <h3>{props.title}</h3>
+      {props.items.length === 0 ? (
+        <p className="muted">None.</p>
+      ) : (
+        <ul className="checklist">
+          {props.items.map((item, i) => (
+            <li key={item.index ?? i}>
+              <input type="checkbox" checked={item.checked === true} disabled readOnly aria-label={item.text} />
+              <span className="checklist-number">{`#${item.index ?? i + 1}`}</span> {item.text}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/** Description, acceptance criteria, definition of done and references; the error text replaces them when the detail could not be read. */
+export function TaskDetailSections(props: { detail: TaskDetail | null; detailError: string | null }) {
+  const { detail, detailError } = props;
+  if (detail === null) {
+    return (
+      <section className="task-section">
+        <h3>Task detail</h3>
+        <p className="error">Task detail is unavailable: {detailError ?? "unknown reason"}</p>
+      </section>
+    );
+  }
+  return (
+    <>
+      <section className="task-section">
+        <h3>Description</h3>
+        {detail.description ? <p className="task-description">{detail.description}</p> : <p className="muted">{NO_DESCRIPTION_MESSAGE}</p>}
+      </section>
+      <Checklist title="Acceptance criteria" items={detail.acceptanceCriteria} />
+      <Checklist title="Definition of done" items={detail.definitionOfDone} />
+      {detail.references.length > 0 ? (
+        <section className="task-section">
+          <h3>References</h3>
+          <ul>
+            {detail.references.map((reference) => (
+              <li key={reference}>{reference}</li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </>
+  );
+}
+
+function SessionCell(props: { step: StepRecord; onCopy: (path: string) => void }) {
+  const { step } = props;
+  if (step.sessionId === null) return <span className="muted">{EMPTY_CELL}</span>;
+  return (
+    <>
+      <code className="session-id">{step.sessionId}</code>
+      {step.transcriptPath !== null ? (
+        <>
+          {" "}
+          <a href={transcriptUrl(step.transcriptPath)}>transcript</a>{" "}
+          <button type="button" className="copy-path" onClick={() => props.onCopy(step.transcriptPath ?? "")}>
+            Copy path
+          </button>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/** Copies text with the clipboard API; ignores a browser that refuses. */
+export function copyToClipboard(text: string): void {
+  void navigator.clipboard?.writeText(text).catch(() => undefined);
+}
+
+/** The run's steps as a table. */
+export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: string) => void }) {
+  if (props.steps.length === 0) return <p className="muted">{NO_STEPS_MESSAGE}</p>;
+  const onCopy = props.onCopy ?? copyToClipboard;
+  return (
+    <table className="runs step-timeline">
+      <thead>
+        <tr>
+          <th className="num">#</th>
+          <th>Role</th>
+          <th>State</th>
+          <th>Model</th>
+          <th>Session</th>
+          <th>Started</th>
+          <th className="num">Duration</th>
+          <th className="num">Turns</th>
+          <th className="num">Cost</th>
+          <th>Exit</th>
+        </tr>
+      </thead>
+      <tbody>
+        {props.steps.map((step) => {
+          const duration = stepDurationMs(step);
+          return (
+            <tr key={step.id}>
+              <td className="num">{step.ordinal}</td>
+              <td>{step.role}</td>
+              <td>{step.state}</td>
+              <td>{step.model ?? EMPTY_CELL}</td>
+              <td>
+                <SessionCell step={step} onCopy={onCopy} />
+              </td>
+              <td>{step.startedAt === null ? EMPTY_CELL : formatTime(step.startedAt)}</td>
+              <td className="num">{duration === null ? EMPTY_CELL : formatDuration(duration)}</td>
+              <td className="num">{step.turns ?? EMPTY_CELL}</td>
+              <td className="num">{step.costUsd === null ? EMPTY_CELL : formatCost(step.costUsd)}</td>
+              <td>{step.error ?? step.exitSubtype ?? EMPTY_CELL}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+/** Human decisions on the run: kind, comment and time. */
+export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
+  if (props.decisions.length === 0) return <p className="muted">{NO_DECISIONS_MESSAGE}</p>;
+  return (
+    <ul className="decision-list">
+      {props.decisions.map((d) => (
+        <li key={d.id}>
+          <span className="chip chip-run">{d.kind}</span> <span className="muted">{formatTime(d.at)}</span>
+          {d.comment ? <p className="decision-comment">{d.comment}</p> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}

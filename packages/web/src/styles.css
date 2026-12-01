@@ -465,3 +465,86 @@ table.runs {
   color: var(--muted);
   font-style: italic;
 }
+
+/* Task page */
+
+.task-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.task-header h2 {
+  margin: 0 0 0.25rem;
+}
+
+.task-section h3 {
+  margin: 0 0 0.5rem;
+}
+
+.task-facts {
+  display: grid;
+  grid-template-columns: repeat(6, auto);
+  gap: 0.25rem 1rem;
+  justify-content: start;
+  margin: 0 0 0.75rem;
+}
+
+.task-facts dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.task-facts dd {
+  margin: 0;
+}
+
+.task-runs .run-current {
+  background: var(--info-bg);
+  font-weight: 600;
+}
+
+.task-description {
+  white-space: pre-wrap;
+}
+
+.checklist {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.checklist li {
+  padding: 0.15rem 0;
+}
+
+.checklist-number {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.step-timeline .session-id {
+  font-size: 0.8rem;
+}
+
+.copy-path {
+  font-size: 0.75rem;
+  padding: 0 0.4rem;
+  cursor: pointer;
+}
+
+.decision-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.decision-list li {
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.decision-comment {
+  margin: 0.25rem 0 0;
+  white-space: pre-wrap;
+}

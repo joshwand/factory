@@ -22,6 +22,11 @@ export function formatCost(usd: number): string {
   return `$${usd.toFixed(COST_DECIMALS)}`;
 }
 
+/** A timestamp in the viewer's locale, date and time. */
+export function formatTime(epochMs: number): string {
+  return new Date(epochMs).toLocaleString();
+}
+
 /** Elapsed time of a run: live for active runs (from `now`), the server's figure once finished. */
 export function runElapsedMs(run: RunSummary, now: number): number {
   return isActive(run.state) ? Math.max(0, now - run.createdAt) : run.elapsedMs;
