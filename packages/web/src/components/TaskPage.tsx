@@ -67,7 +67,7 @@ export function runContentKey(state: DataState, runId: number, fallbackState: st
  * reloading and after a failed reload (then `refreshError` is set). Results of superseded
  * requests, including those for a `load` that has since become undefined, are dropped.
  */
-function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): Loaded<T> {
+function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): [Loaded<T>, (data: T) => void] {
   const [state, setState] = useState<Loaded<T>>({ kind: "loading" });
   const keyRef = useRef<string | undefined>(undefined);
   const latest = useRef(0);
@@ -94,7 +94,12 @@ function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): Loaded
     // `load` is rebuilt every render; `key` says when to reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, load === undefined]);
-  return state;
+  /** Replaces the data with a fresher copy and drops any load still in flight. */
+  const setData = useCallback((data: T): void => {
+    latest.current += 1;
+    setState({ kind: "ready", data });
+  }, []);
+  return [state, setData];
 }
 
 function Header(props: { project: string; taskId: string; task?: TaskResponse }) {
@@ -122,10 +127,10 @@ export interface TaskPageProps {
 export function TaskPage({ route, state, now }: TaskPageProps) {
   const { project, taskId } = route;
   const liveKey = taskLiveKey(state, project, taskId);
-  const task = useLoaded(() => fetchTask(project, taskId), `${project}/${taskId}#${taskRunsKey(state, project, taskId)}`);
+  const [task] = useLoaded(() => fetchTask(project, taskId), `${project}/${taskId}#${taskRunsKey(state, project, taskId)}`);
   const runs = task.kind === "ready" ? task.data.runs : [];
   const shown = pickShownRun(runs, route.run);
-  const runData = useLoaded<RunResponse>(
+  const [runData, setRunData] = useLoaded<RunResponse>(
     shown === undefined ? undefined : () => fetchRun(shown.id),
     `${shown?.id ?? "none"}#${liveKey}`,
   );
@@ -178,8 +183,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
       </section>
       {runData.kind === "ready" && shownRunQuestions(shown?.id, runData.data).length > 0 ? (
         <section className="task-section">
-          <h3>Questions</h3>
-          <QuestionList runId={runData.data.run.id} runState={runData.data.run.state} questions={shownRunQuestions(shown?.id, runData.data)} />
+          <QuestionList onReplied={(updated) => setRunData(updated)} runId={runData.data.run.id} runState={runData.data.run.state} questions={shownRunQuestions(shown?.id, runData.data)} />
         </section>
       ) : null}
       {shown !== undefined ? (

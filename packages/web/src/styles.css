@@ -16,6 +16,13 @@
   --needs-border: #e8590c;
   --ok-bg: #e3f4e8;
   --ok-text: #1f5c33;
+  --attention-bg: #fff3d6;
+  --attention-border: #e8590c;
+  --attention-title: #7a2e00;
+  --info-callout-bg: #eaf1fb;
+  --info-callout-border: #2f5fb3;
+  --info-callout-title: #1d3f78;
+  --callout-muted: #4a5663;
 }
 
 * {
@@ -549,6 +556,41 @@ table.runs {
   white-space: pre-wrap;
 }
 
+.admonition {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-left-width: 6px;
+  border-radius: 6px;
+  color: var(--text);
+}
+
+.admonition .muted {
+  color: var(--callout-muted);
+}
+
+.admonition-attention {
+  background: var(--attention-bg);
+  border-color: var(--attention-border);
+}
+
+.admonition-info {
+  background: var(--info-callout-bg);
+  border-color: var(--info-callout-border);
+}
+
+.admonition-title {
+  margin: 0 0 0.4rem;
+  font-weight: 600;
+}
+
+.admonition-attention .admonition-title {
+  color: var(--attention-title);
+}
+
+.admonition-info .admonition-title {
+  color: var(--info-callout-title);
+}
+
 .question-list {
   list-style: none;
   padding: 0;
@@ -577,6 +619,37 @@ table.runs {
 
 .reply-command {
   font-size: 0.85rem;
+}
+
+.reply-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+
+.reply-form label {
+  font-weight: 600;
+}
+
+.reply-text {
+  width: 100%;
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  resize: vertical;
+}
+
+.reply-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.reply-fallback {
+  margin: 0.6rem 0 0;
+  font-size: 0.9rem;
 }
 
 /* A markdown table whose header row has no text shows no header row. */

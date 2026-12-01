@@ -1,8 +1,9 @@
 import { formatCost, formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
-import type { ChecklistItem, DecisionRecord, QuestionRecord, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
+import type { ChecklistItem, DecisionRecord, QuestionRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
 import { isActive } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
+import { ReplyForm, type PostReply } from "./ReplyForm.js";
 
 export const NO_RUNS_MESSAGE = "No runs yet.";
 export const NO_DECISIONS_MESSAGE = "No decisions yet.";
@@ -14,6 +15,12 @@ const STEP_RUNNING_STATE = "running";
 export const WAITING_FOR_REPLY_MESSAGE = "Waiting for your reply";
 export const REPLY_COMMAND_HINT = "Run it, type your answer, then press Ctrl-D.";
 const REPLY_COMMAND_STDIN_ARG = "-";
+export const REPLY_FALLBACK_LABEL = "Or from a terminal:";
+const AWAITING_HUMAN_STATE = "awaiting-human";
+export const ADMONITION_ATTENTION_CLASS = "admonition admonition-attention";
+export const ADMONITION_INFO_CLASS = "admonition admonition-info";
+export const QUESTION_TITLE_ONE = "Question from the agent";
+export const QUESTION_TITLE_MANY = "Questions from the agent";
 
 type TaskRoute = Extract<Route, { page: "task" }>;
 
@@ -261,11 +268,17 @@ export function QuestionList(props: {
   runState: string;
   questions: QuestionRecord[];
   onCopy?: (text: string) => void;
+  post?: PostReply;
+  onReplied?: (run: RunResponse) => void;
 }) {
   if (props.questions.length === 0) return null;
   const onCopy = props.onCopy ?? copyToClipboard;
   const command = replyCommand(props.runId);
+  const replyable = props.runState === AWAITING_HUMAN_STATE && props.questions.some((q) => q.reply === null && q.open);
+  const anyOpen = props.questions.some((q) => q.open);
   return (
+    <div className={anyOpen ? ADMONITION_ATTENTION_CLASS : ADMONITION_INFO_CLASS}>
+    <p className="admonition-title">{props.questions.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}</p>
     <ul className="question-list">
       {props.questions.map((q) => (
         <li key={q.id}>
@@ -278,11 +291,7 @@ export function QuestionList(props: {
             </>
           ) : q.open ? (
             <p className="question-waiting">
-              <strong>{WAITING_FOR_REPLY_MESSAGE}</strong> <code className="reply-command">{command}</code>{" "}
-              <button type="button" className="copy-path" onClick={() => onCopy(command)}>
-                Copy
-              </button>{" "}
-              <span className="muted">{REPLY_COMMAND_HINT}</span>
+              <strong>{WAITING_FOR_REPLY_MESSAGE}</strong>
             </p>
           ) : (
             <p className="muted">{`Not answered (run ${props.runState})`}</p>
@@ -290,5 +299,18 @@ export function QuestionList(props: {
         </li>
       ))}
     </ul>
+    {replyable ? (
+      <>
+        <ReplyForm runId={props.runId} post={props.post} onReplied={props.onReplied} />
+        <p className="reply-fallback muted">
+          {REPLY_FALLBACK_LABEL} <code className="reply-command">{command}</code>{" "}
+          <button type="button" className="copy-path" onClick={() => onCopy(command)}>
+            Copy
+          </button>{" "}
+          <span>{REPLY_COMMAND_HINT}</span>
+        </p>
+      </>
+    ) : null}
+    </div>
   );
 }
