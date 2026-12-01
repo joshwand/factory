@@ -51,7 +51,9 @@ export function replyBodyBytes(text: string): number {
  * Cmd+Enter sends (a held key does not repeat the send). A reply whose request body would exceed
  * the server limit disables Send and shows a too-long message. A failed send keeps the text,
  * shows a message for the error code, marks the box invalid and moves focus back to it.
- * `onReplied` is not called once the form has unmounted.
+ * `onReplied` is called whenever the server accepts the reply, even if the form has unmounted
+ * meanwhile (a live update can end the wait before the request resolves); an unmounted form
+ * skips only its own state updates. The caller decides whether the reply is still relevant.
  */
 export function ReplyForm(props: { runId: number; post?: PostReply; onReplied?: (run: RunResponse) => void }) {
   const post = props.post ?? postReply;
@@ -77,8 +79,7 @@ export function ReplyForm(props: { runId: number; post?: PostReply; onReplied?: 
     setError(null);
     try {
       const updated = await post(props.runId, text);
-      if (!mounted.current) return;
-      setText("");
+      if (mounted.current) setText("");
       props.onReplied?.(updated);
     } catch (caught) {
       if (!mounted.current) return;

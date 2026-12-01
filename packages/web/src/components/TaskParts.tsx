@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, QuestionRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
@@ -275,6 +275,13 @@ export function QuestionList(props: {
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [sent, setSent] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   if (props.questions.length === 0) return null;
   const onCopy = props.onCopy ?? copyToClipboard;
   const command = replyCommand(props.runId);
@@ -282,6 +289,7 @@ export function QuestionList(props: {
   const anyOpen = props.questions.some((q) => q.open);
   const titleId = `question-title-${props.runId}`;
   const onReplied = (run: RunResponse): void => {
+    if (!mounted.current) return;
     setSent(true);
     titleRef.current?.focus();
     props.onReplied?.(run);

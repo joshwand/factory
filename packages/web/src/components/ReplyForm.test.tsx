@@ -168,7 +168,7 @@ describe("ReplyForm behaviour", () => {
     expect(textarea().getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("does not report the reply once the form has unmounted", async () => {
+  it("still reports an accepted reply after the form has unmounted", async () => {
     let finish: (run: RunResponse) => void = () => {};
     const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
     const onReplied = vi.fn();
@@ -178,7 +178,7 @@ describe("ReplyForm behaviour", () => {
     act(() => root!.unmount());
     root = undefined;
     await act(async () => finish(updated));
-    expect(onReplied).not.toHaveBeenCalled();
+    expect(onReplied).toHaveBeenCalledWith(updated);
   });
 });
 
@@ -217,6 +217,39 @@ describe("QuestionList callout accessibility", () => {
     expect(container.querySelector("[role=status]")?.textContent).toBe(REPLY_SENT_MESSAGE);
     expect(document.activeElement).toBe(container.querySelector(".admonition-title"));
     expect(onReplied).toHaveBeenCalledWith(updated);
+  });
+
+  it("announces Reply sent. and focuses the title when a live update unmounts the form before the send resolves", async () => {
+    let finish: (run: RunResponse) => void = () => {};
+    const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
+    const onReplied = vi.fn();
+    const list = (runState: string, question: QuestionRecord): ReactElement => (
+      <QuestionList runId={7} runState={runState} questions={[question]} post={post} onReplied={onReplied} />
+    );
+    mount(list("awaiting-human", open));
+    type("Use main");
+    textarea().focus();
+    await click(sendButton());
+    act(() => root!.render(list("implement", { ...open, open: false, reply: "Use main", repliedAt: 2_000_000 })));
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => finish(updated));
+    expect(container.querySelector("[role=status]")?.textContent).toBe(REPLY_SENT_MESSAGE);
+    expect(document.activeElement).toBe(container.querySelector("h3.admonition-title"));
+    expect(onReplied).toHaveBeenCalledWith(updated);
+  });
+
+  it("ignores a reply that resolves after the question list has unmounted", async () => {
+    let finish: (run: RunResponse) => void = () => {};
+    const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
+    const onReplied = vi.fn();
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} post={post} onReplied={onReplied} />);
+    type("Use main");
+    await click(sendButton());
+    act(() => root!.unmount());
+    root = undefined;
+    await act(async () => finish(updated));
+    expect(onReplied).not.toHaveBeenCalled();
   });
 
   it("copies exactly the reply command", () => {
