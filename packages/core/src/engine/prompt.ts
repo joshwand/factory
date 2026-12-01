@@ -9,7 +9,7 @@ export const implementSummarySchema = z.object({
   left: z.string().describe("What is left to do, or an empty string when nothing"),
   verificationPlan: z
     .string()
-    .describe("The verification plan written before coding, as markdown, updated if the work changed it"),
+    .describe("The final verification plan as markdown: the one saved before coding, with any later change marked as a change"),
   evidence: z
     .string()
     .describe("The files saved in the run's evidence folder, one per line, each with what it shows"),
@@ -26,7 +26,10 @@ function items(value: unknown): string[] {
 export const IMPLEMENT_COMMIT_INSTRUCTION =
   "Commit your work on the current branch at checkpoints (do not push, do not switch branches).";
 export const IMPLEMENT_SUMMARY_INSTRUCTION =
-  "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how), `left` (what is left), `verificationPlan` (your verification plan, as written before coding and corrected if the work changed it) and `evidence` (the files you saved in the evidence folder, one per line, each with what it shows).";
+  "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how), `left` (what is left), `verificationPlan` (the final version of your verification plan: the plan you saved before coding, with any later change marked as a change, written as a plan and not as a report of results) and `evidence` (the files you saved in the evidence folder, one per line, each with what it shows).";
+
+/** File in the run's evidence folder that holds the plan as it was before coding. */
+export const VERIFICATION_PLAN_FILE = "verification-plan.md";
 
 export const VERIFICATION_PLAN_INSTRUCTION = [
   "Before you write any code, write a verification plan. It covers:",
@@ -34,11 +37,28 @@ export const VERIFICATION_PLAN_INSTRUCTION = [
   "- the edge cases you expect (empty or invalid input, error paths, other entry points to the same feature);",
   "- nearby features to re-check for regressions, including ones the test suite does not cover;",
   "- the evidence each check should produce (test output, a log, a screenshot, a transcript).",
-  "The plan is judged against the finished work later, so write it first and do not rewrite it to match what you built. If you change it during the work, say what changed and why in the plan itself.",
+  `Write it in the future tense, as a plan with no results in it. Save it as ${VERIFICATION_PLAN_FILE} in the evidence folder (named below) before you edit any file in the worktree. Do not rewrite or edit that saved file afterwards: it is the record of what you planned before the code existed. If the work changes the plan, say what changed and why in the \`verificationPlan\` field of your final summary, which is the final version of the plan.`,
 ].join("\n");
 
 export const VERIFICATION_PLAN_DECISION_INSTRUCTION =
-  "If the plan involves a material product, architecture or workflow decision, call the `ask_operator` tool with the decision and your recommended option before you start coding, and end your turn.";
+  "If the plan involves a material product, architecture or workflow decision, call the `ask_operator` tool before you start coding and end your turn. Put the draft plan, or the part of it the decision affects, in the question text together with the decision and your recommended option: the operator sees only the question, and no plan is recorded for a step that asks.";
+
+/** Heading of the task's existing plan in the implement prompt. */
+export const EXISTING_PLAN_HEADING = "## Existing implementation plan";
+export const EXISTING_PLAN_INSTRUCTION =
+  "The task already has an implementation plan (above). Build your verification plan on it: keep what it asks for and add what it misses. Factory keeps the existing text and records your plan after it.";
+
+/**
+ * The text to store as the task's plan after a run: the existing plan kept as it is, followed by
+ * this run's plan under its own heading. A plan that is already stored is not added again.
+ */
+export function mergeImplementationPlan(existing: string | null | undefined, runId: number, plan: string): string {
+  const current = existing?.trim() ?? "";
+  const next = plan.trim();
+  if (!current) return next;
+  if (current.includes(next)) return current;
+  return `${current}\n\n## Run ${runId} verification plan\n\n${next}`;
+}
 
 /** Tells the agent where to save the output of the checks it runs. */
 export function evidenceInstruction(evidenceDir: string): string {
@@ -59,6 +79,8 @@ export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, resu
   if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c, i) => `${i + 1}. ${c}`), "");
   const dod = items(task.definitionOfDone);
   if (dod.length) lines.push("## Definition of done", ...dod.map((c, i) => `${i + 1}. ${c}`), "");
+  const existingPlan = task.implementationPlan?.trim();
+  if (existingPlan) lines.push(EXISTING_PLAN_HEADING, existingPlan, "", EXISTING_PLAN_INSTRUCTION, "");
   const references = (task.references ?? []).filter((r) => r.length > 0);
   if (references.length) lines.push("## References", ...references.map((r) => `- ${r}`), "");
   lines.push(

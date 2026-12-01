@@ -66,6 +66,7 @@ class FakeBacklog implements EngineBacklog {
   notes: Array<{ taskId: string; text: string }> = [];
   definitionOfDone = [{ index: 1, text: "Docs updated", checked: false }];
   references = ["docs/design.md"];
+  implementationPlan: string | null = null;
   plans: Array<{ taskId: string; text: string }> = [];
   async setPlan(taskId: string, text: string) {
     this.plans.push({ taskId, text });
@@ -88,6 +89,7 @@ class FakeBacklog implements EngineBacklog {
       acceptanceCriteria: [{ index: 1, text: "It works", checked: false }],
       definitionOfDone: this.definitionOfDone,
       references: this.references,
+      implementationPlan: this.implementationPlan,
     } as never;
   }
   async setStatus(taskId: string, status: string) {
@@ -340,6 +342,50 @@ describe("RunEngine", () => {
       expect((await stat(evidenceDir)).isDirectory()).toBe(true);
       expect(prompt).toContain("`verificationPlan`");
       expect(prompt).toContain("`evidence`");
+    });
+
+    it("tells the agent to save the plan before coding, never rewrite it, and put the draft plan in a question", async () => {
+      queue("TASK-34B");
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      const prompt = runner.inputs[0]!.prompt;
+      expect(prompt).toContain("Save it as verification-plan.md in the evidence folder");
+      expect(prompt).toContain("before you edit any file in the worktree");
+      expect(prompt).toContain("Do not rewrite or edit that saved file afterwards");
+      expect(prompt).toContain("Put the draft plan, or the part of it the decision affects, in the question text");
+      expect(prompt).not.toContain("## Existing implementation plan");
+    });
+
+    it("shows an existing plan under its own heading and keeps its text when the run's plan is recorded", async () => {
+      backlog.implementationPlan = "1. Operator step: check the CLI";
+      queue("TASK-34C");
+      const runner = new FakeRunner(() =>
+        okResult({
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "- Run tests", evidence: "" } },
+        }),
+      );
+      const finished = await engine(runner).processNext();
+      const prompt = runner.inputs[0]!.prompt;
+      expect(prompt).toContain("## Existing implementation plan\n1. Operator step: check the CLI");
+      expect(prompt).toContain("Build your verification plan on it");
+      expect(backlog.plans).toEqual([
+        {
+          taskId: "TASK-34C",
+          text: `1. Operator step: check the CLI\n\n## Run ${finished!.id} verification plan\n\n- Run tests`,
+        },
+      ]);
+    });
+
+    it("does not add a plan that the task already holds", async () => {
+      backlog.implementationPlan = "intro\n\n- Run tests";
+      queue("TASK-34D");
+      const runner = new FakeRunner(() =>
+        okResult({
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "- Run tests", evidence: "" } },
+        }),
+      );
+      await engine(runner).processNext();
+      expect(backlog.plans).toEqual([{ taskId: "TASK-34D", text: "intro\n\n- Run tests" }]);
     });
 
     it("writes the verification plan to the task's Implementation Plan and lists the evidence in the notes", async () => {
@@ -919,6 +965,25 @@ describe("operator questions", () => {
         STEP_STATE.done,
       ]);
       expect(backlog.statuses).toEqual([{ taskId: "TASK-37", status: TEST_STATUSES.review }]);
+    });
+
+    it("writes no plan for an asked step and writes the plan once after the reply resumes the session", async () => {
+      const run = await askedRun("TASK-70", "Which API?");
+      expect(backlog.plans).toEqual([]);
+      expect(backlog.notes).toEqual([]);
+
+      const runner = new FakeRunner(() =>
+        okResult({
+          sessionId: "sess-ask",
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "final plan", evidence: "" } },
+        }),
+      );
+      const eng = engine(runner);
+      await eng.reply(run.id, "Use v2.");
+      eng.start();
+      await eng.idle();
+      expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: "final plan" }]);
+      expect(backlog.notes).toHaveLength(1);
     });
 
     it("does not rerun anything while a question is unanswered", async () => {

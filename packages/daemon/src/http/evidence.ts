@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
+import { type FileHandle, lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { EVIDENCE_DIR, RUNS_DIR } from "@factory/core";
@@ -43,6 +43,22 @@ export interface EvidenceEntry {
 
 export function evidenceRoot(home: string, runId: number): string {
   return path.join(home, RUNS_DIR, String(runId), EVIDENCE_DIR);
+}
+
+/**
+ * The run's evidence root when it is safe to read: it exists, is not a symlink, and its real
+ * path is the one computed from the factory home and run id (so no folder above it is a
+ * symlink either). Otherwise undefined, which callers treat as no evidence.
+ */
+export async function trustedEvidenceRoot(home: string, runId: number): Promise<string | undefined> {
+  const root = evidenceRoot(home, runId);
+  try {
+    if ((await lstat(root)).isSymbolicLink()) return undefined;
+    const expected = path.join(await realpath(home), RUNS_DIR, String(runId), EVIDENCE_DIR);
+    return (await realpath(root)) === expected ? root : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function contentTypeFor(filePath: string): string {

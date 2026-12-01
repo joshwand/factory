@@ -40,6 +40,7 @@ import {
   buildImplementPrompt,
   formatMissingSummaryNotes,
   formatSummaryNotes,
+  mergeImplementationPlan,
   implementSummarySchema,
   type ImplementSummary,
 } from "./prompt.js";
@@ -518,7 +519,8 @@ export class RunEngine {
     }
     if (output?.ok === true && output.value.verificationPlan.trim()) {
       try {
-        await ctx.backlog.setPlan(run.taskId, output.value.verificationPlan);
+        const current = await ctx.backlog.getTask(run.taskId);
+        await ctx.backlog.setPlan(run.taskId, mergeImplementationPlan(current.implementationPlan, runId, output.value.verificationPlan));
       } catch (err) {
         this.options.log?.(`could not write the plan to ${run.taskId} for run ${runId}: ${describe(err)}`);
       }

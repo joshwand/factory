@@ -226,6 +226,34 @@ describe("evidence", () => {
     expect(typeof body.files[1].mtime).toBe("number");
   });
 
+  it("lists and serves nothing when the evidence folder is a symlink to somewhere else", async () => {
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    await writeFile(path.join(target, "secret.txt"), "secret");
+    const other = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-3", state: "review", factoryVersion: "v" });
+    const linked = evidenceRoot(home, other.id);
+    await mkdir(path.dirname(linked), { recursive: true });
+    await symlink(target, linked);
+
+    const list = await sendRaw(server.port, `/api/runs/${other.id}/evidence`, auth);
+    expect(JSON.parse(list.body.toString("utf8")).files).toEqual([]);
+    expect((await sendRaw(server.port, `/api/runs/${other.id}/evidence/secret.txt`, auth)).status).toBe(404);
+  });
+
+  it("lists and serves nothing when the run folder above the evidence folder is a symlink", async () => {
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    await mkdir(path.join(target, "evidence"));
+    await writeFile(path.join(target, "evidence", "secret.txt"), "secret");
+    const other = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-4", state: "review", factoryVersion: "v" });
+    await mkdir(path.dirname(path.dirname(evidenceRoot(home, other.id))), { recursive: true });
+    await symlink(target, path.dirname(evidenceRoot(home, other.id)));
+
+    const list = await sendRaw(server.port, `/api/runs/${other.id}/evidence`, auth);
+    expect(JSON.parse(list.body.toString("utf8")).files).toEqual([]);
+    expect((await sendRaw(server.port, `/api/runs/${other.id}/evidence/secret.txt`, auth)).status).toBe(404);
+  });
+
   it("lists nothing for a run with no evidence folder and 404s an unknown run", async () => {
     const other = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-2", state: "implement", factoryVersion: "v" });
     const reply = await sendRaw(server.port, `/api/runs/${other.id}/evidence`, auth);

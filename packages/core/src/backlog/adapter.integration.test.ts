@@ -152,6 +152,28 @@ describe("backlog adapter against the real CLI", () => {
     expect(await queue.list()).toEqual([]);
   }, 60_000);
 
+  it("holds a plan write while the checkout is off base and replays it in order", async () => {
+    const queue = new InMemoryWriteQueue();
+    const adapter = newAdapter({ queue });
+    const id = await createTask("Held plan");
+
+    await gitRun(["checkout", "-q", "-b", "feature/plan"]);
+    try {
+      await adapter.setPlan(id, "first plan");
+      await adapter.appendNotes(id, "after plan");
+      await adapter.setPlan(id, "second plan");
+      expect((await queue.list()).map((h) => h.op.kind)).toEqual(["set-plan", "append-notes", "set-plan"]);
+    } finally {
+      await gitRun(["checkout", "-q", BASE]);
+    }
+    expect((await adapter.getTask(id)).implementationPlan ?? null).toBeNull();
+
+    expect(await adapter.flushHeld()).toEqual({ flushed: 3, remaining: 0 });
+    const after = await adapter.getTask(id);
+    expect(after.implementationPlan).toBe("second plan");
+    expect(after.implementationNotes).toBe("after plan");
+  }, 60_000);
+
   it("serializes through the realpath of the checkout, so a symlinked path shares the lock", async () => {
     const link = `${repo}-link`;
     await symlink(repo, link);

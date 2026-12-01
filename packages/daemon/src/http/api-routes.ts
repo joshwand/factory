@@ -15,7 +15,7 @@ import {
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
-import { evidenceRoot, listEvidence, openEvidenceFile, streamEvidence } from "./evidence.js";
+import { listEvidence, openEvidenceFile, streamEvidence, trustedEvidenceRoot } from "./evidence.js";
 import type { SseFilter, SseHub } from "./events.js";
 import { HttpError, type Router, readJsonBody } from "./router.js";
 import { type TranscriptFinder, createTranscriptFinder } from "./transcripts.js";
@@ -367,12 +367,14 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
 
   router.get(`${API_PREFIX}/runs/:id/evidence`, async ({ params }) => {
     const run = runById(params.id!);
-    return { runId: run.id, files: await listEvidence(evidenceRoot(deps.home, run.id)) };
+    const root = await trustedEvidenceRoot(deps.home, run.id);
+    return { runId: run.id, files: root ? await listEvidence(root) : [] };
   });
 
   router.get(`${API_PREFIX}/runs/:id/evidence/*path`, async ({ req, res, params }) => {
     const run = runById(params.id!);
-    const file = await openEvidenceFile(evidenceRoot(deps.home, run.id), params.path!);
+    const root = await trustedEvidenceRoot(deps.home, run.id);
+    const file = root ? await openEvidenceFile(root, params.path!) : undefined;
     if (!file) throw new HttpError(STATUS.notFound, "not-found", "evidence file not found");
     await streamEvidence(res, file, req.method === HEAD_METHOD);
     return undefined;
