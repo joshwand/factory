@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseUnifiedDiff } from "./diff.js";
+import { parseDiff, parseUnifiedDiff, unquoteGitPath } from "./diff.js";
 
 const MODIFIED = `diff --git a/a.txt b/a.txt
 index 111..222 100644
@@ -91,5 +91,66 @@ Binary files a/i.png and b/i.png differ
 
   it("returns nothing for an empty diff", () => {
     expect(parseUnifiedDiff("")).toEqual([]);
+  });
+});
+
+describe("parseDiff with the server file list", () => {
+  const stat = (path: string, status: string, added = 0, deleted = 0, oldPath?: string) => ({ path, status, added, deleted, ...(oldPath ? { oldPath } : {}) });
+
+  it("splits a quoted non-ASCII header after a binary file into its own block", () => {
+    const unified = `diff --git a/i.png b/i.png
+index 1..2 100644
+Binary files a/i.png and b/i.png differ
+diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"
+index 1..2 100644
+--- "a/caf\\303\\251.txt"
++++ "b/caf\\303\\251.txt"
+@@ -1 +1 @@
+-a
++b
+`;
+    const { files, matched } = parseDiff(unified, [stat("i.png", "M"), stat("caf\u00e9.txt", "M", 1, 1)]);
+    expect(matched).toBe(true);
+    expect(files.map((f) => [f.newPath, f.status, f.additions, f.deletions])).toEqual([
+      ["i.png", "binary", 0, 0],
+      ["caf\u00e9.txt", "modified", 1, 1],
+    ]);
+    expect(files[0]!.hunks).toHaveLength(0);
+    expect(files[1]!.hunks).toHaveLength(1);
+  });
+
+  it("decodes quoted paths when the list is not available", () => {
+    const [file] = parseUnifiedDiff(`diff --git "a/caf\\303\\251.txt" "b/caf\\303\\251.txt"\n--- "a/caf\\303\\251.txt"\n+++ "b/caf\\303\\251.txt"\n@@ -1 +1 @@\n-a\n+b\n`);
+    expect(file!.newPath).toBe("caf\u00e9.txt");
+    expect(unquoteGitPath('"a\\"b\\tc"')).toBe('a"b\tc');
+  });
+
+  it("keeps a path that contains ' b/'", () => {
+    const { files } = parseDiff(`diff --git a/x b/y.txt b/x b/y.txt\nindex 1..2 100644\n--- a/x b/y.txt\n+++ b/x b/y.txt\n@@ -1 +1 @@\n-a\n+b\n`, [stat("x b/y.txt", "M", 1, 1)]);
+    expect(files[0]).toMatchObject({ oldPath: "x b/y.txt", newPath: "x b/y.txt" });
+    expect(parseUnifiedDiff(`diff --git a/x b/y.txt b/x b/y.txt\n`)[0]!.newPath).toBe("x b/y.txt");
+  });
+
+  it("labels a deleted file in such a folder by its real path", () => {
+    const { files } = parseDiff(`diff --git a/d b/e.txt b/d b/e.txt\ndeleted file mode 100644\nindex 1..0\n--- a/d b/e.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n`, [stat("d b/e.txt", "D", 0, 1)]);
+    expect(files[0]).toMatchObject({ oldPath: "d b/e.txt", newPath: "d b/e.txt", status: "deleted", deletions: 1 });
+  });
+
+  it("uses the list's old path for renames", () => {
+    const { files } = parseDiff(`diff --git a/o.txt b/n.txt\nsimilarity index 100%\nrename from o.txt\nrename to n.txt\n`, [stat("n.txt", "R", 0, 0, "o.txt")]);
+    expect(files[0]).toMatchObject({ oldPath: "o.txt", newPath: "n.txt", status: "renamed" });
+  });
+
+  it("reports a mode-only change", () => {
+    const { files } = parseDiff(`diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n`, [stat("run.sh", "M")]);
+    expect(files[0]!.modeChange).toEqual({ from: "100644", to: "100755" });
+    expect(files[0]!.hunks).toEqual([]);
+  });
+
+  it("falls back to block parsing and reports a mismatch when the counts differ", () => {
+    const result = parseDiff(MODIFIED, [stat("a.txt", "M"), stat("b.txt", "M")]);
+    expect(result.matched).toBe(false);
+    expect(result.files).toHaveLength(1);
+    expect(result.files[0]!.newPath).toBe("a.txt");
   });
 });

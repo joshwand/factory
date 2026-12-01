@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { API_PREFIX, ApiError, evidenceFileUrl, getJson, getText } from "../lib/api.js";
+import { PathLink, handleAppLinkClick } from "../lib/useRoute.js";
 import { isImageArtifact, isTextArtifact, renderEvidenceHtml } from "../lib/evidence.js";
 
 /** The evidence summary file at the evidence root. */
@@ -22,6 +23,8 @@ export interface EvidencePanelProps {
   runId: number;
   /** Builds the in-app viewer URL for a text artifact path (relative to the evidence root). */
   artifactHref: (path: string) => string;
+  /** Changes when the run's evidence may have changed; the evidence reloads while the old content stays visible. */
+  reloadKey?: string;
 }
 
 function errorMessage(error: unknown): string {
@@ -29,12 +32,14 @@ function errorMessage(error: unknown): string {
 }
 
 /** Shows a run's evidence.md rendered as HTML, followed by every evidence file. */
-export function EvidencePanel({ runId, artifactHref }: EvidencePanelProps) {
+export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidencePanelProps) {
   const [state, setState] = useState<State>({ kind: "loading" });
+  const shownRun = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
-    setState({ kind: "loading" });
+    if (shownRun.current !== runId) setState({ kind: "loading" });
+    shownRun.current = runId;
     (async () => {
       const listing = await getJson<{ files: EvidenceFile[] }>(`${API_PREFIX}/runs/${runId}/evidence`);
       const summary = listing.files.some((f) => f.path === EVIDENCE_SUMMARY_FILE)
@@ -42,12 +47,12 @@ export function EvidencePanel({ runId, artifactHref }: EvidencePanelProps) {
         : null;
       if (!cancelled) setState({ kind: "ready", files: listing.files, summary });
     })().catch((error: unknown) => {
-      if (!cancelled) setState({ kind: "error", message: errorMessage(error) });
+      if (!cancelled) setState((previous) => (previous.kind === "ready" ? previous : { kind: "error", message: errorMessage(error) }));
     });
     return () => {
       cancelled = true;
     };
-  }, [runId]);
+  }, [runId, reloadKey]);
 
   const html = useMemo(
     () => (state.kind === "ready" && state.summary !== null ? renderEvidenceHtml(state.summary, runId, artifactHref) : null),
@@ -60,13 +65,13 @@ export function EvidencePanel({ runId, artifactHref }: EvidencePanelProps) {
 
   return (
     <section className="evidence-panel" aria-label="Evidence">
-      {html !== null && <div className="evidence-markdown" dangerouslySetInnerHTML={{ __html: html }} />}
+      {html !== null && <div className="evidence-markdown" onClick={handleAppLinkClick} dangerouslySetInnerHTML={{ __html: html }} />}
       <h3 className="evidence-files-heading">Evidence files</h3>
       <ul className="evidence-files">
         {state.files.map((file) => (
           <li key={file.path} className="evidence-file">
             {isTextArtifact(file.path) ? (
-              <a href={artifactHref(file.path)}>{file.path}</a>
+              <PathLink href={artifactHref(file.path)}>{file.path}</PathLink>
             ) : isImageArtifact(file.path) ? (
               <figure>
                 <figcaption>

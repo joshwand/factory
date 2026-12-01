@@ -20,48 +20,109 @@ export interface DiffFile {
   additions: number;
   deletions: number;
   hunks: DiffHunk[];
+  /** Set when the file's permission bits changed. */
+  modeChange?: { from: string; to: string };
 }
 
-const FILE_HEADER = /^diff --git a\/(.+) b\/(.+)$/;
+/** One entry of the server's file list (core's FileDiffStat). */
+export interface DiffFileStat {
+  path: string;
+  oldPath?: string;
+  status: string;
+  added: number;
+  deleted: number;
+}
+
+export interface ParsedDiff {
+  files: DiffFile[];
+  /** False when the server's file list could not be paired with the diff blocks, so paths are best effort. */
+  matched: boolean;
+}
+
+const FILE_HEADER_PREFIX = "diff --git ";
 const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 const NULL_PATH = "/dev/null";
 const NO_NEWLINE_MARKER = "\\";
 const RENAME_FROM = "rename from ";
 const RENAME_TO = "rename to ";
+const OLD_MODE = "old mode ";
+const NEW_MODE = "new mode ";
+const STATUS_BY_LETTER: Readonly<Record<string, DiffFileStatus>> = { A: "added", M: "modified", D: "deleted", R: "renamed" };
+const SIMPLE_ESCAPES: Readonly<Record<string, number>> = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, '"': 34, "\\": 92 };
+
+/** Decodes git's C-style quoting of a path (octal bytes are UTF-8); unquoted text is returned as is. */
+export function unquoteGitPath(value: string): string {
+  if (value.length < 2 || !value.startsWith('"') || !value.endsWith('"')) return value;
+  const inner = value.slice(1, -1);
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch !== "\\") {
+      bytes.push(...new TextEncoder().encode(ch));
+      continue;
+    }
+    const octal = /^[0-7]{3}/.exec(inner.slice(i + 1));
+    if (octal) {
+      bytes.push(parseInt(octal[0], 8));
+      i += 3;
+    } else {
+      const simple = SIMPLE_ESCAPES[inner[i + 1] ?? ""];
+      if (simple !== undefined) bytes.push(simple);
+      i += 1;
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
 
 /** Strips the `a/` or `b/` prefix and any trailing tab from a ---/+++ path; /dev/null stays as is. */
 function headerPath(value: string): string {
-  const trimmed = value.replace(/\t.*$/, "");
+  const trimmed = unquoteGitPath(value.replace(/\t.*$/, ""));
   return trimmed.startsWith("a/") || trimmed.startsWith("b/") ? trimmed.slice(2) : trimmed;
 }
 
-/** Parses git's unified diff output into per-file entries with hunks and line numbers. */
-export function parseUnifiedDiff(unified: string): DiffFile[] {
-  const files: DiffFile[] = [];
-  let file: DiffFile | null = null;
+/** Best-effort paths from a `diff --git` line: works for unchanged names (`a/P b/P`), else the raw text. */
+function pathsFromHeader(line: string): { oldPath: string; newPath: string } {
+  const rest = line.slice(FILE_HEADER_PREFIX.length);
+  const quoted = /^("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$/.exec(rest);
+  if (quoted) return { oldPath: headerPath(quoted[1]!), newPath: headerPath(quoted[2]!) };
+  const half = (rest.length - 1) / 2;
+  if (Number.isInteger(half) && rest[half] === " " && rest.startsWith("a/") && rest.slice(half + 1).startsWith("b/")) {
+    const a = rest.slice(2, half);
+    const b = rest.slice(half + 3);
+    if (a === b) return { oldPath: a, newPath: b };
+  }
+  return { oldPath: rest, newPath: rest };
+}
+
+/** Splits a unified diff into blocks, each starting at a line that begins with `diff --git `. */
+function splitBlocks(unified: string): string[][] {
+  const blocks: string[][] = [];
+  for (const line of unified.split("\n")) {
+    if (line.startsWith(FILE_HEADER_PREFIX)) blocks.push([line]);
+    else blocks.at(-1)?.push(line);
+  }
+  return blocks;
+}
+
+/** Parses one block's hunks, line numbers, mode change and header-derived hints. */
+function parseBlock(block: string[]): DiffFile {
+  const file: DiffFile = { ...pathsFromHeader(block[0]!), status: "modified", additions: 0, deletions: 0, hunks: [] };
   let hunk: DiffHunk | null = null;
   let oldNo = 0;
   let newNo = 0;
   let isNew = false;
   let isDeleted = false;
+  let oldMode: string | undefined;
+  let newMode: string | undefined;
 
-  for (const line of unified.split("\n")) {
-    const header = FILE_HEADER.exec(line);
-    if (header) {
-      file = { oldPath: header[1]!, newPath: header[2]!, status: "modified", additions: 0, deletions: 0, hunks: [] };
-      files.push(file);
-      hunk = null;
-      isNew = false;
-      isDeleted = false;
-      continue;
-    }
-    if (!file) continue;
-
+  for (const line of block.slice(1)) {
     if (hunk === null) {
       if (line.startsWith("new file mode")) isNew = true;
       else if (line.startsWith("deleted file mode")) isDeleted = true;
-      else if (line.startsWith(RENAME_FROM)) file.oldPath = line.slice(RENAME_FROM.length);
-      else if (line.startsWith(RENAME_TO)) file.newPath = line.slice(RENAME_TO.length);
+      else if (line.startsWith(OLD_MODE)) oldMode = line.slice(OLD_MODE.length).trim();
+      else if (line.startsWith(NEW_MODE)) newMode = line.slice(NEW_MODE.length).trim();
+      else if (line.startsWith(RENAME_FROM)) file.oldPath = unquoteGitPath(line.slice(RENAME_FROM.length));
+      else if (line.startsWith(RENAME_TO)) file.newPath = unquoteGitPath(line.slice(RENAME_TO.length));
       else if (line.startsWith("Binary files ") || line.startsWith("GIT binary patch")) file.status = "binary";
       else if (line.startsWith("--- ")) {
         const p = headerPath(line.slice(4));
@@ -99,5 +160,27 @@ export function parseUnifiedDiff(unified: string): DiffFile[] {
       hunk.lines.push({ kind: "meta", text: line });
     }
   }
-  return files;
+  if (oldMode !== undefined && newMode !== undefined) file.modeChange = { from: oldMode, to: newMode };
+  return file;
+}
+
+/**
+ * Parses git's unified diff into per-file entries. Blocks split at every `diff --git ` line.
+ * When `stats` (the server's file list, in the same order) has one entry per block, paths,
+ * status and counts come from it; otherwise they are read from the block and `matched` is false.
+ */
+export function parseDiff(unified: string, stats?: readonly DiffFileStat[]): ParsedDiff {
+  const parsed = splitBlocks(unified).map(parseBlock);
+  if (stats === undefined || stats.length !== parsed.length) return { files: parsed, matched: false };
+  const files = parsed.map((file, i): DiffFile => {
+    const stat = stats[i]!;
+    const status = file.status === "binary" ? "binary" : (STATUS_BY_LETTER[stat.status] ?? file.status);
+    return { ...file, oldPath: stat.oldPath ?? stat.path, newPath: stat.path, status, additions: stat.added, deletions: stat.deleted };
+  });
+  return { files, matched: true };
+}
+
+/** Parses a unified diff without the server's file list; paths are best effort. */
+export function parseUnifiedDiff(unified: string): DiffFile[] {
+  return parseDiff(unified).files;
 }

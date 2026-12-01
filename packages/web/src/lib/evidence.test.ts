@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evidenceFileUrl } from "./api.js";
-import { renderEvidenceHtml, resolveEvidencePath } from "./evidence.js";
+import { FORBIDDEN_ATTRIBUTES, FORBIDDEN_TAGS, renderEvidenceHtml, resolveEvidencePath } from "./evidence.js";
 
 const viewer = (p: string): string => `/viewer/${p}`;
 const render = (md: string): string => renderEvidenceHtml(md, 7, viewer);
@@ -54,6 +54,26 @@ describe("renderEvidenceHtml", () => {
     expect(plain?.getAttribute("rel")).toBe("noopener noreferrer");
     expect(top?.getAttribute("href")).toBe("#section");
     expect(top?.hasAttribute("target")).toBe(false);
+  });
+
+  it("removes forms, media, inline styles and srcset", () => {
+    const html = render(
+      '<form action="/x"><input name="a"><button>go</button><textarea></textarea><select></select></form>\n\n<video src="v.mp4" poster="p.png"></video><audio src="a.mp3"></audio><map name="m"><area href="x.txt"></map>\n\n<p style="background:url(http://e.x/a)">hi</p><img src="a.png" srcset="http://e.x/b.png 2x"><a href="x.txt" download="y">d</a>',
+    );
+    for (const tag of FORBIDDEN_TAGS) expect(html).not.toMatch(new RegExp(`<${tag}[\\s>]`));
+    for (const attr of FORBIDDEN_ATTRIBUTES) expect(html).not.toMatch(new RegExp(`\\s${attr}=`));
+    expect(html).toContain("hi");
+  });
+
+  it("keeps relative links to files whose names contain a colon", () => {
+    const doc = parse(render("[c](foo:bar.txt) [d](dir/a:b.log) [e](http://e.x/a:b)"));
+    const hrefs = [...doc.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["/viewer/foo:bar.txt", "/viewer/dir/a:b.log", "http://e.x/a:b"]);
+  });
+
+  it("still strips obfuscated javascript links", () => {
+    const doc = parse(render('<a href="jav&#x09;ascript:alert(1)">x</a> <a href=" JavaScript:alert(1)">y</a>'));
+    for (const a of doc.querySelectorAll("a")) expect(a.hasAttribute("href")).toBe(false);
   });
 
   it("does not leave its hook installed between calls", () => {

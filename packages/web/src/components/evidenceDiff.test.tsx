@@ -1,7 +1,7 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ArtifactViewer } from "./ArtifactViewer.js";
-import { DiffView } from "./DiffView.js";
+import { AUTO_COLLAPSE_LINES, DiffFileBlock, DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 
 describe("evidence and diff components", () => {
@@ -22,5 +22,30 @@ describe("evidence and diff components", () => {
 
   it("DiffView server-renders its loading line", () => {
     expect(renderToString(<DiffView runId={1} />)).toContain("Loading diff");
+  });
+
+  const diffFile = (lines: number) => ({
+    oldPath: "a.txt",
+    newPath: "a.txt",
+    status: "modified" as const,
+    additions: lines,
+    deletions: 0,
+    hunks: [{ header: "@@ -0,0 +1 @@", lines: Array.from({ length: lines }, (_, i) => ({ kind: "add" as const, text: `row${i}`, newNo: i + 1 })) }],
+  });
+
+  it("DiffFileBlock renders hunk rows for small files and skips them for large collapsed ones", () => {
+    expect(renderToString(<DiffFileBlock file={diffFile(3)} index={0} />)).toContain("row2");
+    const large = renderToString(<DiffFileBlock file={diffFile(AUTO_COLLAPSE_LINES + 1)} index={0} />);
+    expect(large).not.toContain("row0");
+    expect(large).toContain("a.txt");
+  });
+
+  it("DiffFileBlock shows a mode-only change", () => {
+    const file = { ...diffFile(0), hunks: [], modeChange: { from: "100644", to: "100755" } };
+    expect(renderToString(<DiffFileBlock file={file} index={0} />)).toContain("mode 100644 -&gt; 100755");
+  });
+
+  it("EvidencePanel accepts a reload key", () => {
+    expect(renderToString(<EvidencePanel runId={1} artifactHref={(p) => p} reloadKey="done:4" />)).toContain("Loading evidence");
   });
 });

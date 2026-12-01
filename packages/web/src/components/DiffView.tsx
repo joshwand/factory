@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { API_PREFIX, ApiError, getJson } from "../lib/api.js";
-import { type DiffFile, parseUnifiedDiff } from "../lib/diff.js";
+import { type DiffFile, type DiffFileStat, parseDiff } from "../lib/diff.js";
 
 /** A file with more diff lines than this starts collapsed. */
 export const AUTO_COLLAPSE_LINES = 400;
@@ -16,14 +16,18 @@ const HTTP_CONFLICT = 409;
 
 interface DiffResponse {
   mergeBase: string;
-  files: { path: string; status: string; added: number; deleted: number }[];
+  files: DiffFileStat[];
   unified: string;
 }
 
-type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; files: DiffFile[] };
+type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; files: DiffFile[]; matched: boolean };
+
+export const UNMATCHED_FILE_LIST_MESSAGE = "The server's file list could not be matched to the diff, so file names and counts below are read from the diff text and may be incomplete.";
 
 export interface DiffViewProps {
   runId: number;
+  /** Changes when the run's diff may have changed; the diff reloads while the old one stays visible. */
+  reloadKey?: string;
 }
 
 function describeError(error: unknown): string {
@@ -47,27 +51,72 @@ function lineCount(file: DiffFile): number {
 
 const LINE_PREFIX = { add: "+", del: "-", context: " ", meta: "" } as const;
 
+function modeLabel(file: DiffFile): string | null {
+  return file.modeChange ? `mode ${file.modeChange.from} -> ${file.modeChange.to}` : null;
+}
+
+/** One file's collapsible block; the hunk rows are only built once the block is open. */
+export function DiffFileBlock(props: { file: DiffFile; index: number }) {
+  const { file, index } = props;
+  const [open, setOpen] = useState(lineCount(file) <= AUTO_COLLAPSE_LINES);
+  const mode = modeLabel(file);
+  return (
+    <details id={fileAnchor(index)} className="diff-file" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>
+        <span className="diff-file-name">{fileLabel(file)}</span>{" "}
+        <span className={`diff-status-tag diff-status-${file.status}`}>{file.status}</span>{" "}
+        <span className="diff-count-add">+{file.additions}</span> <span className="diff-count-del">-{file.deletions}</span>
+        {mode !== null && <> <span className="diff-mode">{mode}</span></>}
+      </summary>
+      {open && file.status === "binary" && <p className="diff-status">Binary file not shown.</p>}
+      {open && mode !== null && file.hunks.length === 0 && file.status !== "binary" && <p className="diff-status">File mode changed: {mode}.</p>}
+      {open &&
+        file.hunks.map((hunk) => (
+          <table key={hunk.header} className="diff-hunk">
+            <tbody>
+              <tr className="diff-line diff-line-hunk">
+                <td colSpan={3}>{hunk.header}</td>
+              </tr>
+              {hunk.lines.map((line, i) => (
+                <tr key={i} className={`diff-line diff-line-${line.kind}`}>
+                  <td className="diff-no">{line.oldNo ?? ""}</td>
+                  <td className="diff-no">{line.newNo ?? ""}</td>
+                  <td className="diff-text">
+                    {LINE_PREFIX[line.kind]}
+                    {line.text}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ))}
+    </details>
+  );
+}
+
 /** Shows a run's diff against its merge base: a file list, then each file's hunks. */
-export function DiffView({ runId }: DiffViewProps) {
+export function DiffView({ runId, reloadKey = "" }: DiffViewProps) {
   const [state, setState] = useState<State>({ kind: "loading" });
+  const shownRun = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let cancelled = false;
-    setState({ kind: "loading" });
+    if (shownRun.current !== runId) setState({ kind: "loading" });
+    shownRun.current = runId;
     getJson<DiffResponse>(`${API_PREFIX}/runs/${runId}/diff`).then(
       (diff) => {
-        if (!cancelled) setState({ kind: "ready", files: parseUnifiedDiff(diff.unified) });
+        if (!cancelled) setState({ kind: "ready", ...parseDiff(diff.unified, diff.files) });
       },
       (error: unknown) => {
-        if (!cancelled) setState({ kind: "error", message: describeError(error) });
+        if (!cancelled) setState((previous) => (previous.kind === "ready" ? previous : { kind: "error", message: describeError(error) }));
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [runId]);
+  }, [runId, reloadKey]);
 
-  const files = useMemo(() => (state.kind === "ready" ? state.files : []), [state]);
+  const files = state.kind === "ready" ? state.files : [];
 
   if (state.kind === "loading") return <p className="diff-status">Loading diff...</p>;
   if (state.kind === "error") return <p className="diff-error" role="alert">{state.message}</p>;
@@ -75,9 +124,10 @@ export function DiffView({ runId }: DiffViewProps) {
 
   return (
     <section className="diff-view" aria-label="Diff">
+      {state.kind === "ready" && !state.matched && <p className="warning">{UNMATCHED_FILE_LIST_MESSAGE}</p>}
       <ul className="diff-file-list">
         {files.map((file, index) => (
-          <li key={`${file.oldPath}:${file.newPath}`}>
+          <li key={`${index}:${file.oldPath}:${file.newPath}`}>
             <a href={`#${fileAnchor(index)}`}>{fileLabel(file)}</a>{" "}
             <span className={`diff-status-tag diff-status-${file.status}`}>{file.status}</span>{" "}
             <span className="diff-count-add">+{file.additions}</span> <span className="diff-count-del">-{file.deletions}</span>
@@ -85,33 +135,7 @@ export function DiffView({ runId }: DiffViewProps) {
         ))}
       </ul>
       {files.map((file, index) => (
-        <details key={`${file.oldPath}:${file.newPath}`} id={fileAnchor(index)} className="diff-file" open={lineCount(file) <= AUTO_COLLAPSE_LINES}>
-          <summary>
-            <span className="diff-file-name">{fileLabel(file)}</span>{" "}
-            <span className={`diff-status-tag diff-status-${file.status}`}>{file.status}</span>{" "}
-            <span className="diff-count-add">+{file.additions}</span> <span className="diff-count-del">-{file.deletions}</span>
-          </summary>
-          {file.status === "binary" && <p className="diff-status">Binary file not shown.</p>}
-          {file.hunks.map((hunk) => (
-            <table key={hunk.header} className="diff-hunk">
-              <tbody>
-                <tr className="diff-line diff-line-hunk">
-                  <td colSpan={3}>{hunk.header}</td>
-                </tr>
-                {hunk.lines.map((line, i) => (
-                  <tr key={i} className={`diff-line diff-line-${line.kind}`}>
-                    <td className="diff-no">{line.oldNo ?? ""}</td>
-                    <td className="diff-no">{line.newNo ?? ""}</td>
-                    <td className="diff-text">
-                      {LINE_PREFIX[line.kind]}
-                      {line.text}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          ))}
-        </details>
+        <DiffFileBlock key={`${index}:${file.oldPath}:${file.newPath}`} file={file} index={index} />
       ))}
     </section>
   );

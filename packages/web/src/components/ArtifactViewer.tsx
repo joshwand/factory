@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { evidenceFileUrl, getText } from "../lib/api.js";
+import { PathLink } from "../lib/useRoute.js";
 import { isImageArtifact, isTextArtifact } from "../lib/evidence.js";
 
 /** Characters of a text artifact shown before the rest is left to the raw file link. */
@@ -69,7 +70,7 @@ export function ArtifactViewer({ runId, path, backHref }: ArtifactViewerProps) {
   return (
     <section className="artifact-viewer">
       <p>
-        <a href={backHref}>Back</a>
+        <PathLink href={backHref}>Back</PathLink>
       </p>
       <h3 className="artifact-title">{path}</h3>
       {body}
