@@ -19,7 +19,6 @@ const REPLY_COMMAND_STDIN_ARG = "-";
 export const REPLY_FALLBACK_LABEL = "Or from a terminal:";
 const AWAITING_HUMAN_STATE = "awaiting-human";
 export const ADMONITION_ATTENTION_CLASS = "admonition admonition-attention";
-export const ADMONITION_INFO_CLASS = "admonition admonition-info";
 export const REPLY_SENT_MESSAGE = "Reply sent.";
 export const QUESTION_TITLE_ONE = "Question from the agent";
 export const QUESTION_TITLE_MANY = "Questions from the agent";
@@ -261,11 +260,51 @@ export function replyCommand(runId: number): string {
   return `factory reply ${runId} ${REPLY_COMMAND_STDIN_ARG}`;
 }
 
+/** One question with its asked time and its reply, or a note that it was never answered. */
+function QuestionItem(props: { question: QuestionRecord; runState: string }) {
+  const q = props.question;
+  return (
+    <li>
+      <p className="question-text">{q.question}</p>
+      <span className="muted">Asked {formatTime(q.askedAt)}</span>
+      {q.reply !== null ? (
+        <>
+          <p className="question-reply">{q.reply}</p>
+          <span className="muted">Replied {q.repliedAt === null ? EMPTY_CELL : formatTime(q.repliedAt)}</span>
+        </>
+      ) : q.open ? (
+        <p className="question-waiting">
+          <strong>{WAITING_FOR_REPLY_MESSAGE}</strong>
+        </p>
+      ) : (
+        <p className="muted">{`Not answered (run ${props.runState})`}</p>
+      )}
+    </li>
+  );
+}
+
 /**
- * Questions the run's agent asked the operator, oldest first, as plain text. An answered
- * question shows its reply; an open one (the run waits for it) shows the reply command with a
- * Copy button and a hint; any other unanswered one says it was not answered.
- * Renders nothing when there are no questions.
+ * Questions that are no longer open (answered, or never answered because the run moved on),
+ * oldest first, as plain history with no admonition. Renders nothing when there are none.
+ */
+export function QuestionHistory(props: { runState: string; questions: QuestionRecord[] }) {
+  const closed = props.questions.filter((q) => !q.open);
+  if (closed.length === 0) return null;
+  return (
+    <ul className="question-list">
+      {closed.map((q) => (
+        <QuestionItem key={q.id} question={q} runState={props.runState} />
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The questions the run's agent asked that still wait for the operator, in an attention box
+ * with the reply form and, as a fallback, the reply command with a Copy button and a hint.
+ * Questions that are no longer open are left to `QuestionHistory`. After a reply is accepted
+ * it keeps showing "Reply sent." even once no question is open. Renders nothing when no
+ * question is open and no reply was sent.
  */
 export function QuestionList(props: {
   runId: number;
@@ -276,6 +315,7 @@ export function QuestionList(props: {
   onReplied?: (run: RunResponse) => void;
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const sentRef = useRef<HTMLParagraphElement>(null);
   const [sent, setSent] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -284,11 +324,21 @@ export function QuestionList(props: {
       mounted.current = false;
     };
   }, []);
-  if (props.questions.length === 0) return null;
+  const open = props.questions.filter((q) => q.open);
+  const sentOnly = sent && open.length === 0;
+  useEffect(() => {
+    if (sentOnly) sentRef.current?.focus();
+  }, [sentOnly]);
+  if (open.length === 0) {
+    return sent ? (
+      <p className="reply-sent muted" role="status" aria-live="polite" tabIndex={-1} ref={sentRef}>
+        {REPLY_SENT_MESSAGE}
+      </p>
+    ) : null;
+  }
   const onCopy = props.onCopy ?? copyToClipboard;
   const command = replyCommand(props.runId);
-  const replyable = props.runState === AWAITING_HUMAN_STATE && props.questions.some((q) => q.reply === null && q.open);
-  const anyOpen = props.questions.some((q) => q.open);
+  const replyable = props.runState === AWAITING_HUMAN_STATE && open.some((q) => q.reply === null);
   const titleId = `question-title-${props.runId}`;
   const onReplied = (run: RunResponse): void => {
     if (!mounted.current) return;
@@ -297,31 +347,16 @@ export function QuestionList(props: {
     props.onReplied?.(run);
   };
   return (
-    <div className={anyOpen ? ADMONITION_ATTENTION_CLASS : ADMONITION_INFO_CLASS} role="region" aria-labelledby={titleId}>
+    <div className={ADMONITION_ATTENTION_CLASS} role="region" aria-labelledby={titleId}>
     <h3 className="admonition-title" id={titleId} ref={titleRef} tabIndex={-1}>
-      {props.questions.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}
+      {open.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}
     </h3>
     <p className="reply-sent muted" role="status" aria-live="polite">
       {sent ? REPLY_SENT_MESSAGE : ""}
     </p>
     <ul className="question-list">
-      {props.questions.map((q) => (
-        <li key={q.id}>
-          <p className="question-text">{q.question}</p>
-          <span className="muted">Asked {formatTime(q.askedAt)}</span>
-          {q.reply !== null ? (
-            <>
-              <p className="question-reply">{q.reply}</p>
-              <span className="muted">Replied {q.repliedAt === null ? EMPTY_CELL : formatTime(q.repliedAt)}</span>
-            </>
-          ) : q.open ? (
-            <p className="question-waiting">
-              <strong>{WAITING_FOR_REPLY_MESSAGE}</strong>
-            </p>
-          ) : (
-            <p className="muted">{`Not answered (run ${props.runState})`}</p>
-          )}
-        </li>
+      {open.map((q) => (
+        <QuestionItem key={q.id} question={q} runState={props.runState} />
       ))}
     </ul>
     {replyable ? (

@@ -7,7 +7,7 @@ import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../l
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
 import { ArtifactViewer } from "./ArtifactViewer.js";
-import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionList, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
+import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionHistory, QuestionList, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
 import { DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 
@@ -216,6 +216,12 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
             <h3>Steps</h3>
             {runData.kind === "ready" ? <StepTimeline steps={runData.data.steps} /> : runData.kind === "error" ? <p className="error">{runData.message}</p> : <p className="muted">Loading steps...</p>}
           </section>
+          {runData.kind === "ready" && shownRunQuestions(shown.id, runData.data).some((q) => !q.open) ? (
+            <section className="task-section">
+              <h3>Questions</h3>
+              <QuestionHistory runState={runData.data.run.state} questions={shownRunQuestions(shown.id, runData.data)} />
+            </section>
+          ) : null}
           <section className="task-section">
             <h3>Decisions</h3>
             {runData.kind === "ready" ? <DecisionHistory decisions={runData.data.decisions} /> : <p className="muted">Loading decisions...</p>}
