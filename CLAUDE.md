@@ -29,3 +29,7 @@ Read `_memory/basicTruths/` before other exploration. The design is
 `_memory/knowledgeBase/designs/factory-design.md`; reference notes on vsagent,
 Backlog.md and the existing manual workflow are in `_memory/knowledgeBase/reference/`.
 Node is managed by asdf: prefix shell commands with `export PATH="$HOME/.asdf/shims:$PATH"`.
+
+For screenshots and checks of the web app, use headless Playwright in its own browser
+process. Do not use chrome-devtools MCP or any tool that attaches to the user's running
+Chrome unless the user asks for that browser.
