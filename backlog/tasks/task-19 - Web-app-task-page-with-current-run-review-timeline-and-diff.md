@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-11-30T19:22:36Z'
+updated_date: '2026-12-01T04:44:14Z'
 labels:
   - m3
   - web
@@ -61,6 +61,11 @@ Verification plan (artifacts go to _memory/knowledgeBase/evidence/TASK-19/)
 
 Edge cases: task with no runs; run with no evidence folder; artifacts but no evidence.md; diff 409 (branch removed, as can happen after merge) shown as a message; evidence.md with raw HTML or script; links with ../ or absolute paths; binary files and renames in the diff; very large diff; unknown task id (404 message); an earlier run selected; a run still in progress (no evidence yet).
 Nearby features to re-check: board card and Needs-you links into the task page, runs view, project filter on a task page, live event stream and its reconnect banner.
+
+Decisions (user, 2026-11-30)
+- Session link: each step shows its transcript as a file link (plus a copy-path button, because browsers block file:// links from an http page). factoryd finds the transcript by session id under the Claude Code projects folder (`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<session-id>.jsonl`), reading only; GET /api/runs/:id adds `transcriptPath` (or null) per step. An in-app session viewer is TASK-42.
+- Description and criteria: the `detail` field on the task route, read through the backlog CLI per request.
+- Built by subagents: wave 1 daemon API (Sonnet) and web evidence and diff components (Sonnet) in parallel; wave 2 the task page itself (Sonnet); then an independent review by a different model.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
