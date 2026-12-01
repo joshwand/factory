@@ -298,6 +298,28 @@ describe("evidence", () => {
     expect(log.warn).toHaveBeenCalledWith("evidence root refused", expect.objectContaining({ runId: other.id }));
   });
 
+  it("logs a refused evidence root once per run and reason, however often it is requested", async () => {
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    await server.close();
+    await start({ log });
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    const first = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-7", state: "review", factoryVersion: "v" });
+    const second = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-8", state: "review", factoryVersion: "v" });
+    for (const run of [first, second]) {
+      await mkdir(path.dirname(evidenceRoot(home, run.id)), { recursive: true });
+      await symlink(target, evidenceRoot(home, run.id));
+    }
+
+    for (let i = 0; i < 3; i++) {
+      await sendRaw(server.port, `/api/runs/${first.id}/evidence`, auth);
+      await sendRaw(server.port, `/api/runs/${first.id}/evidence/secret.txt`, auth);
+    }
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    await sendRaw(server.port, `/api/runs/${second.id}/evidence`, auth);
+    expect(log.warn).toHaveBeenCalledTimes(2);
+  });
+
   it("returns the expected real path and refuses files outside it after the root is swapped for a symlink", async () => {
     const check = await trustedEvidenceRoot(home, runId);
     const realRoot = path.join(await realpath(home), "runs", String(runId), "evidence");

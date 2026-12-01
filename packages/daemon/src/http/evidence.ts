@@ -65,15 +65,20 @@ function errorCode(error: unknown): string | undefined {
  * Checks the run's evidence root. It is trusted when the folder exists, is not itself a
  * symlink, and its real path equals the real path of the factory home joined with
  * runs/<id>/evidence (so no folder above it is a symlink either). A refused root is logged
- * as a warning naming the run; unexpected errors (for example permissions) are logged and
+ * as a warning naming the run, once per run id and reason for the lifetime of `warned`; unexpected errors (for example permissions) are logged and
  * count as no evidence.
  */
-export async function trustedEvidenceRoot(home: string, runId: number, log: Logger = silentLogger): Promise<EvidenceRootCheck> {
+export async function trustedEvidenceRoot(
+  home: string,
+  runId: number,
+  log: Logger = silentLogger,
+  warned: Set<string> = new Set(),
+): Promise<EvidenceRootCheck> {
   const root = evidenceRoot(home, runId);
   try {
-    if ((await lstat(root)).isSymbolicLink()) return refused(log, runId, "evidence folder is a symlink");
+    if ((await lstat(root)).isSymbolicLink()) return refused(log, warned, runId, "evidence folder is a symlink");
     const expected = path.join(await realpath(home), RUNS_DIR, String(runId), EVIDENCE_DIR);
-    if ((await realpath(root)) !== expected) return refused(log, runId, "evidence folder resolves outside the expected path");
+    if ((await realpath(root)) !== expected) return refused(log, warned, runId, "evidence folder resolves outside the expected path");
     return { kind: "trusted", root: expected };
   } catch (error) {
     if (MISSING_PATH_CODES.has(errorCode(error) ?? "")) return { kind: "none" };
@@ -82,9 +87,17 @@ export async function trustedEvidenceRoot(home: string, runId: number, log: Logg
   }
 }
 
-function refused(log: Logger, runId: number, reason: string): EvidenceRootCheck {
-  log.warn("evidence root refused", { runId, reason });
+function refused(log: Logger, warned: Set<string>, runId: number, reason: string): EvidenceRootCheck {
+  warnRefusedOnce(log, warned, runId, reason);
   return { kind: "rejected" };
+}
+
+/** Logs a refused evidence root once per run id and reason; `warned` holds the pairs already logged. */
+export function warnRefusedOnce(log: Logger, warned: Set<string>, runId: number, reason: string): void {
+  const key = `${runId}\0${reason}`;
+  if (warned.has(key)) return;
+  warned.add(key);
+  log.warn("evidence root refused", { runId, reason });
 }
 
 export function contentTypeFor(filePath: string): string {

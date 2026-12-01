@@ -382,17 +382,27 @@ verify or review step yet.
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
-  `Session <id>:` with `Changed/Verified/Left/Evidence` lines and one `Plan file:` line
+  `Session <id>:` with `Changed/Verified/Left/Evidence` lines and a `Plan file:` line
   (`checkPlanFile`: `missing`, `saved before the first commit`, `written after the first
   commit (file <time>, first commit <time>)` or `saved (no commits to compare)`; it
   compares the mtime of `verification-plan.md` in the evidence folder, in whole seconds,
-  with the first commit after baseSha, and never blocks the run). The plan is written
+  with the first commit after baseSha, found with `git log --reverse --first-parent`
+  by author time, so a merge of the base branch is not counted and an amended commit keeps
+  its time). The line is left out, and the failure logged, when the check itself fails; it
+  never blocks the run. The plan is written
   with `BacklogAdapter.mergePlan` (write op `merge-plan {taskId, runId, text}`): when the
   write is applied, under the checkout mutex and also when replayed from the held-write
-  queue, it reads the task and `mergeRunPlan` (`backlog/plan.ts`) stores the plan under
-  `## Run <id> verification plan`, including the first run's. A section for the same run id
-  is replaced (it ends at the next level 1 or 2 heading, so the agent is told to use
-  level 3 or deeper headings), otherwise a section is appended; text outside run sections
+  queue, it reads the task and `mergeRunPlan` (`backlog/plan.ts`) stores the plan as the
+  heading `## Run <id> verification plan`, the body, then the end marker line
+  `<!-- factory:end run <id> plan -->`, including the first run's. The read, merge and
+  write are repeated on every lock-collision retry, so an operator edit made meanwhile is
+  kept. A section for the same run id is the heading through its end marker, and only
+  the text between those two lines is replaced; headings and `#` lines inside code fences
+  do not matter. A section written without an end marker (older builds) ends at the next
+  `## Run <n> verification plan` heading outside code fences, or at the end of the text;
+  replacing it adds the marker. Otherwise a section is appended. A held merge whose task
+  cannot be read (missing, archived, invalid view) is logged and dropped so it does not
+  block the writes behind it. Text outside run sections
   is the operator's and is kept unchanged; a plan is never skipped because its text
   appears in the existing plan. Nothing is written for an asked step or an empty plan; a
   failed write is logged. `setPlan` (full replacement) still exists on the adapter but the

@@ -20,10 +20,16 @@ interface Loaded {
 }
 
 /** Shown when the daemon refused the run's evidence folder. */
-export const EVIDENCE_REJECTED_NOTICE = "The evidence folder for this run was replaced by a link and is not shown.";
+export const EVIDENCE_REJECTED_NOTICE = "The evidence folder for this run is a link or resolves elsewhere, so it is not shown.";
 
 export function EvidenceRejectedNotice() {
   return <p className="error" role="alert">{EVIDENCE_REJECTED_NOTICE}</p>;
+}
+
+/** The panel for a run with no listed files: the refusal notice when the folder was refused, else the empty line. */
+export function EvidenceEmpty({ rootRejected }: { rootRejected: boolean }) {
+  if (rootRejected) return <EvidenceRejectedNotice />;
+  return <p className="evidence-status">This run has no evidence yet.</p>;
 }
 
 type State = { kind: "loading" } | { kind: "error"; message: string } | ({ kind: "ready"; refreshError?: string } & Loaded);
@@ -72,7 +78,7 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
   if (state.kind === "error") return <p className="evidence-error" role="alert">Could not load evidence: {state.message}</p>;
   const refreshNotice = state.refreshError !== undefined ? <p className="error">Could not refresh: {state.refreshError}</p> : null;
   const rejectedNotice = state.rootRejected ? <EvidenceRejectedNotice /> : null;
-  if (state.files.length === 0) return <>{refreshNotice}{rejectedNotice}<p className="evidence-status">This run has no evidence yet.</p></>;
+  if (state.files.length === 0) return <>{refreshNotice}<EvidenceEmpty rootRejected={state.rootRejected} /></>;
 
   return (
     <section className="evidence-panel" aria-label="Evidence">
