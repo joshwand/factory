@@ -1,4 +1,4 @@
-export type DiffFileStatus = "added" | "deleted" | "modified" | "renamed" | "binary";
+export type DiffFileStatus = "added" | "deleted" | "modified" | "renamed" | "binary" | "typechange";
 export type DiffLineKind = "add" | "del" | "context" | "meta";
 
 export interface DiffLine {
@@ -47,7 +47,10 @@ const RENAME_FROM = "rename from ";
 const RENAME_TO = "rename to ";
 const OLD_MODE = "old mode ";
 const NEW_MODE = "new mode ";
-const STATUS_BY_LETTER: Readonly<Record<string, DiffFileStatus>> = { A: "added", M: "modified", D: "deleted", R: "renamed" };
+const STATUS_BY_LETTER: Readonly<Record<string, DiffFileStatus>> = { A: "added", M: "modified", D: "deleted", R: "renamed", T: "typechange" };
+const TYPE_CHANGE_LETTER = "T";
+/** Git writes a type change (for example file to symlink) as a delete block followed by an add block. */
+const TYPE_CHANGE_BLOCKS = 2;
 const SIMPLE_ESCAPES: Readonly<Record<string, number>> = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, '"': 34, "\\": 92 };
 
 /** Decodes git's C-style quoting of a path (octal bytes are UTF-8); unquoted text is returned as is. */
@@ -166,17 +169,32 @@ function parseBlock(block: string[]): DiffFile {
 
 /**
  * Parses git's unified diff into per-file entries. Blocks split at every `diff --git ` line.
- * When `stats` (the server's file list, in the same order) has one entry per block, paths,
+ * When `stats` (the server's file list, in the same order) has one entry per block (a type change `T` entry covers two consecutive blocks), paths,
  * status and counts come from it; otherwise they are read from the block and `matched` is false.
  */
 export function parseDiff(unified: string, stats?: readonly DiffFileStat[]): ParsedDiff {
-  const parsed = splitBlocks(unified).map(parseBlock);
-  if (stats === undefined || stats.length !== parsed.length) return { files: parsed, matched: false };
-  const files = parsed.map((file, i): DiffFile => {
-    const stat = stats[i]!;
+  const blocks = splitBlocks(unified).map(parseBlock);
+  if (stats === undefined) return { files: blocks, matched: false };
+  const typeChanges = stats.filter((stat) => stat.status === TYPE_CHANGE_LETTER).length;
+  if (stats.length + typeChanges !== blocks.length) return { files: blocks, matched: false };
+  const files: DiffFile[] = [];
+  let next = 0;
+  for (const stat of stats) {
+    const isTypeChange = stat.status === TYPE_CHANGE_LETTER;
+    const group = blocks.slice(next, next + (isTypeChange ? TYPE_CHANGE_BLOCKS : 1));
+    next += group.length;
+    const file = group[0]!;
     const status = file.status === "binary" ? "binary" : (STATUS_BY_LETTER[stat.status] ?? file.status);
-    return { ...file, oldPath: stat.oldPath ?? stat.path, newPath: stat.path, status, additions: stat.added, deletions: stat.deleted };
-  });
+    files.push({
+      ...file,
+      oldPath: stat.oldPath ?? stat.path,
+      newPath: stat.path,
+      status,
+      additions: stat.added,
+      deletions: stat.deleted,
+      hunks: group.flatMap((block) => block.hunks),
+    });
+  }
   return { files, matched: true };
 }
 

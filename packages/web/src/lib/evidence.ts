@@ -49,7 +49,7 @@ export const FORBIDDEN_TAGS: readonly string[] = [
 ];
 
 /** Attributes dropped from evidence HTML: inline styles, responsive image sources and download or submit targets. */
-export const FORBIDDEN_ATTRIBUTES: readonly string[] = ["style", "srcset", "poster", "download", "action"];
+export const FORBIDDEN_ATTRIBUTES: readonly string[] = ["style", "srcset", "poster", "download", "action", "background", "cite"];
 
 /** True when the reference starts with a known URL scheme (after ignoring characters browsers skip). */
 function hasKnownScheme(value: string): boolean {
