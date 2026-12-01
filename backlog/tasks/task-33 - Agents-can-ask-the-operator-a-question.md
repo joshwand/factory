@@ -1,11 +1,11 @@
 ---
 id: TASK-33
 title: Agents can ask the operator a question
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-29T02:31:53Z'
-updated_date: '2026-12-01T20:52:08Z'
+updated_date: '2026-12-01T21:00:44Z'
 labels:
   - m2
   - engine
@@ -24,18 +24,18 @@ An unattended agent that hits a material decision, an unexpected scope change or
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every agent step has a factory-provided MCP tool that records a question and tells the agent to end its turn
-- [ ] #2 After that turn the step ends, the run waits in awaiting-human, and the question is stored on the run and added as a task comment
-- [ ] #3 A reply resumes the same session with the reply as the next prompt (CLI command for now; the web app uses the same path later)
-- [ ] #4 Step prompts tell agents to ask rather than guess, narrow scope or substitute an easier task
-- [ ] #5 Demonstrated once live: a session asks, the reply resumes it, and the run continues
+- [x] #1 Every agent step has a factory-provided MCP tool that records a question and tells the agent to end its turn
+- [x] #2 After that turn the step ends, the run waits in awaiting-human, and the question is stored on the run and added as a task comment
+- [x] #3 A reply resumes the same session with the reply as the next prompt (CLI command for now; the web app uses the same path later)
+- [x] #4 Step prompts tell agents to ask rather than guess, narrow scope or substitute an easier task
+- [x] #5 Demonstrated once live: a session asks, the reply resumes it, and the run continues
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -159,6 +159,8 @@ Browser check after review 3 found one more: "Reply sent." and the focus move we
 - Daemon process and CLI (`factoryd.ts`, `cli.ts`, `reply.ts`, `reply.test.ts`, `engine-host.test.ts`): engine reply wired into the server, `factory reply`, shutdown test.
 - Web (`lib/api.ts`, `lib/api.test.ts`, `lib/types.ts`, `ReplyForm.tsx`, `ReplyForm.test.tsx`, `TaskPage.tsx`, `TaskPage.reply.test.tsx`, `TaskParts.tsx`, `TaskParts.test.tsx`, `styles.css`): reply client, the reply box, the callout, run reload after a reply.
 - Docs (`systemArchitecture.md`, `repoStructure.md`, `factory-design.md`).
+
+Approved by the user 2026-12-01 with one change (the Run cell shows the global run id, c5d01b7, screenshot ../../_memory/knowledgeBase/evidence/TASK-33/run-id.png). Merged into main as 37e730b. Full run on main after the merge: web Tests 150 passed (150); core Tests 194 passed / 2 skipped (196); daemon Tests 106 passed (106).
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -182,3 +184,9 @@ User 2026-12-01: add a reply box to the task page so a waiting question can be a
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Any agent step gets an always-loaded ask_operator tool (in-process MCP server factory). After asking, the step ends asked, the run waits in awaiting-human, the question is stored (questions table) and commented on the task, and the task stays In Progress. The operator answers in the task page (amber callout with a reply box) or with factory reply <run-id> -; both use POST /api/runs/:id/reply, and the engine resumes the same session with the reply. Implement prompts tell agents to ask rather than guess. Built by Sonnet agents; three Opus reviews and two browser checks, all findings fixed; seven live runs on a scratch repo. Follow-ups: TASK-44 (asdf backlog shim when factoryd starts outside a .tool-versions folder); the Codex reviewer (TASK-35) needs its own way to offer the tool; the web reply size limit is a copy of the server constant.
+<!-- SECTION:FINAL_SUMMARY:END -->

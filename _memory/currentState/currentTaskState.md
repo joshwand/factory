@@ -5,7 +5,7 @@ Build the read-only web slice (TASK-18 board, TASK-19 task page; TASK-17 HTTP AP
 done) so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
 
 ## Current mode
-TASK-19 (task page) done, merged c433179. Next: m2 starting with TASK-33.
+TASK-33 (operator questions) done, merged 37e730b. Next: TASK-34 (verification plan before coding), then TASK-12 and TASK-14.
 
 ## Current status
 - m1 complete. The design was reworked on 2026-11-28 (verification plan, human
@@ -47,6 +47,7 @@ TASK-19 (task page) done, merged c433179. Next: m2 starting with TASK-33.
 2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
 
 ## Action log
+- 2026-12-01: TASK-33 approved and merged (37e730b); closed. ask_operator tool, questions table, POST /api/runs/:id/reply, factory reply CLI, task page callout with reply box. Live demos in /tmp/task33-scratch with FACTORY_HOME=/tmp/task33-home (port 4848). TASK-44 filed (asdf backlog shim). The user's factoryd (pid in /tmp/factoryd-main.pid) still runs pre-TASK-33 code until restarted; migration 3 applies on restart.
 - 2026-11-30: TASK-19 approved and merged (c433179); closed.
 - 2026-11-30: TASK-19 built by Sonnet agents in three waves plus two fix rounds after two Opus reviews; browser-checked against run 1; Pending Review. TASK-42 (in-app transcript viewer) filed.
 - 2026-11-30: TASK-18 approved after three review rounds and merged (e9bf4af); closed.
