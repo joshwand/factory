@@ -271,11 +271,14 @@ stateDiagram-v2
   tip.
 - **Operator questions**: any agent step can stop and ask the operator a
   question or raise an issue (user requirement, 2026-11-28), through a small
-  factory-provided MCP tool that records the question and tells the agent to end
-  its turn. The run waits in `awaiting-human` with the question shown on its page
-  and as a task comment; the reply goes through the same comment box as a
-  send-back and resumes the same session. Step prompts tell agents to ask rather
-  than guess, narrow scope or substitute an easier task.
+  factory-provided MCP tool (`ask_operator`) that records the question and tells
+  the agent to end its turn. The step ends in state `asked` and the run waits in
+  `awaiting-human`; the task stays in its active status. Several questions in one
+  turn get one reply. The question is on the run's API response and in a task
+  comment (the web page display comes with the web review work). The reply goes
+  to `POST /api/runs/:id/reply`, for now through `factory reply`, later the web
+  comment box (TASK-20), and resumes the same session. Step prompts tell agents to
+  ask rather than guess, narrow scope or substitute an easier task.
 - **Human intervention and exception flows** (user, 2026-11-28). Work outside
   factory is allowed; these rules keep it from conflicting with a run:
   1. *Reopen a done task*: move it back to `ready` with the trigger assignee. A
