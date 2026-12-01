@@ -124,6 +124,8 @@ export interface ApiDeps {
   watcherStatus?: WatcherStatusFn;
   /** Defaults to no statuses for every project. */
   projectStatuses?: ProjectStatusesFn;
+  /** Whether a project path is listed in the global config. Defaults to true for every path. */
+  isProjectConfigured?: (mainPath: string) => boolean;
   resolveBaseBranch?: BaseBranchResolver;
   /** Defaults to reading through core's BacklogAdapter in the project's main checkout. */
   readTaskDetail?: TaskDetailReader;
@@ -164,8 +166,8 @@ function notFound(what: string, id: string): HttpError {
   return new HttpError(STATUS.notFound, "not-found", `${what} ${id} not found`);
 }
 
-function projectBySlug(store: Store, slug: string): Project {
-  const project = store.listProjects().find((p) => p.slug === slug);
+function projectBySlug(store: Store, slug: string, isConfigured: (mainPath: string) => boolean): Project {
+  const project = store.listProjects().find((p) => p.slug === slug && isConfigured(p.mainPath));
   if (!project) throw notFound("project", slug);
   return project;
 }
@@ -212,6 +214,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   const warnedEvidenceRoots = new Set<string>();
   const watcherStatus = deps.watcherStatus ?? (() => "not-watched" as const);
   const projectStatuses = deps.projectStatuses ?? (() => ({ statuses: [], doneStatus: null }));
+  const isConfigured = deps.isProjectConfigured ?? (() => true);
   const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
   const readTaskDetail = deps.readTaskDetail ?? createTaskDetailReader(resolveBaseBranch);
   const findTranscript = deps.findTranscript ?? createTranscriptFinder();
@@ -234,7 +237,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   };
 
   router.get(`${API_PREFIX}/projects`, () => ({
-    projects: store.listProjects().map((p) => {
+    projects: store.listProjects().filter((p) => isConfigured(p.mainPath)).map((p) => {
       const open = store.listOpenRuns(p.id);
       const byState: Record<string, number> = {};
       for (const run of open) byState[run.state] = (byState[run.state] ?? 0) + 1;
@@ -253,7 +256,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   }));
 
   router.get(`${API_PREFIX}/projects/:slug/tasks`, ({ params }) => {
-    const project = projectBySlug(store, params.slug!);
+    const project = projectBySlug(store, params.slug!, isConfigured);
     const holds = new Map(store.listTaskHolds(project.id).map((h) => [h.taskId, h]));
     const openRuns = new Map<string, Run>();
     for (const run of store.listOpenRuns(project.id)) openRuns.set(run.taskId, run);
@@ -272,7 +275,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   });
 
   router.get(`${API_PREFIX}/projects/:slug/tasks/:taskId`, async ({ params }) => {
-    const project = projectBySlug(store, params.slug!);
+    const project = projectBySlug(store, params.slug!, isConfigured);
     const taskId = validTaskId(params.taskId!);
     const snapshot = store.getTaskSnapshot(project.id, taskId);
     if (!snapshot) throw notFound("task", `${project.slug}/${taskId}`);
@@ -291,7 +294,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.get(`${API_PREFIX}/runs`, ({ query }) => {
     const slug = query.get("project");
     const state = query.get("state");
-    const project = slug === null ? undefined : projectBySlug(store, slug);
+    const project = slug === null ? undefined : projectBySlug(store, slug, isConfigured);
     const slugs = new Map(store.listProjects().map((p) => [p.id, p.slug]));
     const at = now();
     return {
@@ -395,7 +398,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   router.get(`${API_PREFIX}/events`, ({ res, query }) => {
     const filter: SseFilter = {};
     const slug = query.get("project");
-    if (slug !== null) filter.projectId = projectBySlug(store, slug).id;
+    if (slug !== null) filter.projectId = projectBySlug(store, slug, isConfigured).id;
     const runParam = query.get("run");
     if (runParam !== null) filter.runId = runById(runParam).id;
     deps.sse.open(res, filter);

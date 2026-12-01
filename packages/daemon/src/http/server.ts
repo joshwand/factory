@@ -30,6 +30,7 @@ export interface HttpServerOptions {
   watcherStatus?: WatcherStatusFn;
   /** Statuses per project main path; defaults to none. */
   projectStatuses?: ProjectStatusesFn;
+  isProjectConfigured?: (mainPath: string) => boolean;
   /** Answers POST /api/runs/:id/reply, normally `(id, text) => engine.reply(id, text)`; without it the route answers 503. */
   reply?: ReplyFn;
   /** Interval between SSE heartbeat comments; defaults to SSE_HEARTBEAT_MS. */
@@ -59,6 +60,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     sse,
     ...(options.watcherStatus ? { watcherStatus: options.watcherStatus } : {}),
     ...(options.projectStatuses ? { projectStatuses: options.projectStatuses } : {}),
+    ...(options.isProjectConfigured ? { isProjectConfigured: options.isProjectConfigured } : {}),
     ...(options.resolveBaseBranch ? { resolveBaseBranch: options.resolveBaseBranch } : {}),
     ...(options.readTaskDetail ? { readTaskDetail: options.readTaskDetail } : {}),
     ...(options.claudeProjectsDir ? { findTranscript: createTranscriptFinder(options.claudeProjectsDir) } : {}),

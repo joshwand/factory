@@ -190,6 +190,23 @@ describe("read routes", () => {
     ]);
   });
 
+  it("hides projects whose path is no longer in the global config", async () => {
+    seed();
+    const filtered = await startHttpServer({
+      store, token, home, port: 0, now: () => NOW, webDistDir: path.join(home, "no-dist"),
+      isProjectConfigured: (mainPath) => mainPath === "/p/alpha",
+    });
+    try {
+      const get = (p: string) => send(filtered.port, { path: p, headers: { authorization: `Bearer ${token}` } });
+      expect((await get("/api/projects")).body.projects.map((p: { slug: string }) => p.slug)).toEqual(["alpha"]);
+      expect((await get("/api/projects/alpha/tasks")).status).toBe(200);
+      expect((await get("/api/projects/beta/tasks")).status).toBe(404);
+      expect((await get("/api/runs?project=beta")).status).toBe(404);
+    } finally {
+      await filtered.close();
+    }
+  });
+
   it("lists a project's tasks with hold and open run, keeping projects apart", async () => {
     const { run } = seed();
     const alpha = await api("/api/projects/alpha/tasks");

@@ -16,10 +16,21 @@ export interface ProjectStatuses {
 /** Statuses per project main path, as of the last project sync. */
 export class ProjectStatusRegistry {
   private byPath = new Map<string, ProjectStatuses>();
+  private configuredPaths = new Set<string>();
 
   /** Replaces everything known with the given entries. */
   replace(entries: Iterable<[string, ProjectStatuses]>): void {
     this.byPath = new Map(entries);
+  }
+
+  /** Replaces the set of project paths listed in the global config (enabled or not). */
+  setConfigured(paths: Iterable<string>): void {
+    this.configuredPaths = new Set(paths);
+  }
+
+  /** Whether the path is listed in the global config as of the last project sync. */
+  isConfigured(mainPath: string): boolean {
+    return this.configuredPaths.has(mainPath);
   }
 
   /** Empty statuses and no done status for a project that is disabled or unknown. */
@@ -74,6 +85,7 @@ export async function syncProjects(
     if (row) store.setProjectError(row.id, null);
   }
   statusRegistry?.replace(statusEntries);
+  statusRegistry?.setConfigured(configured);
   await target.sync(watched);
   log.info("projects synced", { watched: watched.map((p) => p.path), disabled: disabled.length });
   return { watched: watched.map((p) => p.path), disabled };

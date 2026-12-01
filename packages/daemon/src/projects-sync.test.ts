@@ -109,6 +109,24 @@ describe("project cleanup in syncProjects", () => {
   });
 });
 
+describe("configured project paths", () => {
+  it("tracks only the paths currently listed in config.yml, including invalid ones", async () => {
+    const keep = await makeProject(projectsRoot, "keep", FACTORY_YML);
+    const gone = await makeProject(projectsRoot, "gone", FACTORY_YML);
+    const broken = await makeProject(projectsRoot, "broken", "statusMap: nope\n");
+    const store = Store.open(":memory:");
+    try {
+      const registry = new ProjectStatusRegistry();
+      await syncProjects({ projects: [keep, gone, broken] } as GlobalConfig, store, new FakeWatchers(), silentLogger, registry);
+      expect([keep, gone, broken].map((p) => registry.isConfigured(p))).toEqual([true, true, true]);
+      await syncProjects({ projects: [keep, broken] } as GlobalConfig, store, new FakeWatchers(), silentLogger, registry);
+      expect([keep, gone, broken].map((p) => registry.isConfigured(p))).toEqual([true, false, true]);
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe("factoryd project syncing", () => {
   it("watches valid projects at startup and records invalid ones as disabled", async () => {
     const good = await makeProject(projectsRoot, "good", FACTORY_YML);
