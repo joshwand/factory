@@ -97,6 +97,24 @@ export const PREPARE_DIR = "prepare";
 export const EVIDENCE_DIR = "evidence";
 export const prepareLogName = (index: number): string => `${String(index + 1).padStart(2, "0")}-setup.log`;
 
+/** Evidence step: layout of the evidence folder and the text factory stores in it. */
+export const EVIDENCE_FILE = "evidence.md";
+/** Folder inside the evidence folder that holds what factory captured itself. */
+export const FACTORY_CAPTURE_DIR = "factory";
+export const GIT_LOG_FILE = "git-log.txt";
+export const DIFF_STAT_FILE = "diffstat.txt";
+/** Folder inside the capture folder that holds copies of the prepare step's setup logs. */
+export const CAPTURED_PREPARE_DIR = "prepare";
+/** Note stored for an acceptance criterion, DoD item or check the verify report left out. */
+export const NO_RESULT_NOTE = "no result reported";
+/** Text stored for a report entry that names an acceptance criterion or DoD item the task does not have. */
+export const UNMATCHED_ITEM_TEXT = "(no such item in the task)";
+
+/** Host and URL pattern of the run page in the factory web app, used in links written to task notes. */
+export const WEB_APP_HOST = "127.0.0.1";
+export const runPageUrl = (webPort: number, projectSlug: string, taskId: string, runId: number): string =>
+  `http://${WEB_APP_HOST}:${webPort}/p/${encodeURIComponent(projectSlug)}/t/${encodeURIComponent(taskId)}?run=${runId}`;
+
 /** A single worktree.setup command is killed and the run blocked after this long. */
 export const SETUP_COMMAND_TIMEOUT_MS = 15 * 60_000;
 

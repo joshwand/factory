@@ -87,6 +87,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       home,
       version,
       log,
+      webPort: () => http!.port,
       runner: options.runner,
       ...(loaded.ok ? { budgets: loaded.value.budgets, models: loaded.value.models } : {}),
     });

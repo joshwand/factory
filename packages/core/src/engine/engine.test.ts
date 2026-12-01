@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -21,9 +21,10 @@ import { ReplyError, RunEngine, type EngineBacklog } from "./engine.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
-import { prepareOutputDir } from "./prepare.js";
+import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
+const TEST_WEB_PORT = 4321;
 const ALWAYS_LOAD_META_KEY = "anthropic/alwaysLoad";
 
 function okResult(overrides: Partial<SessionResult> = {}): SessionResult {
@@ -65,6 +66,7 @@ class FakeBacklog implements EngineBacklog {
   comments: Array<{ taskId: string; text: string; author: string }> = [];
   failComment = false;
   notes: Array<{ taskId: string; text: string }> = [];
+  acceptanceCriteria = [{ index: 1, text: "It works", checked: false }];
   definitionOfDone = [{ index: 1, text: "Docs updated", checked: false }];
   references = ["docs/design.md"];
   implementationPlan: string | null = null;
@@ -87,7 +89,7 @@ class FakeBacklog implements EngineBacklog {
       dependencies: [],
       description: "Do the thing",
       comments: [],
-      acceptanceCriteria: [{ index: 1, text: "It works", checked: false }],
+      acceptanceCriteria: this.acceptanceCriteria,
       definitionOfDone: this.definitionOfDone,
       references: this.references,
       implementationPlan: this.implementationPlan,
@@ -129,6 +131,7 @@ function engine(runner: SessionRunner, config: Record<string, unknown> = {}, set
     setupTimeoutMs,
     log,
     env: process.env,
+    webPort: () => TEST_WEB_PORT,
     store,
     runner,
     factoryHome: home,
@@ -167,13 +170,14 @@ describe("RunEngine", () => {
       ["worktree", "done"],
       ["prepare", "done"],
       ["implement", "done"],
+      ["evidence", "done"],
     ]);
     const transitions = store
       .listEvents({ projectId: project.id })
       .reverse()
       .filter((e) => e.kind === "run.stateChanged")
       .map((e) => (e.payload as { to: string }).to);
-    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "awaiting-human"]);
+    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "evidence", "awaiting-human"]);
 
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
     expect(backlog.comments).toHaveLength(1);
@@ -260,6 +264,7 @@ describe("RunEngine", () => {
         budgets: budgetsSchema.parse({}),
         models: modelsSchema.parse({}),
         env: { ...process.env, FACTORY_TEST_ALLOWED: "yes", FACTORY_TEST_DENIED: "no" },
+        webPort: () => TEST_WEB_PORT,
         resolveProject: async () => ({
           path: repo,
           backlogDir: "backlog",
@@ -512,7 +517,7 @@ describe("RunEngine", () => {
       );
       const finished = await engine(runner).processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
-      expect(backlog.notes).toEqual([
+      expect(backlog.notes.slice(0, 1)).toEqual([
         { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests\nPlan file: missing" },
       ]);
     });
@@ -529,7 +534,7 @@ describe("RunEngine", () => {
       const finished = await engine(runner).processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
-      expect(backlog.notes).toHaveLength(1);
+      expect(backlog.notes).toHaveLength(2);
       expect(backlog.notes[0]!.text).toBe(
         "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff\nPlan file: missing",
       );
@@ -660,11 +665,12 @@ describe("RunEngine", () => {
     expect(store.listSteps(run.id).filter((s) => s.role === "worktree")).toHaveLength(1);
   });
 
-  it("does not rerun a finished implement session when only the hand-off was cut short", async () => {
+  it("does not rerun a finished implement session when only the evidence step was cut short", async () => {
     const run = queue("TASK-9");
     await engine(new FakeRunner()).processNext();
-    // As if factoryd stopped after the implement step finished but before awaiting-human.
-    store.updateRun(run.id, { state: RUN_STATE.implement });
+    // As if factoryd stopped while the evidence step was running.
+    store.updateRun(run.id, { state: RUN_STATE.evidence });
+    store.updateStep(store.listSteps(run.id).find((s) => s.role === "evidence")!.id, { state: STEP_STATE.interrupted });
     backlog.statuses = [];
 
     const runner = new FakeRunner();
@@ -1063,7 +1069,7 @@ describe("operator questions", () => {
       eng.start();
       await eng.idle();
       expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: `${runPlanHeading(run.id)}\n\nfinal plan\n\n${runPlanEndMarker(run.id)}` }]);
-      expect(backlog.notes).toHaveLength(1);
+      expect(backlog.notes).toHaveLength(2);
     });
 
     it("does not rerun anything while a question is unanswered", async () => {
@@ -1114,5 +1120,343 @@ describe("operator questions", () => {
       expect((await engine(none).processNext())!.state).toBe(RUN_STATE.blocked);
       expect(none.inputs).toHaveLength(0);
     });
+  });
+});
+
+describe("evidence step", () => {
+  const WRITE_UP = "# What I verified\n\nEverything, twice.";
+  const reportWith = (overrides: Record<string, unknown> = {}) => ({
+    writeUp: WRITE_UP,
+    criteria: [
+      { kind: "ac", number: 1, result: "pass", artifacts: ["tests/out.log"], note: "ran the suite" },
+      { kind: "dod", number: 1, result: "pass", artifacts: ["docs.txt"], note: "docs read" },
+    ],
+    checks: [{ name: "lint", result: "pass", artifacts: ["tests/out.log"], note: "clean" }],
+    ...overrides,
+  });
+
+  /** An implement session that saves files in the evidence folder, commits, and leaves a verify step with this report behind. */
+  const sessionWith =
+    (report: unknown, files: Record<string, string> = { "tests/out.log": "all green\n", "docs.txt": "docs\n" }, extra?: (evidenceDir: string, cwd: string) => Promise<void>) =>
+    async (input: SessionRunInput) => {
+      const runId = store.getStep(input.stepId)!.runId;
+      const dir = evidenceOutputDir(home, runId);
+      await mkdir(dir, { recursive: true });
+      for (const [name, text] of Object.entries(files)) {
+        await mkdir(dirname(join(dir, name)), { recursive: true });
+        await writeFile(join(dir, name), text);
+      }
+      await gitIn(input.cwd, "commit", "-q", "--allow-empty", "-m", "work done");
+      if (report !== undefined) store.saveStepOutput(store.createStep({ runId, role: "verify", state: STEP_STATE.done }).id, report);
+      await extra?.(dir, input.cwd);
+      return okResult();
+    };
+
+  const evidenceDirOf = (run: Run) => evidenceOutputDir(home, run.id);
+  const evidenceNote = () => backlog.notes.find((n) => n.text.startsWith("Evidence for run"))!.text;
+
+  it("writes evidence.md with the write-up, artifact links and captured files, and leaves cited artifacts untouched", async () => {
+    const run = queue("TASK-80");
+    const finished = await engine(new FakeRunner(sessionWith(reportWith())), { worktree: { setup: ["echo setup-ran"] } }).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+
+    const dir = evidenceDirOf(run);
+    const md = await readFile(join(dir, "evidence.md"), "utf8");
+    expect(md).toContain("# Evidence for TASK-80: Title TASK-80");
+    expect(md).toContain(`Branch: factory/TASK-80-r1`);
+    expect(md).toContain(`Base commit: ${finished!.baseSha}`);
+    expect(md).toContain("work done");
+    expect(md).toContain(WRITE_UP);
+    expect(md).toContain("[tests/out.log](tests/out.log)");
+    expect(md).toContain("[factory/git-log.txt](factory/git-log.txt)");
+    expect(md).toContain("[factory/prepare/01-setup.log](factory/prepare/01-setup.log)");
+    expect(md).toContain("| implement | done |");
+    expect(await readFile(join(dir, "tests", "out.log"), "utf8")).toBe("all green\n");
+
+    expect((await readdir(join(dir, "factory"))).sort()).toEqual(["diffstat.txt", "git-log.txt", "prepare"]);
+    expect(await readFile(join(dir, "factory", "git-log.txt"), "utf8")).toContain("work done");
+    expect(await readFile(join(dir, "factory", "diffstat.txt"), "utf8")).toBe("");
+    expect(await readFile(join(dir, "factory", "prepare", "01-setup.log"), "utf8")).toContain("setup-ran");
+  });
+
+  it("stores a result per criterion, DoD item and check, each linked to its artifacts", async () => {
+    const run = queue("TASK-81");
+    await engine(new FakeRunner(sessionWith(reportWith()))).processNext();
+    expect(store.listEvidenceResults(run.id)).toMatchObject([
+      { kind: "ac", number: 1, text: "It works", result: "pass", artifacts: ["tests/out.log"], note: "ran the suite" },
+      { kind: "dod", number: 1, text: "Docs updated", result: "pass", artifacts: ["docs.txt"], note: "docs read" },
+      { kind: "check", number: null, name: "lint", result: "pass", artifacts: ["tests/out.log"], note: "clean" },
+    ]);
+  });
+
+  it("turns a pass that cites a missing file into a fail with the reason", async () => {
+    const run = queue("TASK-82");
+    const report = reportWith({ criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: ["nope.log"], note: "claimed" }] });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    const ac = store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!;
+    expect(ac).toMatchObject({ result: "fail", artifacts: [] });
+    expect(ac.note).toContain('artifact "nope.log" dropped: the file does not exist');
+    expect(ac.note).toContain("cites no valid artifact");
+  });
+
+  it("turns a pass that cites no artifact into a fail", async () => {
+    const run = queue("TASK-83");
+    const report = reportWith({ criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: [], note: "trust me" }] });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")).toMatchObject({ result: "fail" });
+  });
+
+  it("keeps a fail a fail and drops only the invalid artifact of a pass that also cites a valid one", async () => {
+    const run = queue("TASK-84");
+    const report = reportWith({
+      criteria: [
+        { kind: "ac", number: 1, result: "fail", artifacts: ["tests/out.log", "gone.log"], note: "broke" },
+        { kind: "dod", number: 1, result: "pass", artifacts: ["gone.log", "docs.txt"], note: "ok" },
+      ],
+    });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    const results = store.listEvidenceResults(run.id);
+    expect(results.find((r) => r.kind === "ac")).toMatchObject({ result: "fail", artifacts: ["tests/out.log"] });
+    expect(results.find((r) => r.kind === "dod")).toMatchObject({ result: "pass", artifacts: ["docs.txt"] });
+  });
+
+  it("stores an omitted criterion and DoD item as fail with 'no result reported', with the task's current text", async () => {
+    const run = queue("TASK-85");
+    const report = reportWith({ criteria: [], checks: [] });
+    await engine(
+      new FakeRunner(
+        sessionWith(report, {}, async () => {
+          backlog.acceptanceCriteria = [{ index: 1, text: "It works, reworded", checked: false }];
+        }),
+      ),
+    ).processNext();
+    expect(store.listEvidenceResults(run.id)).toMatchObject([
+      { kind: "ac", number: 1, text: "It works, reworded", result: "fail", note: "no result reported" },
+      { kind: "dod", number: 1, text: "Docs updated", result: "fail", note: "no result reported" },
+    ]);
+  });
+
+  it("stores every item as 'no result reported' when verify has not run, and says so", async () => {
+    const run = queue("TASK-86");
+    await engine(new FakeRunner()).processNext();
+    expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.result, r.note])).toEqual([
+      ["ac", "fail", "no result reported"],
+      ["dod", "fail", "no result reported"],
+    ]);
+    const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
+    expect(md).toContain("Verify has not run");
+    expect(evidenceNote()).toContain("0 pass, 2 fail");
+    expect(evidenceNote()).toContain("Verify has not run");
+  });
+
+  it("handles a task with no acceptance criteria and no definition of done", async () => {
+    const run = queue("TASK-87");
+    backlog.acceptanceCriteria = [];
+    backlog.definitionOfDone = [];
+    const finished = await engine(new FakeRunner()).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(store.listEvidenceResults(run.id)).toEqual([]);
+    expect(evidenceNote()).toContain("0 pass, 0 fail");
+  });
+
+  it("refuses artifacts that escape the evidence folder: dot-dot, absolute, home and a symlink out", async () => {
+    const run = queue("TASK-88");
+    const outside = await mkdtemp(join(tmpdir(), "factory-outside-"));
+    await writeFile(join(outside, "secret.txt"), "secret");
+    const report = reportWith({
+      criteria: [
+        { kind: "ac", number: 1, result: "pass", artifacts: ["../../../state.db"], note: "" },
+        { kind: "dod", number: 1, result: "pass", artifacts: ["/etc/passwd", "~/x", "link/secret.txt", "linkfile.txt"], note: "" },
+      ],
+      checks: [],
+    });
+    try {
+      await engine(
+        new FakeRunner(
+          sessionWith(report, {}, async (dir) => {
+            await symlink(outside, join(dir, "link"));
+            await symlink(join(outside, "secret.txt"), join(dir, "linkfile.txt"));
+          }),
+        ),
+      ).processNext();
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+    const results = store.listEvidenceResults(run.id);
+    for (const r of results) expect(r).toMatchObject({ result: "fail", artifacts: [] });
+    const dod = results.find((r) => r.kind === "dod")!;
+    expect(dod.note).toContain('artifact "/etc/passwd" dropped: the path is not relative');
+    expect(dod.note).toContain('artifact "~/x" dropped: the path is not relative');
+    expect(dod.note).toContain('artifact "link/secret.txt" dropped: the path leaves the evidence folder');
+    expect(dod.note).toContain('artifact "linkfile.txt" dropped: the path leaves the evidence folder');
+    expect(results.find((r) => r.kind === "ac")!.note).toContain("the path leaves the evidence folder");
+  });
+
+  it("keeps a report entry that names an item the task does not have, as a fail-able result", async () => {
+    const run = queue("TASK-89");
+    const report = reportWith({
+      criteria: [
+        { kind: "ac", number: 1, result: "pass", artifacts: ["tests/out.log"], note: "" },
+        { kind: "dod", number: 1, result: "pass", artifacts: ["docs.txt"], note: "" },
+        { kind: "ac", number: 7, result: "fail", artifacts: [], note: "extra" },
+      ],
+      checks: [],
+    });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    expect(store.listEvidenceResults(run.id).at(-1)).toMatchObject({ kind: "ac", number: 7, text: "(no such item in the task)", result: "fail" });
+  });
+
+  it("ignores a stored report that is not valid and logs it", async () => {
+    const run = queue("TASK-90");
+    const logged: string[] = [];
+    await engine(new FakeRunner(sessionWith({ nonsense: true })), {}, undefined, (m) => logged.push(m)).processNext();
+    expect(store.listEvidenceResults(run.id).every((r) => r.note === "no result reported")).toBe(true);
+    expect(logged.some((m) => m.includes("verify report") && m.includes("not valid"))).toBe(true);
+  });
+
+  it("appends a summary with counts, failing items and the run page link, and no absolute or home paths", async () => {
+    const run = queue("TASK-91");
+    const report = reportWith({
+      criteria: [{ kind: "ac", number: 1, result: "fail", artifacts: ["tests/out.log"], note: `broke in ${home}` }],
+      checks: [{ name: "lint", result: "fail", artifacts: [], note: "x" }],
+    });
+    const finished = await engine(new FakeRunner(sessionWith(report))).processNext();
+    const text = evidenceNote();
+    expect(text).toBe(
+      [
+        `Evidence for run ${run.id}: 0 pass, 3 fail`,
+        'Failing: AC 1, DoD 1, check "lint"',
+        `Run page: http://127.0.0.1:${TEST_WEB_PORT}/p/proj/t/TASK-91?run=${run.id}`,
+      ].join("\n"),
+    );
+    for (const forbidden of [home, finished!.worktreePath!, repo, "~/", "/Users/", "/home/"]) expect(text).not.toContain(forbidden);
+  });
+
+  it("logs a failed notes write and still hands the task to review", async () => {
+    queue("TASK-92");
+    const logged: string[] = [];
+    const original = backlog.appendNotes.bind(backlog);
+    backlog.appendNotes = async (taskId: string, text: string) => {
+      if (text.startsWith("Evidence for run")) throw new Error("notes locked");
+      return original(taskId, text);
+    };
+    const finished = await engine(new FakeRunner(), {}, undefined, (m) => logged.push(m)).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
+    expect(logged.some((m) => m.includes("could not append the evidence summary"))).toBe(true);
+  });
+
+  it("owns the hand-off to review: the status changes while the run is in the evidence state, after implement is done", async () => {
+    const run = queue("TASK-93");
+    const seen: Array<{ status: string; runState: string; implementDone: boolean; evidenceRunning: boolean }> = [];
+    const original = backlog.setStatus.bind(backlog);
+    backlog.setStatus = async (taskId: string, status: string) => {
+      const steps = store.listSteps(run.id);
+      seen.push({
+        status,
+        runState: store.getRun(run.id)!.state,
+        implementDone: steps.some((s) => s.role === "implement" && s.state === STEP_STATE.done),
+        evidenceRunning: steps.some((s) => s.role === "evidence" && s.state === STEP_STATE.running),
+      });
+      return original(taskId, status);
+    };
+    await engine(new FakeRunner()).processNext();
+    expect(seen.at(-1)).toEqual({ status: TEST_STATUSES.review, runState: RUN_STATE.evidence, implementDone: true, evidenceRunning: true });
+  });
+
+  it("reaches evidence when the implement summary is missing", async () => {
+    const run = queue("TASK-94");
+    const finished = await engine(
+      new FakeRunner(() => okResult({ output: { ok: false, kind: "missing", message: "no structured output" } })),
+    ).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(store.listSteps(run.id).at(-1)).toMatchObject({ role: "evidence", state: STEP_STATE.done });
+    expect(existsSync(join(evidenceDirOf(run), "evidence.md"))).toBe(true);
+  });
+
+  it("never runs evidence for an implement step that asked a question", async () => {
+    const run = await askedRun("TASK-95", "Which one?");
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(store.listSteps(run.id).some((s) => s.role === "evidence")).toBe(false);
+    expect(store.listEvidenceResults(run.id)).toEqual([]);
+    expect(backlog.statuses.some((s) => s.status === TEST_STATUSES.review)).toBe(false);
+    expect(backlog.notes.some((n) => n.text.startsWith("Evidence for run"))).toBe(false);
+  });
+
+  it("blocks the run and leaves the task active when the evidence folder is a symlink", async () => {
+    const run = queue("TASK-96");
+    const outside = await mkdtemp(join(tmpdir(), "factory-outside-"));
+    try {
+      const finished = await engine(
+        new FakeRunner(async (input) => {
+          const dir = evidenceDirOf(run);
+          await rm(dir, { recursive: true, force: true });
+          await symlink(outside, dir);
+          return okResult();
+        }),
+      ).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(store.listSteps(run.id).at(-1)).toMatchObject({ role: "evidence", state: STEP_STATE.failed });
+      expect(backlog.comments.at(-1)!.text).toContain("blocked: evidence");
+      expect(backlog.comments.at(-1)!.text).toContain("symlink");
+      expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active]);
+      expect(await readdir(outside)).toEqual([]);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a symlink planted at the capture folder or evidence.md instead of writing through it", async () => {
+    const run = queue("TASK-97");
+    const outside = await mkdtemp(join(tmpdir(), "factory-outside-"));
+    try {
+      await engine(
+        new FakeRunner(
+          sessionWith(undefined, {}, async (dir) => {
+            await symlink(outside, join(dir, "factory"));
+            await symlink(join(outside, "evidence-copy.md"), join(dir, "evidence.md"));
+          }),
+        ),
+      ).processNext();
+      expect(await readdir(outside)).toEqual([]);
+      expect((await lstat(join(evidenceDirOf(run), "factory"))).isDirectory()).toBe(true);
+      expect((await lstat(join(evidenceDirOf(run), "evidence.md"))).isFile()).toBe(true);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("reruns an interrupted evidence step and replaces the rows instead of duplicating them", async () => {
+    const run = queue("TASK-98");
+    const first = await engine(new FakeRunner(sessionWith(reportWith()))).processNext();
+    expect(first!.state).toBe(RUN_STATE.awaitingHuman);
+    const before = store.listEvidenceResults(run.id).map(({ id: _id, ...rest }) => rest);
+    const mdBefore = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
+
+    // As if factoryd stopped while the evidence step was running.
+    store.updateRun(run.id, { state: RUN_STATE.evidence });
+    store.updateStep(store.listSteps(run.id).find((s) => s.role === "evidence")!.id, { state: STEP_STATE.running });
+    const runner = new FakeRunner();
+    const second = await engine(runner).processNext();
+
+    expect(second!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(runner.inputs).toHaveLength(0);
+    expect(store.listEvidenceResults(run.id).map(({ id: _id, ...rest }) => rest)).toEqual(before);
+    expect(store.listSteps(run.id).filter((s) => s.role === "evidence").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
+    const mdAfter = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
+    expect(mdAfter.replace(/\| evidence \|.*\n/g, "")).toBe(mdBefore.replace(/\| evidence \|.*\n/g, ""));
+  });
+
+  it("moves a run whose evidence step already finished to awaiting-human without redoing it", async () => {
+    const run = queue("TASK-99");
+    await engine(new FakeRunner()).processNext();
+    store.updateRun(run.id, { state: RUN_STATE.evidence });
+    backlog.statuses = [];
+    backlog.notes = [];
+    const finished = await engine(new FakeRunner()).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(backlog.statuses).toEqual([]);
+    expect(backlog.notes).toEqual([]);
+    expect(store.listSteps(run.id).filter((s) => s.role === "evidence")).toHaveLength(1);
   });
 });
