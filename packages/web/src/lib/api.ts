@@ -45,6 +45,37 @@ async function getOk(path: string, accept: string, fetcher: Fetcher): Promise<Re
   throw new ApiError(`${path} failed with ${response.status}${detail}`, response.status, errorCode);
 }
 
+/**
+ * Answers the open questions of a waiting run. Resolves with the updated run response; on an
+ * error response throws an ApiError whose `code` is the server's error code and whose message
+ * is the server's message (or the status line when the body has none).
+ */
+export async function postReply(runId: number, text: string, fetcher: Fetcher = fetch): Promise<RunResponse> {
+  const path = `${API_PREFIX}/runs/${runId}/reply`;
+  let response: Response;
+  try {
+    response = await fetcher(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ text }),
+    });
+  } catch (error) {
+    throw new ApiError(`Cannot reach factoryd for ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (response.ok) return (await response.json()) as RunResponse;
+  let code: string | undefined;
+  let message = `${path} failed with ${response.status}`;
+  try {
+    const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
+    if (typeof body.error?.code === "string") code = body.error.code;
+    if (typeof body.error?.message === "string") message = body.error.message;
+  } catch {
+    // The body was not JSON; the status line is enough.
+  }
+  throw new ApiError(message, response.status, code);
+}
+
 /** GETs a JSON path with the cookie credentials; throws ApiError with a readable message on any failure. */
 export async function getJson<T>(path: string, fetcher: Fetcher = fetch): Promise<T> {
   return (await (await getOk(path, "application/json", fetcher)).json()) as T;
