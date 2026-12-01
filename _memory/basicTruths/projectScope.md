@@ -24,8 +24,10 @@ architecture and workflow. Backlog is the execution and status source of truth.
   with evidence, so they can check it matches their intent and send it back with
   comments. The human review and correction loop is a core process factory must
   support (user, 2026-11-28; design section 8). There are no fixed command
-  verifiers: the implementer runs the checks, and a project-defined `driver`
-  reruns the suite and works through the plan. vsagent needs its cloud desktop
+  verifiers: the implementer runs the checks, and the verify step's agent
+  proves the task's requirements, checks for regressions and working-agreement
+  breaks, and packages the proof as evidence. How it exercises the app is the
+  repo's own guidance (a verification skill or CLAUDE.md), not factory's. vsagent needs its cloud desktop
   verify; Studio is a webapp that can be verified locally. The implementer writes a verification plan before coding
   that covers every acceptance criterion and DoD item.
 - Any agent step can stop and ask the operator a question; the run waits for the
@@ -51,8 +53,8 @@ architecture and workflow. Backlog is the execution and status source of truth.
 - Factory never holds an idle Claude session open (avoids two drivers when the user
   resumes a session from vsagent).
 - Factory never treats a bare claim of passing tests as verification. The
-  implementer saves the output of the checks it ran as evidence, and the project's
-  driver reruns the test suite as a backstop hard check (user, 2026-11-28).
+  implementer saves the output of the checks it ran as evidence, and the verify
+  agent reruns the test suite as a backstop hard check (user, 2026-11-28).
 - Factory does not change a managed project's config or git settings without the
   user's approval.
 

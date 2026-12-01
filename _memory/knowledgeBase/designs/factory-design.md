@@ -47,7 +47,7 @@ task ID everywhere: in the store, in URLs, in CLI arguments and in what the web
 app shows. Relationships: a project has many tasks; a task has many runs (a new
 run after an abort or a reopen; a send-back continues the same run); a run has
 many steps; a session belongs to one run and can span several steps, because fix
-steps resume the implement session. Review and driver steps each get their own
+steps resume the implement session. Review and verify steps each get their own
 session. The task is the unit the web app presents; runs and sessions are listed
 under it (section 9).
 
@@ -63,7 +63,7 @@ flowchart LR
     W["watcher (backlog --watch, one per project)"] --> T[trigger] --> E[engine]
     E --> R[session runner]
     E --> G[git / worktrees]
-    E --> V[verify driver]
+    E --> V[verify step]
     E --> EV[evidence writer]
     E --> BW[backlog writer]
     E --> S[("store (SQLite)")]
@@ -127,8 +127,8 @@ worktree:
   setup: ["python -m venv .venv", ".venv/bin/pip install -r requirements.txt"]
   envAllow: ["HF_TOKEN"]         # variables passed through to sessions and commands
 verify:
-  tests: "python -m pytest -q"   # rerun by the driver as a backstop hard check
-  driver:
+  tests: "python -m pytest -q"   # rerun by the verify agent as a backstop hard check
+  app:                           # how to run the app; how to exercise it is the repo's own guidance
     start: "./dev-webui.sh --port {port}"
     url: "http://127.0.0.1:{port}"
     instructions: "Use the verify-studio skill."
@@ -240,10 +240,14 @@ stateDiagram-v2
   the plan).
   Until verify and review exist (m1), a finished implement step moves the task to
   `review`; afterwards the evidence step owns that transition.
-- **verify**: the project's driver session reruns the test suite as a backstop
-  hard check and works through the verification plan (section 8). A bare claim
-  that tests pass is never taken as verification; the implementer's saved test
-  output and the driver's rerun are.
+- **verify**: an agent session that reads the task's requirements and the repo,
+  then exercises the change to produce the evidence for it: that the task's
+  requirements are met, that nothing else broke and the repo's working
+  agreements were followed. It reruns the test suite as a backstop hard check,
+  works through the verification plan, and packages the result in the evidence
+  format factory presents (section 8.3). A bare claim that tests pass is never
+  taken as verification; the implementer's saved test output and the verify
+  agent's rerun are.
 - **review**: a separate session on a different model reads the diff against base,
   the task, the verification plan, the verify output and the project's
   CLAUDE.md/AGENTS.md. It returns a markdown review, calling out changes the
@@ -345,8 +349,8 @@ stateDiagram-v2
 - MCP servers are passed explicitly per step with strict MCP config, so the user
   source's MCP servers (chrome-devtools, screenpipe) and claude.ai connectors do not
   load into every step; the `tools` option does not remove MCP tools (spike Q4/Q5).
-  A project's driver verifier adds the MCP servers it lists (for example
-  chrome-devtools) for the driver session only.
+  The project's `verify.app.mcp` list (for example chrome-devtools) is added
+  for the verify session only.
 - The user source also brings the user's skills, plugins, agents and SessionStart
   hooks (spike Q5: 83 slash commands with `user` against 56 without). Accepted for
   now under the 2026-11-28 decision; this is the first thing to drop if run metrics
@@ -424,8 +428,8 @@ Before a run reaches the human, it should be checked for:
 
 These depend on the task, so they cannot be a fixed list in `factory.yml`. The
 implementer runs the project's checks (test suite, lint, type check) as part of
-its work and saves their output as evidence, and the driver reruns the test
-suite as a backstop hard check (decision 2026-11-28). The rest comes from a
+its work and saves their output as evidence, and the verify agent reruns the
+test suite as a backstop hard check (decision 2026-11-28). The rest comes from a
 **verification plan** the implementer writes before it starts
 coding: how each acceptance criterion and DoD item will be shown, which edge
 cases it expects, which nearby features to re-check, and what evidence each
@@ -475,19 +479,35 @@ surface for now.
 ### 8.3 Mechanisms (initial design)
 
 There is no separate command verifier (decision 2026-11-28): running the checks
-is part of the implementer's deliverable. The verify step runs one `driver`, a
-verification session the project defines, because how behaviour is proven
-differs by project: a webapp in a browser, a desktop app in a VM, a CLI in a
-terminal. The project's config gives its instructions (usually a pointer to its
-verification skill), tools and MCP servers, its test command, and optionally a
-dev server command that factory starts first. The driver reruns the test suite
-as a backstop (a failure blocks the run regardless of anything else), works
-through the verification plan, and cites an artifact (screenshot, recording,
-transcript) for each result; a result without one is `fail`.
+is part of the implementer's deliverable. The verify step is one agent session
+with three jobs (user, 2026-12-01):
+
+1. Prove that the task's requirements were met: each acceptance criterion and
+   DoD item, worked through from the verification plan.
+2. Prove that nothing else broke and that the repo's working agreements were
+   followed.
+3. Hand that proof to the operator as evidence, packaged in the format factory
+   presents, so the operator can compare it against what they meant.
+
+Factory does not prescribe how the app is exercised (headless or headful, in a
+browser, a VM, a terminal, API only) or how the related features and state are
+tracked. That is the repo's responsibility, stated in a verification skill or
+its own agent guidance (CLAUDE.md, AGENTS.md). The verify agent reads the task
+and the repo to decide what evidence to produce and how. When the repo has no
+such guidance, the agent does its best from the code and says in its write-up
+that the repo would benefit from a verification skill. The project's config
+supplies only what factory itself has to act on: the test command, and under
+`verify.app` an optional dev server command that factory starts first (with its
+URL), MCP servers for the session, and a pointer to the repo's guidance.
+
+The verify agent reruns the test suite as a backstop (a failure blocks the run
+regardless of anything else) and cites an artifact (screenshot, recording,
+transcript, test output) for each result; a result without one is `fail`. It
+may write only to the run's evidence folder, never to the worktree.
 
 A project-owned pipeline such as vsagent's `pnpm verify-cloud` (E2B desktop VM)
-runs from the project's driver instructions; there is no separate verifier kind
-for it (decision 2026-11-28).
+runs because the repo's guidance tells the verify agent to use it; there is no
+separate verifier kind for it (decision 2026-11-28).
 
 Before and after comparisons against base are deferred.
 
@@ -501,7 +521,7 @@ the real user path, capture the action and the resulting state, verify side
 effects, and keep evidence after cleanup.
 
 The evidence for a run lives at `~/.factory/runs/<run-id>/evidence/`: the
-driver's markdown write-up, the artifacts it cites (including the transcript of
+verify agent's markdown write-up, the artifacts it cites (including the transcript of
 its test rerun), and the check output the implementer saved. The only structured part is a pass or fail per
 acceptance criterion and DoD item, each linked to its artifacts, which the review
 page arranges evidence by and which factory uses to check them in the task on
@@ -569,7 +589,7 @@ the CLI for offline analysis. Budgets per run are enforced from the same numbers
 pnpm workspace, TypeScript, vitest.
 
 - `packages/core`: config, backlog adapter, git/worktrees, store, engine, runner
-  interface with Claude and Codex runners, verify driver, evidence writer. No HTTP.
+  interface with Claude and Codex runners, verify step, evidence writer. No HTTP.
 - `packages/daemon`: factoryd entry, process lifecycle, HTTP API and SSE, CLI.
 - `packages/web`: React + Vite single-page app, built into static files that
   factoryd serves.
