@@ -90,3 +90,61 @@ export interface EventMessage {
   projectSlug: string | null;
   taskId: string | null;
 }
+
+export interface ChecklistItem {
+  index?: number;
+  text: string;
+  checked?: boolean;
+}
+
+export interface TaskDetail {
+  description: string | null;
+  acceptanceCriteria: ChecklistItem[];
+  definitionOfDone: ChecklistItem[];
+  references: string[];
+}
+
+/** Response of GET /api/projects/:slug/tasks/:taskId. */
+export interface TaskResponse {
+  project: { id: number; slug: string };
+  task: Omit<TaskItem, "hold" | "openRun">;
+  detail: TaskDetail | null;
+  detailError: string | null;
+  hold: TaskHold | null;
+  runs: RunSummary[];
+}
+
+export interface StepRecord {
+  id: number;
+  runId: number;
+  ordinal: number;
+  role: string;
+  state: string;
+  startedAt: number | null;
+  endedAt: number | null;
+  model: string | null;
+  sessionId: string | null;
+  turns: number | null;
+  durationMs: number | null;
+  costUsd: number | null;
+  exitSubtype: string | null;
+  error: string | null;
+  /** Path of the session transcript on the daemon's machine, when one was found. */
+  transcriptPath: string | null;
+}
+
+export interface DecisionRecord {
+  id: number;
+  runId: number;
+  kind: "approve" | "send_back" | "abort";
+  comment: string | null;
+  at: number;
+}
+
+/** Response of GET /api/runs/:id. */
+export interface RunResponse {
+  run: RunSummary;
+  steps: StepRecord[];
+  findings: unknown[];
+  decisions: DecisionRecord[];
+}

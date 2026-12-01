@@ -9,6 +9,16 @@ import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs,
 import { projectAlerts } from "./warnings.js";
 
 describe("route", () => {
+  it("parses and formats the run and artifact parameters of a task route", () => {
+    const task = { page: "task" as const, project: "alpha", taskId: "TASK-3" };
+    expect(parseRoute("/p/alpha/t/TASK-3", "?run=12")).toEqual({ ...task, run: 12 });
+    expect(parseRoute("/p/alpha/t/TASK-3", "?run=12&artifact=logs%2Fa%20b.txt")).toEqual({ ...task, run: 12, artifact: "logs/a b.txt" });
+    for (const bad of ["abc", "0", "-1", "1.5", ""]) expect(parseRoute("/p/alpha/t/TASK-3", `?run=${bad}`)).toEqual(task);
+    expect(routePath({ ...task, run: 12, artifact: "logs/a b.txt" })).toBe("/p/alpha/t/TASK-3?run=12&artifact=logs%2Fa+b.txt");
+    expect(parseRoute("/p/alpha/t/TASK-3", "?run=12&artifact=logs%2Fa+b.txt")).toEqual({ ...task, run: 12, artifact: "logs/a b.txt" });
+    expect(routePath(task)).toBe("/p/alpha/t/TASK-3");
+  });
+
   it("parses and formats every route", () => {
     expect(parseRoute("/", "")).toEqual({ page: "board" });
     expect(parseRoute("/p/alpha", "")).toEqual({ page: "board", project: "alpha" });

@@ -1,6 +1,6 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { APP_TITLE, App, TaskPagePlaceholder } from "./App.js";
+import { APP_TITLE, App } from "./App.js";
 import { Board } from "./components/Board.js";
 import { RunsView } from "./components/RunsView.js";
 import { project, run, task } from "./lib/fixtures.js";
@@ -12,12 +12,6 @@ describe("app shell", () => {
     expect(html).toContain(APP_TITLE);
     expect(html).toContain("Board");
     expect(html).toContain("All projects");
-  });
-
-  it("renders the task page placeholder with a link back", () => {
-    const html = renderToString(<TaskPagePlaceholder project="alpha" taskId="TASK-3" />);
-    expect(html).toContain("not built yet");
-    expect(html).toContain('href="/p/alpha"');
   });
 });
 

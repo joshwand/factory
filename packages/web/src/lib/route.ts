@@ -4,7 +4,7 @@ import { DEFAULT_SORT, type SortMode, parseSort, sortQuery } from "./kanban.js";
 export type Route =
   | { page: "board"; project?: string; sort?: SortMode }
   | { page: "runs"; project?: string }
-  | { page: "task"; project: string; taskId: string }
+  | { page: "task"; project: string; taskId: string; run?: number; artifact?: string }
   | { page: "not-found"; path: string };
 
 const PROJECT_PARAM = "project";
@@ -12,6 +12,9 @@ const BOARD_PATH = "/";
 const RUNS_PATH = "/runs";
 const PROJECT_PREFIX = "/p/";
 const TASK_SEGMENT = "t";
+const RUN_PARAM = "run";
+const ARTIFACT_PARAM = "artifact";
+const RUN_ID_PATTERN = /^[1-9]\d*$/;
 
 /** Parses a pathname and query string into a route. */
 export function parseRoute(pathname: string, search: string): Route {
@@ -30,7 +33,19 @@ export function parseRoute(pathname: string, search: string): Route {
     }
     const [slug, segment, taskId] = parts;
     if (slug && parts.length === 1) return withSort({ page: "board", project: slug });
-    if (slug && segment === TASK_SEGMENT && taskId && parts.length === 3) return { page: "task", project: slug, taskId };
+    if (slug && segment === TASK_SEGMENT && taskId && parts.length === 3) {
+      const params = new URLSearchParams(search);
+      const runParam = params.get(RUN_PARAM);
+      const runId = runParam !== null && RUN_ID_PATTERN.test(runParam) ? Number(runParam) : undefined;
+      const artifact = params.get(ARTIFACT_PARAM) || undefined;
+      return {
+        page: "task",
+        project: slug,
+        taskId,
+        ...(runId === undefined ? {} : { run: runId }),
+        ...(artifact === undefined ? {} : { artifact }),
+      };
+    }
   }
   return { page: "not-found", path: pathname };
 }
@@ -45,8 +60,14 @@ export function routePath(route: Route): string {
     }
     case "runs":
       return route.project === undefined ? RUNS_PATH : `${RUNS_PATH}?${PROJECT_PARAM}=${encodeURIComponent(route.project)}`;
-    case "task":
-      return `${PROJECT_PREFIX}${encodeURIComponent(route.project)}/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
+    case "task": {
+      const base = `${PROJECT_PREFIX}${encodeURIComponent(route.project)}/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
+      const params = new URLSearchParams();
+      if (route.run !== undefined) params.set(RUN_PARAM, String(route.run));
+      if (route.artifact !== undefined) params.set(ARTIFACT_PARAM, route.artifact);
+      const query = params.toString();
+      return query === "" ? base : `${base}?${query}`;
+    }
     case "not-found":
       return route.path;
   }
