@@ -11,6 +11,7 @@ import {
   type WriteOp,
   type WriteQueue,
 } from "./queue.js";
+import { mergeRunPlan } from "./plan.js";
 import {
   taskListEnvelopeSchema,
   taskViewEnvelopeSchema,
@@ -110,9 +111,7 @@ export class BacklogAdapter {
 
   /** Reads one task. `timeoutMs` kills a hung CLI and rejects with ExecTimeoutError. */
   async getTask(taskId: string, options?: { timeoutMs?: number }): Promise<TaskDetail> {
-    const args = ["task", "view", taskId, "--json"];
-    const stdout = await this.withCheckout(async () => (await this.runChecked(args, options?.timeoutMs)).stdout);
-    return parseEnvelope(args, stdout, taskViewEnvelopeSchema).task;
+    return this.withCheckout(() => this.readTask(taskId, options?.timeoutMs));
   }
 
   // ---- writes ----
@@ -133,6 +132,14 @@ export class BacklogAdapter {
   /** Replaces the task's Implementation Plan. */
   setPlan(taskId: string, text: string): Promise<WriteResult> {
     return this.write({ kind: "set-plan", taskId, text });
+  }
+
+  /**
+   * Records one run's verification plan under its own heading. The merge with the task's current
+   * plan happens when the write is applied, so held writes and operator edits made meanwhile are kept.
+   */
+  mergePlan(taskId: string, runId: number, text: string): Promise<WriteResult> {
+    return this.write({ kind: "merge-plan", taskId, runId, text });
   }
 
   appendNotes(taskId: string, text: string): Promise<WriteResult> {
@@ -203,7 +210,21 @@ export class BacklogAdapter {
     return this.mutex.run(key, fn);
   }
 
+  /** Reads one task; the caller holds the checkout mutex. */
+  private async readTask(taskId: string, timeoutMs?: number): Promise<TaskDetail> {
+    const args = ["task", "view", taskId, "--json"];
+    const stdout = (await this.runChecked(args, timeoutMs)).stdout;
+    return parseEnvelope(args, stdout, taskViewEnvelopeSchema).task;
+  }
+
+  /** Applies one write; the caller holds the checkout mutex. A merge-plan op reads the current plan first. */
   private async applyWrite(op: WriteOp): Promise<void> {
+    if (op.kind === "merge-plan") {
+      const current = await this.readTask(op.taskId);
+      const text = mergeRunPlan(current.implementationPlan, op.runId, op.text);
+      await this.runWithLockRetry(editArgs({ kind: "set-plan", taskId: op.taskId, text }));
+      return;
+    }
     await this.runWithLockRetry(editArgs(op));
   }
 
@@ -260,7 +281,7 @@ function listFilterArgs(filter: TaskListFilter): string[] {
   return args;
 }
 
-function editArgs(op: WriteOp): string[] {
+function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" }>): string[] {
   const head = ["task", "edit", op.taskId];
   switch (op.kind) {
     case "set-status":

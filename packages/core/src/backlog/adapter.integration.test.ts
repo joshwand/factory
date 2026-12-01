@@ -174,6 +174,32 @@ describe("backlog adapter against the real CLI", () => {
     expect(after.implementationNotes).toBe("after plan");
   }, 60_000);
 
+  it("merges held plan writes for different runs at replay, keeping an operator edit made while they were held", async () => {
+    const queue = new InMemoryWriteQueue();
+    const adapter = newAdapter({ queue });
+    const id = await createTask("Held merge");
+
+    await gitRun(["checkout", "-q", "-b", "feature/merge"]);
+    try {
+      await adapter.mergePlan(id, 1, "plan for run 1");
+      await sh(executable, ["task", "edit", id, "--plan", "Operator edit"]);
+      await adapter.mergePlan(id, 2, "plan for run 2");
+      expect((await queue.list()).map((h) => h.op.kind)).toEqual(["merge-plan", "merge-plan"]);
+    } finally {
+      await gitRun(["checkout", "-q", BASE]);
+    }
+
+    expect(await adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect((await adapter.getTask(id)).implementationPlan).toBe(
+      "Operator edit\n\n## Run 1 verification plan\n\nplan for run 1\n\n## Run 2 verification plan\n\nplan for run 2",
+    );
+
+    await adapter.mergePlan(id, 1, "rewritten plan for run 1");
+    expect((await adapter.getTask(id)).implementationPlan).toBe(
+      "Operator edit\n\n## Run 1 verification plan\n\nrewritten plan for run 1\n\n## Run 2 verification plan\n\nplan for run 2",
+    );
+  }, 60_000);
+
   it("serializes through the realpath of the checkout, so a symlinked path shares the lock", async () => {
     const link = `${repo}-link`;
     await symlink(repo, link);

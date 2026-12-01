@@ -71,7 +71,19 @@ export const blockedComment = (runId: number, step: string, reason: string): str
   `executor: factory\nrun: ${runId}\nblocked: ${step}\nreason: ${reason}`;
 
 export const INTERRUPTED_NOTE =
-  "The previous turn of this step was interrupted. Run `git status` to check for partial edits before continuing.";
+  "The previous turn of this step was interrupted. Run `git status` to check for partial edits before continuing. The verification plan file (verification-plan.md in the evidence folder) may already exist: check with `test -e` first and do not overwrite it.";
+
+/** Lines the engine records in the notes about the saved verification plan file. */
+export const PLAN_FILE_NOTE = {
+  before: "Plan file: saved before the first commit",
+  missing: "Plan file: missing",
+  noCommits: "Plan file: saved (no commits to compare)",
+  after: (fileTime: string, commitTime: string): string =>
+    `Plan file: written after the first commit (file ${fileTime}, first commit ${commitTime})`,
+} as const;
+
+/** Seconds-to-milliseconds factor for git commit times. */
+export const MS_PER_SECOND = 1000;
 
 /** Per-run output layout under the factory home: `<home>/runs/<run id>/prepare/<NN>-setup.log`. */
 export const RUNS_DIR = "runs";

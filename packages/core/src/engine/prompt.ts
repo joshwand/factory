@@ -9,7 +9,7 @@ export const implementSummarySchema = z.object({
   left: z.string().describe("What is left to do, or an empty string when nothing"),
   verificationPlan: z
     .string()
-    .describe("The final verification plan as markdown: the one saved before coding, with any later change marked as a change"),
+    .describe("This run's final verification plan as markdown: the one saved before coding, with any later change marked as a change. Only this run's plan: do not repeat the task's existing plan. Use headings of level 3 or deeper inside it"),
   evidence: z
     .string()
     .describe("The files saved in the run's evidence folder, one per line, each with what it shows"),
@@ -26,7 +26,7 @@ function items(value: unknown): string[] {
 export const IMPLEMENT_COMMIT_INSTRUCTION =
   "Commit your work on the current branch at checkpoints (do not push, do not switch branches).";
 export const IMPLEMENT_SUMMARY_INSTRUCTION =
-  "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how), `left` (what is left), `verificationPlan` (the final version of your verification plan: the plan you saved before coding, with any later change marked as a change, written as a plan and not as a report of results) and `evidence` (the files you saved in the evidence folder, one per line, each with what it shows).";
+  "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how), `left` (what is left), `verificationPlan` (the final version of your own run's verification plan: the plan you saved before coding, with any later change marked as a change, written as a plan and not as a report of results; do not restate the task's existing plan, and use headings of level 3 or deeper inside it) and `evidence` (the files you saved in the evidence folder, one per line, each with what it shows).";
 
 /** File in the run's evidence folder that holds the plan as it was before coding. */
 export const VERIFICATION_PLAN_FILE = "verification-plan.md";
@@ -46,19 +46,7 @@ export const VERIFICATION_PLAN_DECISION_INSTRUCTION =
 /** Heading of the task's existing plan in the implement prompt. */
 export const EXISTING_PLAN_HEADING = "## Existing implementation plan";
 export const EXISTING_PLAN_INSTRUCTION =
-  "The task already has an implementation plan (above). Build your verification plan on it: keep what it asks for and add what it misses. Factory keeps the existing text and records your plan after it.";
-
-/**
- * The text to store as the task's plan after a run: the existing plan kept as it is, followed by
- * this run's plan under its own heading. A plan that is already stored is not added again.
- */
-export function mergeImplementationPlan(existing: string | null | undefined, runId: number, plan: string): string {
-  const current = existing?.trim() ?? "";
-  const next = plan.trim();
-  if (!current) return next;
-  if (current.includes(next)) return current;
-  return `${current}\n\n## Run ${runId} verification plan\n\n${next}`;
-}
+  "The task already has an implementation plan (above). Build your verification plan on it: keep what it asks for and add what it misses. Return only your own run's plan in `verificationPlan` and do not restate the existing plan: factory keeps the existing text and records your plan after it, under a heading for this run.";
 
 /** Tells the agent where to save the output of the checks it runs. */
 export function evidenceInstruction(evidenceDir: string): string {
@@ -100,21 +88,28 @@ export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, resu
 }
 
 /** Notes block for a finished implement session with a valid structured summary. */
-export function formatSummaryNotes(sessionId: string, summary: ImplementSummary): string {
+export function formatSummaryNotes(sessionId: string, summary: ImplementSummary, planFileLine?: string): string {
   return [
     notesSessionHeading(sessionId),
     `Changed: ${summary.changed}`,
     `Verified: ${summary.verified}`,
     `Left: ${summary.left}`,
     `Evidence: ${summary.evidence.trim() || "(none saved)"}`,
+    ...(planFileLine ? [planFileLine] : []),
   ].join("\n");
 }
 
 /** Notes block when the structured summary is missing or invalid. */
-export function formatMissingSummaryNotes(sessionId: string, failure: string | undefined, resultText: string | null): string {
+export function formatMissingSummaryNotes(
+  sessionId: string,
+  failure: string | undefined,
+  resultText: string | null,
+  planFileLine?: string,
+): string {
   return [
     notesSessionHeading(sessionId),
     `Structured summary was missing${failure ? ` (${failure})` : ""}.`,
     `Result: ${resultText && resultText.trim() ? resultText.trim() : "(no result text)"}`,
+    ...(planFileLine ? [planFileLine] : []),
   ].join("\n");
 }

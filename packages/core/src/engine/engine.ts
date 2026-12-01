@@ -35,18 +35,18 @@ import {
 } from "./constants.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
+import { checkPlanFile } from "./plan-file.js";
 import { BlockRun, evidenceOutputDir, prepareWorktree } from "./prepare.js";
 import {
   buildImplementPrompt,
   formatMissingSummaryNotes,
   formatSummaryNotes,
-  mergeImplementationPlan,
   implementSummarySchema,
   type ImplementSummary,
 } from "./prompt.js";
 
 /** The slice of the backlog adapter the engine uses. */
-export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "setPlan">;
+export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan">;
 
 /** Everything the engine needs to act for one project. */
 export interface EngineProject {
@@ -508,10 +508,20 @@ export class RunEngine {
 
     const sessionId = result.sessionId ?? stepSessionId ?? UNKNOWN_SESSION_ID;
     const output = result.output;
+    let planFileLine: string | undefined;
+    try {
+      planFileLine = await checkPlanFile({
+        evidenceDir: evidenceOutputDir(this.options.factoryHome, runId),
+        worktreePath: run.worktreePath!,
+        baseSha: run.baseSha!,
+      });
+    } catch (err) {
+      this.options.log?.(`could not check the plan file for run ${runId}: ${describe(err)}`);
+    }
     const notes =
       output?.ok === true
-        ? formatSummaryNotes(sessionId, output.value)
-        : formatMissingSummaryNotes(sessionId, output && !output.ok ? output.message : undefined, result.resultText);
+        ? formatSummaryNotes(sessionId, output.value, planFileLine)
+        : formatMissingSummaryNotes(sessionId, output && !output.ok ? output.message : undefined, result.resultText, planFileLine);
     try {
       await ctx.backlog.appendNotes(run.taskId, notes);
     } catch (err) {
@@ -519,8 +529,7 @@ export class RunEngine {
     }
     if (output?.ok === true && output.value.verificationPlan.trim()) {
       try {
-        const current = await ctx.backlog.getTask(run.taskId);
-        await ctx.backlog.setPlan(run.taskId, mergeImplementationPlan(current.implementationPlan, runId, output.value.verificationPlan));
+        await ctx.backlog.mergePlan(run.taskId, runId, output.value.verificationPlan);
       } catch (err) {
         this.options.log?.(`could not write the plan to ${run.taskId} for run ${runId}: ${describe(err)}`);
       }

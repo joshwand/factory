@@ -1,12 +1,13 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mergeRunPlan } from "../backlog/plan.js";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
 import type { SessionResult, SessionRunInput, SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
-import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
+import { gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import {
   INTERRUPTED_NOTE,
   MAX_STEP_ATTEMPTS,
@@ -68,8 +69,8 @@ class FakeBacklog implements EngineBacklog {
   references = ["docs/design.md"];
   implementationPlan: string | null = null;
   plans: Array<{ taskId: string; text: string }> = [];
-  async setPlan(taskId: string, text: string) {
-    this.plans.push({ taskId, text });
+  async mergePlan(taskId: string, runId: number, text: string) {
+    this.plans.push({ taskId, text: mergeRunPlan(this.implementationPlan, runId, text) });
     return { status: "applied" } as const;
   }
   async appendNotes(taskId: string, text: string) {
@@ -368,6 +369,7 @@ describe("RunEngine", () => {
       const prompt = runner.inputs[0]!.prompt;
       expect(prompt).toContain("## Existing implementation plan\n1. Operator step: check the CLI");
       expect(prompt).toContain("Build your verification plan on it");
+      expect(prompt).toContain("do not restate the existing plan");
       expect(backlog.plans).toEqual([
         {
           taskId: "TASK-34C",
@@ -376,7 +378,7 @@ describe("RunEngine", () => {
       ]);
     });
 
-    it("does not add a plan that the task already holds", async () => {
+    it("records a plan whose text is a substring of the existing plan", async () => {
       backlog.implementationPlan = "intro\n\n- Run tests";
       queue("TASK-34D");
       const runner = new FakeRunner(() =>
@@ -384,8 +386,66 @@ describe("RunEngine", () => {
           output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "- Run tests", evidence: "" } },
         }),
       );
-      await engine(runner).processNext();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-34D", text: "intro\n\n- Run tests" }]);
+      const finished = await engine(runner).processNext();
+      expect(backlog.plans).toEqual([
+        { taskId: "TASK-34D", text: `intro\n\n- Run tests\n\n## Run ${finished!.id} verification plan\n\n- Run tests` },
+      ]);
+    });
+
+    describe("plan file check", () => {
+      const planFileBehavior = (setup: (cwd: string, planFile: string) => Promise<void>) => (input: SessionRunInput) => {
+        const evidenceDir = /in the evidence folder: (\S+)/.exec(input.prompt)![1]!;
+        return setup(input.cwd, join(evidenceDir, "verification-plan.md")).then(() => okResult());
+      };
+      const planLine = () => backlog.notes[0]!.text.split("\n").find((l) => l.startsWith("Plan file:"));
+      const commit = (cwd: string) => gitIn(cwd, "commit", "-q", "--allow-empty", "-m", "work");
+      const SECONDS_OFFSET = 100;
+      const shifted = (seconds: number) => new Date(Date.now() + seconds * 1000);
+
+      it("notes a missing plan file", async () => {
+        queue("TASK-34E");
+        await engine(new FakeRunner()).processNext();
+        expect(planLine()).toBe("Plan file: missing");
+      });
+
+      it("notes a plan file saved before the first commit", async () => {
+        queue("TASK-34F");
+        const runner = new FakeRunner(
+          planFileBehavior(async (cwd, file) => {
+            await writeFile(file, "plan");
+            await utimes(file, shifted(-SECONDS_OFFSET), shifted(-SECONDS_OFFSET));
+            await commit(cwd);
+          }),
+        );
+        await engine(runner).processNext();
+        expect(planLine()).toBe("Plan file: saved before the first commit");
+      });
+
+      it("notes a plan file written after the first commit with both times", async () => {
+        queue("TASK-34G");
+        const runner = new FakeRunner(
+          planFileBehavior(async (cwd, file) => {
+            await commit(cwd);
+            await writeFile(file, "plan");
+            await utimes(file, shifted(SECONDS_OFFSET), shifted(SECONDS_OFFSET));
+          }),
+        );
+        await engine(runner).processNext();
+        expect(planLine()).toMatch(/^Plan file: written after the first commit \(file \S+, first commit \S+\)$/);
+      });
+
+      it("notes that there is nothing to compare when the run made no commits", async () => {
+        queue("TASK-34H");
+        const runner = new FakeRunner(planFileBehavior((_cwd, file) => writeFile(file, "plan")));
+        await engine(runner).processNext();
+        expect(planLine()).toBe("Plan file: saved (no commits to compare)");
+      });
+
+      it("tells a resumed step that the plan file may exist", () => {
+        expect(INTERRUPTED_NOTE).toContain("verification-plan.md");
+        expect(INTERRUPTED_NOTE).toContain("`test -e`");
+        expect(INTERRUPTED_NOTE).toContain("do not overwrite it");
+      });
     });
 
     it("writes the verification plan to the task's Implementation Plan and lists the evidence in the notes", async () => {
@@ -399,8 +459,8 @@ describe("RunEngine", () => {
           },
         }),
       );
-      await engine(runner).processNext();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-35", text: "1. AC1: run tests" }]);
+      const finished = await engine(runner).processNext();
+      expect(backlog.plans).toEqual([{ taskId: "TASK-35", text: `## Run ${finished!.id} verification plan\n\n1. AC1: run tests` }]);
       expect(backlog.notes[0]!.text).toContain("Evidence: tests.log: test run");
     });
 
@@ -414,7 +474,7 @@ describe("RunEngine", () => {
       expect(backlog.notes[0]!.text).toContain("Evidence: (none saved)");
 
       queue("TASK-37");
-      backlog.setPlan = async () => {
+      backlog.mergePlan = async () => {
         throw new Error("lock");
       };
       const runner = new FakeRunner(() =>
@@ -435,7 +495,7 @@ describe("RunEngine", () => {
       const finished = await engine(runner).processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(backlog.notes).toEqual([
-        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests" },
+        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests\nPlan file: missing" },
       ]);
     });
 
@@ -453,7 +513,7 @@ describe("RunEngine", () => {
       expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
       expect(backlog.notes).toHaveLength(1);
       expect(backlog.notes[0]!.text).toBe(
-        "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff",
+        "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff\nPlan file: missing",
       );
     });
 
@@ -982,7 +1042,7 @@ describe("operator questions", () => {
       await eng.reply(run.id, "Use v2.");
       eng.start();
       await eng.idle();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: "final plan" }]);
+      expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: `## Run ${run.id} verification plan\n\nfinal plan` }]);
       expect(backlog.notes).toHaveLength(1);
     });
 

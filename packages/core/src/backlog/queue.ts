@@ -4,6 +4,8 @@ export type WriteOp =
   | { kind: "set-assignees"; taskId: string; assignees: readonly string[] }
   | { kind: "add-comment"; taskId: string; text: string; author: string }
   | { kind: "set-plan"; taskId: string; text: string }
+  /** Merges one run's verification plan into the task's current plan when the write is applied. */
+  | { kind: "merge-plan"; taskId: string; runId: number; text: string }
   | { kind: "append-notes"; taskId: string; text: string }
   | { kind: "set-final-summary"; taskId: string; text: string };
 
