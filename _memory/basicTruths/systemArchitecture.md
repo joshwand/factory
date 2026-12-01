@@ -144,8 +144,11 @@ verify or review step yet.
   400 `empty-reply`, 409 `not-waiting`, 409 `no-open-question` and 503 `stopping`;
   without an engine the route answers 503 `unavailable`. The router has `post()`, and
   `readJsonBody(req, maxBytes)` reads and parses a body. `GET /api/runs/:id` also
-  returns `questions`: each with id, stepId, question, askedAt, reply and repliedAt,
-  oldest first.
+  returns `questions`: each with id, stepId, question, askedAt, reply, repliedAt and
+  `open` (true when a reply can answer it now), oldest first. `open` comes from the core
+  function `replyableQuestions(store, run)`, the same rule `RunEngine.reply` uses: the run
+  is `awaiting-human` and the question has no reply and belongs to the latest implement
+  step, which is `asked`.
   The diff route runs `diffRun` in the project's main checkout with the run branch
   and a base branch from an injectable resolver (default: `baseBranch` from the
   project's factory.yml via `loadProject`), starting from the run's `baseSha` when
@@ -211,9 +214,13 @@ verify or review step yet.
   criteria, definition of done, references; or the `detailError` text), Steps and
   Decisions. Questions (`QuestionList` in `TaskParts.tsx`, from the run response's
   `questions`) lists each question as plain text with its asked time, then either the
-  reply with its time, or on an `awaiting-human` run "Waiting for your reply" with
-  `factory reply <run id> "<your answer>"` and a Copy button (same clipboard helper
-  as the transcript path), or on any other run "Not answered (run <state>)". It
+  reply with its time, or for an `open` question "Waiting for your reply" with
+  `factory reply <run id> -` (the answer is read from stdin, so the shell never expands
+  it), a Copy button that copies exactly that command (same clipboard helper as the
+  transcript path) and the hint "Run it, type your answer, then press Ctrl-D.", or for
+  any other unanswered question "Not answered (run <state>)". The section renders only
+  when the loaded run response is for the shown run (`shownRunQuestions` in
+  `TaskPage.tsx`), and the command uses the loaded run's id. It
   needs no extra live-update code: the run response refetches whenever the task's
   run state or `updatedAt` changes, and asking or replying moves the run state.
   The shown run is the `?run=` one when it belongs to the task, else the
@@ -365,10 +372,11 @@ verify or review step yet.
   collector and answers that the question was recorded and the agent should end its
   turn. The step prompt also tells the agent to ask rather than guess, narrow scope
   or substitute an easier task. After the session, the collected questions are
-  written to `questions`. If there are any, the step ends `asked` (not `done`), the
-  task gets a comment `executor: factory` / `run: <id>` / `question: <text>` (several
+  written to `questions`. If there are any, the step ends `asked` (not `done`), the run goes to
+  `awaiting-human` first and then the task gets a comment (a failed comment write is
+  logged only, so the run is already replyable while the backlog CLI runs). The comment is `executor: factory` / `run: <id>` / `question: <text>` (several
   questions in one turn: `questions:` and a numbered list), the task status stays
-  `active`, no `Session` notes are written, and the run goes to `awaiting-human`. A
+  `active` and no `Session` notes are written. A
   structured-output failure (`error_max_structured_output_retries`, no limit hit)
   after asking still counts as asked; a real limit or error blocks the run with the
   questions listed in the blocked reason (`unanswered questions:`). When the session

@@ -35,7 +35,7 @@ beforeEach(async () => {
   const project = store.upsertProject({ mainPath: "/p/a", slug: "a", enabled: true });
   const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "awaiting-human", factoryVersion: "t" });
   runId = run.id;
-  const step = store.createStep({ runId, role: "implement", state: "done" });
+  const step = store.createStep({ runId, role: "implement", state: "asked" });
   store.addQuestion({ runId, stepId: step.id, question: "which db?" });
   server = await startHttpServer({ store, token, home, port: 0, reply: (id, text) => replyImpl(id, text) });
 });
@@ -65,8 +65,38 @@ describe("POST /api/runs/:id/reply", () => {
     expect(res.status).toBe(200);
     expect(json.questions).toHaveLength(1);
     expect(Object.keys(json.questions[0]).sort()).toEqual(
-      ["askedAt", "id", "question", "reply", "repliedAt", "stepId"].sort(),
+      ["askedAt", "id", "open", "question", "reply", "repliedAt", "stepId"].sort(),
     );
+  });
+
+  async function getQuestions(id: number): Promise<any[]> {
+    const res = await fetch(`http://127.0.0.1:${server.port}/api/runs/${id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    return ((await res.json()) as any).questions;
+  }
+
+  it("marks the question of the asked step on a waiting run as open", async () => {
+    expect((await getQuestions(runId)).map((q) => q.open)).toEqual([true]);
+  });
+
+  it("marks an answered question as not open", async () => {
+    store.answerQuestion(store.listQuestions(runId)[0]!.id, "sqlite");
+    expect((await getQuestions(runId)).map((q) => q.open)).toEqual([false]);
+  });
+
+  it("marks questions as not open when the run is not waiting or the step is failed or blocked", async () => {
+    const project = store.upsertProject({ mainPath: "/p/b", slug: "b", enabled: true });
+    for (const [runState, stepState] of [
+      ["blocked", "asked"],
+      ["awaiting-human", "failed"],
+      ["awaiting-human", "blocked"],
+    ] as const) {
+      const other = store.createRun({ projectId: project.id, taskId: `T-${runState}-${stepState}`, state: runState, factoryVersion: "t" });
+      const step = store.createStep({ runId: other.id, role: "implement", state: stepState });
+      store.addQuestion({ runId: other.id, stepId: step.id, question: "q?" });
+      expect((await getQuestions(other.id)).map((q) => q.open)).toEqual([false]);
+    }
   });
 
   it.each([
