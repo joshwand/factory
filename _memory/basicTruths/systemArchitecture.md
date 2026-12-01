@@ -216,18 +216,28 @@ verify or review step yet.
   `questions`) lists each question as plain text with its asked time, then either the
   reply with its time, or for an `open` question "Waiting for your reply", or for
   any other unanswered question "Not answered (run <state>)". The whole section is a
-  callout (`admonition` classes in `styles.css`, colours as CSS variables): a title
-  ("Question from the agent" or "Questions from the agent"), a tinted box with a thick
+  callout (`admonition` classes in `styles.css`, colours as CSS variables;
+  `role="region"` labelled by its title): an `h3.admonition-title`
+  ("Question from the agent" or "Questions from the agent", `tabIndex=-1` so focus can
+  land on it), a polite `role="status"` live region, a tinted box with a thick
   left border, amber (`admonition-attention`) while any question is open and blue
   (`admonition-info`) once all are answered or the run is no longer waiting. While the
   run is `awaiting-human` with an open question, the callout also holds one reply form
   (`ReplyForm` in `ReplyForm.tsx`): a textarea labelled "Your reply" and a Send button,
-  disabled while the text is blank or sending (Ctrl/Cmd+Enter also sends), which calls
+  disabled while the text is blank, sending, or longer than the server's body limit
+  (`MAX_REPLY_BODY_BYTES`, 64 KB, duplicated in `ReplyForm.tsx` from `api-routes.ts` and
+  measured as the UTF-8 length of `JSON.stringify({text})`; over it, a "Reply is too long"
+  message shows). Ctrl/Cmd+Enter also sends, ignoring key auto-repeat. It calls
   `postReply` in `lib/api.ts` (`POST /api/runs/:id/reply`, cookie credentials). On success
-  the box clears and `TaskPage` puts the returned run response into the shown run's data
-  at once; on failure the text stays and a message chosen by the `ApiError` code appears
-  (`no-open-question`, `not-waiting`, `stopping`, 401 sign-in guidance, else the server's
-  message). Below the form, "Or from a terminal:" shows `factory reply <run id> -` (the
+  the box clears, the callout's live region says "Reply sent." and focus moves to the
+  callout title, and `TaskPage` calls `reload()` from `useLoaded` to refetch the shown
+  run, but only when the reply's run id is still the shown run (read through a ref);
+  `ReplyForm` skips `onReplied` once unmounted, so a reply resolving after a run switch
+  changes nothing. On failure the text stays, the textarea takes focus with
+  `aria-invalid` and `aria-describedby` pointing at the error, and a message chosen by
+  the `ApiError` code appears (`no-open-question`, `not-waiting`, `stopping`,
+  `payload-too-large`, 401 sign-in guidance, else the server's message). The textarea
+  border uses `--control-border` (at least 3:1 on white and both callout backgrounds). Below the form, "Or from a terminal:" shows `factory reply <run id> -` (the
   answer is read from stdin, so the shell never expands it) with a Copy button (same
   clipboard helper as the transcript path) and the hint "Run it, type your answer, then
   press Ctrl-D.". The section renders only
