@@ -31,16 +31,25 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   (`Router` with `:param` and trailing `*rest` segments), `static.ts` (web app
   files with SPA fallback), `api-routes.ts` (JSON
   routes, diff), `evidence.ts` (evidence listing, containment, streaming),
-  `events.ts` (`SseHub` for `/api/events`), `server.ts` (`startHttpServer`).
+  `events.ts` (`SseHub` for `/api/events`), `transcripts.ts` (finds a session's
+  transcript file under Claude Code's projects folder, read-only, with caches),
+  `server.ts` (`startHttpServer`).
   Depends on core via `workspace:*`. Its
   `vitest.config.ts` aliases `@factory/core` to core's source, so daemon tests do
   not need core built first.
 - `packages/web` (`@factory/web`): React + Vite app, Bundler module resolution.
   `src/lib/` holds the data logic (API client, route parsing, SSE state reducer,
   run classification, warnings, formatting) with unit tests in `lib.test.ts` and
-  test-only fixtures; `src/components/` the views; `src/styles.css` the one
-  stylesheet; `proxy.ts` the dev proxy config. Tests render with
-  `react-dom/server` (no jsdom yet).
+  test-only fixtures; `lib/evidence.ts` (evidence markdown rendering and link
+  rewriting) and `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
+  `diff.test.ts`; `lib/useRoute.tsx` (router hook and links) with
+  `useRoute.test.tsx`; `src/components/` the views, including the task page
+  (`TaskPage.tsx`, `TaskParts.tsx`, `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
+  `DiffView.tsx`) with `TaskParts.test.tsx` and `evidenceDiff.test.tsx`;
+  `src/styles.css` the one stylesheet; `proxy.ts` the dev proxy config. Tests render
+  with `react-dom/server`; a test file that needs a DOM starts with
+  `// @vitest-environment jsdom` (`jsdom` is a test-only dependency). Runtime
+  dependencies besides React: `marked` (markdown) and `dompurify` (HTML sanitizing).
 - `spikes/`: throwaway experiments outside the workspace, each with its own
   package.json.
 - `backlog/`: this project's own tasks (Backlog.md).
