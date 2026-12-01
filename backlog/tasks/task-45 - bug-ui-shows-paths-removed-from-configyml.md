@@ -1,11 +1,11 @@
 ---
 id: TASK-45
 title: 'bug: ui shows paths removed from config.yml'
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-01T22:00:00Z'
-updated_date: '2026-12-01T23:15:45Z'
+updated_date: '2026-12-01T23:19:07Z'
 labels: []
 dependencies: []
 ---
@@ -56,3 +56,9 @@ starting: worktree
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The web app and API now show only projects whose path is in config.yml. Projects removed from config stay in the SQLite store but are hidden from /api/projects, and their tasks, task detail and project-filtered runs routes return 404. Merged to main as a1ff716 (factory run 4, commit fa1860b). Verified with a live before/after demo of a renamed project folder (screenshots and API output in _memory/knowledgeBase/evidence/TASK-45) and on main after the merge: build and typecheck clean, web 152, core 230 (2 skipped), daemon 115 tests pass. Left open: the unfiltered runs list can still include runs from removed projects, and an unknown project URL shows a misleading 'session may have expired' banner (existing behavior, not caused by this change).
+<!-- SECTION:FINAL_SUMMARY:END -->
