@@ -23,6 +23,8 @@ export const ADMONITION_INFO_CLASS = "admonition admonition-info";
 export const REPLY_SENT_MESSAGE = "Reply sent.";
 export const QUESTION_TITLE_ONE = "Question from the agent";
 export const QUESTION_TITLE_MANY = "Questions from the agent";
+/** Run cell text: the run number within the task, then factory's global run id, which `factory reply` takes. */
+export const runNumberLabel = (runNumber: number, runId: number): string => `#${runNumber} (factory run ${runId})`;
 
 type TaskRoute = Extract<Route, { page: "task" }>;
 
@@ -64,7 +66,7 @@ export function RunFacts(props: { run: RunSummary; now: number; steps?: StepReco
   return (
     <dl className="task-facts">
       <dt>Run</dt>
-      <dd>{`#${run.runNumber}`}</dd>
+      <dd>{runNumberLabel(run.runNumber, run.id)}</dd>
       <dt>State</dt>
       <dd>
         <span className="chip chip-run">{run.state}</span>

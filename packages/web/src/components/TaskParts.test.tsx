@@ -59,8 +59,8 @@ describe("RunsList", () => {
 
 describe("RunFacts", () => {
   it("shows number, state, branch and cost", () => {
-    const html = renderToString(<RunFacts run={run({ runNumber: 3, state: "review", branch: "factory/x", costUsd: 2.5, elapsedMs: 65_000 })} now={5_000_000} />);
-    expect(html).toContain("#3");
+    const html = renderToString(<RunFacts run={run({ id: 42, runNumber: 3, state: "review", branch: "factory/x", costUsd: 2.5, elapsedMs: 65_000 })} now={5_000_000} />);
+    expect(html).toContain("#3 (factory run 42)");
     expect(html).toContain("review");
     expect(html).toContain("factory/x");
     expect(html).toContain("$2.50");

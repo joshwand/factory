@@ -207,7 +207,7 @@ verify or review step yet.
   502); without the file at start the proxy is off.
 
   The task page (`TaskPage.tsx`, keyed by project and task so state does not carry
-  over between tasks) has these sections in order: Run (number, state, outcome,
+  over between tasks) has these sections in order: Run (number within the task with the global run id, state, outcome,
   branch, time, cost, and a list of the task's runs when there are several),
   Questions (only when the shown run has any), Evidence
   (or Artifact when `?artifact=` is set), Diff, task detail (description, acceptance
