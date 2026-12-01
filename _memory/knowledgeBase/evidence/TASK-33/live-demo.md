@@ -97,3 +97,15 @@ Run 4 (TASK-4, "Add slogan.txt"), Haiku, about $0.07:
 - Steps 4 (`asked`) and 5 (`done`) share session 4beeec61-9912-4ef9-9ac3-5df3504e1d05; `slogan.txt` on factory/TASK-4-r1 holds the reply; task Pending Review: [q-answered.png](q-answered.png).
 
 Run 3 (TASK-3, build 74ba6ce, before the round-2 review fixes): the page updated without a reload about 1 s after `factory reply` ([q-live-after-reply.png](q-live-after-reply.png)); the board's Needs you strip listed the waiting run ([board-needs-you.png](board-needs-you.png)); an answered question from run 2 is in [q-answered-older.png](q-answered-older.png).
+
+## Round 3 (reply box on the task page, build cfd7b44 and the one before it)
+
+Run 6 (TASK-6, build 7ef3c14), browser driven by Playwright:
+
+- Waiting: [web-waiting-section.png](web-waiting-section.png). Amber callout, darker text box border (`1px solid rgb(107,119,133)`).
+- A 70,000-character reply: Send disabled, "Reply is too long; shorten it and try again." [web-too-long.png](web-too-long.png).
+- Ctrl+Enter sent "Build tools people trust.": `POST /api/runs/6/reply` 200 with the cookie and `Origin: http://127.0.0.1:4848`.
+- A second copy of the page with its live updates blocked still showed the form; sending from it got the real refusal `409 {"error":{"code":"not-waiting",...}}`, and the box showed "The run is not waiting for a reply." with the text kept and focus in the text box: [web-refused.png](web-refused.png).
+- Failure found: after the successful send, "Reply sent." did not show and focus fell to the page body. Cause: factoryd answers the reply only after writing the task comment, so the live update removed the form first and the form dropped its success callback. Fixed in cfd7b44.
+
+Run 7 (TASK-7, build cfd7b44): Ctrl+Enter sent "Be kind, be clear, finish things."; the page fetched the updated run (live update) at ...571 ms, before the POST 200 at ...697 ms, and afterwards the callout was in the info style with "Reply sent." and focus on the "Question from the agent" heading: [web-replied.png](web-replied.png). Steps 34 (`asked`) and 35 (`done`) share session 58e4e756-b568-446f-9e5c-0791ffbd53dd; `values.txt` on factory/TASK-7-r1 holds the reply; task Pending Review. Full answered page from run 6: [web-answered.png](web-answered.png).
