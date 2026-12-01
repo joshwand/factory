@@ -64,6 +64,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     ...(options.claudeProjectsDir ? { findTranscript: createTranscriptFinder(options.claudeProjectsDir) } : {}),
     ...(options.reply ? { reply: options.reply } : {}),
     ...(options.now ? { now: options.now } : {}),
+    log,
   });
 
   const webDistDir = options.webDistDir ?? defaultWebDistDir();

@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,14 +63,21 @@ function decodePath(pathname: string): string | undefined {
 /**
  * Serves the file at `pathname` from `distDir`, or index.html when no regular file is
  * there (so client-side routes survive a reload). Returns false when index.html itself
- * is missing. Containment is the same check the evidence route uses.
+ * is missing. Containment is the same check the evidence route uses, against the real
+ * path of `distDir`.
  */
 export async function serveWebApp(distDir: string, pathname: string, res: ServerResponse, headOnly: boolean): Promise<boolean> {
   const relative = decodePath(pathname);
-  let file: OpenedEvidence | undefined = relative ? await openEvidenceFile(distDir, relative) : undefined;
+  let realDist: string;
+  try {
+    realDist = await realpath(distDir);
+  } catch {
+    return false;
+  }
+  let file: OpenedEvidence | undefined = relative ? await openEvidenceFile(realDist, relative) : undefined;
   let served = relative ?? INDEX_FILE;
   if (!file) {
-    file = await openEvidenceFile(distDir, INDEX_FILE);
+    file = await openEvidenceFile(realDist, INDEX_FILE);
     served = INDEX_FILE;
   }
   if (!file) return false;
