@@ -526,6 +526,18 @@ its test rerun), and the check output the implementer saved. The only structured
 acceptance criterion and DoD item, each linked to its artifacts, which the review
 page arranges evidence by and which factory uses to check them in the task on
 Approve. Git sha and cost come from the run and its steps (decision 2026-11-28).
+The verify session hands its report back as its structured output: the write-up,
+one result for each acceptance criterion and DoD item (numbered the way the task
+numbers them, with the artifacts that show it and a note), and any named checks it
+ran besides. Factory stores that report on the verify step. In the evidence folder
+factory keeps two names for itself: `evidence.md` and the `factory/` folder (the
+git log, diffstat, uncommitted changes and setup logs it captures). The agent may
+save anything else there and cite it, but may not cite factory's own files. Once the
+verify step is done, factory checks each cited artifact (it must be a real file
+inside the evidence folder), turns a pass with no valid artifact into a fail, marks
+every item the report left out as failed with "no result reported", stores the
+results on the run, writes `evidence.md` and appends the summary to the task.
+
 A summary goes into the task's Implementation Notes, with links to the run's page
 in the factory web app; notes never contain absolute or home paths. Factory does
 not copy artifacts into the branch. A project that wants evidence committed, as
