@@ -1,0 +1,10 @@
+2026-12-01T23:48:17.660Z INFO projects synced {"watched":["/tmp/t39/before-ok","/tmp/t39/before-bad"],"disabled":0}
+2026-12-01T23:48:17.669Z INFO factoryd started {"pid":28252,"version":"ae88d14","home":"/tmp/t39/home-before","port":4862,"orphansChecked":0}
+2026-12-01T23:50:00.823Z INFO signal received {"signal":"SIGTERM"}
+2026-12-01T23:50:00.828Z INFO factoryd shutting down
+2026-12-01T23:50:00.830Z INFO running steps interrupted {"count":0}
+2026-12-01T23:50:00.832Z INFO shutdown callback done {"name":"config-watcher"}
+2026-12-01T23:50:00.833Z INFO shutdown callback done {"name":"http-server"}
+2026-12-01T23:50:00.833Z INFO shutdown callback done {"name":"run-engine"}
+2026-12-01T23:50:00.845Z INFO shutdown callback done {"name":"project-watchers"}
+2026-12-01T23:50:00.864Z INFO factoryd stopped

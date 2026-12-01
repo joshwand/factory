@@ -1,0 +1,38 @@
+2026-12-01T23:48:17.660Z INFO projects synced {"watched":["/tmp/t39/after-ok","/tmp/t39/after-bad"],"disabled":0}
+2026-12-01T23:48:17.669Z INFO factoryd started {"pid":28251,"version":"ca8344b","home":"/tmp/t39/home-after","port":4861,"orphansChecked":0}
+2026-12-01T23:48:24.185Z INFO run state changed {"project":"after-ok","taskId":"TASK-1","runId":1,"from":"queued","to":"claimed"}
+2026-12-01T23:48:24.186Z INFO step started {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"claim","stepId":1,"state":"running"}
+2026-12-01T23:48:24.342Z INFO step ended {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"claim","stepId":1,"state":"done","elapsedMs":156}
+2026-12-01T23:48:24.343Z INFO run state changed {"project":"after-ok","taskId":"TASK-1","runId":1,"from":"claimed","to":"worktree"}
+2026-12-01T23:48:24.343Z INFO step started {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"worktree","stepId":2,"state":"running"}
+2026-12-01T23:48:24.430Z INFO step ended {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"worktree","stepId":2,"state":"done","elapsedMs":87}
+2026-12-01T23:48:24.430Z INFO run state changed {"project":"after-ok","taskId":"TASK-1","runId":1,"from":"worktree","to":"prepare"}
+2026-12-01T23:48:24.432Z INFO step started {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"prepare","stepId":3,"state":"running"}
+2026-12-01T23:48:24.434Z INFO step ended {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"prepare","stepId":3,"state":"done","elapsedMs":3}
+2026-12-01T23:48:24.502Z INFO run state changed {"project":"after-ok","taskId":"TASK-1","runId":1,"from":"prepare","to":"implement"}
+2026-12-01T23:48:24.503Z INFO step started {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"implement","stepId":4,"state":"running"}
+2026-12-01T23:48:52.148Z INFO step ended {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"implement","stepId":4,"state":"asked","sessionId":"03a21d74-9239-4458-ae3f-a5f94b581f05","model":"claude-haiku-4-5","turns":7,"costUsd":0.0729262,"durationMs":22640,"elapsedMs":27641}
+2026-12-01T23:48:52.149Z INFO run state changed {"project":"after-ok","taskId":"TASK-1","runId":1,"from":"implement","to":"awaiting-human"}
+2026-12-01T23:48:52.287Z INFO run state changed {"project":"after-bad","taskId":"TASK-1","runId":2,"from":"queued","to":"claimed"}
+2026-12-01T23:48:52.288Z INFO step started {"project":"after-bad","taskId":"TASK-1","runId":2,"step":"claim","stepId":5,"state":"running"}
+2026-12-01T23:48:52.452Z INFO step ended {"project":"after-bad","taskId":"TASK-1","runId":2,"step":"claim","stepId":5,"state":"done","elapsedMs":165}
+2026-12-01T23:48:52.452Z INFO run state changed {"project":"after-bad","taskId":"TASK-1","runId":2,"from":"claimed","to":"worktree"}
+2026-12-01T23:48:52.453Z INFO step started {"project":"after-bad","taskId":"TASK-1","runId":2,"step":"worktree","stepId":6,"state":"running"}
+2026-12-01T23:48:52.498Z INFO step ended {"project":"after-bad","taskId":"TASK-1","runId":2,"step":"worktree","stepId":6,"state":"done","elapsedMs":46}
+2026-12-01T23:48:52.498Z INFO run state changed {"project":"after-bad","taskId":"TASK-1","runId":2,"from":"worktree","to":"prepare"}
+2026-12-01T23:48:52.499Z INFO step started {"project":"after-bad","taskId":"TASK-1","runId":2,"step":"prepare","stepId":7,"state":"running"}
+2026-12-01T23:48:52.504Z ERROR step failed {"project":"after-bad","taskId":"TASK-1","runId":2,"step":"prepare","stepId":7,"state":"failed","elapsedMs":5,"error":"setup command \"echo setup-failing-on-purpose >&2; exit 3\" exited with code 3 (output: runs/2/prepare/01-setup.log under the factory home)"}
+2026-12-01T23:48:52.504Z WARN run blocked {"project":"after-bad","taskId":"TASK-1","runId":2,"step":"prepare","reason":"setup command \"echo setup-failing-on-purpose >&2; exit 3\" exited with code 3 (output: runs/2/prepare/01-setup.log under the factory home)"}
+2026-12-01T23:48:52.504Z INFO run state changed {"project":"after-bad","taskId":"TASK-1","runId":2,"from":"prepare","to":"blocked"}
+2026-12-01T23:49:16.045Z INFO run state changed {"project":"after-ok","taskId":"TASK-1","runId":1,"from":"awaiting-human","to":"implement"}
+2026-12-01T23:49:16.197Z INFO step started {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"implement","stepId":8,"state":"running"}
+2026-12-01T23:49:39.675Z INFO step ended {"project":"after-ok","taskId":"TASK-1","runId":1,"step":"implement","stepId":8,"state":"done","sessionId":"03a21d74-9239-4458-ae3f-a5f94b581f05","model":"claude-haiku-4-5","turns":11,"costUsd":0.1194403,"durationMs":22365,"elapsedMs":23475}
+2026-12-01T23:49:39.773Z INFO run state changed {"project":"after-ok","taskId":"TASK-1","runId":1,"from":"implement","to":"awaiting-human"}
+2026-12-01T23:50:00.822Z INFO signal received {"signal":"SIGTERM"}
+2026-12-01T23:50:00.827Z INFO factoryd shutting down
+2026-12-01T23:50:00.830Z INFO running steps interrupted {"count":0}
+2026-12-01T23:50:00.832Z INFO shutdown callback done {"name":"config-watcher"}
+2026-12-01T23:50:00.832Z INFO shutdown callback done {"name":"http-server"}
+2026-12-01T23:50:00.832Z INFO shutdown callback done {"name":"run-engine"}
+2026-12-01T23:50:00.845Z INFO shutdown callback done {"name":"project-watchers"}
+2026-12-01T23:50:00.864Z INFO factoryd stopped

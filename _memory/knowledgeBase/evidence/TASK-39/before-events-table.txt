@@ -1,0 +1,6 @@
+5|run.stateChanged|{"runId":1,"from":"queued","to":"claimed"}
+8|run.stateChanged|{"runId":1,"from":"claimed","to":"worktree"}
+10|run.stateChanged|{"runId":1,"from":"worktree","to":"prepare"}
+11|run.prepareFinished|{"runId":1,"copied":[],"commands":[]}
+12|run.stateChanged|{"runId":1,"from":"prepare","to":"implement"}
+13|run.stateChanged|{"runId":1,"from":"implement","to":"awaiting-human"}

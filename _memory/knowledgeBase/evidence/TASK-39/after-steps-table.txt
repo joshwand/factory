@@ -1,0 +1,9 @@
+id|run_id|role|state|session_id|model|turns|duration_ms|cost_usd|error
+1|1|claim|done||||||
+2|1|worktree|done||||||
+3|1|prepare|done||||||
+4|1|implement|asked|03a21d74-9239-4458-ae3f-a5f94b581f05|claude-haiku-4-5|7|22640|0.0729262|
+5|2|claim|done||||||
+6|2|worktree|done||||||
+7|2|prepare|failed||||||setup command "echo setup-failing-on-purpose >&2; exit 3" exited with code 3 (output: runs/2/prepare/01-setup.log under the factory home)
+8|1|implement|done|03a21d74-9239-4458-ae3f-a5f94b581f05|claude-haiku-4-5|11|22365|0.1194403|

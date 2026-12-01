@@ -7,7 +7,7 @@ status: Pending Review
 assignee:
   - '@factory'
 created_date: '2026-12-01T22:11:00Z'
-updated_date: '2026-12-01T22:18:46Z'
+updated_date: '2026-12-01T23:57:48Z'
 labels: []
 dependencies: []
 ---
@@ -25,6 +25,29 @@ Session 55385cd5-ce65-42e8-9861-7d8826cad281:
 Changed: On the task page, answered and no-longer-open questions no longer sit at the top in the admonition. Only questions still waiting for a reply stay in the attention box, along with the reply form and the terminal fallback command. Closed questions (answered, or never answered) now appear in a plain "Questions" section after "Steps" (new `QuestionHistory` component). After a reply is accepted, the "Reply sent." status stays visible and gets focus even once no question is open. Edits are in `packages/web/src/components/TaskParts.tsx` and `TaskPage.tsx`, plus tests. Committed as b274b5a.
 Verified: `tsc --noEmit` is clean for packages/web, and the web vitest suite passes (159 of 159). I updated the existing QuestionList tests and added tests for `QuestionHistory`. I did not run the app or look at the page in a browser, and eslint would not run because the repo has no config in the new format.
 Left: The exact look of the new Questions section is untested, and the task said the UX was still to be decided. The `.admonition-info` CSS rules are now unused; I left them in place.
+
+Evidence (live demo, 2026-12-01):
+Three real runs on a scratch project with claude-haiku-4-5. The agent asked the operator a question in each. I viewed the same factory home on main (ae88d14) and on the fix (b274b5a), took screenshots with headless Playwright, and replied from the page on the fix. Full write-up: [live-demo.md](../../_memory/knowledgeBase/evidence/TASK-47/live-demo.md).
+
+Before the fix, the answered question sits in the blue box near the top of the page:
+![before](../../_memory/knowledgeBase/evidence/TASK-47/before-answered-top-crop.png)
+
+After the fix, the box is gone and the question and reply appear in a plain "Questions" section after Steps:
+![after](../../_memory/knowledgeBase/evidence/TASK-47/after-answered-steps-crop.png)
+
+| Check | Result | Artifact |
+|---|---|---|
+| Answered question leaves the top box and moves near Steps | shown | [before-answered-full.png](../../_memory/knowledgeBase/evidence/TASK-47/before-answered-full.png), [after-answered-full.png](../../_memory/knowledgeBase/evidence/TASK-47/after-answered-full.png) |
+| An open question still shows in the amber box with the reply form and terminal command; no Questions section while nothing is closed | shown | [after-open-full.png](../../_memory/knowledgeBase/evidence/TASK-47/after-open-full.png) |
+| Replying from the page: "Reply sent." stays visible and focused (checked at 0.5 to 9 s), the question moves to history, and the run resumes and writes the reply to the file | shown | [web-reply.gif](../../_memory/knowledgeBase/evidence/TASK-47/web-reply.gif), [after-reply-3-final-full.png](../../_memory/knowledgeBase/evidence/TASK-47/after-reply-3-final-full.png) |
+| Tests | not rerun for this demo; the implementer reported web 159 of 159 | |
+
+Found during the demo (open questions for you):
+1. If the agent asks a follow-up question right after a reply, "Reply sent." stays in the amber box above the new question, so the new question can look already answered. Focus also drops to the page body when the new question arrives. Screenshot: [followup-question-after-vague-reply.png](../../_memory/knowledgeBase/evidence/TASK-47/followup-question-after-vague-reply.png).
+2. For a few hundred milliseconds after sending, the form has gone and "Reply sent." has not appeared yet. It resolves by itself.
+3. "Reply sent." is a small plain line with only the browser focus ring, so it looks unfinished.
+
+Not shown: a question closed without an answer, several answered questions on one page, and narrow screens.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

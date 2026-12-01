@@ -1,0 +1,7 @@
+# build ca8344b, packages/core: vitest run src/engine/engine.test.ts -t 'transition log' tests, run 2026-12-01
+ ✓ src/engine/engine.test.ts > RunEngine > transition log > logs every state change and step start and end for a run from queued to awaiting-human 211ms
+ ✓ src/engine/engine.test.ts > RunEngine > transition log > logs the turns of an agent step from the step row 179ms
+ ✓ src/engine/engine.test.ts > RunEngine > transition log > logs a failed step at error and the blocked run at warn, both with the reason 184ms
+ ✓ src/engine/engine.test.ts > RunEngine > transition log > logs a run blocked by an agent session failure with its reason 161ms
+ Test Files  1 passed (1)
+      Tests  4 passed | 64 skipped (68)
