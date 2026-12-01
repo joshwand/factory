@@ -1,5 +1,7 @@
 import {
   BacklogAdapter,
+  ExecTimeoutError,
+  type ExecFn,
   type Project,
   type Run,
   type Store,
@@ -55,13 +57,20 @@ export type TaskDetailReader = (project: Project, taskId: string) => Promise<Tas
 
 const DETAIL_ERROR_PROJECT = "project could not be loaded";
 const DETAIL_ERROR_READ = "task could not be read from Backlog";
+const DETAIL_ERROR_TIMEOUT = "task detail timed out";
+/** How long the Backlog CLI may take to show one task before it is killed. */
+export const TASK_DETAIL_TIMEOUT_MS = 10_000;
 const PROJECT_PATH_PLACEHOLDER = "<project>";
 
 /** Thrown by the default reader; its message is safe to show (no paths). */
 class TaskDetailError extends Error {}
 
 /** Reads task detail through one BacklogAdapter per main checkout and base branch. */
-export function createTaskDetailReader(resolveBaseBranch: BaseBranchResolver): TaskDetailReader {
+export function createTaskDetailReader(
+  resolveBaseBranch: BaseBranchResolver,
+  options: { exec?: ExecFn; timeoutMs?: number } = {},
+): TaskDetailReader {
+  const timeoutMs = options.timeoutMs ?? TASK_DETAIL_TIMEOUT_MS;
   const adapters = new Map<string, BacklogAdapter>();
   return async (project, taskId) => {
     const baseBranch = await resolveBaseBranch(project).catch(() => undefined);
@@ -69,11 +78,15 @@ export function createTaskDetailReader(resolveBaseBranch: BaseBranchResolver): T
     const key = `${project.mainPath}\0${baseBranch}`;
     let adapter = adapters.get(key);
     if (!adapter) {
-      adapter = new BacklogAdapter({ projectPath: project.mainPath, baseBranch });
+      adapter = new BacklogAdapter({
+        projectPath: project.mainPath,
+        baseBranch,
+        ...(options.exec ? { exec: options.exec } : {}),
+      });
       adapters.set(key, adapter);
     }
-    const task = await adapter.getTask(taskId).catch(() => {
-      throw new TaskDetailError(DETAIL_ERROR_READ);
+    const task = await adapter.getTask(taskId, { timeoutMs }).catch((err: unknown) => {
+      throw new TaskDetailError(err instanceof ExecTimeoutError ? DETAIL_ERROR_TIMEOUT : DETAIL_ERROR_READ);
     });
     return {
       description: task.description ?? null,
