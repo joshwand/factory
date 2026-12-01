@@ -1,7 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
-import { Store } from "@factory/core";
+import { ExecTimeoutError, Store } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempHome, removeDir } from "../test-helpers.js";
 import type { TaskDetail } from "./api-routes.js";
@@ -134,5 +134,47 @@ describe("step transcript path", () => {
     expect(await find(null)).toBeNull();
     // a projects dir that does not exist gives null rather than an error
     expect(await createTranscriptFinder(path.join(home, "nope"))(GOOD_SESSION)).toBeNull();
+  });
+
+  it("caches found paths, re-checking that the file still exists", async () => {
+    const projects = path.join(home, "claude-projects");
+    await mkdir(path.join(projects, "p"), { recursive: true });
+    const file = path.join(projects, "p", `${GOOD_SESSION}.jsonl`);
+    await writeFile(file, "{}\n");
+    const find = createTranscriptFinder(projects);
+    expect(await find(GOOD_SESSION)).toBe(file);
+    // the same file in a folder that sorts first is not looked at once the path is cached
+    await mkdir(path.join(projects, "a"), { recursive: true });
+    await writeFile(path.join(projects, "a", `${GOOD_SESSION}.jsonl`), "{}\n");
+    expect(await find(GOOD_SESSION)).toBe(file);
+    // a vanished file drops the cached path and the search runs again
+    await rm(file);
+    expect(await find(GOOD_SESSION)).toBe(path.join(projects, "a", `${GOOD_SESSION}.jsonl`));
+  });
+
+  it("caches misses until the TTL passes", async () => {
+    const projects = path.join(home, "claude-projects");
+    await mkdir(path.join(projects, "p"), { recursive: true });
+    let clock = 1_000;
+    const find = createTranscriptFinder(projects, { now: () => clock, missTtlMs: 30_000 });
+    expect(await find(GOOD_SESSION)).toBeNull();
+    const file = path.join(projects, "p", `${GOOD_SESSION}.jsonl`);
+    await writeFile(file, "{}\n");
+    clock += 29_999;
+    expect(await find(GOOD_SESSION)).toBeNull();
+    clock += 1;
+    expect(await find(GOOD_SESSION)).toBe(file);
+  });
+
+  it("answers the task route with a timeout message when the Backlog CLI hangs", async () => {
+    const { createTaskDetailReader } = await import("./api-routes.js");
+    const project = { mainPath: "/some/project" } as never;
+    const exec = (_f: string, args: readonly string[], opts?: { timeoutMs?: number }) =>
+      new Promise<never>((_resolve, reject) => {
+        if (args[0] === "-C") return;
+        setTimeout(() => reject(new ExecTimeoutError(opts?.timeoutMs ?? 0)), opts?.timeoutMs ?? 1_000_000);
+      });
+    const read = createTaskDetailReader(async () => "main", { exec: exec as never, timeoutMs: 50 });
+    await expect(read(project, "TASK-1")).rejects.toThrow("task detail timed out");
   });
 });

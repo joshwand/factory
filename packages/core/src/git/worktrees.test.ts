@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -112,6 +112,44 @@ describe("diffRun", () => {
       { path: "a.txt", status: "D", added: 0, deleted: 3 },
       { path: "new.txt", oldPath: "old.txt", status: "R", added: 0, deleted: 0 },
     ]);
+  });
+
+  it("lists files in the same order as the file blocks in the unified diff", async () => {
+    await commitFile(repo, "old.txt", "line 1\nline 2\nline 3\nline 4\n", "old");
+    await commitFile(repo, "zed.txt", "z\n", "zed");
+    const wt = await create();
+    await git(wt.path, ["mv", "old.txt", "dir-renamed.txt"]);
+    await git(wt.path, ["rm", "-q", "zed.txt"]);
+    await writeFile(path.join(wt.path, "a.txt"), "one\ntwo\nthree\nfour\n");
+    await writeFile(path.join(wt.path, "m.txt"), "added\n");
+    await git(wt.path, ["add", "-A"]);
+    await git(wt.path, ["commit", "-q", "-m", "mixed"]);
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    const headerOrder = [...diff.unified.matchAll(/^diff --git a\/(.+) b\/(.+)$/gm)].map((m) => m[2]!);
+    // deleted files keep their path in both header halves
+    expect(diff.files.map((f) => f.path)).toEqual(headerOrder);
+    expect(diff.files.map((f) => f.status).sort()).toEqual(["A", "D", "M", "R"]);
+    expect(diff.files.length).toBe(4);
+  });
+
+  it("keeps non-ASCII names unescaped and ignores diff-related user config", async () => {
+    const wt = await create();
+    await commitFile(wt.path, "caf\u00e9 \u65e5\u672c.txt", "x\n", "non-ascii");
+    await git(repo, ["config", "diff.noprefix", "true"]);
+    await git(repo, ["config", "diff.mnemonicPrefix", "true"]);
+    await git(repo, ["config", "core.quotepath", "true"]);
+    await git(repo, ["config", "diff.external", "false"]);
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    expect(diff.files.map((f) => f.path)).toEqual(["caf\u00e9 \u65e5\u672c.txt"]);
+    expect(diff.unified).toContain("+++ b/caf\u00e9 \u65e5\u672c.txt");
+  });
+
+  it("reports the right path when a name contains ' b/'", async () => {
+    const wt = await create();
+    await mkdir(path.join(wt.path, "x b"), { recursive: true });
+    await commitFile(wt.path, "x b/y.txt", "x\n", "tricky");
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    expect(diff.files).toEqual([{ path: "x b/y.txt", status: "A", added: 1, deleted: 0 }]);
   });
 });
 

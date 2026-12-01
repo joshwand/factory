@@ -15,6 +15,9 @@ export function defaultClaudeProjectsDir(): string {
   return path.join(claudeDir, CLAUDE_PROJECTS_DIR_NAME);
 }
 
+/** How long a "not found" answer is reused before the projects folders are searched again. */
+export const TRANSCRIPT_MISS_TTL_MS = 30_000;
+
 /** Finds a session's transcript path, or null. */
 export type TranscriptFinder = (sessionId: string | null) => Promise<string | null>;
 
@@ -22,9 +25,16 @@ export type TranscriptFinder = (sessionId: string | null) => Promise<string | nu
  * Looks for `<projectsDir>/<any folder>/<sessionId>.jsonl` and returns the first regular file.
  * Only readdir and stat are used; nothing is created or modified.
  */
-export function createTranscriptFinder(projectsDir?: string): TranscriptFinder {
-  return async (sessionId) => {
-    if (sessionId === null || !SESSION_ID_PATTERN.test(sessionId)) return null;
+export function createTranscriptFinder(
+  projectsDir?: string,
+  options: { now?: () => number; missTtlMs?: number } = {},
+): TranscriptFinder {
+  const now = options.now ?? Date.now;
+  const missTtlMs = options.missTtlMs ?? TRANSCRIPT_MISS_TTL_MS;
+  const found = new Map<string, string>();
+  const missedAt = new Map<string, number>();
+
+  const search = async (sessionId: string): Promise<string | null> => {
     const root = projectsDir ?? defaultClaudeProjectsDir();
     let folders: string[];
     try {
@@ -41,5 +51,23 @@ export function createTranscriptFinder(projectsDir?: string): TranscriptFinder {
       }
     }
     return null;
+  };
+
+  return async (sessionId) => {
+    if (sessionId === null || !SESSION_ID_PATTERN.test(sessionId)) return null;
+    const cached = found.get(sessionId);
+    if (cached !== undefined) {
+      if (await stat(cached).then((s) => s.isFile(), () => false)) return cached;
+      found.delete(sessionId);
+    }
+    const missed = missedAt.get(sessionId);
+    if (missed !== undefined && now() - missed < missTtlMs) return null;
+    const result = await search(sessionId);
+    if (result === null) missedAt.set(sessionId, now());
+    else {
+      missedAt.delete(sessionId);
+      found.set(sessionId, result);
+    }
+    return result;
   };
 }

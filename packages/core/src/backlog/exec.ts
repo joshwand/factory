@@ -11,7 +11,19 @@ export interface ExecResult {
 export interface ExecOptions {
   cwd?: string;
   env?: Record<string, string>;
+  /** Kills the child and rejects with ExecTimeoutError when it runs longer than this. */
+  timeoutMs?: number;
 }
+
+/** The child ran past its timeout and was killed. */
+export class ExecTimeoutError extends Error {
+  constructor(readonly timeoutMs: number) {
+    super(`command timed out after ${timeoutMs} ms`);
+    this.name = "ExecTimeoutError";
+  }
+}
+
+const TIMEOUT_KILL_SIGNAL = "SIGKILL";
 
 /**
  * Runs `file` with an argument array (never a shell). Resolves with the exit code for
@@ -31,10 +43,15 @@ export const defaultExec: ExecFn = (file, args, options) =>
         env: options?.env ? { ...process.env, ...options.env } : process.env,
         maxBuffer: MAX_OUTPUT_BYTES,
         encoding: "utf8",
+        ...(options?.timeoutMs !== undefined ? { timeout: options.timeoutMs, killSignal: TIMEOUT_KILL_SIGNAL } : {}),
       },
       (error, stdout, stderr) => {
         if (!error) {
           resolve({ exitCode: 0, stdout, stderr });
+          return;
+        }
+        if (options?.timeoutMs !== undefined && (error as { killed?: boolean }).killed) {
+          reject(new ExecTimeoutError(options.timeoutMs));
           return;
         }
         const code: unknown = (error as { code?: unknown }).code;
