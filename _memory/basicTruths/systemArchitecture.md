@@ -156,10 +156,10 @@ verify or review step yet.
   checkout gets 409 `project-unavailable`; a run with no branch, or whose
   `refs/heads/<branch>` fails `rev-parse --verify`, gets 409 `branch-missing`
   (`project-unavailable` and `base-branch-missing` are also 409). Evidence lives in
-  `FACTORY_HOME/runs/<id>/evidence` (the routes serve nothing when that folder is a symlink or its real path differs from the one computed from the factory home and run id); the listing walks regular files only (symlinks
-  skipped; a missing folder lists nothing). A file request decodes each path
-  segment once, rejects NUL and backslash, `realpath`s root and target, and serves
-  only a regular file strictly inside the root, streamed from an open handle, with
+  `FACTORY_HOME/runs/<id>/evidence` (`trustedEvidenceRoot` returns the expected real path, the real path of the factory home joined with `runs/<id>/evidence`, only when the folder is not a symlink and its real path equals it; the listing and file routes use that returned path, so a home reached through a symlink such as macOS /var works, but a symlinked `runs` folder, run folder or evidence folder is refused, including a `runs` folder moved to another disk). The listing walks regular files only (symlinks
+  skipped; a missing folder lists nothing), then checks the root again and returns nothing when it became a symlink. A refused root answers the listing with `rootRejected: true` (absent otherwise; the web panel shows a notice) and logs a warning naming the run id; the file route answers a plain 404. Unexpected errors while checking (for example permissions) are logged and count as no evidence. A file request decodes each path
+  segment once, rejects NUL and backslash, `realpath`s the target, and serves
+  only a regular file whose real path is strictly inside the expected real root, streamed from an open handle, with
   a content type by extension (HTML as text/plain, unknown as octet-stream),
   `X-Content-Type-Options: nosniff` and a `sandbox` CSP. Anything else is 404
   without saying why. `/api/events` is SSE: each committed store change from

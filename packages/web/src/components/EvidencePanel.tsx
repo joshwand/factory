@@ -15,6 +15,15 @@ export interface EvidenceFile {
 interface Loaded {
   files: EvidenceFile[];
   summary: string | null;
+  /** The daemon refused the run's evidence folder (a symlink replaced it). */
+  rootRejected: boolean;
+}
+
+/** Shown when the daemon refused the run's evidence folder. */
+export const EVIDENCE_REJECTED_NOTICE = "The evidence folder for this run was replaced by a link and is not shown.";
+
+export function EvidenceRejectedNotice() {
+  return <p className="error" role="alert">{EVIDENCE_REJECTED_NOTICE}</p>;
 }
 
 type State = { kind: "loading" } | { kind: "error"; message: string } | ({ kind: "ready"; refreshError?: string } & Loaded);
@@ -41,11 +50,11 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
     if (shownRun.current !== runId) setState({ kind: "loading" });
     shownRun.current = runId;
     (async () => {
-      const listing = await getJson<{ files: EvidenceFile[] }>(`${API_PREFIX}/runs/${runId}/evidence`);
+      const listing = await getJson<{ files: EvidenceFile[]; rootRejected?: boolean }>(`${API_PREFIX}/runs/${runId}/evidence`);
       const summary = listing.files.some((f) => f.path === EVIDENCE_SUMMARY_FILE)
         ? await getText(evidenceFileUrl(runId, EVIDENCE_SUMMARY_FILE))
         : null;
-      if (!cancelled) setState({ kind: "ready", files: listing.files, summary });
+      if (!cancelled) setState({ kind: "ready", files: listing.files, summary, rootRejected: listing.rootRejected === true });
     })().catch((error: unknown) => {
       if (!cancelled) setState((previous) => (previous.kind === "ready" ? { ...previous, refreshError: errorMessage(error) } : { kind: "error", message: errorMessage(error) }));
     });
@@ -62,11 +71,13 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
   if (state.kind === "loading") return <p className="evidence-status">Loading evidence...</p>;
   if (state.kind === "error") return <p className="evidence-error" role="alert">Could not load evidence: {state.message}</p>;
   const refreshNotice = state.refreshError !== undefined ? <p className="error">Could not refresh: {state.refreshError}</p> : null;
-  if (state.files.length === 0) return <>{refreshNotice}<p className="evidence-status">This run has no evidence yet.</p></>;
+  const rejectedNotice = state.rootRejected ? <EvidenceRejectedNotice /> : null;
+  if (state.files.length === 0) return <>{refreshNotice}{rejectedNotice}<p className="evidence-status">This run has no evidence yet.</p></>;
 
   return (
     <section className="evidence-panel" aria-label="Evidence">
       {refreshNotice}
+      {rejectedNotice}
       {html !== null && <div className="evidence-markdown" onClick={handleAppLinkClick} dangerouslySetInnerHTML={{ __html: html }} />}
       <h3 className="evidence-files-heading">Evidence files</h3>
       <ul className="evidence-files">
