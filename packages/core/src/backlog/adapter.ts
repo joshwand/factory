@@ -108,9 +108,10 @@ export class BacklogAdapter {
     return parseEnvelope(args, stdout, taskListEnvelopeSchema).tasks;
   }
 
-  async getTask(taskId: string): Promise<TaskDetail> {
+  /** Reads one task. `timeoutMs` kills a hung CLI and rejects with ExecTimeoutError. */
+  async getTask(taskId: string, options?: { timeoutMs?: number }): Promise<TaskDetail> {
     const args = ["task", "view", taskId, "--json"];
-    const stdout = await this.withCheckout(async () => (await this.runChecked(args)).stdout);
+    const stdout = await this.withCheckout(async () => (await this.runChecked(args, options?.timeoutMs)).stdout);
     return parseEnvelope(args, stdout, taskViewEnvelopeSchema).task;
   }
 
@@ -216,16 +217,20 @@ export class BacklogAdapter {
     }
   }
 
-  private async runChecked(args: readonly string[]): Promise<ExecResult> {
-    const result = await this.run(args);
+  private async runChecked(args: readonly string[], timeoutMs?: number): Promise<ExecResult> {
+    const result = await this.run(args, timeoutMs);
     if (result.exitCode !== 0) {
       throw new BacklogCommandError({ args, exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr });
     }
     return result;
   }
 
-  private run(args: readonly string[]): Promise<ExecResult> {
-    return this.exec(this.executable, args, { cwd: this.projectPath, env: backlogEnv(this.projectPath) });
+  private run(args: readonly string[], timeoutMs?: number): Promise<ExecResult> {
+    return this.exec(this.executable, args, {
+      cwd: this.projectPath,
+      env: backlogEnv(this.projectPath),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    });
   }
 }
 

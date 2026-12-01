@@ -1,9 +1,21 @@
-import { type Project, type Run, type Store, TERMINAL_RUN_STATES, diffRun, gitRaw, loadProject } from "@factory/core";
+import {
+  BacklogAdapter,
+  ExecTimeoutError,
+  type ExecFn,
+  type Project,
+  type Run,
+  type Store,
+  TERMINAL_RUN_STATES,
+  diffRun,
+  gitRaw,
+  loadProject,
+} from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
 import { evidenceRoot, listEvidence, openEvidenceFile, streamEvidence } from "./evidence.js";
 import type { SseFilter, SseHub } from "./events.js";
 import { HttpError, type Router } from "./router.js";
+import { type TranscriptFinder, createTranscriptFinder } from "./transcripts.js";
 
 export const API_PREFIX = "/api";
 /** Task ids are Backlog.md ids such as TASK-17 or TASK-17.2. */
@@ -25,6 +37,66 @@ export type WatcherStatusFn = (mainPath: string) => "running" | "down" | "not-wa
 /** Backlog statuses (config order) and the done status of the project at the given main path. */
 export type ProjectStatusesFn = (mainPath: string) => { statuses: string[]; doneStatus: string | null };
 
+/** A checklist item of a task's acceptance criteria or definition of done. */
+export interface ChecklistItem {
+  index?: number | undefined;
+  text: string;
+  checked?: boolean | undefined;
+}
+
+/** The Backlog.md fields the task page shows, read live from the project's main checkout. */
+export interface TaskDetail {
+  description: string | null;
+  acceptanceCriteria: ChecklistItem[];
+  definitionOfDone: ChecklistItem[];
+  references: string[];
+}
+
+/** Reads a task's detail; throws when the project cannot load or Backlog cannot show the task. */
+export type TaskDetailReader = (project: Project, taskId: string) => Promise<TaskDetail>;
+
+const DETAIL_ERROR_PROJECT = "project could not be loaded";
+const DETAIL_ERROR_READ = "task could not be read from Backlog";
+const DETAIL_ERROR_TIMEOUT = "task detail timed out";
+/** How long the Backlog CLI may take to show one task before it is killed. */
+export const TASK_DETAIL_TIMEOUT_MS = 10_000;
+const PROJECT_PATH_PLACEHOLDER = "<project>";
+
+/** Thrown by the default reader; its message is safe to show (no paths). */
+class TaskDetailError extends Error {}
+
+/** Reads task detail through one BacklogAdapter per main checkout and base branch. */
+export function createTaskDetailReader(
+  resolveBaseBranch: BaseBranchResolver,
+  options: { exec?: ExecFn; timeoutMs?: number } = {},
+): TaskDetailReader {
+  const timeoutMs = options.timeoutMs ?? TASK_DETAIL_TIMEOUT_MS;
+  const adapters = new Map<string, BacklogAdapter>();
+  return async (project, taskId) => {
+    const baseBranch = await resolveBaseBranch(project).catch(() => undefined);
+    if (baseBranch === undefined) throw new TaskDetailError(DETAIL_ERROR_PROJECT);
+    const key = `${project.mainPath}\0${baseBranch}`;
+    let adapter = adapters.get(key);
+    if (!adapter) {
+      adapter = new BacklogAdapter({
+        projectPath: project.mainPath,
+        baseBranch,
+        ...(options.exec ? { exec: options.exec } : {}),
+      });
+      adapters.set(key, adapter);
+    }
+    const task = await adapter.getTask(taskId, { timeoutMs }).catch((err: unknown) => {
+      throw new TaskDetailError(err instanceof ExecTimeoutError ? DETAIL_ERROR_TIMEOUT : DETAIL_ERROR_READ);
+    });
+    return {
+      description: task.description ?? null,
+      acceptanceCriteria: task.acceptanceCriteria,
+      definitionOfDone: task.definitionOfDone,
+      references: task.references,
+    };
+  };
+}
+
 export interface ApiDeps {
   store: Store;
   /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
@@ -35,6 +107,10 @@ export interface ApiDeps {
   /** Defaults to no statuses for every project. */
   projectStatuses?: ProjectStatusesFn;
   resolveBaseBranch?: BaseBranchResolver;
+  /** Defaults to reading through core's BacklogAdapter in the project's main checkout. */
+  readTaskDetail?: TaskDetailReader;
+  /** Defaults to searching Claude Code's projects folder (CLAUDE_CONFIG_DIR or ~/.claude). */
+  findTranscript?: TranscriptFinder;
   now?: () => number;
 }
 
@@ -112,6 +188,18 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   const watcherStatus = deps.watcherStatus ?? (() => "not-watched" as const);
   const projectStatuses = deps.projectStatuses ?? (() => ({ statuses: [], doneStatus: null }));
   const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
+  const readTaskDetail = deps.readTaskDetail ?? createTaskDetailReader(resolveBaseBranch);
+  const findTranscript = deps.findTranscript ?? createTranscriptFinder();
+
+  /** Task detail, or a short message saying why it is unavailable. */
+  const loadDetail = async (project: Project, taskId: string) => {
+    try {
+      return { detail: await readTaskDetail(project, taskId), detailError: null };
+    } catch (err) {
+      const message = err instanceof Error && err.message ? err.message : DETAIL_ERROR_READ;
+      return { detail: null, detailError: message.replaceAll(project.mainPath, PROJECT_PATH_PLACEHOLDER) };
+    }
+  };
 
   const runById = (raw: string): Run => {
     const id = validRunId(raw);
@@ -158,15 +246,18 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     };
   });
 
-  router.get(`${API_PREFIX}/projects/:slug/tasks/:taskId`, ({ params }) => {
+  router.get(`${API_PREFIX}/projects/:slug/tasks/:taskId`, async ({ params }) => {
     const project = projectBySlug(store, params.slug!);
     const taskId = validTaskId(params.taskId!);
     const snapshot = store.getTaskSnapshot(project.id, taskId);
     if (!snapshot) throw notFound("task", `${project.slug}/${taskId}`);
     const at = now();
+    const { detail, detailError } = await loadDetail(project, taskId);
     return {
       project: { id: project.id, slug: project.slug },
       task: snapshot,
+      detail,
+      detailError,
       hold: store.getTaskHold(project.id, taskId) ?? null,
       runs: store.listRunsForTask(project.id, taskId).map((r) => summarizeRun(store, r, project.slug, at)),
     };
@@ -188,14 +279,16 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     };
   });
 
-  router.get(`${API_PREFIX}/runs/:id`, ({ params }) => {
+  router.get(`${API_PREFIX}/runs/:id`, async ({ params }) => {
     const id = validRunId(params.id!);
     const run = store.getRun(id);
     if (!run) throw notFound("run", String(id));
     const project = store.getProject(run.projectId);
     return {
       run: { ...run, ...summarizeRun(store, run, project?.slug ?? "", now()) },
-      steps: store.listSteps(id),
+      steps: await Promise.all(
+        store.listSteps(id).map(async (step) => ({ ...step, transcriptPath: await findTranscript(step.sessionId) })),
+      ),
       findings: store.listFindings(id),
       decisions: store.listDecisions(id),
     };

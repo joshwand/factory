@@ -141,6 +141,11 @@ function parseNumstat(raw: string): Map<string, { added: number; deleted: number
   return out;
 }
 
+/** Keeps non-ASCII paths unescaped in diff headers regardless of the user's git config. */
+const DIFF_CONFIG_ARGS = ["-c", "core.quotepath=false"];
+/** Fixed header prefixes, so `diff.noprefix` and `diff.mnemonicPrefix` cannot change them. */
+const DIFF_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"];
+
 /** Diff of a run branch against its merge base with the run's fork point, or else the base branch. */
 export function diffRun(options: DiffRunOptions): Promise<RunDiff> {
   const { mainCheckout, branch, baseBranch, baseSha } = options;
@@ -149,9 +154,11 @@ export function diffRun(options: DiffRunOptions): Promise<RunDiff> {
     const head = `refs/heads/${branch}`;
     const mergeBase = (await git(mainCheckout, ["merge-base", base, head])).trim();
     const range = [mergeBase, head];
-    const unified = await git(mainCheckout, ["diff", "--no-color", "-M", ...range]);
-    const nameStatus = parseNameStatus(await git(mainCheckout, ["diff", "--name-status", "-z", "-M", ...range]));
-    const numstat = parseNumstat(await git(mainCheckout, ["diff", "--numstat", "-z", "-M", ...range]));
+    const diffGit = (...args: string[]): Promise<string> =>
+      git(mainCheckout, [...DIFF_CONFIG_ARGS, "diff", "--no-ext-diff", ...args, "-M", ...range]);
+    const unified = await diffGit("--no-color", ...DIFF_PREFIX_ARGS);
+    const nameStatus = parseNameStatus(await diffGit("--name-status", "-z"));
+    const numstat = parseNumstat(await diffGit("--numstat", "-z"));
     const files: FileDiffStat[] = [...nameStatus].map(([filePath, info]) => {
       const counts = numstat.get(filePath) ?? { added: 0, deleted: 0 };
       return { path: filePath, ...(info.oldPath ? { oldPath: info.oldPath } : {}), status: info.status, ...counts };

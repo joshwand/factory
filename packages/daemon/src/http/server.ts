@@ -2,10 +2,11 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
-import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
+import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
 import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, presentedToken, tokenCookie, tokensMatch } from "./auth.js";
 import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
 import { defaultWebDistDir, serveWebApp } from "./static.js";
+import { createTranscriptFinder } from "./transcripts.js";
 import { HttpError, Router, sendError, sendJson } from "./router.js";
 
 const ROOT_PATH = "/";
@@ -19,6 +20,10 @@ export interface HttpServerOptions {
   home: string;
   /** Defaults to reading baseBranch from the project's factory.yml. */
   resolveBaseBranch?: BaseBranchResolver;
+  /** Defaults to reading task detail through a BacklogAdapter in the project's main checkout. */
+  readTaskDetail?: TaskDetailReader;
+  /** Folder of Claude Code session transcripts; defaults to `projects/` under CLAUDE_CONFIG_DIR or ~/.claude. */
+  claudeProjectsDir?: string;
   /** Folder holding the built web app; defaults to the `@factory/web` package's `dist/`. */
   webDistDir?: string;
   /** Watch state per project main path; defaults to "not-watched" for every project. */
@@ -53,6 +58,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     ...(options.watcherStatus ? { watcherStatus: options.watcherStatus } : {}),
     ...(options.projectStatuses ? { projectStatuses: options.projectStatuses } : {}),
     ...(options.resolveBaseBranch ? { resolveBaseBranch: options.resolveBaseBranch } : {}),
+    ...(options.readTaskDetail ? { readTaskDetail: options.readTaskDetail } : {}),
+    ...(options.claudeProjectsDir ? { findTranscript: createTranscriptFinder(options.claudeProjectsDir) } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
 

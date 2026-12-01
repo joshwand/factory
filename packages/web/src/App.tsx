@@ -1,5 +1,6 @@
 import { Board } from "./components/Board.js";
 import { ProjectFilter } from "./components/ProjectFilter.js";
+import { TaskPage } from "./components/TaskPage.js";
 import { RunsView } from "./components/RunsView.js";
 import { useEffect, useState } from "react";
 import { DEFAULT_SORT, type SortMode } from "./lib/kanban.js";
@@ -10,19 +11,6 @@ import { useFactoryData, useNow } from "./lib/useFactoryData.js";
 export const APP_TITLE = "factory";
 const CLOCK_TICK_MS = 1000;
 
-/** Placeholder for the task page, which TASK-19 builds. */
-export function TaskPagePlaceholder(props: { project: string; taskId: string }) {
-  return (
-    <div>
-      <h2>
-        {props.taskId} <span className="chip chip-project">{props.project}</span>
-      </h2>
-      <p>The task page is not built yet.</p>
-      <Link to={{ page: "board", project: props.project }}>Back to the board</Link>
-    </div>
-  );
-}
-
 function Page(props: { route: Route; data: ReturnType<typeof useFactoryData>; now: number }) {
   const { route, data, now } = props;
   switch (route.page) {
@@ -31,7 +19,7 @@ function Page(props: { route: Route; data: ReturnType<typeof useFactoryData>; no
     case "runs":
       return <RunsView runs={data.state.runs} project={route.project} now={now} />;
     case "task":
-      return <TaskPagePlaceholder project={route.project} taskId={route.taskId} />;
+      return <TaskPage key={`${route.project}/${route.taskId}`} route={route} state={data.state} now={now} />;
     case "not-found":
       return (
         <p className="error">
