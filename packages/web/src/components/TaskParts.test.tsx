@@ -1,11 +1,13 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { run } from "../lib/fixtures.js";
-import type { DecisionRecord, StepRecord } from "../lib/types.js";
+import type { DecisionRecord, QuestionRecord, StepRecord } from "../lib/types.js";
 import { pickShownRun, runContentKey, taskLiveKey, taskRunsKey } from "./TaskPage.js";
 import {
   DecisionHistory,
   NO_DECISIONS_MESSAGE,
+  QuestionList,
+  WAITING_FOR_REPLY_MESSAGE,
   RunFacts,
   RunsList,
   StepTimeline,
@@ -129,6 +131,42 @@ describe("DecisionHistory", () => {
     const html = renderToString(<DecisionHistory decisions={decisions} />);
     expect(html).toContain("send_back");
     expect(html).toContain("Fix the tests");
+  });
+});
+
+describe("QuestionList", () => {
+  const asked: QuestionRecord = { id: 1, stepId: 4, question: "Which <b>branch</b>?", askedAt: 1_000_000, reply: null, repliedAt: null };
+
+  it("renders nothing without questions", () => {
+    expect(renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[]} />)).toBe("");
+  });
+
+  it("shows the reply and its time for an answered question", () => {
+    const answered = { ...asked, reply: "Use main", repliedAt: 2_000_000 };
+    const html = renderToString(<QuestionList runId={7} runState="running" questions={[answered]} />);
+    expect(html).toContain("Use main");
+    expect(html).toContain("Replied");
+    expect(html).not.toContain(WAITING_FOR_REPLY_MESSAGE);
+  });
+
+  it("shows the waiting line, the reply command for the run and a Copy button", () => {
+    const html = renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[asked]} />);
+    expect(html).toContain(WAITING_FOR_REPLY_MESSAGE);
+    expect(html).toContain("factory reply 7 &quot;&lt;your answer&gt;&quot;");
+    expect(html).toContain("Copy</button>");
+  });
+
+  it("renders the question as plain text", () => {
+    const html = renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[asked]} />);
+    expect(html).toContain("Which &lt;b&gt;branch&lt;/b&gt;?");
+    expect(html).not.toContain("<b>");
+  });
+
+  it("says not answered, without a command, on a run that is not awaiting-human", () => {
+    const html = renderToString(<QuestionList runId={7} runState="blocked" questions={[asked]} />);
+    expect(html).toContain("Not answered (run blocked)");
+    expect(html).not.toContain("factory reply");
+    expect(html).not.toContain("Copy");
   });
 });
 

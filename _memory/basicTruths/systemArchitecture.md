@@ -205,10 +205,18 @@ verify or review step yet.
 
   The task page (`TaskPage.tsx`, keyed by project and task so state does not carry
   over between tasks) has these sections in order: Run (number, state, outcome,
-  branch, time, cost, and a list of the task's runs when there are several), Evidence
+  branch, time, cost, and a list of the task's runs when there are several),
+  Questions (only when the shown run has any), Evidence
   (or Artifact when `?artifact=` is set), Diff, task detail (description, acceptance
   criteria, definition of done, references; or the `detailError` text), Steps and
-  Decisions. The shown run is the `?run=` one when it belongs to the task, else the
+  Decisions. Questions (`QuestionList` in `TaskParts.tsx`, from the run response's
+  `questions`) lists each question as plain text with its asked time, then either the
+  reply with its time, or on an `awaiting-human` run "Waiting for your reply" with
+  `factory reply <run id> "<your answer>"` and a Copy button (same clipboard helper
+  as the transcript path), or on any other run "Not answered (run <state>)". It
+  needs no extra live-update code: the run response refetches whenever the task's
+  run state or `updatedAt` changes, and asking or replying moves the run state.
+  The shown run is the `?run=` one when it belongs to the task, else the
   run with the highest run number; no runs shows "No runs yet.". Run time is
   "Elapsed" (now minus run creation) while a step is `running`; otherwise "Run time":
   the server's figure for a finished run, or the latest step end minus creation for

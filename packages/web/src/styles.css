@@ -549,6 +549,36 @@ table.runs {
   white-space: pre-wrap;
 }
 
+.question-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.question-list li {
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.question-text,
+.question-reply {
+  margin: 0 0 0.25rem;
+  white-space: pre-wrap;
+}
+
+.question-reply {
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--border);
+}
+
+.question-waiting {
+  margin: 0.25rem 0 0;
+}
+
+.reply-command {
+  font-size: 0.85rem;
+}
+
 /* A markdown table whose header row has no text shows no header row. */
 .evidence-markdown thead:not(:has(th:not(:empty))) {
   display: none;

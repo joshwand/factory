@@ -7,7 +7,7 @@ import type { RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
 import { ArtifactViewer } from "./ArtifactViewer.js";
-import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
+import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionList, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
 import { DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 
@@ -113,7 +113,7 @@ export interface TaskPageProps {
   now: number;
 }
 
-/** The task page: header, runs, evidence, diff, task detail, step timeline and decisions. */
+/** The task page: header, runs, questions, evidence, diff, task detail, step timeline and decisions. */
 export function TaskPage({ route, state, now }: TaskPageProps) {
   const { project, taskId } = route;
   const liveKey = taskLiveKey(state, project, taskId);
@@ -171,6 +171,12 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
       </section>
+      {shown !== undefined && runData.kind === "ready" && (runData.data.questions?.length ?? 0) > 0 ? (
+        <section className="task-section">
+          <h3>Questions</h3>
+          <QuestionList runId={shown.id} runState={runData.data.run.state} questions={runData.data.questions ?? []} />
+        </section>
+      ) : null}
       {shown !== undefined ? (
         <>
           <section className="task-section">

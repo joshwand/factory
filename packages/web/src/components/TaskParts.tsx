@@ -1,6 +1,6 @@
 import { formatCost, formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
-import type { ChecklistItem, DecisionRecord, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
+import type { ChecklistItem, DecisionRecord, QuestionRecord, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
 import { isActive } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
 
@@ -11,6 +11,8 @@ export const NO_DESCRIPTION_MESSAGE = "No description.";
 const FILE_URL_PREFIX = "file://";
 const EMPTY_CELL = "-";
 const STEP_RUNNING_STATE = "running";
+const AWAITING_HUMAN_STATE = "awaiting-human";
+export const WAITING_FOR_REPLY_MESSAGE = "Waiting for your reply";
 
 type TaskRoute = Extract<Route, { page: "task" }>;
 
@@ -236,6 +238,53 @@ export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
         <li key={d.id}>
           <span className="chip chip-run">{d.kind}</span> <span className="muted">{formatTime(d.at)}</span>
           {d.comment ? <p className="decision-comment">{d.comment}</p> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The shell command that answers a waiting run. */
+export function replyCommand(runId: number): string {
+  return `factory reply ${runId} "<your answer>"`;
+}
+
+/**
+ * Questions the run's agent asked the operator, oldest first, as plain text. An answered
+ * question shows its reply; an unanswered one on an awaiting-human run shows the reply
+ * command with a Copy button; an unanswered one on any other run says it was not answered.
+ * Renders nothing when there are no questions.
+ */
+export function QuestionList(props: {
+  runId: number;
+  runState: string;
+  questions: QuestionRecord[];
+  onCopy?: (text: string) => void;
+}) {
+  if (props.questions.length === 0) return null;
+  const onCopy = props.onCopy ?? copyToClipboard;
+  const command = replyCommand(props.runId);
+  return (
+    <ul className="question-list">
+      {props.questions.map((q) => (
+        <li key={q.id}>
+          <p className="question-text">{q.question}</p>
+          <span className="muted">Asked {formatTime(q.askedAt)}</span>
+          {q.reply !== null ? (
+            <>
+              <p className="question-reply">{q.reply}</p>
+              <span className="muted">Replied {q.repliedAt === null ? EMPTY_CELL : formatTime(q.repliedAt)}</span>
+            </>
+          ) : props.runState === AWAITING_HUMAN_STATE ? (
+            <p className="question-waiting">
+              <strong>{WAITING_FOR_REPLY_MESSAGE}</strong> <code className="reply-command">{command}</code>{" "}
+              <button type="button" className="copy-path" onClick={() => onCopy(command)}>
+                Copy
+              </button>
+            </p>
+          ) : (
+            <p className="muted">{`Not answered (run ${props.runState})`}</p>
+          )}
         </li>
       ))}
     </ul>
