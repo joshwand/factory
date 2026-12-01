@@ -22,6 +22,9 @@ export const IMPLEMENT_COMMIT_INSTRUCTION =
 export const IMPLEMENT_SUMMARY_INSTRUCTION =
   "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how) and `left` (what is left).";
 
+export const ASK_OPERATOR_INSTRUCTION =
+  "When you hit a material decision, an unexpected scope change or a missing precondition, call the `ask_operator` tool and end your turn instead of guessing, narrowing the task or substituting an easier one.";
+
 /** Implement prompt: title, description, acceptance criteria, definition of done, references and instructions. */
 export function buildImplementPrompt(task: TaskDetail, resumeNote?: string): string {
   const lines = [`Implement ${task.id}: ${task.title}`, ""];
@@ -35,6 +38,7 @@ export function buildImplementPrompt(task: TaskDetail, resumeNote?: string): str
   lines.push(
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     IMPLEMENT_COMMIT_INSTRUCTION,
+    ASK_OPERATOR_INSTRUCTION,
     IMPLEMENT_SUMMARY_INSTRUCTION,
   );
   if (resumeNote) lines.push("", resumeNote);

@@ -7,8 +7,18 @@ import { budgetsSchema, modelsSchema } from "../config/schema.js";
 import type { SessionResult, SessionRunInput, SessionRunner } from "../runner/types.js";
 import { Store, type Project } from "../store/index.js";
 import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
-import { RUN_STATE, STEP_STATE, MAX_STEP_ATTEMPTS } from "./constants.js";
-import { RunEngine, type EngineBacklog } from "./engine.js";
+import {
+  INTERRUPTED_NOTE,
+  MAX_STEP_ATTEMPTS,
+  OPERATOR_QUESTION_RECORDED_TEXT,
+  OPERATOR_QUESTION_SERVER,
+  OPERATOR_QUESTION_TOOL,
+  RUN_STATE,
+  STEP_STATE,
+} from "./constants.js";
+import { ReplyError, RunEngine, type EngineBacklog } from "./engine.js";
+import { createQuestionCollector } from "./operator-question.js";
+import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
 import { prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
@@ -539,5 +549,194 @@ describe("RunEngine", () => {
     const finished = await eng.processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
     expect(backlog.comments.at(-1)!.text).toContain("budget");
+  });
+});
+
+/** Calls the ask_operator tool of the factory MCP server a step was given, as the agent would. */
+async function askOperator(input: SessionRunInput, question: string) {
+  const server = input.mcpServers?.[OPERATOR_QUESTION_SERVER] as unknown as {
+    instance: { _registeredTools: Record<string, { handler: (args: unknown, extra: unknown) => Promise<unknown> }> };
+  };
+  return server.instance._registeredTools[OPERATOR_QUESTION_TOOL]!.handler({ question }, {});
+}
+
+const askingRunner = (...questions: string[]) =>
+  new FakeRunner(async (input) => {
+    for (const q of questions) await askOperator(input, q);
+    return okResult({ sessionId: "sess-ask", resultText: "waiting" });
+  });
+
+/** Leaves a run asked and awaiting-human, then returns it. */
+async function askedRun(taskId: string, ...questions: string[]) {
+  const run = queue(taskId);
+  await engine(askingRunner(...questions)).processNext();
+  return run;
+}
+
+describe("operator questions", () => {
+  it("records a question and returns the end-your-turn text", () => {
+    const collector = createQuestionCollector();
+    return collector.askOperator.handler({ question: "Which branch?" }, {}).then((result) => {
+      expect(collector.questions).toEqual(["Which branch?"]);
+      expect(result.content).toEqual([{ type: "text", text: OPERATOR_QUESTION_RECORDED_TEXT }]);
+      expect(Object.keys(collector.mcpServers)).toEqual([OPERATOR_QUESTION_SERVER]);
+    });
+  });
+
+  it("passes the factory MCP server and the ask instruction to the implement step", async () => {
+    queue("TASK-30");
+    const runner = new FakeRunner();
+    await engine(runner).processNext();
+    expect(Object.keys(runner.inputs[0]!.mcpServers ?? {})).toEqual([OPERATOR_QUESTION_SERVER]);
+    expect(runner.inputs[0]!.prompt).toContain(ASK_OPERATOR_INSTRUCTION);
+  });
+
+  it("marks the step asked, waits for the operator, stores and comments the question", async () => {
+    const run = queue("TASK-31");
+    const finished = await engine(askingRunner("Use sqlite or files?")).processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    const implement = store.listSteps(run.id).filter((s) => s.role === "implement");
+    expect(implement.map((s) => s.state)).toEqual([STEP_STATE.asked]);
+    const questions = store.listQuestions(run.id);
+    expect(questions).toMatchObject([{ stepId: implement[0]!.id, question: "Use sqlite or files?", reply: null }]);
+    expect(backlog.comments.at(-1)).toEqual({
+      taskId: "TASK-31",
+      text: `executor: factory\nrun: ${run.id}\nquestion: Use sqlite or files?`,
+      author: "factory",
+    });
+    expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active]);
+    expect(backlog.notes).toHaveLength(0);
+  });
+
+  it("stores several questions from one turn on the same step and lists them in one comment", async () => {
+    const run = await askedRun("TASK-32", "First?", "Second?");
+    const questions = store.listQuestions(run.id);
+    expect(questions.map((q) => q.question)).toEqual(["First?", "Second?"]);
+    expect(new Set(questions.map((q) => q.stepId)).size).toBe(1);
+    expect(backlog.comments.at(-1)!.text).toBe(`executor: factory\nrun: ${run.id}\nquestions:\n1. First?\n2. Second?`);
+  });
+
+  it("blocks a session that asked and then hit a limit, keeping the question", async () => {
+    const run = queue("TASK-33");
+    const runner = new FakeRunner(async (input) => {
+      await askOperator(input, "Which API?");
+      return okResult({ exitSubtype: "factory_wall_clock", limitHit: "wall_clock", isError: true });
+    });
+    const finished = await engine(runner).processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(store.listQuestions(run.id).map((q) => q.question)).toEqual(["Which API?"]);
+    expect(store.listSteps(run.id).find((s) => s.role === "implement")!.state).toBe(STEP_STATE.failed);
+  });
+
+  describe("reply", () => {
+    const codeOf = async (promise: Promise<unknown>) => {
+      const err = await promise.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(ReplyError);
+      return (err as ReplyError).code;
+    };
+
+    it("refuses with a typed code", async () => {
+      const eng = engine(new FakeRunner());
+      expect(await codeOf(eng.reply(9999, "x"))).toBe("not-found");
+
+      const waiting = await askedRun("TASK-34", "Q?");
+      expect(await codeOf(eng.reply(waiting.id, "   "))).toBe("empty-reply");
+
+      const finished = queue("TASK-35");
+      await eng.processNext();
+      expect(store.getRun(finished.id)!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(await codeOf(eng.reply(finished.id, "hello"))).toBe("no-open-question");
+
+      const queued = queue("TASK-36");
+      expect(await codeOf(eng.reply(queued.id, "hello"))).toBe("not-waiting");
+    });
+
+    it("answers the questions, comments the reply and resumes the asking session", async () => {
+      const run = await askedRun("TASK-37", "Q1?", "Q2?");
+      const askedStep = store.listSteps(run.id).find((s) => s.role === "implement")!;
+      store.updateStep(askedStep.id, { sessionId: "sess-ask" });
+      backlog.comments = [];
+      backlog.statuses = [];
+
+      const runner = new FakeRunner();
+      const eng = engine(runner);
+      await eng.reply(run.id, "Use files.");
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.implement);
+      expect(store.openQuestions(run.id)).toHaveLength(0);
+      expect(store.listQuestions(run.id).every((q) => q.reply === "Use files." && q.repliedAt !== null)).toBe(true);
+      expect(backlog.comments).toEqual([
+        { taskId: "TASK-37", text: `executor: factory\nrun: ${run.id}\nreply: Use files.`, author: "factory" },
+      ]);
+
+      eng.start();
+      await eng.idle();
+      expect(runner.inputs).toHaveLength(1);
+      expect(runner.inputs[0]!.resumeSessionId).toBe("sess-ask");
+      expect(runner.inputs[0]!.prompt).toBe("The operator replied to your question:\n\nUse files.");
+      expect(Object.keys(runner.inputs[0]!.mcpServers ?? {})).toEqual([OPERATOR_QUESTION_SERVER]);
+      expect(runner.inputs[0]!.outputSchema).toBeDefined();
+      expect(runner.inputs[0]!.preToolUseHooks).toHaveLength(1);
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(store.listSteps(run.id).filter((s) => s.role === "implement").map((s) => s.state)).toEqual([
+        STEP_STATE.asked,
+        STEP_STATE.done,
+      ]);
+      expect(backlog.statuses).toEqual([{ taskId: "TASK-37", status: TEST_STATUSES.review }]);
+    });
+
+    it("does not rerun anything while a question is unanswered", async () => {
+      const run = await askedRun("TASK-38", "Q?");
+      store.updateRun(run.id, { state: RUN_STATE.implement });
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(runner.inputs).toHaveLength(0);
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    });
+
+    it("logs a failed reply comment instead of throwing", async () => {
+      const run = await askedRun("TASK-39", "Q?");
+      backlog.failComment = true;
+      await engine(new FakeRunner()).reply(run.id, "ok");
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.implement);
+    });
+
+    it("repeats the reply when the step after it was interrupted", async () => {
+      const run = await askedRun("TASK-40", "Q?");
+      const askedStep = store.listSteps(run.id).find((s) => s.role === "implement")!;
+      store.updateStep(askedStep.id, { sessionId: "sess-ask" });
+      await engine(new FakeRunner()).reply(run.id, "Go with A.");
+      store.createStep({ runId: run.id, role: "implement", state: STEP_STATE.interrupted });
+
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      expect(runner.inputs[0]!.resumeSessionId).toBe("sess-ask");
+      expect(runner.inputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+      expect(runner.inputs[0]!.prompt).toContain("The operator replied to your question:\n\nGo with A.");
+    });
+
+    it("counts only interrupted steps since the last asked step toward the attempt cap", async () => {
+      const run = await askedRun("TASK-41", "Q?");
+      await engine(new FakeRunner()).reply(run.id, "Go.");
+      for (let i = 0; i < MAX_STEP_ATTEMPTS - 1; i++) {
+        store.createStep({ runId: run.id, role: "implement", state: STEP_STATE.interrupted });
+      }
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(runner.inputs).toHaveLength(1);
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+
+      const blocked = await askedRun("TASK-42", "Q?");
+      await engine(new FakeRunner()).reply(blocked.id, "Go.");
+      for (let i = 0; i < MAX_STEP_ATTEMPTS; i++) {
+        store.createStep({ runId: blocked.id, role: "implement", state: STEP_STATE.interrupted });
+      }
+      const none = new FakeRunner();
+      expect((await engine(none).processNext())!.state).toBe(RUN_STATE.blocked);
+      expect(none.inputs).toHaveLength(0);
+    });
   });
 });

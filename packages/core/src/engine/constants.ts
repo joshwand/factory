@@ -23,6 +23,8 @@ export const STEP_STATE = {
   done: "done",
   failed: "failed",
   interrupted: "interrupted",
+  /** The agent asked the operator a question and ended its turn; the step resumes after the reply. */
+  asked: "asked",
 } as const;
 
 /** Step roles recorded in the steps table. */
@@ -88,3 +90,38 @@ export const UNKNOWN_SESSION_ID = "unknown";
 
 export const backlogRevertedComment = (runId: number, paths: readonly string[]): string =>
   `executor: factory\nrun: ${runId}\nreverted: changes the agent made under the backlog folder\npaths:\n${paths.map((p) => `- ${p}`).join("\n")}`;
+
+/** Name of the factory-provided MCP server and of the tool agents call to ask the operator a question. */
+export const OPERATOR_QUESTION_SERVER = "factory";
+export const OPERATOR_QUESTION_TOOL = "ask_operator";
+export const OPERATOR_QUESTION_TOOL_DESCRIPTION =
+  "Ask the human operator a question when you hit a material decision, an unexpected scope change or a missing precondition. After calling this tool, end your turn.";
+export const OPERATOR_QUESTION_ARG_DESCRIPTION = "The question for the operator, with the context needed to answer it";
+
+/** Tool result telling the agent to stop; the reply arrives as its next message. */
+export const OPERATOR_QUESTION_RECORDED_TEXT =
+  "Your question was recorded. End your turn now; the operator's reply will be your next message. If a structured summary is required, give it with `left` saying you are waiting on the operator.";
+
+/** Event kind appended when the operator replies to a run's open question. */
+export const RUN_REPLIED_EVENT = "run.replied";
+
+/** Prompt that resumes an asked step with the operator's reply. */
+export const replyPrompt = (reply: string): string => `The operator replied to your question:\n\n${reply}`;
+
+/** Comment on the task listing the questions an agent asked. */
+export const questionComment = (runId: number, questions: readonly string[]): string =>
+  questions.length === 1
+    ? `executor: factory\nrun: ${runId}\nquestion: ${questions[0]}`
+    : `executor: factory\nrun: ${runId}\nquestions:\n${questions.map((q, i) => `${i + 1}. ${q}`).join("\n")}`;
+
+/** Comment on the task carrying the operator's reply. */
+export const replyComment = (runId: number, reply: string): string => `executor: factory\nrun: ${runId}\nreply: ${reply}`;
+
+/** Why RunEngine.reply refused. */
+export const REPLY_ERROR_CODE = {
+  notFound: "not-found",
+  notWaiting: "not-waiting",
+  noOpenQuestion: "no-open-question",
+  emptyReply: "empty-reply",
+} as const;
+export type ReplyErrorCode = (typeof REPLY_ERROR_CODE)[keyof typeof REPLY_ERROR_CODE];

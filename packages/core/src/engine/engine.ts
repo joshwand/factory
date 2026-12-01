@@ -4,7 +4,7 @@ import type { Budgets, Models, ProjectConfig } from "../config/schema.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import { createRunWorktree, type CreateRunWorktreeOptions, type RunWorktree } from "../git/worktrees.js";
-import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunner } from "../runner/types.js";
+import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
 import type { Project, Run, Step, Store } from "../store/index.js";
 import {
   COMMENT_AUTHOR,
@@ -13,7 +13,9 @@ import {
   INTERRUPTED_NOTE,
   LIMIT_SUBTYPES,
   MAX_STEP_ATTEMPTS,
+  REPLY_ERROR_CODE,
   RESUMABLE_RUN_STATES,
+  RUN_REPLIED_EVENT,
   RUN_STATE,
   SETUP_COMMAND_TIMEOUT_MS,
   STEP_ROLE,
@@ -23,7 +25,12 @@ import {
   blockedComment,
   claimComment,
   minutesToMs,
+  questionComment,
+  replyComment,
+  replyPrompt,
+  type ReplyErrorCode,
 } from "./constants.js";
+import { createQuestionCollector } from "./operator-question.js";
 import { BlockRun, prepareWorktree } from "./prepare.js";
 import {
   buildImplementPrompt,
@@ -225,7 +232,13 @@ export class RunEngine {
   }
 
   /** Persists the run state and a running step row, then runs fn and records the outcome. */
-  private async step<T>(runId: number, role: string, runState: string, fn: (step: Step) => Promise<T>): Promise<T> {
+  private async step<T>(
+    runId: number,
+    role: string,
+    runState: string,
+    fn: (step: Step) => Promise<T>,
+    endState: (result: T) => string = () => STEP_STATE.done,
+  ): Promise<T> {
     const { store } = this.options;
     if (this.abort?.signal.aborted) throw new EngineAborted();
     const step = store.transaction(() => {
@@ -234,7 +247,7 @@ export class RunEngine {
     });
     try {
       const result = await fn(step);
-      store.updateStep(step.id, { state: STEP_STATE.done, endedAt: Date.now() });
+      store.updateStep(step.id, { state: endState(result), endedAt: Date.now() });
       return result;
     } catch (err) {
       if (err instanceof EngineAborted || this.abort?.signal.aborted) {
@@ -270,11 +283,22 @@ export class RunEngine {
       await this.handOffToReview(runId, run.taskId, ctx);
       return;
     }
-    if (previous.length >= MAX_STEP_ATTEMPTS) {
-      throw new BlockRun(`implement was interrupted ${previous.length} times; not rerunning`);
+    const last = previous.at(-1);
+    const lastAskedIndex = previous.findLastIndex((s) => s.state === STEP_STATE.asked);
+    const lastAsked = lastAskedIndex >= 0 ? previous[lastAskedIndex] : undefined;
+    const reply = lastAsked ? this.replyTo(runId, lastAsked.id) : undefined;
+    if (last?.state === STEP_STATE.asked && reply === undefined) {
+      // Still waiting for the operator; nothing to rerun.
+      this.setRunState(runId, RUN_STATE.awaitingHuman);
+      return;
     }
-    const interruptedBefore = previous.at(-1)?.state === STEP_STATE.interrupted;
-    const resumeSessionId = interruptedBefore ? (previous.at(-1)?.sessionId ?? undefined) : undefined;
+    const attemptsSinceAsked = previous.length - (lastAskedIndex + 1);
+    if (attemptsSinceAsked >= MAX_STEP_ATTEMPTS) {
+      throw new BlockRun(`implement was interrupted ${attemptsSinceAsked} times; not rerunning`);
+    }
+    const interruptedBefore = last?.state === STEP_STATE.interrupted;
+    const resumeSessionId =
+      last?.state === STEP_STATE.asked || interruptedBefore ? (last?.sessionId ?? lastAsked?.sessionId ?? undefined) : undefined;
 
     const { config } = ctx;
     const budgets = { ...this.options.budgets, ...config.budgets };
@@ -283,35 +307,131 @@ export class RunEngine {
     if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
 
     const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
-    await this.step(runId, STEP_ROLE.implement, RUN_STATE.implement, async (step) => {
-      store.updateStep(step.id, { model: models.implement });
-      const worktreePath = run.worktreePath!;
-      const result = await this.options.runner.run({
-        stepId: step.id,
-        taskId: run.taskId,
-        step: STEP_ROLE.implement,
-        title: task.title,
-        prompt: buildImplementPrompt(task, interruptedBefore ? INTERRUPTED_NOTE : undefined),
-        cwd: worktreePath,
-        model: models.implement,
-        resumeSessionId,
-        extraEnvAllow: config.worktree.envAllow,
-        outputSchema: implementSummarySchema,
-        signal: this.abort?.signal,
-        preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
-        limits: {
-          maxTurns: budgets.perStepTurns,
-          maxBudgetUsd: remainingUsd,
-          wallClockMs: minutesToMs(budgets.perStepMinutes),
-        },
-      });
-      if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
-      const reason = failureReason(result);
-      if (reason) throw new BlockRun(reason);
-      await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result, ctx);
-    });
+    let prompt: string;
+    if (reply !== undefined && last?.state === STEP_STATE.asked) prompt = replyPrompt(reply);
+    else if (reply !== undefined && interruptedBefore) prompt = `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}`;
+    else prompt = buildImplementPrompt(task, interruptedBefore ? INTERRUPTED_NOTE : undefined);
 
+    const outcome = await this.step(
+      runId,
+      STEP_ROLE.implement,
+      RUN_STATE.implement,
+      async (step) => {
+        store.updateStep(step.id, { model: models.implement });
+        const worktreePath = run.worktreePath!;
+        const result = await this.runAgentStep(step, {
+          taskId: run.taskId,
+          role: STEP_ROLE.implement,
+          title: task.title,
+          prompt,
+          cwd: worktreePath,
+          model: models.implement,
+          resumeSessionId,
+          extraEnvAllow: config.worktree.envAllow,
+          outputSchema: implementSummarySchema,
+          preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
+          limits: {
+            maxTurns: budgets.perStepTurns,
+            maxBudgetUsd: remainingUsd,
+            wallClockMs: minutesToMs(budgets.perStepMinutes),
+          },
+        });
+        if (result.kind === "result") {
+          await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
+        } else {
+          await this.commentQuestions(runId, result.questions, ctx);
+        }
+        return result;
+      },
+      (result) => (result.kind === "asked" ? STEP_STATE.asked : STEP_STATE.done),
+    );
+
+    if (outcome.kind === "asked") {
+      this.setRunState(runId, RUN_STATE.awaitingHuman);
+      return;
+    }
     await this.handOffToReview(runId, run.taskId, ctx);
+  }
+
+  /** The operator's reply to the questions asked in a step, or undefined while any of them is unanswered. */
+  private replyTo(runId: number, stepId: number): string | undefined {
+    const questions = this.options.store.listQuestions(runId).filter((q) => q.stepId === stepId);
+    if (questions.length === 0 || questions.some((q) => q.reply === null)) return undefined;
+    return questions.at(-1)!.reply!;
+  }
+
+  /**
+   * Runs one agent session for a step row with the factory question server attached. Questions the
+   * agent asked are stored even when the session failed or hit a limit; a failure or limit blocks the
+   * run, otherwise questions end the step as asked and anything else returns the session result.
+   */
+  private async runAgentStep<T>(
+    step: Step,
+    input: Omit<SessionRunInput<T>, "stepId" | "step" | "mcpServers" | "signal"> & { role: string },
+  ): Promise<AgentStepOutcome<T>> {
+    const { role, ...rest } = input;
+    const collector = createQuestionCollector();
+    const result = await this.options.runner.run<T>({
+      ...rest,
+      stepId: step.id,
+      step: role,
+      mcpServers: collector.mcpServers,
+      signal: this.abort?.signal,
+    });
+    if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+    for (const question of collector.questions) {
+      this.options.store.addQuestion({ runId: step.runId, stepId: step.id, question });
+    }
+    const reason = failureReason(result);
+    if (reason) throw new BlockRun(reason);
+    if (collector.questions.length > 0) return { kind: "asked", questions: [...collector.questions] };
+    return { kind: "result", result };
+  }
+
+  /** Comments the questions on the task; a failed comment write is logged. */
+  private async commentQuestions(runId: number, questions: readonly string[], ctx: EngineProject): Promise<void> {
+    const run = this.options.store.getRun(runId)!;
+    try {
+      await ctx.backlog.addComment(run.taskId, questionComment(runId, questions), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the question on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+  }
+
+  /**
+   * Records the operator's reply to a run that is awaiting-human with an open question, puts the run
+   * back in the implement state and starts the engine; the next implement step resumes the asking session.
+   * Throws ReplyError when the run cannot take a reply.
+   */
+  async reply(runId: number, text: string): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId);
+    if (!run) throw new ReplyError(REPLY_ERROR_CODE.notFound, `run ${runId} does not exist`);
+    if (text.trim().length === 0) throw new ReplyError(REPLY_ERROR_CODE.emptyReply, "the reply is empty");
+    if (run.state !== RUN_STATE.awaitingHuman) {
+      throw new ReplyError(REPLY_ERROR_CODE.notWaiting, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
+    }
+    if (store.openQuestions(runId).length === 0) {
+      throw new ReplyError(REPLY_ERROR_CODE.noOpenQuestion, `run ${runId} has no open question`);
+    }
+    store.transaction(() => {
+      const answered = store.answerQuestions(runId, text);
+      this.setRunState(runId, RUN_STATE.implement);
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_REPLIED_EVENT,
+        payload: { runId, questionIds: answered.map((q) => q.id), reply: text },
+      });
+    });
+    try {
+      const project = store.getProject(run.projectId);
+      const ctx = project && (await this.options.resolveProject(project));
+      await ctx?.backlog.addComment(run.taskId, replyComment(runId, text), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the reply on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+    this.kick();
   }
 
   /** After a successful implement session: reverts backlog edits (commenting on them) and appends the summary to the notes. */
@@ -381,6 +501,20 @@ export class RunEngine {
     } catch (err) {
       this.options.log?.(`could not comment on ${run.taskId} for blocked run ${runId}: ${describe(err)}`);
     }
+  }
+}
+
+/** What an agent step ended with: questions for the operator, or the session result. */
+export type AgentStepOutcome<T> = { kind: "asked"; questions: string[] } | { kind: "result"; result: SessionResult<T> };
+
+/** Thrown by RunEngine.reply when the run cannot take a reply. */
+export class ReplyError extends Error {
+  constructor(
+    readonly code: ReplyErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ReplyError";
   }
 }
 

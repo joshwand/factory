@@ -51,6 +51,24 @@ describe("migrations", () => {
     expect(store.listProjects()).toHaveLength(1);
   });
 
+  it("stores operator questions, answers them and cascades with the run", () => {
+    const { run } = seedRun();
+    const step = store.createStep({ runId: run.id, role: "implement", state: "asked" });
+    const changes: string[] = [];
+    store.onChange((c) => changes.push(c.kind));
+    const q1 = store.addQuestion({ runId: run.id, stepId: step.id, question: "One?" });
+    store.addQuestion({ runId: run.id, stepId: step.id, question: "Two?" });
+    expect(changes).toEqual(["run", "run"]);
+    expect(q1).toMatchObject({ question: "One?", reply: null, repliedAt: null });
+    expect(store.openQuestions(run.id)).toHaveLength(2);
+
+    store.answerQuestion(q1.id, "yes");
+    expect(store.openQuestions(run.id).map((q) => q.question)).toEqual(["Two?"]);
+    expect(store.answerQuestions(run.id, "no")).toHaveLength(1);
+    expect(store.listQuestions(run.id).map((q) => q.reply)).toEqual(["yes", "no"]);
+    expect(store.openQuestions(run.id)).toHaveLength(0);
+  });
+
   it("rejects a foreign-key violation", () => {
     expect(() => store.createRun({ projectId: 999, taskId: "TASK-1", state: "queued", factoryVersion: "v" })).toThrow(/FOREIGN KEY/);
   });
