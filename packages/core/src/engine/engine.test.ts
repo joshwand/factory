@@ -17,6 +17,7 @@ import {
   STEP_STATE,
 } from "./constants.js";
 import { ReplyError, RunEngine, type EngineBacklog } from "./engine.js";
+import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
 import { prepareOutputDir } from "./prepare.js";
@@ -641,6 +642,41 @@ describe("operator questions", () => {
     });
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active]);
     expect(backlog.notes).toHaveLength(0);
+  });
+
+  it("has the run awaiting-human and replyable before the question comment is written", async () => {
+    const run = queue("TASK-60");
+    const seen: Array<{ state: string; open: number }> = [];
+    const original = backlog.addComment.bind(backlog);
+    backlog.addComment = async (taskId, text, author) => {
+      const current = store.getRun(run.id)!;
+      if (text.includes("question")) seen.push({ state: current.state, open: replyableQuestions(store, current).length });
+      return original(taskId, text, author);
+    };
+    await engine(askingRunner("Which db?")).processNext();
+    expect(seen).toEqual([{ state: RUN_STATE.awaitingHuman, open: 1 }]);
+  });
+
+  it("stays awaiting-human and replyable when the question comment fails", async () => {
+    const run = queue("TASK-61");
+    const original = backlog.addComment.bind(backlog);
+    backlog.addComment = async (taskId, text, author) => {
+      if (text.includes("question")) throw new Error("comment failed");
+      return original(taskId, text, author);
+    };
+    const finished = await engine(askingRunner("Which db?")).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(replyableQuestions(store, finished!)).toHaveLength(1);
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+  });
+
+  it("replyableQuestions is empty unless the run waits and the latest implement step is asked", async () => {
+    const run = await askedRun("TASK-62", "Q?");
+    expect(replyableQuestions(store, store.getRun(run.id)!)).toHaveLength(1);
+    expect(replyableQuestions(store, { id: run.id, state: RUN_STATE.blocked })).toEqual([]);
+    const step = store.listSteps(run.id).find((s) => s.role === "implement")!;
+    store.updateStep(step.id, { state: STEP_STATE.failed });
+    expect(replyableQuestions(store, store.getRun(run.id)!)).toEqual([]);
   });
 
   it("stores several questions from one turn on the same step and lists them in one comment", async () => {
