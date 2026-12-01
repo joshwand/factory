@@ -2,7 +2,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ArtifactViewer } from "./ArtifactViewer.js";
 import { AUTO_COLLAPSE_LINES, DiffFileBlock, DiffView } from "./DiffView.js";
-import { EvidencePanel } from "./EvidencePanel.js";
+import { EVIDENCE_REJECTED_NOTICE, EvidencePanel, EvidenceRejectedNotice } from "./EvidencePanel.js";
 
 describe("evidence and diff components", () => {
   it("EvidencePanel server-renders its loading line", () => {
@@ -43,6 +43,12 @@ describe("evidence and diff components", () => {
   it("DiffFileBlock shows a mode-only change", () => {
     const file = { ...diffFile(0), hunks: [], modeChange: { from: "100644", to: "100755" } };
     expect(renderToString(<DiffFileBlock file={file} index={0} />)).toContain("mode 100644 -&gt; 100755");
+  });
+
+  it("EvidenceRejectedNotice says the evidence folder was replaced by a link", () => {
+    const html = renderToString(<EvidenceRejectedNotice />);
+    expect(html).toContain(EVIDENCE_REJECTED_NOTICE);
+    expect(EVIDENCE_REJECTED_NOTICE).toBe("The evidence folder for this run was replaced by a link and is not shown.");
   });
 
   it("EvidencePanel accepts a reload key", () => {
