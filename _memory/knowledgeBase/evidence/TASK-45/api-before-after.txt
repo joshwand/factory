@@ -1,0 +1,17 @@
+## before (factoryd version 83c026f)
+
+$ GET /api/projects  (slug, enabled, watcher)
+  new-name True running
+  old-name False not-watched
+$ GET /api/projects/old-name/tasks -> HTTP 200
+$ GET /api/runs?project=old-name -> HTTP 200
+$ GET /api/projects/new-name/tasks -> HTTP 200
+
+## after (factoryd version fa1860b)
+
+$ GET /api/projects  (slug, enabled, watcher)
+  new-name True running
+$ GET /api/projects/old-name/tasks -> HTTP 404
+$ GET /api/runs?project=old-name -> HTTP 404
+$ GET /api/projects/new-name/tasks -> HTTP 200
+

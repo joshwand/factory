@@ -1,0 +1,8 @@
+pnpm -r typecheck: exit 0
+pnpm -r test on fa1860b:
+  packages/web test:  Test Files  12 passed (12)
+  packages/web test:       Tests  150 passed (150)
+  packages/core test:  Test Files  19 passed | 1 skipped (20)
+  packages/core test:       Tests  194 passed | 2 skipped (196)
+  packages/daemon test:  Test Files  14 passed (14)
+  packages/daemon test:       Tests  108 passed (108)
