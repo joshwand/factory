@@ -3,7 +3,7 @@ import { ApiError, getJson, withProject } from "./api.js";
 import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
-import { filterRuns, needsHuman, needsYou, sortRuns } from "./runs.js";
+import { filterRuns, isActive, needsHuman, needsYou, sortRuns } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
@@ -48,6 +48,8 @@ describe("needs-human classification", () => {
     expect(needsHuman("awaiting-human")).toBe(true);
     expect(needsHuman("blocked")).toBe(true);
     expect(needsHuman("implement")).toBe(false);
+    expect(needsHuman("evidence")).toBe(false);
+    expect(isActive("evidence")).toBe(true);
     expect(needsHuman("done")).toBe(false);
   });
 

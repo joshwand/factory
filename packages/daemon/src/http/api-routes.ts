@@ -318,6 +318,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
         store.listSteps(id).map(async (step) => ({ ...step, transcriptPath: await findTranscript(step.sessionId) })),
       ),
       findings: store.listFindings(id),
+      evidenceResults: store.listEvidenceResults(id),
       decisions: store.listDecisions(id),
       questions: store.listQuestions(id).map((q) => ({
         id: q.id,
