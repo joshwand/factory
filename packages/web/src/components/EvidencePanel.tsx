@@ -1,0 +1,85 @@
+import { useEffect, useMemo, useState } from "react";
+import { API_PREFIX, ApiError, evidenceFileUrl, getJson, getText } from "../lib/api.js";
+import { isImageArtifact, isTextArtifact, renderEvidenceHtml } from "../lib/evidence.js";
+
+/** The evidence summary file at the evidence root. */
+export const EVIDENCE_SUMMARY_FILE = "evidence.md";
+
+export interface EvidenceFile {
+  path: string;
+  size: number;
+  mtime: number;
+}
+
+interface Loaded {
+  files: EvidenceFile[];
+  summary: string | null;
+}
+
+type State = { kind: "loading" } | { kind: "error"; message: string } | ({ kind: "ready" } & Loaded);
+
+export interface EvidencePanelProps {
+  runId: number;
+  /** Builds the in-app viewer URL for a text artifact path (relative to the evidence root). */
+  artifactHref: (path: string) => string;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof ApiError || error instanceof Error ? error.message : String(error);
+}
+
+/** Shows a run's evidence.md rendered as HTML, followed by every evidence file. */
+export function EvidencePanel({ runId, artifactHref }: EvidencePanelProps) {
+  const [state, setState] = useState<State>({ kind: "loading" });
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ kind: "loading" });
+    (async () => {
+      const listing = await getJson<{ files: EvidenceFile[] }>(`${API_PREFIX}/runs/${runId}/evidence`);
+      const summary = listing.files.some((f) => f.path === EVIDENCE_SUMMARY_FILE)
+        ? await getText(evidenceFileUrl(runId, EVIDENCE_SUMMARY_FILE))
+        : null;
+      if (!cancelled) setState({ kind: "ready", files: listing.files, summary });
+    })().catch((error: unknown) => {
+      if (!cancelled) setState({ kind: "error", message: errorMessage(error) });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [runId]);
+
+  const html = useMemo(
+    () => (state.kind === "ready" && state.summary !== null ? renderEvidenceHtml(state.summary, runId, artifactHref) : null),
+    [state, runId, artifactHref],
+  );
+
+  if (state.kind === "loading") return <p className="evidence-status">Loading evidence...</p>;
+  if (state.kind === "error") return <p className="evidence-error" role="alert">Could not load evidence: {state.message}</p>;
+  if (state.files.length === 0) return <p className="evidence-status">This run has no evidence yet.</p>;
+
+  return (
+    <section className="evidence-panel" aria-label="Evidence">
+      {html !== null && <div className="evidence-markdown" dangerouslySetInnerHTML={{ __html: html }} />}
+      <h3 className="evidence-files-heading">Evidence files</h3>
+      <ul className="evidence-files">
+        {state.files.map((file) => (
+          <li key={file.path} className="evidence-file">
+            {isTextArtifact(file.path) ? (
+              <a href={artifactHref(file.path)}>{file.path}</a>
+            ) : isImageArtifact(file.path) ? (
+              <figure>
+                <figcaption>
+                  <a href={evidenceFileUrl(runId, file.path)}>{file.path}</a>
+                </figcaption>
+                <img src={evidenceFileUrl(runId, file.path)} alt={file.path} loading="lazy" />
+              </figure>
+            ) : (
+              <a href={evidenceFileUrl(runId, file.path)}>{file.path}</a>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
