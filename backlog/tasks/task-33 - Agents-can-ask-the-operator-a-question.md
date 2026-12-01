@@ -5,7 +5,7 @@ status: Pending Review
 assignee:
   - '@claude'
 created_date: '2026-11-29T02:31:53Z'
-updated_date: '2026-12-01T07:00:38Z'
+updated_date: '2026-12-01T08:29:17Z'
 labels:
   - m2
   - engine
@@ -80,65 +80,93 @@ Interrupted-implement resume and its attempt cap, the guard hook and backlog che
 <!-- SECTION:NOTES:BEGIN -->
 ## How to review
 
-- Branch `task-33`, 4 commits on top of main e9d6276, nothing merged into main: 6497c9d (core), deb3ebe (daemon), 483a742 (fixes from the independent review), 4d18f76 (docs).
-- Diff: `git diff main...task-33`. A worktree of the branch is at /tmp/factory-task33 (built).
-- To try it: run a factoryd built from the branch, give it a task whose wording only you can decide, wait for the run to reach awaiting-human, then `factory reply <run-id> "<your answer>"`. The full demo record is in [live-demo.md](../../_memory/knowledgeBase/evidence/TASK-33/live-demo.md).
+- Branch `task-33`, 9 commits on top of main e9d6276, nothing merged into main. First round: 6497c9d (core), deb3ebe (daemon), 483a742 (fixes from the first independent review), 4d18f76 (docs). After the send-back: ec2456d (tool loaded up front), 74ba6ce (Questions section on the task page), e5fdccc, be7f58f, b372e74 (fixes from the second independent review).
+- Diff: `git diff main...task-33`. A built worktree of the branch is at /tmp/factory-task33.
+- To try it: run a factoryd built from the branch, give it a task whose wording only you can decide, open the task page when the run waits, and answer with the command the page shows. The full demo record is in [live-demo.md](../../_memory/knowledgeBase/evidence/TASK-33/live-demo.md).
+
+## Response to review (send-back of 2026-11-30)
+
+1. Show the question on the task page (your 1b): done. A Questions section sits right after the Run section. A waiting question shows "Waiting for your reply", the command `factory reply <run id> -`, a Copy button and the hint "Run it, type your answer, then press Ctrl-D." An answered one shows the reply and its time. The page updates without a reload when the reply arrives.
+   ![Waiting question](../../_memory/knowledgeBase/evidence/TASK-33/q-waiting-section.png)
+   ![Answered question](../../_memory/knowledgeBase/evidence/TASK-33/q-answered.png)
+2. Load the tool up front (your 2b): done with the Agent SDK's `alwaysLoad` option on the `factory` server. In the live run the agent's first tool call was `ask_operator`, with no ToolSearch before it.
+3. File the setup problem (your 3a): filed as TASK-44.
+4. A second independent review (Claude Opus) of the round-2 changes found 4 small issues, all fixed:
+   - The page first showed `factory reply <id> "<your answer>"`. Inside double quotes the shell expands `$VAR`, backticks and `!`, so an answer mentioning `$PATH` would have sent your real PATH. The page now shows the standard-input form (`factory reply <id> -`).
+   - Right after switching runs, the command could name the new run next to the old run's questions for one frame. The section now renders only when the loaded run is the shown run.
+   - The page decided "waiting" from run state while the engine accepts a reply only for the latest asked implement step. Each question in the run API now has `open`, computed by the same core function (`replyableQuestions`) that `reply()` uses.
+   - Right after asking, the page could briefly say "Not answered (run implement)" because the task comment was written before the run moved to awaiting-human. The run now moves first.
 
 ## What changed for you
 
-- An agent that hits a decision the task does not settle now asks instead of guessing. It calls an `ask_operator` tool; the run stops in awaiting-human (it shows in the board's Needs you strip), the task stays In Progress and gets a comment `question: ...`.
-- You answer with `factory reply <run-id> <text>` (or `-` to read the text from stdin). factoryd stores the reply, comments it on the task, and resumes the same Claude session with "The operator replied to your question:" followed by your text. The run then carries on as usual to Pending Review.
-- Replying to a run that is not waiting, or a second time, is refused with a readable message (`run 2 has no open question`).
-- The question and reply are on `GET /api/runs/:id` as `questions`; the task page does not show them yet.
+- An agent that hits a decision the task does not settle asks instead of guessing. The run stops in awaiting-human (listed in the board's Needs you strip), the task stays In Progress with a `question: ...` comment, and the task page shows the question with the reply command.
+- You answer with `factory reply <run-id> -` and type the answer (or `factory reply <run-id> <text>`). factoryd stores the reply, comments it on the task and resumes the same Claude session with "The operator replied to your question:" plus your text. The run then carries on to Pending Review.
+- A reply to a run that is not waiting, or a second reply, is refused (`run 2 has no open question`).
 
 ## Changes nobody asked for
 
-- New database migration 3 (`questions` table).
-- The HTTP router accepts POST routes; `POST /api/runs/:id/reply` is the first write route on factoryd.
-- The engine's `kick()` no longer drops a wake-up that arrives while a drain is finishing (pending flag); this also affects the watcher's kicks.
-- `RunEngine.stop()` makes replies refuse with `stopping` (HTTP 503) during shutdown.
+- Database migration 3 (`questions` table).
+- The HTTP router accepts POST routes; `POST /api/runs/:id/reply` is factoryd's first write route.
+- The engine's `kick()` no longer drops a wake-up that arrives while a drain is finishing; this also affects the watcher's kicks.
+- During shutdown, replies are refused with `stopping` (HTTP 503).
 - The test fake runner records session ids the way the real runner does.
-- Web: an optional `questions` field on the run response type, no UI change.
+- `questions` (with `open`) on the run API response and its web type.
 
 ## Evidence per criterion
 
 | Item | Result | How it was shown | Artifact |
 |---|---|---|---|
-| AC1 Every agent step has a factory-provided MCP tool that records a question and tells the agent to end its turn | shown | Engine passes the `factory` server to the runner; tool handler test; live transcript shows the tool call and its "End your turn now" result | engine.test.ts operator-question tests; live-demo.md transcript excerpt |
-| AC2 After that turn the step ends, the run waits in awaiting-human, the question is stored on the run and added as a task comment | shown | Engine tests (asked step, rows, comment, status unchanged, no notes); live: step `asked`, run awaiting-human, questions row, task comment, status In Progress | live-demo.md "Run paused" and "Task while waiting" |
-| AC3 A reply resumes the same session with the reply as the next prompt (CLI command) | shown | `factory reply 2 ...` exit 0; step 10 has the same session id as step 9; the reply is a user message in the same transcript file; route and CLI tests | live-demo.md "After the resumed step"; reply-routes.test.ts, reply.test.ts |
+| AC1 Every agent step has a factory-provided MCP tool that records a question and tells the agent to end its turn | shown | Engine passes the `factory` server (always loaded) to the runner; tool handler test; live transcript shows the tool call and its "End your turn now" result | engine.test.ts; live-demo.md |
+| AC2 After that turn the step ends, the run waits in awaiting-human, the question is stored on the run and added as a task comment | shown | Engine tests (asked step, rows, comment after awaiting-human, status unchanged, no notes); live: step `asked`, run awaiting-human, question row, comment, In Progress, page shows it | live-demo.md; [q-waiting.png](../../_memory/knowledgeBase/evidence/TASK-33/q-waiting.png) |
+| AC3 A reply resumes the same session with the reply as the next prompt (CLI command) | shown | Four live runs: `factory reply` exit 0, resumed step has the asked step's session id, reply is a user message in the same transcript; route and CLI tests | live-demo.md; [q-answered.png](../../_memory/knowledgeBase/evidence/TASK-33/q-answered.png); reply-routes.test.ts, reply.test.ts |
 | AC4 Step prompts tell agents to ask rather than guess, narrow scope or substitute an easier task | shown | `ASK_OPERATOR_INSTRUCTION` in the implement prompt, prompt test | prompt.ts, engine.test.ts |
-| AC5 Demonstrated once live | shown | Two live runs on a scratch repo with Haiku (before and after the review fixes): ask, reply, resume, Pending Review with the operator's wording committed | live-demo.md |
-| DoD1 systemArchitecture.md and repoStructure.md reviewed | shown | Store, runner, engine, HTTP API, CLI bullets and a live-behaviour note updated; repoStructure lists operator-question.ts and reply.ts | commit 4d18f76 |
-| DoD2 Design doc reconciled | shown | Section 6 "Operator questions" now says: step state `asked`, task stays active, one reply for several questions, POST route through `factory reply` until TASK-20 | commit 4d18f76 |
-| DoD3 Narrow tests pass, full `pnpm -r test` passes | shown | Full run on task-33 at 483a742: web `Tests 117 passed (117)`; core `Tests 190 passed / 2 skipped (192)`; daemon `Tests 103 passed (103)` | terminal output |
+| AC5 Demonstrated once live | shown | Runs 1 to 4 on a scratch repo with Haiku, the last on the final build: ask, reply through standard input, resume, Pending Review with the operator's wording committed | live-demo.md |
+| DoD1 systemArchitecture.md and repoStructure.md reviewed | shown | Store, runner, engine, HTTP API, CLI, web task page bullets and a live-behaviour note; repoStructure lists operator-question.ts and reply.ts | commits 4d18f76, ec2456d, 74ba6ce, b372e74 |
+| DoD2 Design doc reconciled | shown | Section 6 "Operator questions" describes the asked state, the active task status, one reply for several questions, the reply route, `factory reply` and the task page display | commits 4d18f76, 74ba6ce |
+| DoD3 Narrow tests pass, full `pnpm -r test` passes | shown | Full run on task-33 at b372e74: web `Tests 124 passed (124)`; core `Tests 194 passed / 2 skipped (196)`; daemon `Tests 106 passed (106)` | terminal output |
 
 ## Deviations, judgment calls and open questions
 
-1. The reply goes through an HTTP route on factoryd (the CLI posts to it) rather than the CLI writing the database, so the web app can use the same route later.
-2. The question text is not shown on the task page yet (task says no new view; design says it is shown on the run's page). It is in the API response. Add it here or leave it for TASK-29 / TASK-20?
-3. One reply answers every question the agent asked in that turn.
-4. If the agent asks and the SDK then gives up on the structured summary, the step still counts as asked. A real limit (turns, budget, time) after asking blocks the run, and the blocked comment lists the unanswered questions; those cannot be replied to.
-5. The agent loads the tool through ToolSearch first, which costs one turn per ask. Could be avoided by listing the tool up front; not done.
-6. Only the implement step exists today, so "every agent step" is met by one shared helper (`runAgentStep`) that future verify, review and fix steps call. The Codex reviewer (TASK-35) will need its own way to offer the tool.
-7. Setup gotcha found in the demo, not part of this task: a factoryd started from a folder without `.tool-versions` cannot run `backlog` through the asdf shim ("No version is set for command backlog") unless `ASDF_NODEJS_VERSION` is set. File a task?
+1. The reply goes through an HTTP route on factoryd that the CLI calls, so the web app can use the same route later (TASK-20).
+2. One reply answers every question the agent asked in that turn.
+3. If the agent asks and the SDK then gives up on the structured summary, the step still counts as asked. A real limit (turns, budget, time) after asking blocks the run, and the blocked comment lists the unanswered questions; those cannot be answered.
+4. Only the implement step exists today, so "every agent step" is met by one shared helper (`runAgentStep`) that the verify, review and fix steps will call. The Codex reviewer (TASK-35) will need its own way to offer the tool.
+5. The page shows the run number from the task's point of view ("Run #1") while the reply command uses factory's global run id (4). The command is correct, but the two numbers differ. Should the CLI accept project and task instead, or should the page show the global id next to the run number?
+6. Seen in the live runs, not changed here: while a run waits, the Run section's clock keeps counting from run creation, so after a reply "Elapsed" includes the waiting time; the run's state badge reads awaiting-human for both a waiting question and a finished implement.
 
 ## Independent review
 
-Claude Opus read the full diff (core and daemon) and found no blocking bugs. Its findings, all fixed in 483a742 with tests:
-1. Stopping factoryd right after an agent asked lost the question; a restart could resume with only the interrupted note and hand the task to review with nothing done. Now questions are stored before the abort check and the next pickup turns that step into an asked one.
-2. A missing structured summary after asking blocked the run, so the operator could not reply. Now it counts as asked.
+Two Claude Opus reviews (Sonnet built the code).
+
+First review, whole diff, no blocking bugs; all fixed in 483a742 with tests:
+1. Stopping factoryd right after an agent asked lost the question, and a restart could hand the task to review with nothing done. Questions are now stored before the abort check and the next pickup treats that step as asked.
+2. A missing structured summary after asking blocked the run. It now counts as asked.
 3. A question in a run that then blocked never reached the task. The blocked comment now lists it.
-4. A reply was accepted for any open question in the run, which could reopen a run that had finished. Now only the latest asked implement step's questions can be answered.
+4. A reply was accepted for any open question in the run. Now only the latest asked implement step's questions.
 5. A kick during the end of a drain could be dropped. Pending flag added.
 6. A reply during shutdown could start a session that was aborted at once. Replies now refuse with `stopping`.
 
+Second review, round-2 diff: the 4 findings and fixes are listed under Response to review. It also noted that two tests read private SDK fields (`_registeredTools`), which an SDK upgrade could break.
+
 ## Diff summary
 
-- Core engine (`engine.ts`, `constants.ts`, `operator-question.ts`, `prompt.ts`, `index.ts`, `engine.test.ts`): the tool and its collector, `runAgentStep`, asked and resume handling, `reply()`, the prompt instruction, the kick pending flag, tests.
+- Core engine (`engine.ts`, `constants.ts`, `operator-question.ts`, `open-questions.ts`, `prompt.ts`, `index.ts`, `engine.test.ts`): the tool and its collector, `runAgentStep`, asked and resume handling, `reply()` and the shared replyable rule, the prompt instruction, the kick pending flag, tests.
 - Core store (`migrations.ts`, `store.ts`, `store.test.ts`): `questions` table and its methods.
-- Daemon HTTP (`router.ts`, `api-routes.ts`, `auth.ts`, `server.ts`, `reply-routes.test.ts`): POST support, the reply route, `questions` on the run response, 413 and 503 statuses.
+- Daemon HTTP (`router.ts`, `api-routes.ts`, `auth.ts`, `server.ts`, `reply-routes.test.ts`): POST support, the reply route, `questions` with `open` on the run response, 413 and 503 statuses.
 - Daemon process and CLI (`factoryd.ts`, `cli.ts`, `reply.ts`, `reply.test.ts`, `engine-host.test.ts`): engine reply wired into the server, `factory reply`, shutdown test.
-- Web (`types.ts`): optional `questions` type.
+- Web (`TaskPage.tsx`, `TaskParts.tsx`, `TaskParts.test.tsx`, `styles.css`, `types.ts`): the Questions section.
 - Docs (`systemArchitecture.md`, `repoStructure.md`, `factory-design.md`).
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-01T07:40:18Z
+
+---
+
+Sent back by the user 2026-11-30: (1) show the question and reply on the task page now, (2) load the ask_operator tool up front instead of behind ToolSearch. Setup problem filed separately.
+
+---
+<!-- COMMENTS:END -->
