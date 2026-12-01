@@ -156,7 +156,7 @@ verify or review step yet.
   checkout gets 409 `project-unavailable`; a run with no branch, or whose
   `refs/heads/<branch>` fails `rev-parse --verify`, gets 409 `branch-missing`
   (`project-unavailable` and `base-branch-missing` are also 409). Evidence lives in
-  `FACTORY_HOME/runs/<id>/evidence`; the listing walks regular files only (symlinks
+  `FACTORY_HOME/runs/<id>/evidence` (the routes serve nothing when that folder is a symlink or its real path differs from the one computed from the factory home and run id); the listing walks regular files only (symlinks
   skipped; a missing folder lists nothing). A file request decodes each path
   segment once, rejects NUL and backslash, `realpath`s root and target, and serves
   only a regular file strictly inside the root, streamed from an open handle, with
@@ -368,7 +368,10 @@ verify or review step yet.
   task-ownership line, commit at checkpoints without pushing, the verification plan
   guidance (write the plan before any code: how each acceptance criterion and DoD item
   will be shown, expected edge cases, nearby features to re-check, evidence per check;
-  ask the operator first for a material product, architecture or workflow decision),
+  save it as `verification-plan.md` in the evidence folder before editing and never
+  rewrite it; ask the operator first for a material product, architecture or workflow
+  decision, with the draft plan in the question text; the task's existing
+  implementation plan, if any, is shown under its own heading),
   the run's evidence folder (`<home>/runs/<run id>/evidence`, created before the step;
   the agent writes to it from the shell with `tee`, because the guard denies file tools
   outside the worktree) and a request for the structured summary
@@ -379,8 +382,10 @@ verify or review step yet.
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
-  `Session <id>:` with `Changed/Verified/Left/Evidence` lines (and `setPlan` replaces the
-  task's Implementation Plan with `verificationPlan` when it is non-empty; a failed plan
+  `Session <id>:` with `Changed/Verified/Left/Evidence` lines (and `setPlan` stores the
+  existing Implementation Plan followed by `verificationPlan` under a `## Run <id>
+  verification plan` heading, or just the plan when none existed, skipping text already
+  stored; nothing is written for an asked step, an empty plan or a failed read; a failed
   write is logged), or a missing-summary note with
   the result text (a failed notes write is logged). The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
