@@ -10,11 +10,14 @@ import {
   REPLY_NOT_WAITING_MESSAGE,
   REPLY_SIGN_IN_MESSAGE,
   REPLY_STOPPING_MESSAGE,
+  REPLY_TOO_LONG_MESSAGE,
+  MAX_REPLY_BODY_BYTES,
   ReplyForm,
+  replyBodyBytes,
   replyErrorMessage,
   SENDING_LABEL,
 } from "./ReplyForm.js";
-import { QuestionList, replyCommand, REPLY_FALLBACK_LABEL } from "./TaskParts.js";
+import { QuestionList, replyCommand, REPLY_FALLBACK_LABEL, REPLY_SENT_MESSAGE } from "./TaskParts.js";
 
 const open: QuestionRecord = { id: 1, stepId: 4, question: "Which branch?", askedAt: 1_000_000, reply: null, repliedAt: null, open: true };
 const updated = { run: { id: 7 }, steps: [], findings: [], decisions: [], questions: [] } as unknown as RunResponse;
@@ -123,16 +126,105 @@ describe("ReplyForm", () => {
   });
 });
 
+describe("ReplyForm behaviour", () => {
+  it("ignores auto-repeated Ctrl+Enter keydowns", async () => {
+    const post = vi.fn().mockResolvedValue(updated);
+    mount(<ReplyForm runId={7} post={post} />);
+    type("one");
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, repeat: true, bubbles: true }));
+    });
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("disables Send and shows the too-long message when the request body would exceed the server limit", () => {
+    mount(<ReplyForm runId={7} post={vi.fn()} />);
+    type("x".repeat(MAX_REPLY_BODY_BYTES));
+    expect(sendButton().disabled).toBe(true);
+    expect(container.querySelector("[role=alert]")?.textContent).toBe(REPLY_TOO_LONG_MESSAGE);
+    expect(textarea().getAttribute("aria-invalid")).toBe("true");
+    type("x".repeat(100));
+    expect(sendButton().disabled).toBe(false);
+    expect(container.querySelector("[role=alert]")).toBeNull();
+  });
+
+  it("measures the body in UTF-8 bytes of the JSON request", () => {
+    expect(replyBodyBytes("ab")).toBe('{"text":"ab"}'.length);
+    expect(replyBodyBytes("\u00e9")).toBe('{"text":"'.length + 2 + '"}'.length);
+  });
+
+  it("focuses the box and links it to the error after a failed send, and clears that on a new attempt", async () => {
+    const post = vi.fn().mockRejectedValueOnce(new ApiError("m", 409, "not-waiting")).mockResolvedValue(updated);
+    mount(<ReplyForm runId={7} post={post} />);
+    expect(textarea().getAttribute("aria-invalid")).toBeNull();
+    type("Use main");
+    await click(sendButton());
+    const alert = container.querySelector("[role=alert]")!;
+    expect(document.activeElement).toBe(textarea());
+    expect(textarea().getAttribute("aria-invalid")).toBe("true");
+    expect(textarea().getAttribute("aria-describedby")).toBe(alert.id);
+    await click(sendButton());
+    expect(textarea().getAttribute("aria-invalid")).toBeNull();
+    expect(textarea().getAttribute("aria-describedby")).toBeNull();
+  });
+
+  it("does not report the reply once the form has unmounted", async () => {
+    let finish: (run: RunResponse) => void = () => {};
+    const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
+    const onReplied = vi.fn();
+    mount(<ReplyForm runId={7} post={post} onReplied={onReplied} />);
+    type("Use main");
+    await click(sendButton());
+    act(() => root!.unmount());
+    root = undefined;
+    await act(async () => finish(updated));
+    expect(onReplied).not.toHaveBeenCalled();
+  });
+});
+
 describe("replyErrorMessage", () => {
   it("maps by error code or status", () => {
     expect(replyErrorMessage(new ApiError("m", 409, "no-open-question"))).toBe(REPLY_NO_OPEN_QUESTION_MESSAGE);
     expect(replyErrorMessage(new ApiError("m", 409, "not-waiting"))).toBe(REPLY_NOT_WAITING_MESSAGE);
     expect(replyErrorMessage(new ApiError("m", 503, "stopping"))).toBe(REPLY_STOPPING_MESSAGE);
     expect(replyErrorMessage(new ApiError("m", 401))).toBe(REPLY_SIGN_IN_MESSAGE);
+    expect(replyErrorMessage(new ApiError("m", 413, "payload-too-large"))).toBe(REPLY_TOO_LONG_MESSAGE);
   });
 
-  it("falls back to the server's message for any other code", () => {
-    expect(replyErrorMessage(new ApiError("Reply is too large.", 413, "payload-too-large"))).toBe("Reply is too large.");
+  it("falls back to the server's message for any other code, including a 403 bad-origin", () => {
+    expect(replyErrorMessage(new ApiError("Origin is not allowed", 403, "bad-origin"))).toBe("Origin is not allowed");
+    expect(replyErrorMessage(new ApiError("Something else", 500, "internal"))).toBe("Something else");
+  });
+});
+
+describe("QuestionList callout accessibility", () => {
+  it("titles the callout with a heading that labels the region", () => {
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} />);
+    const region = container.querySelector("[role=region]")!;
+    const title = region.querySelector("h3.admonition-title")!;
+    expect(title.id).not.toBe("");
+    expect(region.getAttribute("aria-labelledby")).toBe(title.id);
+    expect(title.getAttribute("tabindex")).toBe("-1");
+    expect(container.querySelector("[role=status][aria-live=polite]")?.textContent).toBe("");
+  });
+
+  it("announces Reply sent. and moves focus to the title after a successful send", async () => {
+    const post = vi.fn().mockResolvedValue(updated);
+    const onReplied = vi.fn();
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} post={post} onReplied={onReplied} />);
+    type("Use main");
+    await click(sendButton());
+    expect(container.querySelector("[role=status]")?.textContent).toBe(REPLY_SENT_MESSAGE);
+    expect(document.activeElement).toBe(container.querySelector(".admonition-title"));
+    expect(onReplied).toHaveBeenCalledWith(updated);
+  });
+
+  it("copies exactly the reply command", () => {
+    const onCopy = vi.fn();
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} onCopy={onCopy} />);
+    act(() => container.querySelector<HTMLButtonElement>("button.copy-path")!.click());
+    expect(onCopy).toHaveBeenCalledWith(replyCommand(7));
+    expect(replyCommand(7)).toBe("factory reply 7 -");
   });
 });
 

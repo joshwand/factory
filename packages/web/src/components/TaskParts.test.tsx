@@ -161,15 +161,6 @@ describe("QuestionList", () => {
     expect(html).toContain("Copy</button>");
   });
 
-  it("copies exactly the command", () => {
-    const onCopy = vi.fn();
-    const tree = QuestionList({ runId: 7, runState: "awaiting-human", questions: [asked], onCopy }) as any;
-    const button = findButton(tree.props.children);
-    button.props.onClick();
-    expect(onCopy).toHaveBeenCalledWith(replyCommand(7));
-    expect(replyCommand(7)).toBe("factory reply 7 -");
-  });
-
   it("renders the question as plain text", () => {
     const html = renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[asked]} />);
     expect(html).toContain("Which &lt;b&gt;branch&lt;/b&gt;?");
@@ -187,13 +178,6 @@ describe("QuestionList", () => {
 });
 
 /** Finds the first button element in a rendered React element tree. */
-function findButton(node: any): any {
-  if (node === null || typeof node !== "object") return undefined;
-  if (Array.isArray(node)) return node.map(findButton).find((n) => n !== undefined);
-  if (node.type === "button") return node;
-  return findButton(node.props?.children);
-}
-
 describe("shownRunQuestions", () => {
   const q: QuestionRecord = { id: 1, stepId: 4, question: "q", askedAt: 1, reply: null, repliedAt: null, open: true };
   const data = { run: run({ id: 10 }), steps: [], findings: [], decisions: [], questions: [q] };

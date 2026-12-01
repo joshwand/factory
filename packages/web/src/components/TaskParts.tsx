@@ -1,4 +1,5 @@
-import { formatCost, formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
+import { useRef, useState } from "react";
+import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, QuestionRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
 import { isActive } from "../lib/runs.js";
@@ -19,6 +20,7 @@ export const REPLY_FALLBACK_LABEL = "Or from a terminal:";
 const AWAITING_HUMAN_STATE = "awaiting-human";
 export const ADMONITION_ATTENTION_CLASS = "admonition admonition-attention";
 export const ADMONITION_INFO_CLASS = "admonition admonition-info";
+export const REPLY_SENT_MESSAGE = "Reply sent.";
 export const QUESTION_TITLE_ONE = "Question from the agent";
 export const QUESTION_TITLE_MANY = "Questions from the agent";
 
@@ -271,14 +273,27 @@ export function QuestionList(props: {
   post?: PostReply;
   onReplied?: (run: RunResponse) => void;
 }) {
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [sent, setSent] = useState(false);
   if (props.questions.length === 0) return null;
   const onCopy = props.onCopy ?? copyToClipboard;
   const command = replyCommand(props.runId);
   const replyable = props.runState === AWAITING_HUMAN_STATE && props.questions.some((q) => q.reply === null && q.open);
   const anyOpen = props.questions.some((q) => q.open);
+  const titleId = `question-title-${props.runId}`;
+  const onReplied = (run: RunResponse): void => {
+    setSent(true);
+    titleRef.current?.focus();
+    props.onReplied?.(run);
+  };
   return (
-    <div className={anyOpen ? ADMONITION_ATTENTION_CLASS : ADMONITION_INFO_CLASS}>
-    <p className="admonition-title">{props.questions.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}</p>
+    <div className={anyOpen ? ADMONITION_ATTENTION_CLASS : ADMONITION_INFO_CLASS} role="region" aria-labelledby={titleId}>
+    <h3 className="admonition-title" id={titleId} ref={titleRef} tabIndex={-1}>
+      {props.questions.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}
+    </h3>
+    <p className="reply-sent muted" role="status" aria-live="polite">
+      {sent ? REPLY_SENT_MESSAGE : ""}
+    </p>
     <ul className="question-list">
       {props.questions.map((q) => (
         <li key={q.id}>
@@ -301,7 +316,7 @@ export function QuestionList(props: {
     </ul>
     {replyable ? (
       <>
-        <ReplyForm runId={props.runId} post={props.post} onReplied={props.onReplied} />
+        <ReplyForm runId={props.runId} post={props.post} onReplied={onReplied} />
         <p className="reply-fallback muted">
           {REPLY_FALLBACK_LABEL} <code className="reply-command">{command}</code>{" "}
           <button type="button" className="copy-path" onClick={() => onCopy(command)}>
