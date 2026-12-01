@@ -525,7 +525,8 @@ checked, so other pages open in the browser cannot trigger a merge.
   highlighted, and an agent question can be answered inline from the board.
 - **Runs**: active and recent runs with current step, elapsed time and cost.
 - **Task page** (one per task): the current run's review page, with earlier runs
-  listed and each step linking to its session. The review page is a single
+  listed and each step linking to its session as the transcript file path (an
+  in-app transcript viewer is TASK-42). The review page is a single
   scrolling page in the order section 8.2
   describes: what changed from the user's point of view; unrequested changes;
   evidence per acceptance criterion and DoD item; deviations and open questions
@@ -564,8 +565,8 @@ pnpm workspace, TypeScript, vitest.
 
 1. Concurrency limits: global and per project (user: to be decided).
 2. Resolved 2026-11-28: `auto_commit: true` is allowed with a warning.
-3. A link from the web app into vsagent for a session (does vsagent register a URI
-   handler?).
+3. Resolved 2026-11-30: vsagent registers no URI handler, so the task page shows
+   the transcript file path; an in-app transcript viewer is TASK-42 (user decision).
 4. vsagent's PR-based workflow: whether the review record should mirror to GitHub
    PRs for that project later.
 5. Resolved 2026-11-28: merge in a temporary worktree of base, fast-forward the

@@ -34,7 +34,10 @@ the web app's board and runs views. There is no verify or review step yet.
   base, dirty, or an untracked file would be overwritten) and keeps the merge commit
   at `refs/factory/pending-merge/<branch>`; a conflict leaves the main checkout
   untouched and returns the conflicted files. The main checkout's branch is never
-  switched.
+  switched. `diffRun` always passes `-c core.quotepath=false` (non-ASCII paths stay
+  unescaped), `--no-ext-diff` and `--src-prefix=a/ --dst-prefix=b/`, so the user's git
+  config (`diff.external`, `diff.noprefix`, `diff.mnemonicPrefix`) cannot change the
+  output; `files` is in the same order as the `diff --git` blocks in `unified`.
 - **Backlog adapter** (`backlog/`): runs the `backlog` CLI (resolved once as the
   binary next to `process.execPath`, with `ASDF_NODEJS_VERSION` and `BACKLOG_CWD`
   set, so it works from any cwd) against a project's main checkout, every call under
@@ -47,7 +50,10 @@ the web app's board and runs views. There is no verify or review step yet.
   with exponential backoff and jitter (8 attempts). Before each write the adapter
   checks the checkout's branch; off base, the write goes to a `WriteQueue` (only an
   in-memory implementation so far) and is replayed in order, ahead of new writes,
-  once the checkout is back on base. A detached HEAD is an error.
+  once the checkout is back on base. A detached HEAD is an error. The exec function
+  takes an optional `timeoutMs`: a child that runs longer gets SIGTERM, then SIGKILL
+  after a short grace period, and the call rejects with `ExecTimeoutError`. `getTask`
+  takes an optional `{timeoutMs}` that it passes through.
 - **Session runner** (`runner/`): `SessionRunner` interface and `SdkSessionRunner`
   over `@anthropic-ai/claude-agent-sdk` 0.3.332. Options always passed: `cwd`,
   `model`, `permissionMode: bypassPermissions` with `allowDangerouslySkipPermissions`,
@@ -109,6 +115,19 @@ the web app's board and runs views. There is no verify or review step yet.
   `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
   `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
   `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`.
+  The task route also returns `detail` (description, acceptance criteria,
+  definition of done, references) read per request by running the backlog CLI
+  (`task view`) in the project's main checkout through one `BacklogAdapter` per
+  checkout and base branch, with a 10 s timeout (`TASK_DETAIL_TIMEOUT_MS`). When
+  that fails, `detail` is null and `detailError` is a short message (project could not
+  be loaded, task could not be read, timed out) with the checkout path replaced by
+  `<project>`; the rest of the response is unaffected. The run route returns each
+  step with `transcriptPath`: for a step whose `sessionId` matches
+  `^[A-Za-z0-9-]+$`, the first regular file `<session id>.jsonl` found in any
+  folder (sorted by name) under Claude Code's projects folder
+  (`$CLAUDE_CONFIG_DIR/projects`, default `~/.claude/projects`), else null. Only
+  `readdir` and `stat` are used. A found path is cached (and re-checked with `stat`
+  on each use); a miss is cached for 30 s (`TRANSCRIPT_MISS_TTL_MS`).
   The diff route runs `diffRun` in the project's main checkout with the run branch
   and a base branch from an injectable resolver (default: `baseBranch` from the
   project's factory.yml via `loadProject`), starting from the run's `baseSha` when
@@ -133,8 +152,9 @@ the web app's board and runs views. There is no verify or review step yet.
   There is no replay of missed changes on reconnect (`Last-Event-ID` is ignored).
 - **Web app** (`packages/web`): React, built by Vite to static files that factoryd
   serves. A small History API router: `/` board (landing page), `/p/<slug>` board
-  for one project, `/runs` and `/runs?project=<slug>` runs view;
-  `/p/<slug>/t/<id>` is a stub until TASK-19. The board is a kanban
+  for one project, `/runs` and `/runs?project=<slug>` runs view,
+  `/p/<slug>/t/<id>` the task page (`?run=<run id>` picks a run, `?artifact=<path>`
+  opens an evidence file). The board is a kanban
   (`src/lib/kanban.ts`): one lane per project, one column per status from that
   project's Backlog config in config order, plus an "Other status" column when a
   task's status is not listed. Each lane shows the project's warnings (disabled
@@ -164,6 +184,54 @@ the web app's board and runs views. There is no verify or review step yet.
   sets Host and Origin to `127.0.0.1:<port>` only when the request's Origin is
   absent or the dev server's own (another Origin gets 403, an unreadable file
   502); without the file at start the proxy is off.
+
+  The task page (`TaskPage.tsx`, keyed by project and task so state does not carry
+  over between tasks) has these sections in order: Run (number, state, outcome,
+  branch, time, cost, and a list of the task's runs when there are several), Evidence
+  (or Artifact when `?artifact=` is set), Diff, task detail (description, acceptance
+  criteria, definition of done, references; or the `detailError` text), Steps and
+  Decisions. The shown run is the `?run=` one when it belongs to the task, else the
+  run with the highest run number; no runs shows "No runs yet.". Run time is
+  "Elapsed" (now minus run creation) while a step is `running`; otherwise "Run time":
+  the server's figure for a finished run, or the latest step end minus creation for
+  an active run between steps.
+
+  Evidence: `evidence.md` (when listed) is fetched and rendered with `marked` (GFM)
+  then `DOMPurify` (`lib/evidence.ts`), followed by the list of all evidence files,
+  images inline. Forbidden tags: form, input, button, textarea, select, video, audio,
+  source, track, area, map. Forbidden attributes: style, srcset, poster, download,
+  action, background, cite. Only `http` and `https` links survive, opened in a new
+  tab with `rel="noopener noreferrer"`; every other known scheme (javascript, data,
+  file, mailto and so on) loses its target, and images may not be external. A relative
+  link or image is resolved against the evidence root (one URL-decode, no backslash,
+  NUL or leading slash, no `..` above the root) and loses its target if it escapes;
+  a link to a text artifact (`.txt .log .md .patch .diff .json .yaml .yml .csv .ts
+  .js .sh`) goes to the in-app viewer `?artifact=<path>`, any other file to
+  `/api/runs/<id>/evidence/<path>`. The viewer (`ArtifactViewer.tsx`) fetches the file
+  as text and shows the first 200,000 characters as plain text, with a link to the raw file; the `?artifact=` value is validated with the
+  same path resolution and an invalid one shows "Not an evidence file".
+
+  Diff (`DiffView.tsx`, `lib/diff.ts`): the unified text is split at each
+  `diff --git ` line and the blocks are paired by position with the server's `files`
+  list, which supplies paths, status and counts; a git typechange entry is paired too.
+  When the counts differ, paths and status are read from the block's own headers and
+  a warning says so. A file with more than 400 diff lines (`AUTO_COLLAPSE_LINES`)
+  starts collapsed, and a collapsed file renders no rows until opened. A file list at
+  the top links to each file; a 409 from the route shows a readable message per code.
+
+  Steps: a table of ordinal, role, state, model, session id, start, duration, turns,
+  cost and exit. When a step has a `transcriptPath` the session cell adds a
+  `file://` link and a Copy path button, because a browser blocks a link from an
+  http page to a `file://` URL; the button copies the path to the clipboard.
+  Decisions lists kind, comment and time.
+
+  Live updates use the shared stream state: the task refetches when a run of the task
+  is added or changes state (the fetch runs the backlog CLI on the server, so step and
+  cost messages do not trigger it); the run response refetches on any change to the
+  task's runs; evidence and diff reload on the shown run's state plus its highest
+  step id. A reload keeps the old content on screen, and when it fails an inline
+  notice ("Could not refresh ...") appears in the page, the evidence panel and the
+  diff view.
 - **Watcher and trigger** (`watcher/`): one `ProjectWatcher` per project runs
   `backlog task list --json --watch` in the main checkout. Each emission is a full
   pretty-printed JSON document (not NDJSON), split by brace depth. The child restarts
