@@ -3,6 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+  REPLY_ERROR_CODE,
+  ReplyError,
   type SessionResult,
   type SessionRunInput,
   type SessionRunner,
@@ -128,6 +130,34 @@ describe("factoryd run engine", () => {
       expect(second.inputs).toHaveLength(1);
     } finally {
       await daemon2.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("refuses a reply that arrives while the daemon is shutting down", async () => {
+    await makeProject(projectDir);
+    await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
+    const runner = new FakeRunner();
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    let shutdown: Promise<void> | undefined;
+    try {
+      await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
+      const runId = daemon.store.listRuns({})[0]!.id;
+      const implement = daemon.store.listSteps(runId).find((s) => s.role === "implement")!;
+      daemon.store.updateStep(implement.id, { state: "asked" });
+      daemon.store.addQuestion({ runId, stepId: implement.id, question: "Which?" });
+
+      shutdown = daemon.shutdown();
+      const err = await daemon.engine.reply(runId, "A").then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(err).toBeInstanceOf(ReplyError);
+      expect((err as ReplyError).code).toBe(REPLY_ERROR_CODE.stopping);
+      expect(daemon.store.getRun(runId)!.state).toBe("awaiting-human");
+      expect(daemon.store.openQuestions(runId)).toHaveLength(1);
+      expect(runner.inputs).toHaveLength(1);
+    } finally {
+      await (shutdown ?? daemon.shutdown());
     }
   }, TEST_TIMEOUT_MS);
 });

@@ -129,4 +129,16 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (project_id, task_id)
   );
   `,
+  `
+  CREATE TABLE questions (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    step_id INTEGER NOT NULL REFERENCES steps(id) ON DELETE CASCADE,
+    question TEXT NOT NULL,
+    asked_at INTEGER NOT NULL,
+    reply TEXT,
+    replied_at INTEGER
+  );
+  CREATE INDEX questions_run ON questions(run_id, id);
+  `,
 ];

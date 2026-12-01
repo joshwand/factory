@@ -18,7 +18,8 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     with fast-forward of the main checkout, removal and prune.
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
   - `runner/`: Agent SDK session runner.
-  - `engine/`: run state machine (`RunEngine`), one run at a time.
+  - `engine/`: run state machine (`RunEngine`), one run at a time; `operator-question.ts`
+    builds the in-process `factory` MCP server with the `ask_operator` tool.
   - `watcher/`: backlog `--watch` per project, task diffing, run trigger.
   - `guard/`: agent guardrails (PreToolUse deny hook, post-step backlog-folder check, prompt notice).
   - `devserver/`: per-run port allocation and dev server process-group lifecycle.
@@ -26,7 +27,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager
-  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`). `src/http/` holds
+  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`), `factory reply` (`reply.ts`). `src/http/` holds
   the HTTP server: `auth.ts` (token, cookie, Host and Origin checks), `router.ts`
   (`Router` with `:param` and trailing `*rest` segments), `static.ts` (web app
   files with SPA fallback), `api-routes.ts` (JSON

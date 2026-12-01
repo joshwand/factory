@@ -8,8 +8,10 @@ Implemented so far: library modules in `packages/core` and the `factoryd` proces
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
 run engine takes each run through claim, worktree, prepare and implement to
-awaiting-human. factoryd also serves a read-only HTTP API with live events and
-the web app's board and runs views. There is no verify or review step yet.
+awaiting-human. An agent can ask the operator a question and wait for a reply sent
+with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
+one POST route for replies) and the web app's board and runs views. There is no
+verify or review step yet.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -24,7 +26,9 @@ the web app's board and runs views. There is no verify or review step yet.
 - **Store** (`store/`): one SQLite file, WAL, foreign keys on, migrations tracked in
   `PRAGMA user_version`. Timestamps are epoch milliseconds. Tables: projects,
   task_snapshots, runs, steps (session metrics are columns on steps; no sessions
-  table), review_findings, decisions, events, held_writes. A run is open unless its
+  table), review_findings, decisions, events, held_writes, questions (migration 3). A `questions` row is one question an agent
+  asked the operator: run, step, question text and `asked_at`, with `reply` and
+  `replied_at` null until answered. Rows are deleted with their run or step. A run is open unless its
   state is `done` or `aborted`; run and step states are free text.
 - **Git** (`git/`): every operation runs under `mainCheckoutMutex` keyed by the
   checkout's realpath. Run worktrees are `<home>/worktrees/<slug>/<task>-r<n>` on
@@ -57,8 +61,8 @@ the web app's board and runs views. There is no verify or review step yet.
 - **Session runner** (`runner/`): `SessionRunner` interface and `SdkSessionRunner`
   over `@anthropic-ai/claude-agent-sdk` 0.3.332. Options always passed: `cwd`,
   `model`, `permissionMode: bypassPermissions` with `allowDangerouslySkipPermissions`,
-  `settingSources: ['project','user']`, `mcpServers` (default none) with
-  `strictMcpConfig: true`, an allowlisted `env` (the SDK's `env` replaces the child
+  `settingSources: ['project','user']`, `mcpServers` (default none; agent steps pass the in-process `factory` server, see
+  Engine) with `strictMcpConfig: true`, an allowlisted `env` (the SDK's `env` replaces the child
   environment; `ANTHROPIC_API_KEY` is always dropped), `maxTurns`, `maxBudgetUsd`, an
   `AbortController`, and `spawnClaudeCodeProcess` so the runner spawns the child
   itself and records its pid on the step (cleared at step end). Optional: `resume`,
@@ -79,7 +83,8 @@ the web app's board and runs views. There is no verify or review step yet.
   step's state; the engine owns it. A structured-output step uses extra turns for
   the output tool call.
 - **factoryd and CLI** (`packages/daemon`): `factory start|stop`, `projects
-  add|list|remove`, `worktrees prune [--max-age]`. State is `FACTORY_HOME/state.db`;
+  add|list|remove`, `worktrees prune [--max-age]`, `reply <run-id> <text...>` (a lone `-` as the text
+  reads the reply from stdin). State is `FACTORY_HOME/state.db`;
   `factoryd.json` {pid, version, startedAt, port, token} is written atomically and a second start
   is refused while a live factoryd holds it (pid alive and `ps` command line matches
   factoryd). The version is the factory repo's short git sha (+`-dirty`), resolved
@@ -90,13 +95,17 @@ the web app's board and runs views. There is no verify or review step yet.
   `--output-format stream-json`). `projects add/remove` edit `config.yml` through the
   yaml Document API, keeping comments; a config watcher reloads it on change and
   publishes the result. Logs: `FACTORY_HOME/logs/factoryd.log` and stdout. Prune
-  uses a terminal run's `updated_at` as its end time.
+  uses a terminal run's `updated_at` as its end time. `factory reply` (`reply.ts`)
+  reads `factoryd.json`, checks that the pid is a live factoryd and that port and
+  token are present, then POSTs to `/api/runs/<id>/reply` on 127.0.0.1 with the
+  bearer token and an Origin header; on a non-2xx answer it prints the API's error
+  message and exits non-zero, otherwise it prints `replied to run <id>; the run resumes`.
 - **HTTP API** (`packages/daemon/src/http/`): factoryd starts it after
   `engine.start()` on 127.0.0.1 at config `webPort` (tests pass 0), then rewrites
   `factoryd.json` (mode 0600) with `port` and a fresh random `token` (32 bytes,
   base64url) per start. Every request must have Host `127.0.0.1:<port>` or
   `localhost:<port>` (else 421) and, if it sends Origin, a matching origin (else
-  403); methods other than GET and HEAD need Origin. `/api/*` needs the token as
+  403); methods other than GET and HEAD need Origin (so a POST without Origin gets 403). `/api/*` needs the token as
   `Authorization: Bearer` or the `factory_token_<port>` cookie (HttpOnly, SameSite=Strict),
   compared in constant time; otherwise 401. `/?token=<t>` sets the cookie and
   redirects to `/`; `factory open [--print]` builds that URL from `factoryd.json`.
@@ -111,11 +120,11 @@ the web app's board and runs views. There is no verify or review step yet.
   `WatcherManager.statusOf(path)` and `ProjectWatcher.childAlive`. Each project also has
   `statuses` (Backlog config order) and `doneStatus` (factory.yml `statusMap.done`),
   from a registry `syncProjects` refills on every sync (empty and null when disabled). Routes, all GET
-  (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
+  except the reply route (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
   `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
   `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
-  `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`.
-  The task route also returns `detail` (description, acceptance criteria,
+  `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`, and
+  `POST /api/runs/:id/reply`. The task route also returns `detail` (description, acceptance criteria,
   definition of done, references) read per request by running the backlog CLI
   (`task view`) in the project's main checkout through one `BacklogAdapter` per
   checkout and base branch, with a 10 s timeout (`TASK_DETAIL_TIMEOUT_MS`). When
@@ -128,6 +137,18 @@ the web app's board and runs views. There is no verify or review step yet.
   (`$CLAUDE_CONFIG_DIR/projects`, default `~/.claude/projects`), else null. Only
   `readdir` and `stat` are used. A found path is cached (and re-checked with `stat`
   on each use); a miss is cached for 30 s (`TRANSCRIPT_MISS_TTL_MS`).
+  `POST /api/runs/:id/reply` takes a JSON body `{"text": string}` (up to 64 KiB,
+  `MAX_REPLY_BODY_BYTES`; larger is 413 `payload-too-large`, invalid JSON or a missing
+  string `text` is 400 `bad-request`) and calls `RunEngine.reply`. Success returns the
+  run detail as `GET /api/runs/:id` does. `ReplyError` codes map to 404 `not-found`,
+  400 `empty-reply`, 409 `not-waiting`, 409 `no-open-question` and 503 `stopping`;
+  without an engine the route answers 503 `unavailable`. The router has `post()`, and
+  `readJsonBody(req, maxBytes)` reads and parses a body. `GET /api/runs/:id` also
+  returns `questions`: each with id, stepId, question, askedAt, reply, repliedAt and
+  `open` (true when a reply can answer it now), oldest first. `open` comes from the core
+  function `replyableQuestions(store, run)`, the same rule `RunEngine.reply` uses: the run
+  is `awaiting-human` and the question has no reply and belongs to the latest implement
+  step, which is `asked`.
   The diff route runs `diffRun` in the project's main checkout with the run branch
   and a base branch from an injectable resolver (default: `baseBranch` from the
   project's factory.yml via `loadProject`), starting from the run's `baseSha` when
@@ -186,11 +207,45 @@ the web app's board and runs views. There is no verify or review step yet.
   502); without the file at start the proxy is off.
 
   The task page (`TaskPage.tsx`, keyed by project and task so state does not carry
-  over between tasks) has these sections in order: Run (number, state, outcome,
-  branch, time, cost, and a list of the task's runs when there are several), Evidence
+  over between tasks) has these sections in order: Run (number within the task with the global run id, state, outcome,
+  branch, time, cost, and a list of the task's runs when there are several),
+  Questions (only when the shown run has any), Evidence
   (or Artifact when `?artifact=` is set), Diff, task detail (description, acceptance
   criteria, definition of done, references; or the `detailError` text), Steps and
-  Decisions. The shown run is the `?run=` one when it belongs to the task, else the
+  Decisions. Questions (`QuestionList` in `TaskParts.tsx`, from the run response's
+  `questions`) lists each question as plain text with its asked time, then either the
+  reply with its time, or for an `open` question "Waiting for your reply", or for
+  any other unanswered question "Not answered (run <state>)". The whole section is a
+  callout (`admonition` classes in `styles.css`, colours as CSS variables;
+  `role="region"` labelled by its title): an `h3.admonition-title`
+  ("Question from the agent" or "Questions from the agent", `tabIndex=-1` so focus can
+  land on it), a polite `role="status"` live region, a tinted box with a thick
+  left border, amber (`admonition-attention`) while any question is open and blue
+  (`admonition-info`) once all are answered or the run is no longer waiting. While the
+  run is `awaiting-human` with an open question, the callout also holds one reply form
+  (`ReplyForm` in `ReplyForm.tsx`): a textarea labelled "Your reply" and a Send button,
+  disabled while the text is blank, sending, or longer than the server's body limit
+  (`MAX_REPLY_BODY_BYTES`, 64 KB, duplicated in `ReplyForm.tsx` from `api-routes.ts` and
+  measured as the UTF-8 length of `JSON.stringify({text})`; over it, a "Reply is too long"
+  message shows). Ctrl/Cmd+Enter also sends, ignoring key auto-repeat. It calls
+  `postReply` in `lib/api.ts` (`POST /api/runs/:id/reply`, cookie credentials). On success
+  the box clears, the callout's live region says "Reply sent." and focus moves to the
+  callout title, and `TaskPage` calls `reload()` from `useLoaded` to refetch the shown
+  run, but only when the reply's run id is still the shown run (read through a ref);
+  `ReplyForm` skips `onReplied` once unmounted, so a reply resolving after a run switch
+  changes nothing. On failure the text stays, the textarea takes focus with
+  `aria-invalid` and `aria-describedby` pointing at the error, and a message chosen by
+  the `ApiError` code appears (`no-open-question`, `not-waiting`, `stopping`,
+  `payload-too-large`, 401 sign-in guidance, else the server's message). The textarea
+  border uses `--control-border` (at least 3:1 on white and both callout backgrounds). Below the form, "Or from a terminal:" shows `factory reply <run id> -` (the
+  answer is read from stdin, so the shell never expands it) with a Copy button (same
+  clipboard helper as the transcript path) and the hint "Run it, type your answer, then
+  press Ctrl-D.". The section renders only
+  when the loaded run response is for the shown run (`shownRunQuestions` in
+  `TaskPage.tsx`), and the command uses the loaded run's id. It
+  needs no extra live-update code: the run response refetches whenever the task's
+  run state or `updatedAt` changes, and asking or replying moves the run state.
+  The shown run is the `?run=` one when it belongs to the task, else the
   run with the highest run number; no runs shows "No runs yet.". Run time is
   "Elapsed" (now minus run creation) while a step is `running`; otherwise "Run time":
   the server's figure for a finished run, or the latest step end minus creation for
@@ -321,8 +376,8 @@ the web app's board and runs views. There is no verify or review step yet.
   `Session <id>:` with `Changed/Verified/Left` lines, or a missing-summary note with
   the result text (a failed notes write is logged). The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
-  A finished implement sets the task to `review` and the run to `awaiting-human`;
-  the engine writes only `active` and `review`, never the ready status. A thrown
+  A finished implement that asked nothing sets the task to `review` and the run to
+  `awaiting-human`; the engine writes only `active` and `review`, never the ready status. A thrown
   error, a factory or SDK limit, an error result, a spent budget or an unavailable
   project moves the run to `blocked` (`runs.outcome`, `run.blocked` event) and
   comments `blocked: <step>` / `reason: ...` on the task (a failed comment write is
@@ -331,6 +386,38 @@ the web app's board and runs views. There is no verify or review step yet.
   3 implement rows, then blocked; a done implement is never rerun (only the hand-off
   is repeated). Gap: a crash inside `createRunWorktree` before the path is saved
   makes the rerun fail on the existing branch and block. Started by factoryd (see below).
+  Operator questions: `runAgentStep` runs every agent step (implement today) with
+  `mcpServers` holding an in-process MCP server named `factory` (`operator-question.ts`)
+  whose one tool, `ask_operator` (argument `question`; the server is created with
+  `alwaysLoad: true`, so the tool is in the first prompt and not deferred behind
+  tool search), stores the text in a per-step
+  collector and answers that the question was recorded and the agent should end its
+  turn. The step prompt also tells the agent to ask rather than guess, narrow scope
+  or substitute an easier task. After the session, the collected questions are
+  written to `questions`. If there are any, the step ends `asked` (not `done`), the run goes to
+  `awaiting-human` first and then the task gets a comment (a failed comment write is
+  logged only, so the run is already replyable while the backlog CLI runs). The comment is `executor: factory` / `run: <id>` / `question: <text>` (several
+  questions in one turn: `questions:` and a numbered list), the task status stays
+  `active` and no `Session` notes are written. A
+  structured-output failure (`error_max_structured_output_retries`, no limit hit)
+  after asking still counts as asked; a real limit or error blocks the run with the
+  questions listed in the blocked reason (`unanswered questions:`). When the session
+  is aborted after asking, the questions are kept, and the next pickup turns the
+  interrupted step into `asked` and writes the question comment once. A step still
+  `asked` with no reply is not rerun; the run stays `awaiting-human`.
+  `RunEngine.reply(runId, text)` throws `ReplyError` with a code: `not-found`,
+  `empty-reply` (blank text), `not-waiting` (run not `awaiting-human`),
+  `no-open-question` (the latest implement step is not `asked`, or has no unanswered
+  question) and `stopping` (the engine is shutting down). Otherwise, in one
+  transaction, it stores the same reply on every open question of that latest asked
+  implement step, sets the run state to `implement` and appends a `run.replied`
+  event; then it comments `executor: factory` / `run: <id>` / `reply: <text>` on the
+  task (a failed write is logged) and calls `kick()`. The next implement step resumes
+  the asking session id with the prompt `The operator replied to your question:`
+  followed by the reply. An implement step interrupted after a reply is rerun with
+  the git-status note and the same reply again. The 3-attempt cap counts implement
+  rows since the last `asked` step. `kick()` during an active drain sets a pending
+  flag, so the drain runs again before it ends and a reply sent mid-drain is not lost.
   `EngineProject` carries `backlogDir` (from `LoadedProject.backlogDir`: the
   `backlog_directory` setting, otherwise `backlog` or `.backlog` by where the config
   was found).
@@ -357,3 +444,10 @@ the web app's board and runs views. There is no verify or review step yet.
   git status note. The cost of a killed step is not recorded (its `cost_usd` stays
   null), so the run budget undercounts after a kill; interrupted steps keep their
   child pid and are re-checked (logged `gone`) on every start.
+- **Live behaviour** (TASK-33, 2026-11-30, scratch repo, Haiku): the agent loaded the
+  `ask_operator` tool through ToolSearch, asked its question, and emitted a structured
+  summary whose `left` said it was waiting; the run stayed in `awaiting-human`.
+  `factory reply` resumed the same session id and the run reached Pending Review with
+  the operator's wording in the result. A run cost about $0.09 to $0.13. factoryd
+  started from a directory without a `.tool-versions` file needs `ASDF_NODEJS_VERSION`
+  set, or the backlog watcher fails with "No version is set for command backlog".

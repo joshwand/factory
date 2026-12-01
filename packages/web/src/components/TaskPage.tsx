@@ -3,11 +3,11 @@ import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
-import type { RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
+import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
 import { ArtifactViewer } from "./ArtifactViewer.js";
-import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
+import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionList, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
 import { DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 
@@ -51,6 +51,11 @@ export function taskRunsKey(state: DataState, project: string, taskId: string): 
     .join("|");
 }
 
+/** The questions of the loaded run, or none while it is not the shown run (right after switching runs). */
+export function shownRunQuestions(shownId: number | undefined, data: RunResponse): QuestionRecord[] {
+  return shownId !== undefined && data.run.id === shownId ? (data.questions ?? []) : [];
+}
+
 /** Reload key for the shown run's evidence and diff: its state and highest step id. */
 export function runContentKey(state: DataState, runId: number, fallbackState: string): string {
   const live = state.runs?.find((r) => r.id === runId);
@@ -62,8 +67,9 @@ export function runContentKey(state: DataState, runId: number, fallbackState: st
  * reloading and after a failed reload (then `refreshError` is set). Results of superseded
  * requests, including those for a `load` that has since become undefined, are dropped.
  */
-function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): Loaded<T> {
+function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): [Loaded<T>, () => void] {
   const [state, setState] = useState<Loaded<T>>({ kind: "loading" });
+  const [reloads, setReloads] = useState(0);
   const keyRef = useRef<string | undefined>(undefined);
   const latest = useRef(0);
   useEffect(() => {
@@ -86,10 +92,12 @@ function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): Loaded
         setState((previous) => (previous.kind === "ready" ? { ...previous, refreshError: message } : { kind: "error", status, message }));
       },
     );
-    // `load` is rebuilt every render; `key` says when to reload.
+    // `load` is rebuilt every render; `key` and `reloads` say when to reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, load === undefined]);
-  return state;
+  }, [key, reloads, load === undefined]);
+  /** Refetches the current key, keeping the shown data until the fresh copy arrives. */
+  const reload = useCallback((): void => setReloads((count) => count + 1), []);
+  return [state, reload];
 }
 
 function Header(props: { project: string; taskId: string; task?: TaskResponse }) {
@@ -113,17 +121,24 @@ export interface TaskPageProps {
   now: number;
 }
 
-/** The task page: header, runs, evidence, diff, task detail, step timeline and decisions. */
+/** The task page: header, runs, questions, evidence, diff, task detail, step timeline and decisions. */
 export function TaskPage({ route, state, now }: TaskPageProps) {
   const { project, taskId } = route;
   const liveKey = taskLiveKey(state, project, taskId);
-  const task = useLoaded(() => fetchTask(project, taskId), `${project}/${taskId}#${taskRunsKey(state, project, taskId)}`);
+  const [task] = useLoaded(() => fetchTask(project, taskId), `${project}/${taskId}#${taskRunsKey(state, project, taskId)}`);
   const runs = task.kind === "ready" ? task.data.runs : [];
   const shown = pickShownRun(runs, route.run);
-  const runData = useLoaded<RunResponse>(
+  const [runData, reloadRun] = useLoaded<RunResponse>(
     shown === undefined ? undefined : () => fetchRun(shown.id),
     `${shown?.id ?? "none"}#${liveKey}`,
   );
+
+  const shownIdRef = useRef<number | undefined>(undefined);
+  shownIdRef.current = shown?.id;
+  /** After a reply is accepted, refetches the shown run unless the reply belongs to a run no longer shown. */
+  const onReplied = useCallback((updated: RunResponse): void => {
+    if (updated.run.id === shownIdRef.current) reloadRun();
+  }, [reloadRun]);
 
   const shownRunParam = shown !== undefined && shown.id === route.run ? shown.id : undefined;
   const artifactHref = useCallback(
@@ -171,6 +186,11 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
       </section>
+      {runData.kind === "ready" && shownRunQuestions(shown?.id, runData.data).length > 0 ? (
+        <section className="task-section">
+          <QuestionList key={runData.data.run.id} onReplied={onReplied} runId={runData.data.run.id} runState={runData.data.run.state} questions={shownRunQuestions(shown?.id, runData.data)} />
+        </section>
+      ) : null}
       {shown !== undefined ? (
         <>
           <section className="task-section">

@@ -110,6 +110,17 @@ export type SessionMetrics = Partial<
   >
 >;
 
+/** A question an agent asked the operator during a step; reply is null until answered. */
+export interface Question {
+  id: number;
+  runId: number;
+  stepId: number;
+  question: string;
+  askedAt: EpochMs;
+  reply: string | null;
+  repliedAt: EpochMs | null;
+}
+
 export interface Finding {
   id: number;
   runId: number;
@@ -290,6 +301,18 @@ function toStep(r: Row): Step {
     costUsd: r.cost_usd as number | null,
     exitSubtype: r.exit_subtype as string | null,
     error: r.error as string | null,
+  };
+}
+
+function toQuestion(r: Row): Question {
+  return {
+    id: r.id as number,
+    runId: r.run_id as number,
+    stepId: r.step_id as number,
+    question: r.question as string,
+    askedAt: r.asked_at as number,
+    reply: r.reply as string | null,
+    repliedAt: r.replied_at as number | null,
   };
 }
 
@@ -671,6 +694,56 @@ export class Store {
   /** Sum of recorded step cost for a run, for budget checks. */
   getRunCostUsd(runId: number): number {
     return this.get("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM steps WHERE run_id = ?", runId)!.c as number;
+  }
+
+  // Operator questions
+
+  /** Stores a question an agent asked during a step; emits a run change. */
+  addQuestion(input: { runId: number; stepId: number; question: string }): Question {
+    const id = this.run(
+      "INSERT INTO questions (run_id, step_id, question, asked_at) VALUES (?, ?, ?, ?)",
+      input.runId,
+      input.stepId,
+      input.question,
+      this.now(),
+    );
+    this.emitRunChangeById(input.runId);
+    return toQuestion(this.get("SELECT * FROM questions WHERE id = ?", id)!);
+  }
+
+  /** Records the operator's reply on every unanswered question of the run; returns the questions answered. */
+  answerQuestions(runId: number, reply: string): Question[] {
+    return this.transaction(() => {
+      const open = this.openQuestions(runId);
+      const at = this.now();
+      for (const q of open) this.run("UPDATE questions SET reply = ?, replied_at = ? WHERE id = ?", reply, at, q.id);
+      if (open.length > 0) this.emitRunChangeById(runId);
+      return open.map((q) => ({ ...q, reply, repliedAt: at }));
+    });
+  }
+
+  /** Records the operator's reply on one question. */
+  answerQuestion(id: number, reply: string): void {
+    const row = this.get("SELECT run_id FROM questions WHERE id = ?", id);
+    if (!row) return;
+    this.run("UPDATE questions SET reply = ?, replied_at = ? WHERE id = ?", reply, this.now(), id);
+    this.emitRunChangeById(row.run_id as number);
+  }
+
+  /** All questions of a run, oldest first. */
+  listQuestions(runId: number): Question[] {
+    return this.all("SELECT * FROM questions WHERE run_id = ? ORDER BY id", runId).map(toQuestion);
+  }
+
+  /** Questions of a run that have no reply yet, oldest first. */
+  openQuestions(runId: number): Question[] {
+    return this.all("SELECT * FROM questions WHERE run_id = ? AND reply IS NULL ORDER BY id", runId).map(toQuestion);
+  }
+
+  private emitRunChangeById(runId: number): void {
+    if (this.listeners.size === 0) return;
+    const r = this.get("SELECT id, project_id, task_id FROM runs WHERE id = ?", runId);
+    if (r) this.emitChange(this.runChange({ id: runId, projectId: r.project_id as number, taskId: r.task_id as string }));
   }
 
   // Review findings

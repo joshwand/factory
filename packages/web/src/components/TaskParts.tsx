@@ -1,8 +1,10 @@
-import { formatCost, formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
+import { useEffect, useRef, useState } from "react";
+import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
-import type { ChecklistItem, DecisionRecord, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
+import type { ChecklistItem, DecisionRecord, QuestionRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
 import { isActive } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
+import { ReplyForm, type PostReply } from "./ReplyForm.js";
 
 export const NO_RUNS_MESSAGE = "No runs yet.";
 export const NO_DECISIONS_MESSAGE = "No decisions yet.";
@@ -11,6 +13,18 @@ export const NO_DESCRIPTION_MESSAGE = "No description.";
 const FILE_URL_PREFIX = "file://";
 const EMPTY_CELL = "-";
 const STEP_RUNNING_STATE = "running";
+export const WAITING_FOR_REPLY_MESSAGE = "Waiting for your reply";
+export const REPLY_COMMAND_HINT = "Run it, type your answer, then press Ctrl-D.";
+const REPLY_COMMAND_STDIN_ARG = "-";
+export const REPLY_FALLBACK_LABEL = "Or from a terminal:";
+const AWAITING_HUMAN_STATE = "awaiting-human";
+export const ADMONITION_ATTENTION_CLASS = "admonition admonition-attention";
+export const ADMONITION_INFO_CLASS = "admonition admonition-info";
+export const REPLY_SENT_MESSAGE = "Reply sent.";
+export const QUESTION_TITLE_ONE = "Question from the agent";
+export const QUESTION_TITLE_MANY = "Questions from the agent";
+/** Run cell text: the run number within the task, then factory's global run id, which `factory reply` takes. */
+export const runNumberLabel = (runNumber: number, runId: number): string => `#${runNumber} (factory run ${runId})`;
 
 type TaskRoute = Extract<Route, { page: "task" }>;
 
@@ -52,7 +66,7 @@ export function RunFacts(props: { run: RunSummary; now: number; steps?: StepReco
   return (
     <dl className="task-facts">
       <dt>Run</dt>
-      <dd>{`#${run.runNumber}`}</dd>
+      <dd>{runNumberLabel(run.runNumber, run.id)}</dd>
       <dt>State</dt>
       <dd>
         <span className="chip chip-run">{run.state}</span>
@@ -239,5 +253,89 @@ export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** The shell command that answers a waiting run; it reads the answer from stdin so the shell never expands it. */
+export function replyCommand(runId: number): string {
+  return `factory reply ${runId} ${REPLY_COMMAND_STDIN_ARG}`;
+}
+
+/**
+ * Questions the run's agent asked the operator, oldest first, as plain text. An answered
+ * question shows its reply; an open one (the run waits for it) shows the reply command with a
+ * Copy button and a hint; any other unanswered one says it was not answered.
+ * Renders nothing when there are no questions.
+ */
+export function QuestionList(props: {
+  runId: number;
+  runState: string;
+  questions: QuestionRecord[];
+  onCopy?: (text: string) => void;
+  post?: PostReply;
+  onReplied?: (run: RunResponse) => void;
+}) {
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [sent, setSent] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  if (props.questions.length === 0) return null;
+  const onCopy = props.onCopy ?? copyToClipboard;
+  const command = replyCommand(props.runId);
+  const replyable = props.runState === AWAITING_HUMAN_STATE && props.questions.some((q) => q.reply === null && q.open);
+  const anyOpen = props.questions.some((q) => q.open);
+  const titleId = `question-title-${props.runId}`;
+  const onReplied = (run: RunResponse): void => {
+    if (!mounted.current) return;
+    setSent(true);
+    titleRef.current?.focus();
+    props.onReplied?.(run);
+  };
+  return (
+    <div className={anyOpen ? ADMONITION_ATTENTION_CLASS : ADMONITION_INFO_CLASS} role="region" aria-labelledby={titleId}>
+    <h3 className="admonition-title" id={titleId} ref={titleRef} tabIndex={-1}>
+      {props.questions.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}
+    </h3>
+    <p className="reply-sent muted" role="status" aria-live="polite">
+      {sent ? REPLY_SENT_MESSAGE : ""}
+    </p>
+    <ul className="question-list">
+      {props.questions.map((q) => (
+        <li key={q.id}>
+          <p className="question-text">{q.question}</p>
+          <span className="muted">Asked {formatTime(q.askedAt)}</span>
+          {q.reply !== null ? (
+            <>
+              <p className="question-reply">{q.reply}</p>
+              <span className="muted">Replied {q.repliedAt === null ? EMPTY_CELL : formatTime(q.repliedAt)}</span>
+            </>
+          ) : q.open ? (
+            <p className="question-waiting">
+              <strong>{WAITING_FOR_REPLY_MESSAGE}</strong>
+            </p>
+          ) : (
+            <p className="muted">{`Not answered (run ${props.runState})`}</p>
+          )}
+        </li>
+      ))}
+    </ul>
+    {replyable ? (
+      <>
+        <ReplyForm runId={props.runId} post={props.post} onReplied={onReplied} />
+        <p className="reply-fallback muted">
+          {REPLY_FALLBACK_LABEL} <code className="reply-command">{command}</code>{" "}
+          <button type="button" className="copy-path" onClick={() => onCopy(command)}>
+            Copy
+          </button>{" "}
+          <span>{REPLY_COMMAND_HINT}</span>
+        </p>
+      </>
+    ) : null}
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
-import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
+import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type ReplyFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
 import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, presentedToken, tokenCookie, tokensMatch } from "./auth.js";
 import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
 import { defaultWebDistDir, serveWebApp } from "./static.js";
@@ -30,6 +30,8 @@ export interface HttpServerOptions {
   watcherStatus?: WatcherStatusFn;
   /** Statuses per project main path; defaults to none. */
   projectStatuses?: ProjectStatusesFn;
+  /** Answers POST /api/runs/:id/reply, normally `(id, text) => engine.reply(id, text)`; without it the route answers 503. */
+  reply?: ReplyFn;
   /** Interval between SSE heartbeat comments; defaults to SSE_HEARTBEAT_MS. */
   sseHeartbeatMs?: number;
   log?: Logger;
@@ -60,6 +62,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     ...(options.resolveBaseBranch ? { resolveBaseBranch: options.resolveBaseBranch } : {}),
     ...(options.readTaskDetail ? { readTaskDetail: options.readTaskDetail } : {}),
     ...(options.claudeProjectsDir ? { findTranscript: createTranscriptFinder(options.claudeProjectsDir) } : {}),
+    ...(options.reply ? { reply: options.reply } : {}),
     ...(options.now ? { now: options.now } : {}),
   });
 

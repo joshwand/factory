@@ -6,6 +6,7 @@ import { installSignalHandlers, startFactoryd, STATE_DB_FILENAME } from "./facto
 import { InstanceAlreadyRunningError, stopInstance } from "./instance.js";
 import { OPEN_COMMAND_NAME, OPEN_PRINT_FLAG, OpenCommandError, runOpenCommand } from "./open.js";
 import { DEFAULT_PRUNE_MAX_AGE_MS, parseDuration, pruneWorktrees } from "./prune.js";
+import { REPLY_COMMAND_NAME, ReplyCommandError, runReplyCommand } from "./reply.js";
 import { addProject, removeProject } from "./projects-config.js";
 
 const USAGE = `usage: factory <command>
@@ -13,6 +14,7 @@ const USAGE = `usage: factory <command>
   start                         run factoryd in the foreground
   stop                          stop the running factoryd
   ${OPEN_COMMAND_NAME} [--${OPEN_PRINT_FLAG}]                open the web app (--${OPEN_PRINT_FLAG} only prints its URL)
+  ${REPLY_COMMAND_NAME} <run-id> <text...>       answer a run's open question (a lone - as the text reads stdin)
   projects add <path>           add a project to config.yml
   projects list                 list configured projects
   projects remove <path>        remove a project from config.yml
@@ -64,6 +66,16 @@ async function main(argv: string[]): Promise<void> {
         await runOpenCommand({ home, print: values[OPEN_PRINT_FLAG] === true });
       } catch (err) {
         if (err instanceof OpenCommandError) fail(err.message);
+        throw err;
+      }
+      return;
+    }
+    case REPLY_COMMAND_NAME: {
+      try {
+        const line = await runReplyCommand({ home, args: [sub, ...rest].filter((a): a is string => a !== undefined) });
+        process.stdout.write(`${line}\n`);
+      } catch (err) {
+        if (err instanceof ReplyCommandError) fail(err.message);
         throw err;
       }
       return;
