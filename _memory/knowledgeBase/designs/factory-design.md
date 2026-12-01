@@ -432,7 +432,9 @@ cases it expects, which nearby features to re-check, and what evidence each
 check should produce. If the plan involves a material product, architecture or
 workflow decision, the implementer asks the operator before coding (section 6,
 operator questions). The plan is part of the implement step's summary, and
-factory writes it into the task's Implementation Plan field. The verify step
+factory writes it into the task's Implementation Plan field (as of TASK-34 it is
+written when the step ends, from the summary, replacing any earlier plan; the
+agent saves check output to the run's evidence folder from the shell). The verify step
 works through it; the reviewer judges the result against it, checks the
 standing rules (4) against the diff, and says what the plan missed.
 

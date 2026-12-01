@@ -365,15 +365,23 @@ verify or review step yet.
   path relative to the factory home; event `run.prepareFinished`; a crash mid-setup
   reruns the whole prepare), `implement` (prompt `Implement <id>: <title>` with
   description, acceptance criteria, definition of done and references sections, the
-  task-ownership line, commit at checkpoints without pushing, and a request for the
-  structured summary `{changed, verified, left}` passed as `outputSchema`; limits from
+  task-ownership line, commit at checkpoints without pushing, the verification plan
+  guidance (write the plan before any code: how each acceptance criterion and DoD item
+  will be shown, expected edge cases, nearby features to re-check, evidence per check;
+  ask the operator first for a material product, architecture or workflow decision),
+  the run's evidence folder (`<home>/runs/<run id>/evidence`, created before the step;
+  the agent writes to it from the shell with `tee`, because the guard denies file tools
+  outside the worktree) and a request for the structured summary
+  `{changed, verified, left, verificationPlan, evidence}` passed as `outputSchema`; limits from
   project budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so
   far; `extraEnvAllow` = `worktree.envAllow`; `preToolUseHooks` = the guard hook for
   the worktree and the project's `backlogDir`). After a successful session, inside
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
-  `Session <id>:` with `Changed/Verified/Left` lines, or a missing-summary note with
+  `Session <id>:` with `Changed/Verified/Left/Evidence` lines (and `setPlan` replaces the
+  task's Implementation Plan with `verificationPlan` when it is non-empty; a failed plan
+  write is logged), or a missing-summary note with
   the result text (a failed notes write is logged). The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
   A finished implement that asked nothing sets the task to `review` and the run to

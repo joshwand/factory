@@ -2,11 +2,9 @@ import type { Dirent } from "node:fs";
 import { type FileHandle, open, readdir, realpath, stat } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
-import { RUNS_DIR } from "@factory/core";
+import { EVIDENCE_DIR, RUNS_DIR } from "@factory/core";
 import { STATUS } from "./auth.js";
 
-/** Folder under `FACTORY_HOME/runs/<id>/` that holds a run's evidence. */
-export const EVIDENCE_DIR = "evidence";
 export const DEFAULT_CONTENT_TYPE = "application/octet-stream";
 const TEXT_PLAIN = "text/plain; charset=utf-8";
 

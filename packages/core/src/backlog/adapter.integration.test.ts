@@ -77,12 +77,15 @@ describe("backlog adapter against the real CLI", () => {
     await adapter.appendNotes(id, "note one");
     await adapter.appendNotes(id, "note two");
     await adapter.setFinalSummary(id, "all done");
+    await adapter.setPlan(id, "1. first check\n2. second check");
+    await adapter.setPlan(id, "1. replaced plan");
     const task = await adapter.getTask(id);
     expect(task.status).toBe("In Progress");
     expect(task.assignees).toEqual(["@a", "@b"]);
     expect(task.comments).toMatchObject([{ body: "first comment", author: "@factory" }]);
     expect(task.implementationNotes).toBe("note one\n\nnote two");
     expect(task.finalSummary).toBe("all done");
+    expect(task.implementationPlan).toBe("1. replaced plan");
 
     await adapter.setAssignees(id, ["@c"]);
     expect((await adapter.getTask(id)).assignees).toEqual(["@c"]);

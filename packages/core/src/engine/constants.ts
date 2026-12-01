@@ -76,6 +76,8 @@ export const INTERRUPTED_NOTE =
 /** Per-run output layout under the factory home: `<home>/runs/<run id>/prepare/<NN>-setup.log`. */
 export const RUNS_DIR = "runs";
 export const PREPARE_DIR = "prepare";
+/** Folder under `<home>/runs/<run id>/` that holds a run's evidence. */
+export const EVIDENCE_DIR = "evidence";
 export const prepareLogName = (index: number): string => `${String(index + 1).padStart(2, "0")}-setup.log`;
 
 /** A single worktree.setup command is killed and the run blocked after this long. */

@@ -130,6 +130,11 @@ export class BacklogAdapter {
     return this.write({ kind: "add-comment", taskId, text, author });
   }
 
+  /** Replaces the task's Implementation Plan. */
+  setPlan(taskId: string, text: string): Promise<WriteResult> {
+    return this.write({ kind: "set-plan", taskId, text });
+  }
+
   appendNotes(taskId: string, text: string): Promise<WriteResult> {
     return this.write({ kind: "append-notes", taskId, text });
   }
@@ -264,6 +269,8 @@ function editArgs(op: WriteOp): string[] {
       return [...head, "--assignee", op.assignees.join(",")];
     case "add-comment":
       return [...head, "--comment", op.text, "--comment-author", op.author];
+    case "set-plan":
+      return [...head, "--plan", op.text];
     case "append-notes":
       return [...head, "--append-notes", op.text];
     case "set-final-summary":

@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import type { Budgets, Models, ProjectConfig } from "../config/schema.js";
@@ -34,7 +35,7 @@ import {
 } from "./constants.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { BlockRun, prepareWorktree } from "./prepare.js";
+import { BlockRun, evidenceOutputDir, prepareWorktree } from "./prepare.js";
 import {
   buildImplementPrompt,
   formatMissingSummaryNotes,
@@ -44,7 +45,7 @@ import {
 } from "./prompt.js";
 
 /** The slice of the backlog adapter the engine uses. */
-export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes">;
+export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "setPlan">;
 
 /** Everything the engine needs to act for one project. */
 export interface EngineProject {
@@ -339,10 +340,12 @@ export class RunEngine {
     if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
 
     const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
+    const evidenceDir = evidenceOutputDir(this.options.factoryHome, runId);
+    await mkdir(evidenceDir, { recursive: true });
     let prompt: string;
     if (reply !== undefined && last?.state === STEP_STATE.asked) prompt = replyPrompt(reply);
     else if (reply !== undefined && interruptedBefore) prompt = `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}`;
-    else prompt = buildImplementPrompt(task, interruptedBefore ? INTERRUPTED_NOTE : undefined);
+    else prompt = buildImplementPrompt(task, evidenceDir, interruptedBefore ? INTERRUPTED_NOTE : undefined);
 
     const outcome = await this.step(
       runId,
@@ -512,6 +515,13 @@ export class RunEngine {
       await ctx.backlog.appendNotes(run.taskId, notes);
     } catch (err) {
       this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+    if (output?.ok === true && output.value.verificationPlan.trim()) {
+      try {
+        await ctx.backlog.setPlan(run.taskId, output.value.verificationPlan);
+      } catch (err) {
+        this.options.log?.(`could not write the plan to ${run.taskId} for run ${runId}: ${describe(err)}`);
+      }
     }
   }
 

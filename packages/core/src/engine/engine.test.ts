@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -66,6 +66,11 @@ class FakeBacklog implements EngineBacklog {
   notes: Array<{ taskId: string; text: string }> = [];
   definitionOfDone = [{ index: 1, text: "Docs updated", checked: false }];
   references = ["docs/design.md"];
+  plans: Array<{ taskId: string; text: string }> = [];
+  async setPlan(taskId: string, text: string) {
+    this.plans.push({ taskId, text });
+    return { status: "applied" } as const;
+  }
   async appendNotes(taskId: string, text: string) {
     this.notes.push({ taskId, text });
     return { status: "applied" } as const;
@@ -319,18 +324,72 @@ describe("RunEngine", () => {
       expect(runner.inputs[0]!.outputSchema).toBeDefined();
     });
 
+    it("asks for a verification plan before coding and for the checks' output in the run's evidence folder", async () => {
+      queue("TASK-34");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      const prompt = runner.inputs[0]!.prompt;
+      expect(prompt).toContain("Before you write any code, write a verification plan");
+      expect(prompt).toContain("how each acceptance criterion and each definition of done item will be shown");
+      expect(prompt).toContain("the edge cases you expect");
+      expect(prompt).toContain("nearby features to re-check");
+      expect(prompt).toContain("the evidence each check should produce");
+      expect(prompt).toContain("material product, architecture or workflow decision, call the `ask_operator` tool");
+      const evidenceDir = join(home, "runs", String(finished!.id), "evidence");
+      expect(prompt).toContain(`in the evidence folder: ${evidenceDir}`);
+      expect((await stat(evidenceDir)).isDirectory()).toBe(true);
+      expect(prompt).toContain("`verificationPlan`");
+      expect(prompt).toContain("`evidence`");
+    });
+
+    it("writes the verification plan to the task's Implementation Plan and lists the evidence in the notes", async () => {
+      queue("TASK-35");
+      const runner = new FakeRunner(() =>
+        okResult({
+          sessionId: "sess-plan",
+          output: {
+            ok: true,
+            value: { changed: "c", verified: "v", left: "", verificationPlan: "1. AC1: run tests", evidence: "tests.log: test run" },
+          },
+        }),
+      );
+      await engine(runner).processNext();
+      expect(backlog.plans).toEqual([{ taskId: "TASK-35", text: "1. AC1: run tests" }]);
+      expect(backlog.notes[0]!.text).toContain("Evidence: tests.log: test run");
+    });
+
+    it("does not write an empty plan, and a failed plan write does not block the run", async () => {
+      queue("TASK-36");
+      const empty = new FakeRunner(() =>
+        okResult({ output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "  ", evidence: "" } } }),
+      );
+      await engine(empty).processNext();
+      expect(backlog.plans).toEqual([]);
+      expect(backlog.notes[0]!.text).toContain("Evidence: (none saved)");
+
+      queue("TASK-37");
+      backlog.setPlan = async () => {
+        throw new Error("lock");
+      };
+      const runner = new FakeRunner(() =>
+        okResult({ output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "plan", evidence: "" } } }),
+      );
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    });
+
     it("appends the structured summary to the notes, prefixed with the session id", async () => {
       queue("TASK-31");
       const runner = new FakeRunner(() =>
         okResult({
           sessionId: "sess-xyz",
-          output: { ok: true, value: { changed: "added X", verified: "ran tests", left: "nothing" } },
+          output: { ok: true, value: { changed: "added X", verified: "ran tests", left: "nothing", verificationPlan: "plan", evidence: "tests.log: tests" } },
         }),
       );
       const finished = await engine(runner).processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(backlog.notes).toEqual([
-        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing" },
+        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests" },
       ]);
     });
 
