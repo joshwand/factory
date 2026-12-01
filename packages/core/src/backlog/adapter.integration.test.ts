@@ -8,7 +8,10 @@ import { KeyedMutex } from "../util/keyed-mutex.js";
 import { BacklogAdapter } from "./adapter.js";
 import { BacklogCommandError } from "./errors.js";
 import { backlogEnv, type ExecFn, resolveBacklogExecutable } from "./exec.js";
+import { runPlanEndMarker, runPlanHeading } from "./plan.js";
 import { InMemoryWriteQueue } from "./queue.js";
+
+const runSection = (runId: number, body: string): string => `${runPlanHeading(runId)}\n\n${body}\n\n${runPlanEndMarker(runId)}`;
 
 const run = promisify(execFile);
 const BASE = "main";
@@ -77,12 +80,15 @@ describe("backlog adapter against the real CLI", () => {
     await adapter.appendNotes(id, "note one");
     await adapter.appendNotes(id, "note two");
     await adapter.setFinalSummary(id, "all done");
+    await adapter.setPlan(id, "1. first check\n2. second check");
+    await adapter.setPlan(id, "1. replaced plan");
     const task = await adapter.getTask(id);
     expect(task.status).toBe("In Progress");
     expect(task.assignees).toEqual(["@a", "@b"]);
     expect(task.comments).toMatchObject([{ body: "first comment", author: "@factory" }]);
     expect(task.implementationNotes).toBe("note one\n\nnote two");
     expect(task.finalSummary).toBe("all done");
+    expect(task.implementationPlan).toBe("1. replaced plan");
 
     await adapter.setAssignees(id, ["@c"]);
     expect((await adapter.getTask(id)).assignees).toEqual(["@c"]);
@@ -147,6 +153,71 @@ describe("backlog adapter against the real CLI", () => {
     expect(after.status).toBe("In Progress");
     expect(after.implementationNotes).toBe("held note");
     expect(await queue.list()).toEqual([]);
+  }, 60_000);
+
+  it("holds a plan write while the checkout is off base and replays it in order", async () => {
+    const queue = new InMemoryWriteQueue();
+    const adapter = newAdapter({ queue });
+    const id = await createTask("Held plan");
+
+    await gitRun(["checkout", "-q", "-b", "feature/plan"]);
+    try {
+      await adapter.setPlan(id, "first plan");
+      await adapter.appendNotes(id, "after plan");
+      await adapter.setPlan(id, "second plan");
+      expect((await queue.list()).map((h) => h.op.kind)).toEqual(["set-plan", "append-notes", "set-plan"]);
+    } finally {
+      await gitRun(["checkout", "-q", BASE]);
+    }
+    expect((await adapter.getTask(id)).implementationPlan ?? null).toBeNull();
+
+    expect(await adapter.flushHeld()).toEqual({ flushed: 3, remaining: 0 });
+    const after = await adapter.getTask(id);
+    expect(after.implementationPlan).toBe("second plan");
+    expect(after.implementationNotes).toBe("after plan");
+  }, 60_000);
+
+  it("merges held plan writes for different runs at replay, keeping an operator edit made while they were held", async () => {
+    const queue = new InMemoryWriteQueue();
+    const adapter = newAdapter({ queue });
+    const id = await createTask("Held merge");
+
+    await gitRun(["checkout", "-q", "-b", "feature/merge"]);
+    try {
+      await adapter.mergePlan(id, 1, "plan for run 1");
+      await sh(executable, ["task", "edit", id, "--plan", "Operator edit"]);
+      await adapter.mergePlan(id, 2, "plan for run 2");
+      expect((await queue.list()).map((h) => h.op.kind)).toEqual(["merge-plan", "merge-plan"]);
+    } finally {
+      await gitRun(["checkout", "-q", BASE]);
+    }
+
+    expect(await adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect((await adapter.getTask(id)).implementationPlan).toBe(
+      `Operator edit\n\n${runSection(1, "plan for run 1")}\n\n${runSection(2, "plan for run 2")}`,
+    );
+
+    await adapter.mergePlan(id, 1, "rewritten plan for run 1");
+    expect((await adapter.getTask(id)).implementationPlan).toBe(
+      `Operator edit\n\n${runSection(1, "rewritten plan for run 1")}\n\n${runSection(2, "plan for run 2")}`,
+    );
+  }, 60_000);
+
+  it("keeps the end marker through a plan edit and a later notes append, and replaces only its own section", async () => {
+    const adapter = newAdapter();
+    const id = await createTask("Marker survives");
+    await adapter.mergePlan(id, 1, "```bash\n# run the unit tests\npnpm test\n```");
+    await adapter.appendNotes(id, "a note after the plan");
+    await adapter.mergePlan(id, 2, "plan for run 2");
+    const stored = (await adapter.getTask(id)).implementationPlan ?? "";
+    expect(stored).toContain(runPlanEndMarker(1));
+    expect(stored).toContain(runPlanEndMarker(2));
+
+    await sh(executable, ["task", "edit", id, "--plan", `${stored}\n\noperator text after`]);
+    await adapter.mergePlan(id, 1, "second plan for run 1");
+    expect((await adapter.getTask(id)).implementationPlan).toBe(
+      `${runSection(1, "second plan for run 1")}\n\n${runSection(2, "plan for run 2")}\n\noperator text after`,
+    );
   }, 60_000);
 
   it("serializes through the realpath of the checkout, so a symlinked path shares the lock", async () => {

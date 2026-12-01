@@ -4,7 +4,7 @@ import { cp, mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
 import { buildChildEnv } from "../runner/env.js";
-import { PREPARE_DIR, RUNS_DIR, SETUP_COMMAND_TIMEOUT_MS, SETUP_KILL_GRACE_MS, prepareLogName } from "./constants.js";
+import { EVIDENCE_DIR, PREPARE_DIR, RUNS_DIR, SETUP_COMMAND_TIMEOUT_MS, SETUP_KILL_GRACE_MS, prepareLogName } from "./constants.js";
 
 /** Thrown for a problem that must block the run; the message goes on the task. */
 export class BlockRun extends Error {}
@@ -38,6 +38,10 @@ export interface PrepareResult {
 /** Directory holding the recorded output of a run's prepare step. */
 export const prepareOutputDir = (factoryHome: string, runId: number): string =>
   path.join(factoryHome, RUNS_DIR, String(runId), PREPARE_DIR);
+
+/** Directory where the implementer saves the output of its checks; the web app lists it as evidence. */
+export const evidenceOutputDir = (factoryHome: string, runId: number): string =>
+  path.join(factoryHome, RUNS_DIR, String(runId), EVIDENCE_DIR);
 
 function isInside(root: string, target: string): boolean {
   const rel = path.relative(root, target);

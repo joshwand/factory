@@ -2,7 +2,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ArtifactViewer } from "./ArtifactViewer.js";
 import { AUTO_COLLAPSE_LINES, DiffFileBlock, DiffView } from "./DiffView.js";
-import { EvidencePanel } from "./EvidencePanel.js";
+import { EVIDENCE_REJECTED_NOTICE, EvidenceEmpty, EvidencePanel, EvidenceRejectedNotice } from "./EvidencePanel.js";
 
 describe("evidence and diff components", () => {
   it("EvidencePanel server-renders its loading line", () => {
@@ -43,6 +43,21 @@ describe("evidence and diff components", () => {
   it("DiffFileBlock shows a mode-only change", () => {
     const file = { ...diffFile(0), hunks: [], modeChange: { from: "100644", to: "100755" } };
     expect(renderToString(<DiffFileBlock file={file} index={0} />)).toContain("mode 100644 -&gt; 100755");
+  });
+
+  it("EvidenceRejectedNotice says the evidence folder is a link or resolves elsewhere", () => {
+    const html = renderToString(<EvidenceRejectedNotice />);
+    expect(html).toContain(EVIDENCE_REJECTED_NOTICE);
+    expect(EVIDENCE_REJECTED_NOTICE).toBe("The evidence folder for this run is a link or resolves elsewhere, so it is not shown.");
+  });
+
+  it("EvidenceEmpty shows only the refusal notice when the root was refused, and only the empty line otherwise", () => {
+    const refused = renderToString(<EvidenceEmpty rootRejected />);
+    expect(refused).toContain(EVIDENCE_REJECTED_NOTICE);
+    expect(refused).not.toContain("This run has no evidence yet.");
+    const empty = renderToString(<EvidenceEmpty rootRejected={false} />);
+    expect(empty).toContain("This run has no evidence yet.");
+    expect(empty).not.toContain(EVIDENCE_REJECTED_NOTICE);
   });
 
   it("EvidencePanel accepts a reload key", () => {

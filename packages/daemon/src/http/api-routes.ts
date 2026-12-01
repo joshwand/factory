@@ -15,7 +15,8 @@ import {
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
-import { evidenceRoot, listEvidence, openEvidenceFile, streamEvidence } from "./evidence.js";
+import { type Logger, silentLogger } from "../logger.js";
+import { listEvidence, openEvidenceFile, streamEvidence, trustedEvidenceRoot, warnRefusedOnce } from "./evidence.js";
 import type { SseFilter, SseHub } from "./events.js";
 import { HttpError, type Router, readJsonBody } from "./router.js";
 import { type TranscriptFinder, createTranscriptFinder } from "./transcripts.js";
@@ -131,6 +132,8 @@ export interface ApiDeps {
   /** Answers POST /api/runs/:id/reply; without it that route answers 503. */
   reply?: ReplyFn;
   now?: () => number;
+  /** Receives warnings such as a refused evidence root; defaults to silent. */
+  log?: Logger;
 }
 
 const HEAD_METHOD = "HEAD";
@@ -204,6 +207,9 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
 export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   const { store } = deps;
   const now = deps.now ?? Date.now;
+  const log = deps.log ?? silentLogger;
+  /** Refused evidence roots already logged by this process, as run id and reason pairs. */
+  const warnedEvidenceRoots = new Set<string>();
   const watcherStatus = deps.watcherStatus ?? (() => "not-watched" as const);
   const projectStatuses = deps.projectStatuses ?? (() => ({ statuses: [], doneStatus: null }));
   const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
@@ -367,12 +373,20 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
 
   router.get(`${API_PREFIX}/runs/:id/evidence`, async ({ params }) => {
     const run = runById(params.id!);
-    return { runId: run.id, files: await listEvidence(evidenceRoot(deps.home, run.id)) };
+    const check = await trustedEvidenceRoot(deps.home, run.id, log, warnedEvidenceRoots);
+    if (check.kind === "trusted") {
+      const files = await listEvidence(check.root);
+      if (files !== undefined) return { runId: run.id, files };
+      warnRefusedOnce(log, warnedEvidenceRoots, run.id, "evidence folder changed while listing");
+      return { runId: run.id, files: [], rootRejected: true };
+    }
+    return check.kind === "rejected" ? { runId: run.id, files: [], rootRejected: true } : { runId: run.id, files: [] };
   });
 
   router.get(`${API_PREFIX}/runs/:id/evidence/*path`, async ({ req, res, params }) => {
     const run = runById(params.id!);
-    const file = await openEvidenceFile(evidenceRoot(deps.home, run.id), params.path!);
+    const check = await trustedEvidenceRoot(deps.home, run.id, log, warnedEvidenceRoots);
+    const file = check.kind === "trusted" ? await openEvidenceFile(check.root, params.path!) : undefined;
     if (!file) throw new HttpError(STATUS.notFound, "not-found", "evidence file not found");
     await streamEvidence(res, file, req.method === HEAD_METHOD);
     return undefined;

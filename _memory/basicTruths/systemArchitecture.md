@@ -156,10 +156,10 @@ verify or review step yet.
   checkout gets 409 `project-unavailable`; a run with no branch, or whose
   `refs/heads/<branch>` fails `rev-parse --verify`, gets 409 `branch-missing`
   (`project-unavailable` and `base-branch-missing` are also 409). Evidence lives in
-  `FACTORY_HOME/runs/<id>/evidence`; the listing walks regular files only (symlinks
-  skipped; a missing folder lists nothing). A file request decodes each path
-  segment once, rejects NUL and backslash, `realpath`s root and target, and serves
-  only a regular file strictly inside the root, streamed from an open handle, with
+  `FACTORY_HOME/runs/<id>/evidence` (`trustedEvidenceRoot` returns the expected real path, the real path of the factory home joined with `runs/<id>/evidence`, only when the folder is not a symlink and its real path equals it; the listing and file routes use that returned path, so a home reached through a symlink such as macOS /var works, but a symlinked `runs` folder, run folder or evidence folder is refused, including a `runs` folder moved to another disk). The listing walks regular files only (symlinks
+  skipped; a missing folder lists nothing), then checks the root again and returns nothing when it became a symlink. A refused root answers the listing with `rootRejected: true` (absent otherwise; the web panel shows a notice) and logs a warning naming the run id; the file route answers a plain 404. Unexpected errors while checking (for example permissions) are logged and count as no evidence. A file request decodes each path
+  segment once, rejects NUL and backslash, `realpath`s the target, and serves
+  only a regular file whose real path is strictly inside the expected real root, streamed from an open handle, with
   a content type by extension (HTML as text/plain, unknown as octet-stream),
   `X-Content-Type-Options: nosniff` and a `sandbox` CSP. Anything else is 404
   without saying why. `/api/events` is SSE: each committed store change from
@@ -365,16 +365,51 @@ verify or review step yet.
   path relative to the factory home; event `run.prepareFinished`; a crash mid-setup
   reruns the whole prepare), `implement` (prompt `Implement <id>: <title>` with
   description, acceptance criteria, definition of done and references sections, the
-  task-ownership line, commit at checkpoints without pushing, and a request for the
-  structured summary `{changed, verified, left}` passed as `outputSchema`; limits from
+  task-ownership line, commit at checkpoints without pushing, the verification plan
+  guidance (write the plan before any code: how each acceptance criterion and DoD item
+  will be shown, expected edge cases, nearby features to re-check, evidence per check;
+  save it as `verification-plan.md` in the evidence folder before editing and never
+  rewrite it; ask the operator first for a material product, architecture or workflow
+  decision, with the draft plan in the question text; the task's existing
+  implementation plan, if any, is shown under its own heading),
+  the run's evidence folder (`<home>/runs/<run id>/evidence`, created before the step;
+  the agent writes to it from the shell with `tee`, because the guard denies file tools
+  outside the worktree) and a request for the structured summary
+  `{changed, verified, left, verificationPlan, evidence}` passed as `outputSchema`; limits from
   project budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so
   far; `extraEnvAllow` = `worktree.envAllow`; `preToolUseHooks` = the guard hook for
   the worktree and the project's `backlogDir`). After a successful session, inside
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
-  `Session <id>:` with `Changed/Verified/Left` lines, or a missing-summary note with
-  the result text (a failed notes write is logged). The guard check runs only after
+  `Session <id>:` with `Changed/Verified/Left/Evidence` lines and a `Plan file:` line
+  (`checkPlanFile`: `missing`, `saved before the first commit`, `written after the first
+  commit (file <time>, first commit <time>)` or `saved (no commits to compare)`; it
+  compares the mtime of `verification-plan.md` in the evidence folder, in whole seconds,
+  with the first commit after baseSha, found with `git log --reverse --first-parent`
+  by author time, so a merge of the base branch is not counted and an amended commit keeps
+  its time). The line is left out, and the failure logged, when the check itself fails; it
+  never blocks the run. The plan is written
+  with `BacklogAdapter.mergePlan` (write op `merge-plan {taskId, runId, text}`): when the
+  write is applied, under the checkout mutex and also when replayed from the held-write
+  queue, it reads the task and `mergeRunPlan` (`backlog/plan.ts`) stores the plan as the
+  heading `## Run <id> verification plan`, the body, then the end marker line
+  `<!-- factory:end run <id> plan -->`, including the first run's. The read, merge and
+  write are repeated on every lock-collision retry, so an operator edit made meanwhile is
+  kept. A section for the same run id is the heading through its end marker, and only
+  the text between those two lines is replaced; headings and `#` lines inside code fences
+  do not matter. A section written without an end marker (older builds) ends at the next
+  `## Run <n> verification plan` heading outside code fences, or at the end of the text;
+  replacing it adds the marker. Otherwise a section is appended. A held merge whose task
+  cannot be read (missing, archived, invalid view) is logged and dropped so it does not
+  block the writes behind it. Text outside run sections
+  is the operator's and is kept unchanged; a plan is never skipped because its text
+  appears in the existing plan. Nothing is written for an asked step or an empty plan; a
+  failed write is logged. `setPlan` (full replacement) still exists on the adapter but the
+  engine does not use it. A missing-summary note carries the result text instead of the
+  summary lines (a failed notes write is logged). The prompt tells the agent to return only
+  its own run's plan and not restate the existing one; the interrupted-step note says
+  `verification-plan.md` may already exist and must not be overwritten (check with `test -e`). The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
   A finished implement that asked nothing sets the task to `review` and the run to
   `awaiting-human`; the engine writes only `active` and `review`, never the ready status. A thrown

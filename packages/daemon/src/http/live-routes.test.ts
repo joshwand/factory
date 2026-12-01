@@ -1,4 +1,4 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { type ClientRequest, request as httpRequest } from "node:http";
 import path from "node:path";
 import { Store, git } from "@factory/core";
@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTempHome, removeDir } from "../test-helpers.js";
 import { generateToken } from "./auth.js";
 import { formatSseMessage } from "./events.js";
-import { EVIDENCE_CSP, evidenceRoot, openEvidenceFile } from "./evidence.js";
+import { EVIDENCE_CSP, evidenceRoot, listEvidence, openEvidenceFile, trustedEvidenceRoot } from "./evidence.js";
 import { type FactoryHttpServer, type HttpServerOptions, startHttpServer } from "./server.js";
 
 interface RawReply {
@@ -222,8 +222,119 @@ describe("evidence", () => {
     expect(reply.status).toBe(200);
     const body = JSON.parse(reply.body.toString("utf8"));
     expect(body.files.map((f: { path: string }) => f.path)).toEqual(["artifacts/page.html", "artifacts/shot.png", "evidence.md"]);
+    expect(body.rootRejected).toBeUndefined();
     expect(body.files[1].size).toBe(PNG_BYTES.length);
     expect(typeof body.files[1].mtime).toBe("number");
+  });
+
+  it("lists and serves nothing when the evidence folder is a symlink to somewhere else", async () => {
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    await writeFile(path.join(target, "secret.txt"), "secret");
+    const other = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-3", state: "review", factoryVersion: "v" });
+    const linked = evidenceRoot(home, other.id);
+    await mkdir(path.dirname(linked), { recursive: true });
+    await symlink(target, linked);
+
+    const list = await sendRaw(server.port, `/api/runs/${other.id}/evidence`, auth);
+    expect(JSON.parse(list.body.toString("utf8"))).toMatchObject({ files: [], rootRejected: true });
+    expect((await sendRaw(server.port, `/api/runs/${other.id}/evidence/secret.txt`, auth)).status).toBe(404);
+  });
+
+  it("lists and serves nothing when the run folder above the evidence folder is a symlink", async () => {
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    await mkdir(path.join(target, "evidence"));
+    await writeFile(path.join(target, "evidence", "secret.txt"), "secret");
+    const other = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-4", state: "review", factoryVersion: "v" });
+    await mkdir(path.dirname(path.dirname(evidenceRoot(home, other.id))), { recursive: true });
+    await symlink(target, path.dirname(evidenceRoot(home, other.id)));
+
+    const list = await sendRaw(server.port, `/api/runs/${other.id}/evidence`, auth);
+    expect(JSON.parse(list.body.toString("utf8"))).toMatchObject({ files: [], rootRejected: true });
+    expect((await sendRaw(server.port, `/api/runs/${other.id}/evidence/secret.txt`, auth)).status).toBe(404);
+  });
+
+  it("refuses a symlinked runs folder and says so in the listing", async () => {
+    const moved = await makeTempHome();
+    extraDirs.push(moved);
+    await rename(path.join(home, "runs"), path.join(moved, "runs"));
+    await symlink(path.join(moved, "runs"), path.join(home, "runs"));
+
+    const list = await sendRaw(server.port, `/api/runs/${runId}/evidence`, auth);
+    expect(JSON.parse(list.body.toString("utf8"))).toMatchObject({ files: [], rootRejected: true });
+    expect((await sendRaw(server.port, `/api/runs/${runId}/evidence/evidence.md`, auth)).status).toBe(404);
+  });
+
+  it("serves evidence when the factory home is reached through a symlink", async () => {
+    const aliasDir = await makeTempHome();
+    extraDirs.push(aliasDir);
+    const alias = path.join(aliasDir, "home-link");
+    await symlink(home, alias);
+    await server.close();
+    await start({ home: alias });
+
+    const list = await sendRaw(server.port, `/api/runs/${runId}/evidence`, auth);
+    const body = JSON.parse(list.body.toString("utf8"));
+    expect(body.rootRejected).toBeUndefined();
+    expect(body.files.map((f: { path: string }) => f.path)).toContain("evidence.md");
+    expect((await sendRaw(server.port, `/api/runs/${runId}/evidence/evidence.md`, auth)).status).toBe(200);
+  });
+
+  it("logs a warning naming the run when it refuses an evidence root, and not for a missing folder", async () => {
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    await server.close();
+    await start({ log });
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    const other = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-5", state: "review", factoryVersion: "v" });
+    await mkdir(path.dirname(evidenceRoot(home, other.id)), { recursive: true });
+    await symlink(target, evidenceRoot(home, other.id));
+    const missing = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-6", state: "review", factoryVersion: "v" });
+
+    await sendRaw(server.port, `/api/runs/${missing.id}/evidence`, auth);
+    expect(log.warn).not.toHaveBeenCalled();
+    await sendRaw(server.port, `/api/runs/${other.id}/evidence`, auth);
+    expect(log.warn).toHaveBeenCalledWith("evidence root refused", expect.objectContaining({ runId: other.id }));
+  });
+
+  it("logs a refused evidence root once per run and reason, however often it is requested", async () => {
+    const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    await server.close();
+    await start({ log });
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    const first = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-7", state: "review", factoryVersion: "v" });
+    const second = store.createRun({ projectId: store.listProjects()[0]!.id, taskId: "TASK-8", state: "review", factoryVersion: "v" });
+    for (const run of [first, second]) {
+      await mkdir(path.dirname(evidenceRoot(home, run.id)), { recursive: true });
+      await symlink(target, evidenceRoot(home, run.id));
+    }
+
+    for (let i = 0; i < 3; i++) {
+      await sendRaw(server.port, `/api/runs/${first.id}/evidence`, auth);
+      await sendRaw(server.port, `/api/runs/${first.id}/evidence/secret.txt`, auth);
+    }
+    expect(log.warn).toHaveBeenCalledTimes(1);
+    await sendRaw(server.port, `/api/runs/${second.id}/evidence`, auth);
+    expect(log.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns the expected real path and refuses files outside it after the root is swapped for a symlink", async () => {
+    const check = await trustedEvidenceRoot(home, runId);
+    const realRoot = path.join(await realpath(home), "runs", String(runId), "evidence");
+    expect(check).toEqual({ kind: "trusted", root: realRoot });
+
+    const target = await makeTempHome();
+    extraDirs.push(target);
+    await writeFile(path.join(target, "evidence.md"), "secret");
+    await rename(root, `${root}.moved`);
+    await symlink(target, root);
+
+    expect(await openEvidenceFile(realRoot, "evidence.md")).toBeUndefined();
+    expect(await listEvidence(realRoot)).toBeUndefined();
+    expect(await trustedEvidenceRoot(home, runId)).toEqual({ kind: "rejected" });
+    await rm(root);
   });
 
   it("lists nothing for a run with no evidence folder and 404s an unknown run", async () => {
@@ -274,10 +385,12 @@ describe("evidence", () => {
   });
 
   it("rejects traversal in the containment check itself, independent of URL normalisation", async () => {
+    const realRoot = (await trustedEvidenceRoot(home, runId)) as { kind: "trusted"; root: string };
+    expect(realRoot.kind).toBe("trusted");
     for (const relative of ["../../state.db", "artifacts/../../state.db", path.join(home, "state.db"), "..\\state.db", "a\0b", "", "outdir/secret.txt", "artifacts/link.txt", "artifacts"]) {
-      expect(await openEvidenceFile(root, relative)).toBeUndefined();
+      expect(await openEvidenceFile(realRoot.root, relative)).toBeUndefined();
     }
-    const ok = await openEvidenceFile(root, "artifacts/../evidence.md");
+    const ok = await openEvidenceFile(realRoot.root, "artifacts/../evidence.md");
     expect(ok?.contentType).toBe("text/markdown; charset=utf-8");
     await ok?.handle.close();
   });
