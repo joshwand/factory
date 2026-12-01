@@ -22,7 +22,7 @@ TASK-19 (task page) done, merged c433179. Next: m2 starting with TASK-33.
   screenshots in _memory/knowledgeBase/evidence/TASK-18/. User decisions
   2026-11-30: the board lists every task; TASK-19 renders evidence.md with marked
   plus DOMPurify.
-- factoryd is running from the main checkout at e9bf4af (pid in
+- factoryd is running from the main checkout at b373a82 (pid in
   /tmp/factoryd-main.pid). Start it with
   `node packages/daemon/dist/cli.js start` from the repo (PATH with asdf shims);
   its log does not record run transitions yet (TASK-39), so watch state.db events.
