@@ -6,6 +6,10 @@ Rules for agents working on this repo by hand (not factory runs). Added by the u
 itself checks work and presents it to the user. Hand-run tasks follow the same
 loop, so the user reviews them the way they will review factory runs.
 
+Build with subagents, always (user, 2026-11-30): the main session plans, briefs,
+reviews and merges; implementation, browser checks, docs and reviews run as
+background subagents in their own worktrees.
+
 ## 1. Before coding: a verification plan
 
 Write a verification plan into the task's Implementation Plan field (`backlog task
