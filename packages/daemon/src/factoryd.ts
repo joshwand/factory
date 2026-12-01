@@ -100,6 +100,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       home,
       projectStatuses: (mainPath) => statusRegistry.get(mainPath),
       watcherStatus: (mainPath) => watchers.statusOf?.(mainPath) ?? "not-watched",
+      reply: (runId, text) => engine!.reply(runId, text),
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
       log,
     });

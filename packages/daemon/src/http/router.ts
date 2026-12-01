@@ -44,6 +44,7 @@ const REST_PREFIX = "*";
 const PATH_SEPARATOR = "/";
 const HEAD_METHOD = "HEAD";
 const GET_METHOD = "GET";
+const POST_METHOD = "POST";
 
 function splitPath(pathname: string): string[] {
   return pathname.split("/").filter((s) => s.length > 0);
@@ -55,6 +56,10 @@ export class Router {
 
   get(pattern: string, handler: RouteHandler): this {
     return this.add(GET_METHOD, pattern, handler);
+  }
+
+  post(pattern: string, handler: RouteHandler): this {
+    return this.add(POST_METHOD, pattern, handler);
   }
 
   add(method: string, pattern: string, handler: RouteHandler): this {
@@ -121,4 +126,30 @@ export function sendJson(res: ServerResponse, status: number, body: unknown, hea
 
 export function sendError(res: ServerResponse, status: number, code: string, message: string, headers: Record<string, string> = {}): void {
   sendJson(res, status, { error: { code, message } }, headers);
+}
+
+/**
+ * Reads and parses a JSON request body. Throws HttpError 413 beyond maxBytes and 400 `bad-request`
+ * when the body is not valid JSON.
+ */
+export async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+  const declared = Number(req.headers["content-length"]);
+  if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge(maxBytes);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    size += buf.length;
+    if (size > maxBytes) throw tooLarge(maxBytes);
+    chunks.push(buf);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "bad-request", "body is not valid JSON");
+  }
+}
+
+function tooLarge(maxBytes: number): HttpError {
+  return new HttpError(413, "payload-too-large", `body exceeds ${maxBytes} bytes`);
 }

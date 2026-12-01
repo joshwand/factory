@@ -5,6 +5,8 @@ import {
   type Project,
   type Run,
   type Store,
+  REPLY_ERROR_CODE,
+  ReplyError,
   TERMINAL_RUN_STATES,
   diffRun,
   gitRaw,
@@ -14,7 +16,7 @@ import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
 import { evidenceRoot, listEvidence, openEvidenceFile, streamEvidence } from "./evidence.js";
 import type { SseFilter, SseHub } from "./events.js";
-import { HttpError, type Router } from "./router.js";
+import { HttpError, type Router, readJsonBody } from "./router.js";
 import { type TranscriptFinder, createTranscriptFinder } from "./transcripts.js";
 
 export const API_PREFIX = "/api";
@@ -97,6 +99,19 @@ export function createTaskDetailReader(
   };
 }
 
+/** Records the operator's reply to a run's open question and resumes the run (RunEngine.reply). */
+export type ReplyFn = (runId: number, text: string) => Promise<void>;
+
+/** Largest accepted JSON body for POST routes. */
+export const MAX_REPLY_BODY_BYTES = 64 * 1024;
+
+const REPLY_STATUS: Record<string, number> = {
+  [REPLY_ERROR_CODE.notFound]: STATUS.notFound,
+  [REPLY_ERROR_CODE.emptyReply]: STATUS.badRequest,
+  [REPLY_ERROR_CODE.notWaiting]: STATUS.conflict,
+  [REPLY_ERROR_CODE.noOpenQuestion]: STATUS.conflict,
+};
+
 export interface ApiDeps {
   store: Store;
   /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
@@ -111,6 +126,8 @@ export interface ApiDeps {
   readTaskDetail?: TaskDetailReader;
   /** Defaults to searching Claude Code's projects folder (CLAUDE_CONFIG_DIR or ~/.claude). */
   findTranscript?: TranscriptFinder;
+  /** Answers POST /api/runs/:id/reply; without it that route answers 503. */
+  reply?: ReplyFn;
   now?: () => number;
 }
 
@@ -279,8 +296,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     };
   });
 
-  router.get(`${API_PREFIX}/runs/:id`, async ({ params }) => {
-    const id = validRunId(params.id!);
+  const runDetail = async (id: number) => {
     const run = store.getRun(id);
     if (!run) throw notFound("run", String(id));
     const project = store.getProject(run.projectId);
@@ -291,7 +307,32 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       ),
       findings: store.listFindings(id),
       decisions: store.listDecisions(id),
+      questions: store.listQuestions(id).map((q) => ({
+        id: q.id,
+        stepId: q.stepId,
+        question: q.question,
+        askedAt: q.askedAt,
+        reply: q.reply,
+        repliedAt: q.repliedAt,
+      })),
     };
+  };
+
+  router.get(`${API_PREFIX}/runs/:id`, ({ params }) => runDetail(validRunId(params.id!)));
+
+  router.post(`${API_PREFIX}/runs/:id/reply`, async ({ req, params }) => {
+    const id = validRunId(params.id!);
+    const body = await readJsonBody(req, MAX_REPLY_BODY_BYTES);
+    const text = typeof body === "object" && body !== null ? (body as { text?: unknown }).text : undefined;
+    if (typeof text !== "string") throw new HttpError(STATUS.badRequest, "bad-request", "body must be JSON {\"text\": string}");
+    if (!deps.reply) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    try {
+      await deps.reply(id, text);
+    } catch (err) {
+      if (err instanceof ReplyError) throw new HttpError(REPLY_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
+    return runDetail(id);
   });
 
   router.get(`${API_PREFIX}/runs/:id/diff`, async ({ params }) => {

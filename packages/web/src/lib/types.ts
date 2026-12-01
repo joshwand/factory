@@ -141,10 +141,22 @@ export interface DecisionRecord {
   at: number;
 }
 
+/** A question an agent asked the operator, and the reply once given. */
+export interface QuestionRecord {
+  id: number;
+  stepId: number;
+  question: string;
+  askedAt: number;
+  reply: string | null;
+  repliedAt: number | null;
+}
+
 /** Response of GET /api/runs/:id. */
 export interface RunResponse {
   run: RunSummary;
   steps: StepRecord[];
   findings: unknown[];
   decisions: DecisionRecord[];
+  /** Operator questions the run's agent asked, oldest first. */
+  questions?: QuestionRecord[];
 }
