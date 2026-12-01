@@ -46,6 +46,8 @@ export const ENGINE_EVENT = {
   blocked: "run.blocked",
   backlogReverted: "run.backlogReverted",
   prepareFinished: "run.prepareFinished",
+  /** The evidence step appended its summary to the task notes; keeps a rerun from appending it again. */
+  evidenceNotesWritten: "run.evidenceNotesWritten",
 } as const;
 
 /** Author recorded on comments factory adds to tasks. */
@@ -103,12 +105,24 @@ export const EVIDENCE_FILE = "evidence.md";
 export const FACTORY_CAPTURE_DIR = "factory";
 export const GIT_LOG_FILE = "git-log.txt";
 export const DIFF_STAT_FILE = "diffstat.txt";
+/** `git status --porcelain` of the worktree, so uncommitted changes are visible. */
+export const GIT_STATUS_FILE = "git-status.txt";
+/** What the verify report may not cite as its own evidence: factory writes and replaces these. */
+export const RESERVED_ARTIFACT_NOTE = "the name is reserved for factory";
+/** How the schema tells the verify agent about the names factory reserves. */
+export const RESERVED_NAMES_DESCRIPTION = `Do not save or cite ${EVIDENCE_FILE} or anything under ${FACTORY_CAPTURE_DIR}/: factory writes and replaces them`;
+/** How a verify report stands when the evidence step reads it. */
+export const VERIFY_STATUS = { ran: "ran", missing: "missing", invalid: "invalid" } as const;
+export type VerifyStatus = (typeof VERIFY_STATUS)[keyof typeof VERIFY_STATUS];
 /** Folder inside the capture folder that holds copies of the prepare step's setup logs. */
 export const CAPTURED_PREPARE_DIR = "prepare";
 /** Note stored for an acceptance criterion, DoD item or check the verify report left out. */
 export const NO_RESULT_NOTE = "no result reported";
 /** Text stored for a report entry that names an acceptance criterion or DoD item the task does not have. */
 export const UNMATCHED_ITEM_TEXT = "(no such item in the task)";
+/** Note on a report entry for an item the task does not have; keeps what the agent claimed. */
+export const UNMATCHED_ITEM_NOTE = (claimed: "pass" | "fail", note: string): string =>
+  `the task has no such item (the report claimed ${claimed}${note ? `: ${note}` : ""})`;
 
 /** Host and URL pattern of the run page in the factory web app, used in links written to task notes. */
 export const WEB_APP_HOST = "127.0.0.1";

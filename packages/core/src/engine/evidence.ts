@@ -2,6 +2,7 @@ import { cp, lstat, mkdir, readdir, realpath, rm, stat, writeFile } from "node:f
 import path from "node:path";
 import { git } from "../git/exec.js";
 import type { EvidenceResult, NewEvidenceResult, Step } from "../store/index.js";
+import { isRelativeEvidencePath } from "./artifact-path.js";
 import {
   CAPTURED_PREPARE_DIR,
   DIFF_STAT_FILE,
@@ -9,30 +10,43 @@ import {
   EVIDENCE_FILE,
   FACTORY_CAPTURE_DIR,
   GIT_LOG_FILE,
+  GIT_STATUS_FILE,
   NO_RESULT_NOTE,
+  RESERVED_ARTIFACT_NOTE,
   RUNS_DIR,
+  UNMATCHED_ITEM_NOTE,
   UNMATCHED_ITEM_TEXT,
+  VERIFY_STATUS,
   runPageUrl,
+  type VerifyStatus,
 } from "./constants.js";
 import { BlockRun, prepareOutputDir } from "./prepare.js";
+import type { NumberedItem } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
 
-const NUL = "\0";
-const BACKSLASH = "\\";
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
-const TABLE_CELL_BREAK = /\r?\n/g;
-const TABLE_PIPE = /\|/g;
+const LINE_BREAKS = /\r?\n|\r/g;
+const MARKDOWN_SPECIALS = /[\\|[\]<>`]/g;
+const LINK_TARGET_PARENS = /[()]/g;
 
 /** Outcome of checking one artifact path a verify report cites. */
 export type ArtifactCheck = { ok: true; path: string } | { ok: false; reason: string };
 
+const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === "ENOENT";
+
 /**
  * The real path of the run's evidence folder, once it is known to be a plain folder at the expected
  * place under the factory home (not a symlink, and with no symlink above it). Creates it when missing.
- * Throws BlockRun when the folder or a folder above it has been replaced by a symlink.
+ * Throws BlockRun when the folder or the run folder above it is a symlink.
  */
 export async function trustedEvidenceFolder(factoryHome: string, runId: number): Promise<string> {
-  const folder = path.join(factoryHome, RUNS_DIR, String(runId), EVIDENCE_DIR);
+  const runFolder = path.join(factoryHome, RUNS_DIR, String(runId));
+  const folder = path.join(runFolder, EVIDENCE_DIR);
+  try {
+    if ((await lstat(runFolder)).isSymbolicLink()) throw new BlockRun("the run folder is a symlink");
+  } catch (err) {
+    if (!isMissing(err)) throw err;
+  }
   await mkdir(folder, { recursive: true });
   if ((await lstat(folder)).isSymbolicLink()) throw new BlockRun("the evidence folder is a symlink");
   const expected = path.join(await realpath(factoryHome), RUNS_DIR, String(runId), EVIDENCE_DIR);
@@ -40,16 +54,22 @@ export async function trustedEvidenceFolder(factoryHome: string, runId: number):
   return expected;
 }
 
+/** True for the names factory writes in the evidence folder: evidence.md and everything under factory/. */
+function isReserved(relative: string): boolean {
+  const normalized = relative.split(path.sep).join("/");
+  return normalized === EVIDENCE_FILE || normalized === FACTORY_CAPTURE_DIR || normalized.startsWith(`${FACTORY_CAPTURE_DIR}/`);
+}
+
 /**
- * Checks a path cited by the verify report: relative, no NUL or backslash, a regular file that exists
- * and whose real path is strictly inside `root` (the real path of the evidence folder).
+ * Checks a path cited by the verify report: relative, not one of factory's reserved names, a regular
+ * file that exists and whose real path is strictly inside `root` (the real path of the evidence folder)
+ * and not reserved either.
  */
 export async function checkArtifact(root: string, cited: string): Promise<ArtifactCheck> {
-  if (cited.length === 0 || path.isAbsolute(cited) || cited.startsWith("~") || cited.includes(NUL) || cited.includes(BACKSLASH)) {
-    return { ok: false, reason: "the path is not relative to the evidence folder" };
-  }
+  if (!isRelativeEvidencePath(cited)) return { ok: false, reason: "the path is not relative to the evidence folder" };
   const resolved = path.resolve(root, cited);
   if (!resolved.startsWith(root + path.sep)) return { ok: false, reason: "the path leaves the evidence folder" };
+  if (isReserved(path.relative(root, resolved))) return { ok: false, reason: RESERVED_ARTIFACT_NOTE };
   let real: string;
   try {
     real = await realpath(resolved);
@@ -57,14 +77,9 @@ export async function checkArtifact(root: string, cited: string): Promise<Artifa
     return { ok: false, reason: "the file does not exist" };
   }
   if (!real.startsWith(root + path.sep)) return { ok: false, reason: "the path leaves the evidence folder" };
+  if (isReserved(path.relative(root, real))) return { ok: false, reason: RESERVED_ARTIFACT_NOTE };
   if (!(await stat(real)).isFile()) return { ok: false, reason: "the path is not a regular file" };
   return { ok: true, path: path.relative(root, resolved).split(path.sep).join("/") };
-}
-
-/** The numbered items of a task that need a verdict. */
-export interface TaskItems {
-  acceptanceCriteria: readonly string[];
-  definitionOfDone: readonly string[];
 }
 
 interface Reported {
@@ -74,7 +89,11 @@ interface Reported {
 }
 
 /** Applies the artifact rules to one reported verdict: invalid artifacts are dropped with the reason, a pass with none left is a fail. */
-async function judge(root: string, reported: Reported): Promise<Pick<NewEvidenceResult, "result" | "artifacts" | "note">> {
+async function judge(
+  root: string,
+  reported: Reported,
+  extraNotes: readonly string[] = [],
+): Promise<Pick<NewEvidenceResult, "result" | "artifacts" | "note">> {
   const valid: string[] = [];
   const notes = reported.note.trim() ? [reported.note.trim()] : [];
   for (const cited of reported.artifacts) {
@@ -90,45 +109,48 @@ async function judge(root: string, reported: Reported): Promise<Pick<NewEvidence
     result = "fail";
     notes.push("reported as pass but cites no valid artifact");
   }
-  return { result, artifacts: valid, note: notes.join("; ") };
+  return { result, artifacts: valid, note: [...notes, ...extraNotes].join("; ") };
 }
 
 /**
  * The evidence results of a run: one per acceptance criterion and definition of done item of the task
- * (text as of now, matched to the report by kind and number), one per check in the report, and one for
- * any report entry that names an item the task does not have. An item the report leaves out, or every
- * item when there is no report, fails with "no result reported".
+ * (matched to the report by kind and number; the first entry wins and a duplicate is noted), one per
+ * check in the report, and a fail for any report entry that names an item the task does not have. An
+ * item the report leaves out, or every item when there is no report, fails with "no result reported".
  */
 export async function buildEvidenceResults(
   root: string,
-  task: TaskItems,
+  items: readonly NumberedItem[],
   report: VerifyReport | undefined,
 ): Promise<NewEvidenceResult[]> {
   const results: NewEvidenceResult[] = [];
   const claimed = new Set<string>();
   const key = (kind: string, number: number) => `${kind}:${number}`;
-  const groups = [
-    { kind: "ac" as const, texts: task.acceptanceCriteria },
-    { kind: "dod" as const, texts: task.definitionOfDone },
-  ];
-  for (const { kind, texts } of groups) {
-    for (const [index, text] of texts.entries()) {
-      const number = index + 1;
-      const reported = report?.criteria.find((c) => c.kind === kind && c.number === number);
-      claimed.add(key(kind, number));
-      results.push({
-        kind,
-        number,
-        name: null,
-        text,
-        ...(reported ? await judge(root, reported) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
-      });
-    }
+  for (const item of items) {
+    const entries = report?.criteria.filter((c) => c.kind === item.kind && c.number === item.number) ?? [];
+    claimed.add(key(item.kind, item.number));
+    const reported = entries[0];
+    const duplicates = entries.length > 1 ? [`${entries.length - 1} duplicate report entry ignored`] : [];
+    results.push({
+      kind: item.kind,
+      number: item.number,
+      name: null,
+      text: item.text,
+      ...(reported ? await judge(root, reported, duplicates) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
+    });
   }
   for (const entry of report?.criteria ?? []) {
     if (claimed.has(key(entry.kind, entry.number))) continue;
     claimed.add(key(entry.kind, entry.number));
-    results.push({ kind: entry.kind, number: entry.number, name: null, text: UNMATCHED_ITEM_TEXT, ...(await judge(root, entry)) });
+    results.push({
+      kind: entry.kind,
+      number: entry.number,
+      name: null,
+      text: UNMATCHED_ITEM_TEXT,
+      result: "fail",
+      artifacts: [],
+      note: UNMATCHED_ITEM_NOTE(entry.result, entry.note.trim()),
+    });
   }
   for (const check of report?.checks ?? []) {
     results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check)) });
@@ -136,45 +158,67 @@ export async function buildEvidenceResults(
   return results;
 }
 
-/** Label of a result in tables and notes, such as "AC 2", "DoD 1" or `check "lint"`. */
+/** Label of a result in the evidence.md table, such as "AC 2", "DoD 1" or `check "lint"`. */
 export function resultLabel(r: Pick<NewEvidenceResult, "kind" | "number" | "name">): string {
   return r.kind === "check" ? `check "${r.name}"` : `${KIND_LABEL[r.kind]} ${r.number}`;
 }
 
 export interface EvidenceNotesInput {
   results: readonly Pick<NewEvidenceResult, "kind" | "number" | "name" | "result">[];
-  verifyRan: boolean;
+  verify: VerifyStatus;
   webPort: number;
   projectSlug: string;
   taskId: string;
   runId: number;
 }
 
-/** The text appended to the task notes: counts, failing items by kind and number, and the link to the run page. Holds no file paths. */
+const VERIFY_NOTES_LINE: Readonly<Record<VerifyStatus, string | undefined>> = {
+  [VERIFY_STATUS.ran]: undefined,
+  [VERIFY_STATUS.missing]: "Verify has not run: no results were reported.",
+  [VERIFY_STATUS.invalid]: "The verify report was invalid: no results were taken from it.",
+};
+
+/**
+ * The text appended to the task notes: counts, failing items by kind and number (a check by its position
+ * among the checks, never by its name, since the name is the agent's text) and the link to the run page.
+ */
 export function formatEvidenceNotes(input: EvidenceNotesInput): string {
-  const failing = input.results.filter((r) => r.result === "fail");
-  const passing = input.results.length - failing.length;
+  const checks = input.results.filter((r) => r.kind === "check");
+  const failing = input.results
+    .filter((r) => r.result === "fail")
+    .map((r) => (r.kind === "check" ? `check ${checks.indexOf(r) + 1}` : `${KIND_LABEL[r.kind]} ${r.number}`));
+  const failed = input.results.filter((r) => r.result === "fail").length;
+  const verifyLine = VERIFY_NOTES_LINE[input.verify];
   return [
-    `Evidence for run ${input.runId}: ${passing} pass, ${failing.length} fail`,
-    ...(input.verifyRan ? [] : ["Verify has not run: no results were reported."]),
-    ...(failing.length ? [`Failing: ${failing.map(resultLabel).join(", ")}`] : []),
+    `Evidence for run ${input.runId}: ${input.results.length - failed} pass, ${failed} fail`,
+    ...(verifyLine ? [verifyLine] : []),
+    ...(failing.length ? [`Failing: ${failing.join(", ")}`] : []),
     `Run page: ${runPageUrl(input.webPort, input.projectSlug, input.taskId, input.runId)}`,
   ].join("\n");
 }
 
-/** Path as a markdown link target: each segment percent-encoded, "/" kept. */
-const linkTarget = (relative: string): string => relative.split("/").map(encodeURIComponent).join("/");
-const cell = (text: string): string => text.replace(TABLE_CELL_BREAK, " ").replace(TABLE_PIPE, "\\|");
+/** Path as a markdown link target: each segment percent-encoded (parentheses too), "/" kept. */
+const linkTarget = (relative: string): string =>
+  relative
+    .split("/")
+    .map((s) => encodeURIComponent(s).replace(LINK_TARGET_PARENS, (c) => (c === "(" ? "%28" : "%29")))
+    .join("/");
+/** Text for a table cell or link label: one line, with the characters markdown would act on escaped. */
+const cell = (text: string): string => text.replace(LINE_BREAKS, " ").replace(MARKDOWN_SPECIALS, (c) => `\\${c}`);
 
+/** What `captureFactoryFiles` wrote. */
 export interface CapturedFiles {
   /** Paths relative to the evidence folder. */
   files: string[];
+  /** Output of `git log --oneline` since the base commit. */
+  gitLog: string;
 }
 
 /**
- * Writes what factory captured into `<evidence>/factory/`, replacing the folder: `git log --oneline` and
- * `git diff --stat` for the commits since the base commit, and copies of the prepare step's setup logs.
- * The folder is removed first, so a symlink planted there is removed, never followed.
+ * Writes what factory captured into `<evidence>/factory/`, replacing the folder: `git log --oneline`,
+ * `git diff --stat` for the commits since the base commit, `git status --porcelain` for uncommitted
+ * changes, and copies of the prepare step's setup logs (regular files only, links followed). The
+ * folder is removed first, so a symlink planted there is removed, never followed.
  */
 export async function captureFactoryFiles(options: {
   evidenceRoot: string;
@@ -182,26 +226,31 @@ export async function captureFactoryFiles(options: {
   runId: number;
   worktreePath: string;
   baseSha: string;
-}): Promise<CapturedFiles & { gitLog: string }> {
+}): Promise<CapturedFiles> {
   const dir = path.join(options.evidenceRoot, FACTORY_CAPTURE_DIR);
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir);
   const range = `${options.baseSha}..HEAD`;
   const gitLog = await git(options.worktreePath, ["log", "--oneline", range]);
   const diffStat = await git(options.worktreePath, ["diff", "--stat", range]);
+  const status = await git(options.worktreePath, ["status", "--porcelain"]);
   await writeFile(path.join(dir, GIT_LOG_FILE), gitLog);
   await writeFile(path.join(dir, DIFF_STAT_FILE), diffStat);
-  const files = [GIT_LOG_FILE, DIFF_STAT_FILE].map((f) => `${FACTORY_CAPTURE_DIR}/${f}`);
+  await writeFile(path.join(dir, GIT_STATUS_FILE), status);
+  const files = [GIT_LOG_FILE, DIFF_STAT_FILE, GIT_STATUS_FILE].map((f) => `${FACTORY_CAPTURE_DIR}/${f}`);
   const prepareDir = prepareOutputDir(options.factoryHome, options.runId);
-  let logs: string[] = [];
+  let names: string[] = [];
   try {
-    logs = (await readdir(prepareDir)).sort();
+    names = (await readdir(prepareDir)).sort();
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    if (!isMissing(err)) throw err;
   }
-  if (logs.length > 0) await mkdir(path.join(dir, CAPTURED_PREPARE_DIR));
-  for (const name of logs) {
-    await cp(path.join(prepareDir, name), path.join(dir, CAPTURED_PREPARE_DIR, name));
+  for (const name of names) {
+    const source = path.join(prepareDir, name);
+    const info = await stat(source).catch(() => undefined);
+    if (!info?.isFile()) continue;
+    await mkdir(path.join(dir, CAPTURED_PREPARE_DIR), { recursive: true });
+    await cp(source, path.join(dir, CAPTURED_PREPARE_DIR, name), { dereference: true });
     files.push(`${FACTORY_CAPTURE_DIR}/${CAPTURED_PREPARE_DIR}/${name}`);
   }
   return { files, gitLog };
@@ -215,6 +264,7 @@ export interface EvidenceMarkdownInput {
   gitLog: string;
   steps: readonly Pick<Step, "role" | "state" | "costUsd" | "durationMs" | "startedAt" | "endedAt">[];
   report: VerifyReport | undefined;
+  verify: VerifyStatus;
   results: readonly Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note">[];
   capturedFiles: readonly string[];
 }
@@ -222,6 +272,12 @@ export interface EvidenceMarkdownInput {
 const stepDuration = (s: EvidenceMarkdownInput["steps"][number]): string => {
   const ms = s.durationMs ?? (s.startedAt !== null && s.endedAt !== null ? s.endedAt - s.startedAt : null);
   return ms === null ? "-" : `${(ms / 1000).toFixed(1)} s`;
+};
+
+const WRITE_UP_FALLBACK: Readonly<Record<VerifyStatus, string>> = {
+  [VERIFY_STATUS.ran]: "(the write-up is empty)",
+  [VERIFY_STATUS.missing]: "Verify has not run, so there is no write-up.",
+  [VERIFY_STATUS.invalid]: "The verify report was invalid, so there is no write-up.",
 };
 
 /** The evidence.md the web app renders: factory facts, the verify write-up, a results table with artifact links, then the captured files. Links are relative to the evidence folder. */
@@ -243,7 +299,7 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
     "",
     "## Verify write-up",
     "",
-    input.report ? input.report.writeUp.trim() || "(the write-up is empty)" : "Verify has not run, so there is no write-up.",
+    input.report?.writeUp.trim() || WRITE_UP_FALLBACK[input.verify],
     "",
     "## Results",
     "",
@@ -256,7 +312,7 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
     "",
     "## Captured by factory",
     "",
-    ...input.capturedFiles.map((f) => `- [${f}](${linkTarget(f)})`),
+    ...input.capturedFiles.map((f) => `- [${cell(f)}](${linkTarget(f)})`),
     "",
   ];
   return lines.join("\n");

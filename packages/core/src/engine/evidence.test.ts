@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -18,7 +18,7 @@ beforeEach(async () => {
 afterEach(() => rm(dir, { recursive: true, force: true }));
 
 describe("formatEvidenceNotes", () => {
-  const base = { webPort: 4000, projectSlug: "my-proj", taskId: "TASK-14", runId: 7, verifyRan: true };
+  const base = { webPort: 4000, projectSlug: "my-proj", taskId: "TASK-14", runId: 7, verify: "ran" as const };
 
   it("counts results, lists failing items by kind and number, and links to the run page", () => {
     const text = formatEvidenceNotes({
@@ -33,7 +33,7 @@ describe("formatEvidenceNotes", () => {
     expect(text).toBe(
       [
         "Evidence for run 7: 1 pass, 3 fail",
-        'Failing: AC 2, DoD 3, check "lint"',
+        'Failing: AC 2, DoD 3, check 1',
         "Run page: http://127.0.0.1:4000/p/my-proj/t/TASK-14?run=7",
       ].join("\n"),
     );
@@ -47,7 +47,26 @@ describe("formatEvidenceNotes", () => {
   });
 
   it("says verify has not run when there was no report", () => {
-    expect(formatEvidenceNotes({ ...base, verifyRan: false, results: [] })).toContain("Verify has not run");
+    expect(formatEvidenceNotes({ ...base, verify: "missing", results: [] })).toContain("Verify has not run");
+  });
+
+  it("says the verify report was invalid when it was", () => {
+    const text = formatEvidenceNotes({ ...base, verify: "invalid", results: [] });
+    expect(text).toContain("The verify report was invalid");
+    expect(text).not.toContain("Verify has not run");
+  });
+
+  it("lists failing checks by position and never by their agent-chosen name", () => {
+    const text = formatEvidenceNotes({
+      ...base,
+      results: [
+        { kind: "check", number: null, name: "ok one", result: "pass" },
+        { kind: "check", number: null, name: "/Users/x/secret\n# heading", result: "fail" },
+      ],
+    });
+    expect(text).toContain("Failing: check 2");
+    expect(text).not.toContain("/Users/x");
+    expect(text).not.toContain("heading");
   });
 });
 
@@ -71,6 +90,25 @@ describe("checkArtifact", () => {
     if (!checked.ok) expect(checked.reason).toContain(reason);
   });
 
+  it("refuses factory's reserved names, also through a symlink that points at one", async () => {
+    await mkdir(join(root, "factory"));
+    await writeFile(join(root, "factory", "git-log.txt"), "log");
+    await writeFile(join(root, "evidence.md"), "md");
+    await symlink(join(root, "factory", "git-log.txt"), join(root, "alias.txt"));
+    for (const cited of ["factory/git-log.txt", "./factory/git-log.txt", "evidence.md", "sub/../evidence.md", "alias.txt"]) {
+      const checked = await checkArtifact(root, cited);
+      expect(checked, cited).toMatchObject({ ok: false });
+      if (!checked.ok) expect(checked.reason).toContain("reserved");
+    }
+  });
+
+  it("accepts a file whose name merely starts with a tilde or contains dots", async () => {
+    await writeFile(join(root, "~notes.txt"), "x");
+    await writeFile(join(root, "factory.log"), "x");
+    expect(await checkArtifact(root, "~notes.txt")).toEqual({ ok: true, path: "~notes.txt" });
+    expect(await checkArtifact(root, "factory.log")).toEqual({ ok: true, path: "factory.log" });
+  });
+
   it("refuses a symlink that points outside the folder", async () => {
     await writeFile(join(dir, "outside.txt"), "x");
     await symlink(join(dir, "outside.txt"), join(root, "out.txt"));
@@ -91,6 +129,8 @@ describe("trustedEvidenceFolder", () => {
     await expect(trustedEvidenceFolder(dir, 9)).rejects.toThrow(BlockRun);
     await symlink(join(dir, "elsewhere"), join(dir, "runs", "10"));
     await expect(trustedEvidenceFolder(dir, 10)).rejects.toThrow(BlockRun);
+    // The run folder is checked before anything is created below it.
+    expect(await readdir(join(dir, "elsewhere"))).toEqual([]);
   });
 });
 
@@ -103,9 +143,48 @@ describe("renderEvidenceMarkdown", () => {
       gitLog: "",
       steps: [],
       report: undefined,
+      verify: "missing",
       results: [{ kind: "ac", number: 1, name: null, text: "a | b\nc", result: "pass", artifacts: ["my dir/x y.log"], note: "n|m" }],
       capturedFiles: [],
     });
     expect(md).toContain("| AC 1: a \\| b c | pass | [my dir/x y.log](my%20dir/x%20y.log) | n\\|m |");
+  });
+
+  const render = (overrides: Record<string, unknown>) =>
+    renderEvidenceMarkdown({
+      task: { id: "TASK-1", title: "t" },
+      branch: "b",
+      baseSha: "abc",
+      gitLog: "",
+      steps: [],
+      report: undefined,
+      verify: "missing",
+      results: [],
+      capturedFiles: [],
+      ...overrides,
+    });
+
+  it("escapes brackets in link text and encodes parentheses in link targets", () => {
+    const md = render({
+      results: [{ kind: "ac", number: 1, name: null, text: "t", result: "pass", artifacts: ["a]b (1).log"], note: "" }],
+      capturedFiles: ["factory/x(1).txt"],
+    });
+    expect(md).toContain("[a\\]b (1).log](a%5Db%20%281%29.log)");
+    expect(md).toContain("(factory/x%281%29.txt)");
+  });
+
+  it("keeps a check name with a newline, a path and markdown on one table row", () => {
+    const md = render({
+      results: [{ kind: "check", number: null, name: "/Users/x\n| [evil](http://e)", text: "n", result: "fail", artifacts: [], note: "" }],
+    });
+    const row = md.split("\n").find((l) => l.includes("/Users/x"))!;
+    expect(row).toContain("\\| \\[evil\\]");
+    expect(row.startsWith("| check")).toBe(true);
+  });
+
+  it("says the report was invalid, not that verify has not run", () => {
+    expect(render({ verify: "invalid" })).toContain("The verify report was invalid");
+    expect(render({ verify: "invalid" })).not.toContain("Verify has not run");
+    expect(render({ verify: "missing" })).toContain("Verify has not run");
   });
 });

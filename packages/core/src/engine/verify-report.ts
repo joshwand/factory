@@ -1,16 +1,17 @@
 import { z } from "zod";
+import { isRelativeEvidencePath } from "./artifact-path.js";
+import { RESERVED_NAMES_DESCRIPTION } from "./constants.js";
 
-/** A path is relative when it is non-empty and neither absolute nor home-relative (containment in the evidence folder is checked separately). */
-const relativePathSchema = z
-  .string()
-  .min(1)
-  .refine((p) => !p.startsWith("/") && !p.startsWith("~") && !/^[A-Za-z]:[\\/]/.test(p), "must be a path relative to the evidence folder");
+/** A cited path must be relative in form; the evidence step checks containment and reserved names against real paths. */
+const relativePathSchema = z.string().refine(isRelativeEvidencePath, "must be a path relative to the evidence folder");
 
 const resultSchema = z.enum(["pass", "fail"]);
 
 /** The report schema, built around the schema each cited artifact path must satisfy. */
 function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
-  const artifacts = z.array(pathSchema).describe("Files in the evidence folder that show the result, as paths relative to it");
+  const artifacts = z
+    .array(pathSchema)
+    .describe(`Files in the evidence folder that show the result, as paths relative to it. ${RESERVED_NAMES_DESCRIPTION}`);
   return z.object({
     writeUp: z.string().describe("Markdown write-up of the verification for the human reviewer"),
     criteria: z

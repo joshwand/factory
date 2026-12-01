@@ -741,12 +741,13 @@ export class Store {
     this.emitStepChange(stepId);
   }
 
-  /** The newest saved report of the run's steps with this role, or undefined when none has one. */
-  latestStepOutput(runId: number, role: string): unknown {
+  /** The newest saved report of the run's steps with this role and state, or undefined when none has one. */
+  latestStepOutput(runId: number, role: string, state: string): unknown {
     const r = this.get(
-      "SELECT output FROM steps WHERE run_id = ? AND role = ? AND output IS NOT NULL ORDER BY ordinal DESC LIMIT 1",
+      "SELECT output FROM steps WHERE run_id = ? AND role = ? AND state = ? AND output IS NOT NULL ORDER BY ordinal DESC LIMIT 1",
       runId,
       role,
+      state,
     );
     return r === undefined ? undefined : JSON.parse(r.output as string);
   }

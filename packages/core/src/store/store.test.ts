@@ -74,12 +74,22 @@ describe("migrations", () => {
     const first = store.createStep({ runId: run.id, role: "verify", state: "done" });
     const second = store.createStep({ runId: run.id, role: "verify", state: "done" });
     const other = store.createStep({ runId: run.id, role: "implement", state: "done" });
-    expect(store.latestStepOutput(run.id, "verify")).toBeUndefined();
+    expect(store.latestStepOutput(run.id, "verify", "done")).toBeUndefined();
     store.saveStepOutput(first.id, { writeUp: "one" });
     store.saveStepOutput(other.id, { writeUp: "other" });
-    expect(store.latestStepOutput(run.id, "verify")).toEqual({ writeUp: "one" });
+    expect(store.latestStepOutput(run.id, "verify", "done")).toEqual({ writeUp: "one" });
     store.saveStepOutput(second.id, { writeUp: "two" });
-    expect(store.latestStepOutput(run.id, "verify")).toEqual({ writeUp: "two" });
+    expect(store.latestStepOutput(run.id, "verify", "done")).toEqual({ writeUp: "two" });
+  });
+
+  it("ignores the output of a step that is not in the asked-for state", () => {
+    const { run } = seedRun();
+    const finished = store.createStep({ runId: run.id, role: "verify", state: "done" });
+    const failed = store.createStep({ runId: run.id, role: "verify", state: "failed" });
+    store.saveStepOutput(finished.id, { writeUp: "good" });
+    store.saveStepOutput(failed.id, { writeUp: "partial" });
+    expect(store.latestStepOutput(run.id, "verify", "done")).toEqual({ writeUp: "good" });
+    expect(store.latestStepOutput(run.id, "verify", "running")).toBeUndefined();
   });
 
   it("round-trips evidence results, replaces them wholesale and cascades with the run", () => {

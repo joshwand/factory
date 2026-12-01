@@ -1173,7 +1173,7 @@ describe("evidence step", () => {
     expect(md).toContain("| implement | done |");
     expect(await readFile(join(dir, "tests", "out.log"), "utf8")).toBe("all green\n");
 
-    expect((await readdir(join(dir, "factory"))).sort()).toEqual(["diffstat.txt", "git-log.txt", "prepare"]);
+    expect((await readdir(join(dir, "factory"))).sort()).toEqual(["diffstat.txt", "git-log.txt", "git-status.txt", "prepare"]);
     expect(await readFile(join(dir, "factory", "git-log.txt"), "utf8")).toContain("work done");
     expect(await readFile(join(dir, "factory", "diffstat.txt"), "utf8")).toBe("");
     expect(await readFile(join(dir, "factory", "prepare", "01-setup.log"), "utf8")).toContain("setup-ran");
@@ -1298,12 +1298,12 @@ describe("evidence step", () => {
       criteria: [
         { kind: "ac", number: 1, result: "pass", artifacts: ["tests/out.log"], note: "" },
         { kind: "dod", number: 1, result: "pass", artifacts: ["docs.txt"], note: "" },
-        { kind: "ac", number: 7, result: "fail", artifacts: [], note: "extra" },
+        { kind: "ac", number: 7, result: "pass", artifacts: ["tests/out.log"], note: "extra" },
       ],
       checks: [],
     });
     await engine(new FakeRunner(sessionWith(report))).processNext();
-    expect(store.listEvidenceResults(run.id).at(-1)).toMatchObject({ kind: "ac", number: 7, text: "(no such item in the task)", result: "fail" });
+    expect(store.listEvidenceResults(run.id).at(-1)).toMatchObject({ kind: "ac", number: 7, text: "(no such item in the task)", result: "fail", artifacts: [], note: "the task has no such item (the report claimed pass: extra)" });
   });
 
   it("ignores a stored report that is not valid and logs it", async () => {
@@ -1325,7 +1325,7 @@ describe("evidence step", () => {
     expect(text).toBe(
       [
         `Evidence for run ${run.id}: 0 pass, 3 fail`,
-        'Failing: AC 1, DoD 1, check "lint"',
+        'Failing: AC 1, DoD 1, check 1',
         `Run page: http://127.0.0.1:${TEST_WEB_PORT}/p/proj/t/TASK-91?run=${run.id}`,
       ].join("\n"),
     );
@@ -1458,5 +1458,208 @@ describe("evidence step", () => {
     expect(backlog.statuses).toEqual([]);
     expect(backlog.notes).toEqual([]);
     expect(store.listSteps(run.id).filter((s) => s.role === "evidence")).toHaveLength(1);
+  });
+
+  describe("a rerun after an interruption", () => {
+    type Point = "after capture" | "after rows" | "after notes" | "after status";
+    /** Makes the evidence step throw once at the given point, then behave normally. */
+    const failOnce = (point: Point) => {
+      let armed = true;
+      const fail = () => {
+        if (!armed) return;
+        armed = false;
+        throw new Error(`interrupted ${point}`);
+      };
+      const originalRows = store.replaceEvidenceResults.bind(store);
+      const originalStatus = backlog.setStatus.bind(backlog);
+      if (point === "after capture") {
+        store.replaceEvidenceResults = (runId, rows) => {
+          fail();
+          originalRows(runId, rows);
+        };
+      } else if (point === "after rows") {
+        store.replaceEvidenceResults = (runId, rows) => {
+          originalRows(runId, rows);
+          fail();
+        };
+      } else if (point === "after notes") {
+        backlog.setStatus = async (taskId, status) => {
+          if (status === TEST_STATUSES.review) fail();
+          return originalStatus(taskId, status);
+        };
+      } else {
+        backlog.setStatus = async (taskId, status) => {
+          const result = await originalStatus(taskId, status);
+          if (status === TEST_STATUSES.review) fail();
+          return result;
+        };
+      }
+    };
+
+    it.each<Point>(["after capture", "after rows", "after notes", "after status"])(
+      "appends one summary and produces the same rows and evidence.md when interrupted %s",
+      async (point) => {
+        const run = queue("TASK-110");
+        const cleanRun = new FakeRunner(sessionWith(reportWith()));
+        failOnce(point);
+        expect((await engine(cleanRun).processNext())!.state).toBe(RUN_STATE.blocked);
+
+        store.updateRun(run.id, { state: RUN_STATE.evidence });
+        const finished = await engine(new FakeRunner()).processNext();
+
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(backlog.notes.filter((n) => n.text.startsWith("Evidence for run"))).toHaveLength(1);
+        expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.number, r.name, r.result])).toEqual([
+          ["ac", 1, null, "pass"],
+          ["dod", 1, null, "pass"],
+          ["check", null, "lint", "pass"],
+        ]);
+        const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
+        expect(md.match(/^## Results$/gm)).toHaveLength(1);
+        expect(md).toContain("[tests/out.log](tests/out.log)");
+        expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
+      },
+    );
+  });
+
+  it("lists a failing check by position in the notes, whatever name the agent gave it, and keeps the name on one table row", async () => {
+    const run = queue("TASK-111");
+    const name = "/Users/x/secret\n# injected heading";
+    const report = reportWith({ checks: [{ name, result: "fail", artifacts: [], note: "n" }] });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    const text = evidenceNote();
+    expect(text).toContain("check 1");
+    expect(text).not.toContain("/Users/x");
+    expect(text).not.toContain("injected");
+    const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
+    expect(md.split("\n").filter((l) => l.includes("/Users/x"))).toHaveLength(1);
+    expect(md).not.toMatch(/^# injected heading/m);
+  });
+
+  it("counts a report entry for an item the task does not have as a fail", async () => {
+    const run = queue("TASK-112");
+    const report = reportWith({
+      criteria: [...reportWith().criteria, { kind: "ac", number: 9, result: "pass", artifacts: ["tests/out.log"], note: "" }],
+    });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    expect(store.listEvidenceResults(run.id).filter((r) => r.result === "fail")).toHaveLength(1);
+    expect(evidenceNote()).toContain("Failing: AC 9");
+    expect(evidenceNote()).toContain("3 pass, 1 fail");
+  });
+
+  it("numbers items as the task does: its own index, skipping empty items", async () => {
+    const run = queue("TASK-113");
+    backlog.acceptanceCriteria = [
+      { index: 1, text: "first", checked: false },
+      { index: 2, text: "", checked: false },
+      { index: 4, text: "fourth", checked: false },
+    ];
+    backlog.definitionOfDone = [
+      { index: undefined as never, text: "", checked: false },
+      { index: undefined as never, text: "second by position", checked: false },
+    ];
+    const report = reportWith({
+      criteria: [{ kind: "ac", number: 4, result: "pass", artifacts: ["tests/out.log"], note: "" }],
+      checks: [],
+    });
+    const runner = new FakeRunner(sessionWith(report));
+    await engine(runner).processNext();
+    expect(runner.inputs[0]!.prompt).toContain("## Acceptance criteria\n1. first\n4. fourth");
+    expect(runner.inputs[0]!.prompt).toContain("## Definition of done\n2. second by position");
+    expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.number, r.text, r.result])).toEqual([
+      ["ac", 1, "first", "fail"],
+      ["ac", 4, "fourth", "pass"],
+      ["dod", 2, "second by position", "fail"],
+    ]);
+  });
+
+  it("takes the report only from a finished verify step", async () => {
+    const run = queue("TASK-114");
+    const runner = new FakeRunner((input) => {
+      const step = store.createStep({ runId: store.getStep(input.stepId)!.runId, role: "verify", state: STEP_STATE.failed });
+      store.saveStepOutput(step.id, reportWith());
+      return okResult();
+    });
+    await engine(runner).processNext();
+    expect(store.listEvidenceResults(run.id).every((r) => r.note === "no result reported")).toBe(true);
+    expect(evidenceNote()).toContain("Verify has not run");
+  });
+
+  it("refuses factory's own files as artifacts, so a rerun cannot flip a verdict", async () => {
+    const run = queue("TASK-115");
+    const report = reportWith({
+      criteria: [
+        { kind: "ac", number: 1, result: "pass", artifacts: ["factory/git-log.txt"], note: "" },
+        { kind: "dod", number: 1, result: "pass", artifacts: ["evidence.md"], note: "" },
+      ],
+      checks: [],
+    });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    const results = store.listEvidenceResults(run.id);
+    for (const r of results) {
+      expect(r).toMatchObject({ result: "fail", artifacts: [] });
+      expect(r.note).toContain("the name is reserved for factory");
+    }
+  });
+
+  it("says the verify report was invalid, in the notes and in evidence.md", async () => {
+    const run = queue("TASK-116");
+    await engine(new FakeRunner(sessionWith({ nonsense: true }))).processNext();
+    expect(evidenceNote()).toContain("The verify report was invalid");
+    expect(evidenceNote()).not.toContain("Verify has not run");
+    const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
+    expect(md).toContain("The verify report was invalid");
+  });
+
+  it("keeps the first of two report entries for the same item and notes the duplicate", async () => {
+    const run = queue("TASK-117");
+    const report = reportWith({
+      criteria: [
+        { kind: "ac", number: 1, result: "pass", artifacts: ["tests/out.log"], note: "first" },
+        { kind: "ac", number: 1, result: "fail", artifacts: [], note: "second" },
+        { kind: "dod", number: 1, result: "pass", artifacts: ["docs.txt"], note: "" },
+      ],
+    });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    const ac = store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!;
+    expect(ac.result).toBe("pass");
+    expect(ac.note).toContain("first");
+    expect(ac.note).toContain("1 duplicate report entry ignored");
+  });
+
+  it("captures uncommitted changes in factory/git-status.txt and links it from evidence.md", async () => {
+    const run = queue("TASK-118");
+    await engine(
+      new FakeRunner(
+        sessionWith(undefined, {}, async (_dir, cwd) => {
+          await writeFile(join(cwd, "uncommitted.txt"), "x");
+        }),
+      ),
+    ).processNext();
+    expect(await readFile(join(evidenceDirOf(run), "factory", "git-status.txt"), "utf8")).toContain("uncommitted.txt");
+    expect(await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8")).toContain("[factory/git-status.txt](factory/git-status.txt)");
+  });
+
+  it("copies the prepare logs through links and skips anything that is not a regular file", async () => {
+    const run = queue("TASK-119");
+    const outside = await mkdtemp(join(tmpdir(), "factory-outside-"));
+    try {
+      await writeFile(join(outside, "real.log"), "linked content");
+      await engine(
+        new FakeRunner(async () => {
+          const prepare = join(home, "runs", String(run.id), "prepare");
+          await symlink(join(outside, "real.log"), join(prepare, "02-linked.log"));
+          await mkdir(join(prepare, "subdir"));
+          return okResult();
+        }),
+        { worktree: { setup: ["echo ran"] } },
+      ).processNext();
+      const captured = join(evidenceDirOf(run), "factory", "prepare");
+      expect((await readdir(captured)).sort()).toEqual(["01-setup.log", "02-linked.log"]);
+      expect((await lstat(join(captured, "02-linked.log"))).isFile()).toBe(true);
+      expect(await readFile(join(captured, "02-linked.log"), "utf8")).toBe("linked content");
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });

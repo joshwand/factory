@@ -23,6 +23,7 @@ import {
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
   UNKNOWN_SESSION_ID,
+  VERIFY_STATUS,
   backlogRevertedComment,
   blockedComment,
   blockedWithQuestionsReason,
@@ -32,6 +33,7 @@ import {
   replyComment,
   replyPrompt,
   type ReplyErrorCode,
+  type VerifyStatus,
 } from "./constants.js";
 import {
   buildEvidenceResults,
@@ -52,6 +54,7 @@ import {
   implementSummarySchema,
   type ImplementSummary,
 } from "./prompt.js";
+import { taskItems } from "./task-items.js";
 import { storedVerifyReportSchema, type VerifyReport } from "./verify-report.js";
 
 /** The slice of the backlog adapter the engine uses. */
@@ -574,15 +577,8 @@ export class RunEngine {
         worktreePath: run.worktreePath!,
         baseSha: run.baseSha!,
       });
-      const report = this.latestVerifyReport(runId);
-      const results = await buildEvidenceResults(
-        root,
-        {
-          acceptanceCriteria: task.acceptanceCriteria.map((i) => i.text),
-          definitionOfDone: task.definitionOfDone.map((i) => i.text),
-        },
-        report,
-      );
+      const { report, status: verify } = this.latestVerifyReport(runId);
+      const results = await buildEvidenceResults(root, taskItems(task), report);
       store.replaceEvidenceResults(runId, results);
       await writeEvidenceFile(
         root,
@@ -593,38 +589,54 @@ export class RunEngine {
           gitLog: captured.gitLog,
           steps: store.listSteps(runId).filter((s) => s.id !== step.id),
           report,
+          verify,
           results,
           capturedFiles: captured.files,
         }),
       );
-      try {
-        await ctx.backlog.appendNotes(
-          run.taskId,
-          formatEvidenceNotes({
-            results,
-            verifyRan: report !== undefined,
-            webPort: this.options.webPort(),
-            projectSlug: project.slug,
+      if (!this.evidenceNotesWritten(run)) {
+        try {
+          await ctx.backlog.appendNotes(
+            run.taskId,
+            formatEvidenceNotes({
+              results,
+              verify,
+              webPort: this.options.webPort(),
+              projectSlug: project.slug,
+              taskId: run.taskId,
+              runId,
+            }),
+          );
+          store.appendEvent({
+            projectId: run.projectId,
             taskId: run.taskId,
-            runId,
-          }),
-        );
-      } catch (err) {
-        this.options.log?.(`could not append the evidence summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
+            kind: ENGINE_EVENT.evidenceNotesWritten,
+            payload: { runId },
+          });
+        } catch (err) {
+          this.options.log?.(`could not append the evidence summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
+        }
       }
       await ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.review);
     });
     this.setRunState(runId, RUN_STATE.awaitingHuman);
   }
 
-  /** The latest verify report saved on a verify step of the run, or undefined when there is none or it is not valid. */
-  private latestVerifyReport(runId: number): VerifyReport | undefined {
-    const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.verify);
-    if (stored === undefined) return undefined;
+  /** Whether an earlier attempt of the evidence step already appended this run's summary to the task notes. */
+  private evidenceNotesWritten(run: Run): boolean {
+    return this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .some((e) => e.kind === ENGINE_EVENT.evidenceNotesWritten && (e.payload as { runId?: number }).runId === run.id);
+  }
+
+  /** The report saved on the newest finished verify step of the run, and whether it was there and valid. */
+  private latestVerifyReport(runId: number): { report: VerifyReport | undefined; status: VerifyStatus } {
+    const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done);
+    if (stored === undefined) return { report: undefined, status: VERIFY_STATUS.missing };
     const parsed = storedVerifyReportSchema.safeParse(stored);
-    if (parsed.success) return parsed.data;
+    if (parsed.success) return { report: parsed.data, status: VERIFY_STATUS.ran };
     this.options.log?.(`the verify report of run ${runId} is not valid and was ignored: ${parsed.error.message}`);
-    return undefined;
+    return { report: undefined, status: VERIFY_STATUS.invalid };
   }
 
   /** Moves the run to blocked and tells the task why. Comment failures are logged, not thrown. */
