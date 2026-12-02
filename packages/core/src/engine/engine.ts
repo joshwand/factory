@@ -1,28 +1,47 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
+import path from "node:path";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import type { Budgets, Models, ProjectConfig } from "../config/schema.js";
+import { startDevServer, type DevServerHandle } from "../devserver/index.js";
+import { git } from "../git/exec.js";
 import { buildGuardHook } from "../guard/hook.js";
+import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
+import { buildChildEnv } from "../runner/env.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import { createRunWorktree, type CreateRunWorktreeOptions, type RunWorktree } from "../git/worktrees.js";
-import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
+import { discoverMcpServers, selectMcpServers, unusableMcpServersReason } from "../mcp/discovery.js";
+import {
+  FACTORY_ABORTED_SUBTYPE,
+  type McpServerConfig,
+  type SessionLimits,
+  type SessionResult,
+  type SessionRunInput,
+  type SessionRunner,
+} from "../runner/types.js";
 import type { Project, Run, Step, Store } from "../store/index.js";
 import {
   COMMENT_AUTHOR,
+  DEV_SERVER_LOG_FILE,
   ENGINE_EVENT,
   FACTORY_LIMIT_REASONS,
   INTERRUPTED_NOTE,
   LIMIT_SUBTYPES,
+  MAX_REPORTED_CHANGED_PATHS,
   MAX_STEP_ATTEMPTS,
+  NOT_A_TRANSCRIPT,
   REPLY_ERROR_CODE,
   RESUMABLE_RUN_STATES,
   RUN_REPLIED_EVENT,
   RUN_STATE,
+  RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
   STEP_ROLE,
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
+  TRANSCRIPT_MTIME_SLACK_MS,
   UNKNOWN_SESSION_ID,
+  VERIFY_BLOCK,
   VERIFY_STATUS,
   backlogRevertedComment,
   blockedComment,
@@ -37,25 +56,28 @@ import {
 } from "./constants.js";
 import {
   buildEvidenceResults,
+  checkArtifact,
   captureFactoryFiles,
   formatEvidenceNotes,
   renderEvidenceMarkdown,
   trustedEvidenceFolder,
   writeEvidenceFile,
 } from "./evidence.js";
-import { replyableQuestions } from "./open-questions.js";
+import { replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
 import { BlockRun, evidenceOutputDir, prepareWorktree } from "./prepare.js";
 import {
   buildImplementPrompt,
+  buildVerifyPrompt,
+  devServerRestartedNote,
   formatMissingSummaryNotes,
   formatSummaryNotes,
   implementSummarySchema,
   type ImplementSummary,
 } from "./prompt.js";
 import { taskItems } from "./task-items.js";
-import { storedVerifyReportSchema, type VerifyReport } from "./verify-report.js";
+import { storedVerifyReportSchema, verifyReportSchema, type VerifyReport } from "./verify-report.js";
 
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan">;
@@ -89,6 +111,10 @@ export interface RunEngineOptions {
   env?: NodeJS.ProcessEnv;
   /** The port the web app listens on, for the run page link written to task notes; read when the link is built. */
   webPort: () => number;
+  /** How long the verify step waits for the dev server to answer; defaults to the dev server module's own timeout. */
+  devServerReadyTimeoutMs?: number;
+  /** Home folder that holds `.claude.json`, where MCP servers are discovered; defaults to the process's home. */
+  homeDir?: string;
   /** Called for engine diagnostics that have no other home (such as a failed comment write). */
   log?: (message: string) => void;
 }
@@ -255,8 +281,11 @@ export class RunEngine {
       }
       currentStep = STEP_ROLE.implement;
       if (await this.implement(initial.id, ctx)) {
-        currentStep = STEP_ROLE.evidence;
-        await this.runEvidence(initial.id, ctx);
+        currentStep = STEP_ROLE.verify;
+        if (await this.verify(initial.id, ctx)) {
+          currentStep = STEP_ROLE.evidence;
+          await this.runEvidence(initial.id, ctx);
+        }
       }
     } catch (err) {
       if (this.abort?.signal.aborted) return;
@@ -317,13 +346,54 @@ export class RunEngine {
     });
   }
 
-  /** Runs or resumes the implement step. Returns true when it has finished and the evidence step is due, false when the run waits for the operator. */
+  /** Runs or resumes the implement step. Returns true when it has finished and the next step is due, false when the run waits for the operator. */
   private async implement(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
+    return this.runAskableStep<ImplementSummary>(runId, ctx, {
+      role: STEP_ROLE.implement,
+      runState: RUN_STATE.implement,
+      session: async (step, s) => {
+        const run = store.getRun(runId)!;
+        const model = (ctx.config.models ?? this.options.models).implement;
+        store.updateStep(step.id, { model });
+        const worktreePath = run.worktreePath!;
+        const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.implement);
+        const result = await this.runAgentStep(step, {
+          taskId: run.taskId,
+          role: STEP_ROLE.implement,
+          title: s.task.title,
+          prompt: s.composePrompt((resumeNote) => buildImplementPrompt(s.task, s.evidenceDir, resumeNote)),
+          cwd: worktreePath,
+          model,
+          resumeSessionId: s.resumeSessionId,
+          extraEnvAllow: ctx.config.worktree.envAllow,
+          outputSchema: implementSummarySchema,
+          preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
+          extraMcpServers,
+          limits: s.limits,
+        });
+        if (result.kind === "result") {
+          await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
+        }
+        return result;
+      },
+    });
+  }
+
+  /**
+   * Runs or resumes a step whose agent may ask the operator a question (implement or verify). A step
+   * that already finished is not rerun. A step that asked waits for the reply and then resumes the
+   * asking session with it; an interrupted step resumes its session with a note, at most
+   * MAX_STEP_ATTEMPTS times since the last question. Returns true when the step has finished and the
+   * next one is due, false when the run waits for the operator.
+   */
+  private async runAskableStep<T>(runId: number, ctx: EngineProject, spec: AskableStepSpec<T>): Promise<boolean> {
+    const { store } = this.options;
+    const { role } = spec;
     const run = store.getRun(runId)!;
-    const previous = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.implement);
+    const previous = store.listSteps(runId).filter((s) => s.role === role);
     if (previous.some((s) => s.state === STEP_STATE.done)) {
-      // A finished session is never rerun; only the evidence step was cut short.
+      // A finished session is never rerun; only a later step was cut short.
       return true;
     }
     const last = previous.at(-1);
@@ -345,55 +415,36 @@ export class RunEngine {
     }
     const attemptsSinceAsked = previous.length - (lastAskedIndex + 1);
     if (attemptsSinceAsked >= MAX_STEP_ATTEMPTS) {
-      throw new BlockRun(`implement was interrupted ${attemptsSinceAsked} times; not rerunning`);
+      throw new BlockRun(`${role} was interrupted ${attemptsSinceAsked} times; not rerunning`);
     }
     const interruptedBefore = last?.state === STEP_STATE.interrupted;
     const resumeSessionId =
       last?.state === STEP_STATE.asked || interruptedBefore ? (last?.sessionId ?? lastAsked?.sessionId ?? undefined) : undefined;
 
-    const { config } = ctx;
-    const budgets = { ...this.options.budgets, ...config.budgets };
-    const models = config.models ?? this.options.models;
+    const budgets = { ...this.options.budgets, ...ctx.config.budgets };
     const remainingUsd = budgets.perRunUsd - store.getRunCostUsd(runId);
     if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
 
     const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
     const evidenceDir = evidenceOutputDir(this.options.factoryHome, runId);
     await mkdir(evidenceDir, { recursive: true });
-    let prompt: string;
-    if (reply !== undefined && last?.state === STEP_STATE.asked) prompt = replyPrompt(reply);
-    else if (reply !== undefined && interruptedBefore) prompt = `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}`;
-    else prompt = buildImplementPrompt(task, evidenceDir, interruptedBefore ? INTERRUPTED_NOTE : undefined);
+    const composePrompt = (fresh: (resumeNote?: string) => string, replyAddendum?: string): string => {
+      const addendum = replyAddendum ? `\n\n${replyAddendum}` : "";
+      if (reply !== undefined && last?.state === STEP_STATE.asked) return `${replyPrompt(reply)}${addendum}`;
+      if (reply !== undefined && interruptedBefore) return `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}${addendum}`;
+      return fresh(interruptedBefore ? INTERRUPTED_NOTE : undefined);
+    };
 
+    const limits: SessionLimits = {
+      maxTurns: budgets.perStepTurns,
+      maxBudgetUsd: remainingUsd,
+      wallClockMs: minutesToMs(budgets.perStepMinutes),
+    };
     const outcome = await this.step(
       runId,
-      STEP_ROLE.implement,
-      RUN_STATE.implement,
-      async (step) => {
-        store.updateStep(step.id, { model: models.implement });
-        const worktreePath = run.worktreePath!;
-        const result = await this.runAgentStep(step, {
-          taskId: run.taskId,
-          role: STEP_ROLE.implement,
-          title: task.title,
-          prompt,
-          cwd: worktreePath,
-          model: models.implement,
-          resumeSessionId,
-          extraEnvAllow: config.worktree.envAllow,
-          outputSchema: implementSummarySchema,
-          preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
-          limits: {
-            maxTurns: budgets.perStepTurns,
-            maxBudgetUsd: remainingUsd,
-            wallClockMs: minutesToMs(budgets.perStepMinutes),
-          },
-        });
-        if (result.kind === "result") {
-          await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
-        }
-        return result;
-      },
+      role,
+      spec.runState,
+      (step) => spec.session(step, { task, evidenceDir, composePrompt, resumeSessionId, limits }),
       (result) => (result.kind === "asked" ? STEP_STATE.asked : STEP_STATE.done),
     );
 
@@ -404,6 +455,206 @@ export class RunEngine {
       return false;
     }
     return true;
+  }
+
+  /** The MCP servers the project's config allows a step, found by name in the project's and the user's Claude files. */
+  private async stepMcpServers(ctx: EngineProject, role: "implement" | "verify"): Promise<Record<string, McpServerConfig>> {
+    const policy = ctx.config.steps[role]?.mcp;
+    if (!policy || policy.allow.length === 0) return {};
+    let discovered;
+    try {
+      discovered = await discoverMcpServers({ projectPath: ctx.path, homeDir: this.options.homeDir });
+    } catch (err) {
+      throw new BlockRun(describe(err));
+    }
+    const selected = selectMcpServers(discovered, policy);
+    if (selected.missing.length > 0 || Object.keys(selected.invalid).length > 0) {
+      throw new BlockRun(unusableMcpServersReason(role, selected));
+    }
+    return selected.servers;
+  }
+
+  /**
+   * Runs or resumes the verify step. Returns true when it has finished and the evidence step is due,
+   * false when the run waits for the operator. Factory starts the configured dev server first and stops
+   * it when the session ends; afterwards it blocks the run when the worktree changed, saves the
+   * validated report on the step and enforces the test rerun.
+   */
+  private async verify(runId: number, ctx: EngineProject): Promise<boolean> {
+    const { store } = this.options;
+    return this.runAskableStep<VerifyReport>(runId, ctx, {
+      role: STEP_ROLE.verify,
+      runState: RUN_STATE.verify,
+      session: async (step, s) => {
+        const run = store.getRun(runId)!;
+        const { config } = ctx;
+        const model = (config.models ?? this.options.models).verify ?? (config.models ?? this.options.models).implement;
+        store.updateStep(step.id, { model });
+        const worktreePath = run.worktreePath!;
+        const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.verify);
+        const app = config.verify.app;
+        let devServer: DevServerHandle | undefined;
+        try {
+          if (app?.start) devServer = await this.startVerifyDevServer(ctx, app.start, app.url, worktreePath, s.evidenceDir);
+          const before = await this.verifyBaseline(run, worktreePath);
+          const appUrl = devServer?.url ?? app?.url;
+          const diff = await git(worktreePath, ["diff", run.baseSha!]);
+          const prompt = s.composePrompt(
+            (resumeNote) =>
+              buildVerifyPrompt({
+                task: s.task,
+                evidenceDir: s.evidenceDir,
+                baseSha: run.baseSha!,
+                diff,
+                appUrl,
+                devServerStarted: devServer !== undefined,
+                testCommand: config.verify.tests,
+                appInstructions: app?.instructions,
+                resumeNote,
+              }),
+            devServer && appUrl ? devServerRestartedNote(appUrl) : undefined,
+          );
+          let outcome: AgentStepOutcome<VerifyReport>;
+          try {
+            outcome = await this.runAgentStep(step, {
+              taskId: run.taskId,
+              role: STEP_ROLE.verify,
+              title: s.task.title,
+              prompt,
+              cwd: worktreePath,
+              model,
+              resumeSessionId: s.resumeSessionId,
+              extraEnvAllow: config.worktree.envAllow,
+              outputSchema: verifyReportSchema,
+              preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: s.evidenceDir })],
+              extraMcpServers,
+              limits: s.limits,
+            });
+          } catch (err) {
+            if (err instanceof EngineAborted || this.abort?.signal.aborted) throw err;
+            // A failed or limited session may still have changed the worktree; say so next to the original reason.
+            const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
+            throw problem ? new BlockRun(`${describe(err)}; ${problem}`) : err;
+          }
+          const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
+          let reportError: unknown;
+          if (outcome.kind === "result") {
+            try {
+              await this.recordVerifyOutcome(step, outcome.result, ctx);
+            } catch (err) {
+              reportError = err;
+            }
+          }
+          if (reportError !== undefined && problem) throw new BlockRun(`${describe(reportError)}; ${problem}`);
+          if (reportError !== undefined) throw reportError;
+          if (problem) throw new BlockRun(problem);
+          return outcome;
+        } finally {
+          await devServer?.stop();
+        }
+      },
+    });
+  }
+
+  /** Starts the project's dev server for the verify session; a failure to start blocks the run, an engine stop interrupts the step. */
+  private async startVerifyDevServer(
+    ctx: EngineProject,
+    start: string,
+    url: string,
+    worktreePath: string,
+    evidenceDir: string,
+  ): Promise<DevServerHandle> {
+    const starting = startDevServer({
+      start,
+      url,
+      cwd: worktreePath,
+      env: buildChildEnv(this.options.env ?? process.env, ctx.config.worktree.envAllow),
+      logPath: path.join(evidenceDir, DEV_SERVER_LOG_FILE),
+      readyTimeoutMs: this.options.devServerReadyTimeoutMs,
+    });
+    const signal = this.abort?.signal;
+    const aborted = new Promise<never>((_, reject) => {
+      if (signal?.aborted) reject(new EngineAborted());
+      signal?.addEventListener("abort", () => reject(new EngineAborted()), { once: true });
+    });
+    try {
+      return await Promise.race([starting, aborted]);
+    } catch (err) {
+      // Whatever ends the wait, a server that still comes up is stopped.
+      starting.then((handle) => handle.stop(), () => undefined);
+      if (err instanceof EngineAborted) throw err;
+      throw new BlockRun(VERIFY_BLOCK.devServer(describe(err)));
+    }
+  }
+
+  /**
+   * The worktree state the verify step compares against. The run's first verify attempt takes it, after
+   * the dev server is ready, and stores it as an event; every later attempt (after an interruption, a
+   * restart or a reply) reuses it, so an edit made before the interruption is still caught.
+   */
+  private async verifyBaseline(run: Run, worktreePath: string): Promise<WorktreeSnapshot> {
+    const { store } = this.options;
+    const stored = store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => e.kind === ENGINE_EVENT.verifyBaseline && (e.payload as { runId?: number }).runId === run.id)
+      .at(-1);
+    if (stored) return (stored.payload as { snapshot: WorktreeSnapshot }).snapshot;
+    const snapshot = await snapshotWorktree(worktreePath);
+    store.appendEvent({
+      projectId: run.projectId,
+      taskId: run.taskId,
+      kind: ENGINE_EVENT.verifyBaseline,
+      payload: { runId: run.id, snapshot },
+    });
+    return snapshot;
+  }
+
+  /**
+   * After a verify session, however it ended: reverts backlog edits as after implement, and compares the
+   * worktree with the baseline (the verify agent may write only to the evidence folder). The comparison
+   * is taken first so the revert cannot hide a change. Returns the block reason, or undefined when all is
+   * clean.
+   */
+  private async worktreeProblem(worktreePath: string, before: WorktreeSnapshot, runId: number, ctx: EngineProject): Promise<string | undefined> {
+    const changed = await worktreeChanges(worktreePath, before, await snapshotWorktree(worktreePath));
+    const problems: string[] = [];
+    try {
+      await this.revertBacklogEdits(runId, ctx);
+    } catch (err) {
+      problems.push(describe(err));
+    }
+    if (changed.length > 0) {
+      const shown = changed.slice(0, MAX_REPORTED_CHANGED_PATHS);
+      problems.unshift(VERIFY_BLOCK.worktreeChanged(shown, changed.length - shown.length));
+    }
+    return problems.length > 0 ? problems.join("; ") : undefined;
+  }
+
+  /** Saves the validated report on the verify step, then enforces the test rerun when the project configures one. */
+  private async recordVerifyOutcome(step: Step, result: SessionResult<VerifyReport>, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const output = result.output;
+    if (output?.ok !== true) throw new BlockRun(VERIFY_BLOCK.noReport(output && !output.ok ? output.message : undefined));
+    store.saveStepOutput(step.id, output.value);
+    const command = ctx.config.verify.tests;
+    if (command === undefined) return;
+    const { testRun } = output.value;
+    if (!testRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
+    const problems: string[] = [];
+    if (testRun.command.trim() !== command.trim()) problems.push(VERIFY_BLOCK.testCommandMismatch(testRun.command.trim(), command.trim()));
+    if (testRun.exitCode !== 0) problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
+    const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId);
+    const transcript = await checkArtifact(root, testRun.transcript);
+    if (!transcript.ok) problems.push(VERIFY_BLOCK.testTranscript(testRun.transcript, transcript.reason));
+    else if (NOT_A_TRANSCRIPT.includes(transcript.path)) problems.push(VERIFY_BLOCK.testTranscriptNotAllowed(testRun.transcript));
+    else {
+      const info = await stat(path.join(root, transcript.path));
+      const firstStart = store.listSteps(step.runId).find((s) => s.role === STEP_ROLE.verify)?.startedAt ?? step.startedAt ?? 0;
+      if (info.size === 0 || info.mtimeMs < firstStart - TRANSCRIPT_MTIME_SLACK_MS) {
+        problems.push(VERIFY_BLOCK.testTranscriptStale(testRun.transcript));
+      }
+    }
+    if (problems.length > 0) throw new BlockRun(problems.join("; "));
   }
 
   /** The operator's reply to the questions asked in a step, or undefined while any of them is unanswered. */
@@ -421,15 +672,19 @@ export class RunEngine {
    */
   private async runAgentStep<T>(
     step: Step,
-    input: Omit<SessionRunInput<T>, "stepId" | "step" | "mcpServers" | "signal"> & { role: string },
+    input: Omit<SessionRunInput<T>, "stepId" | "step" | "mcpServers" | "signal"> & {
+      role: string;
+      /** MCP servers the project's config allows this step, added to factory's question server. */
+      extraMcpServers?: Record<string, McpServerConfig>;
+    },
   ): Promise<AgentStepOutcome<T>> {
-    const { role, ...rest } = input;
+    const { role, extraMcpServers, ...rest } = input;
     const collector = createQuestionCollector();
     const result = await this.options.runner.run<T>({
       ...rest,
       stepId: step.id,
       step: role,
-      mcpServers: collector.mcpServers,
+      mcpServers: { ...extraMcpServers, ...collector.mcpServers },
       signal: this.abort?.signal,
     });
     for (const question of collector.questions) {
@@ -458,8 +713,8 @@ export class RunEngine {
   }
 
   /**
-   * Records the operator's reply to the open questions of a run's asked implement step, puts the run
-   * back in the implement state and starts the engine; the next implement step resumes the asking session.
+   * Records the operator's reply to the open questions of a run's asked step (implement or verify), puts
+   * the run back in that step's state and starts the engine; the next attempt resumes the asking session.
    * Throws ReplyError when the run cannot take a reply.
    */
   async reply(runId: number, text: string): Promise<void> {
@@ -471,13 +726,14 @@ export class RunEngine {
     if (run.state !== RUN_STATE.awaitingHuman) {
       throw new ReplyError(REPLY_ERROR_CODE.notWaiting, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
     }
-    const open = replyableQuestions(store, run);
-    if (open.length === 0) {
+    const target = replyTarget(store, run);
+    const open = target?.questions ?? [];
+    if (!target || open.length === 0) {
       throw new ReplyError(REPLY_ERROR_CODE.noOpenQuestion, `run ${runId} has no open question`);
     }
     store.transaction(() => {
       for (const q of open) store.answerQuestion(q.id, text);
-      this.setRunState(runId, RUN_STATE.implement);
+      this.setRunState(runId, RUN_STATE_FOR_ROLE[target.step.role]!);
       store.appendEvent({
         projectId: run.projectId,
         taskId: run.taskId,
@@ -495,13 +751,8 @@ export class RunEngine {
     this.kick();
   }
 
-  /** After a successful implement session: reverts backlog edits (commenting on them) and appends the summary to the notes. */
-  private async recordImplementOutcome(
-    runId: number,
-    stepSessionId: string | undefined,
-    result: SessionResult<ImplementSummary>,
-    ctx: EngineProject,
-  ): Promise<void> {
+  /** Reverts agent edits under the backlog folder and comments on them; blocks the run when they cannot be reverted. */
+  private async revertBacklogEdits(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
     const run = store.getRun(runId)!;
 
@@ -522,6 +773,19 @@ export class RunEngine {
       }
       await ctx.backlog.addComment(run.taskId, backlogRevertedComment(runId, check.paths), COMMENT_AUTHOR);
     }
+  }
+
+  /** After a successful implement session: reverts backlog edits (commenting on them) and appends the summary to the notes. */
+  private async recordImplementOutcome(
+    runId: number,
+    stepSessionId: string | undefined,
+    result: SessionResult<ImplementSummary>,
+    ctx: EngineProject,
+  ): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+
+    await this.revertBacklogEdits(runId, ctx);
 
     const sessionId = result.sessionId ?? stepSessionId ?? UNKNOWN_SESSION_ID;
     const output = result.output;
@@ -660,6 +924,29 @@ export class RunEngine {
       this.options.log?.(`could not comment on ${run.taskId} for blocked run ${runId}: ${describe(err)}`);
     }
   }
+}
+
+/** What differs between the agent steps that may ask the operator a question. */
+interface AskableStepSpec<T> {
+  role: string;
+  /** Run state while the step runs. */
+  runState: string;
+  /** Runs the session inside the step row's callback. */
+  session: (step: Step, input: AskableSession) => Promise<AgentStepOutcome<T>>;
+}
+
+/** What runAskableStep works out before the session starts. */
+interface AskableSession {
+  task: TaskDetail;
+  evidenceDir: string;
+  /**
+   * The prompt for this attempt: the operator's reply when the session resumes after a question (with
+   * the interruption note when it was also interrupted, and the addendum after it), otherwise
+   * `fresh(note)` where the note is set when an earlier attempt was interrupted.
+   */
+  composePrompt: (fresh: (resumeNote?: string) => string, replyAddendum?: string) => string;
+  resumeSessionId: string | undefined;
+  limits: SessionLimits;
 }
 
 /** What an agent step ended with: questions for the operator, or the session result. */

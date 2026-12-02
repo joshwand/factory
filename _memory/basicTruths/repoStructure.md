@@ -21,11 +21,17 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `engine/`: run state machine (`RunEngine`), one run at a time; `operator-question.ts`
     builds the in-process `factory` MCP server with the `ask_operator` tool.
   - `watcher/`: backlog `--watch` per project, task diffing, run trigger.
-  - `guard/`: agent guardrails (PreToolUse deny hook, post-step backlog-folder check, prompt notice).
+  - `guard/`: agent guardrails (PreToolUse deny hook with a verify mode that limits file tools to the
+    evidence folder, post-step backlog-folder check, worktree snapshot and comparison for the verify
+    step, prompt notice).
+  - `mcp/`: discovery of MCP server definitions by name from the project's `.mcp.json` and the user's
+    `~/.claude.json` (read only), and the per-step allow and deny selection.
   - `devserver/`: per-run port allocation and dev server process-group lifecycle.
   - `engine/evidence.ts` (evidence step helpers: artifact checks, results, evidence.md, notes
-    summary) and `engine/verify-report.ts` (the verify report schema) live in `engine/`.
-  - Planned: verifiers.
+    summary) and `engine/verify-report.ts` (the verify report schema) live in `engine/`;
+    the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
+    `engine/prompt.ts` (`buildVerifyPrompt`) and `engine/open-questions.ts` finding the asked
+    step (implement or verify) a reply answers.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager

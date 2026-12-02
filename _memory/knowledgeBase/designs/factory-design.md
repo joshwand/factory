@@ -118,7 +118,7 @@ trigger:
   assignee: "@factory"
   status: ready
 baseBranch: main
-models: { implement: sonnet, review: opus, fix: sonnet }
+models: { implement: sonnet, review: opus, fix: sonnet }   # verify: model for the verify step, default the implement model
 runners: { review: codex }       # default claude; see section 7
 budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
 review: { maxFixRounds: 2 }
@@ -132,8 +132,15 @@ verify:
     start: "./dev-webui.sh --port {port}"
     url: "http://127.0.0.1:{port}"
     instructions: "Use the verify-studio skill."
-    mcp: [chrome-devtools]
+steps:                           # per-step settings; MCP servers are found by name, see section 7
+  implement: { mcp: { allow: [], deny: [] } }
+  verify: { mcp: { allow: [chrome-devtools] } }
 ```
+
+`verify.app.start` is optional: without it factory starts nothing and gives the agent
+`url` as is. An old `verify` written as a list of steps is rejected with a message that
+says so. In `steps.<role>.mcp`, `allow: ["*"]` means every discovered server and `deny`
+removes names from that; with no setting a step gets no MCP server besides factory's own.
 
 `{port}` is a free port allocated per run, so a run's dev server does not collide
 with the user's own server or another run.
@@ -245,7 +252,10 @@ stateDiagram-v2
   requirements are met, that nothing else broke and the repo's working
   agreements were followed. It reruns the test suite as a backstop hard check,
   works through the verification plan, and packages the result in the evidence
-  format factory presents (section 8.3). A bare claim that tests pass is never
+  format factory presents (section 8.3). It can ask the operator a question like
+  implement, and the reply resumes it. A blocked verify (a failing test rerun,
+  a changed worktree) stops the run there: the evidence step does not run and the
+  run shows the block reason (user, 2026-12-01). A bare claim that tests pass is never
   taken as verification; the implementer's saved test output and the verify
   agent's rerun are.
 - **review**: a separate session on a different model reads the diff against base,
@@ -349,8 +359,24 @@ stateDiagram-v2
 - MCP servers are passed explicitly per step with strict MCP config, so the user
   source's MCP servers (chrome-devtools, screenpipe) and claude.ai connectors do not
   load into every step; the `tools` option does not remove MCP tools (spike Q4/Q5).
-  The project's `verify.app.mcp` list (for example chrome-devtools) is added
-  for the verify session only.
+  Factory finds server definitions by name, read only, in the project's `.mcp.json`
+  and the user's `~/.claude.json` (top-level `mcpServers` and the entry for the
+  project's main checkout; the project wins a name clash), and the project's
+  `steps.<role>.mcp` allow and deny lists pick which of them each step gets (for
+  example chrome-devtools for verify), added to factory's own `factory` server. With
+  no setting a step gets none. An allowed name that no file defines blocks the step
+  with a reason naming it, and one that is defined but unusable (for example an http
+  server with no url) blocks it with the reason (user, 2026-12-01). Factory never
+  writes either file. A name defined in more than one place resolves project
+  `.mcp.json` first, then the user's entry for the project's main checkout, then the
+  user's top-level servers; Claude Code's own order differs. Factory also does not apply
+  Claude Code's MCP approval lists (the allow and deny lists in its settings): factory.yml
+  is the only gate. It does not expand `${VAR}` placeholders itself. The bundled Claude
+  Code binary has `${VAR}` expansion for the command, args, env, url and headers of
+  stdio, sse and http server configs (strings in the binary show it, and report "Missing
+  environment variables" otherwise); A live run has not confirmed that it applies to
+  servers passed through the SDK, and any expansion would read the step's allowlisted
+  environment (`worktree.envAllow`), not the full environment.
 - The user source also brings the user's skills, plugins, agents and SessionStart
   hooks (spike Q5: 83 slash commands with `user` against 56 without). Accepted for
   now under the 2026-11-28 decision; this is the first thing to drop if run metrics
@@ -496,14 +522,33 @@ its own agent guidance (CLAUDE.md, AGENTS.md). The verify agent reads the task
 and the repo to decide what evidence to produce and how. When the repo has no
 such guidance, the agent does its best from the code and says in its write-up
 that the repo would benefit from a verification skill. The project's config
-supplies only what factory itself has to act on: the test command, and under
+supplies only what factory itself has to act on: the test command, under
 `verify.app` an optional dev server command that factory starts first (with its
-URL), MCP servers for the session, and a pointer to the repo's guidance.
+URL) and a pointer to the repo's guidance, and, under `steps.verify.mcp`, which
+MCP servers the session gets.
 
-The verify agent reruns the test suite as a backstop (a failure blocks the run
-regardless of anything else) and cites an artifact (screenshot, recording,
-transcript, test output) for each result; a result without one is `fail`. It
-may write only to the run's evidence folder, never to the worktree.
+The verify agent reruns the test suite as a backstop and cites an artifact
+(screenshot, recording, transcript, test output) for each result; a result
+without one is `fail`. The rerun is reported in the report's `testRun` (command,
+exit code and the transcript's path in the evidence folder). When `verify.tests`
+is set, factory blocks the run if `testRun` is missing, the exit code is not 0
+or the transcript is not a real file in the evidence folder, regardless of
+anything else; factory running the command itself may come later (user,
+2026-12-01). The agent may write only to the run's evidence folder, never to the
+worktree: the guard hook limits its file tools to that folder, and because Bash
+cannot be limited by pattern, factory compares the worktree before and after the
+session (HEAD, and every changed or untracked file that git does not ignore) and
+blocks the run, listing the paths, if anything differs. The comparison also covers
+git state that `git status` does not show: files marked assume-unchanged or
+skip-worktree, the shared git dir's `info/exclude` and `hooks`, and the branch HEAD
+names. It is made against a baseline taken once per run, after the dev server is ready
+on the first attempt, so an edit before an interruption is still caught and files the
+dev server writes at startup are not counted; the check also runs when the session
+fails or hits a limit, and the block reason lists the paths next to the original reason.
+The rerun's `command` must equal `verify.tests`, and the transcript must be non-empty,
+written during the verify step, and not factory's dev server log or the implementer's
+`verification-plan.md` (which the guard also refuses to let verify change). The dev server's log
+goes into the evidence folder as `dev-server.log`.
 
 A project-owned pipeline such as vsagent's `pnpm verify-cloud` (E2B desktop VM)
 runs because the repo's guidance tells the verify agent to use it; there is no

@@ -6,7 +6,7 @@ import { git } from "../git/exec.js";
 import { gitIn, makeGitRepo } from "../watcher/test-helpers.js";
 import { PLAN_FILE_NOTE } from "./constants.js";
 import { checkPlanFile } from "./plan-file.js";
-import { VERIFICATION_PLAN_FILE } from "./prompt.js";
+import { VERIFICATION_PLAN_FILE } from "./constants.js";
 
 const SECONDS = 1000;
 let repo: string;

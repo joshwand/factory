@@ -12,6 +12,14 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
   const artifacts = z
     .array(pathSchema)
     .describe(`Files in the evidence folder that show the result, as paths relative to it. ${RESERVED_NAMES_DESCRIPTION}`);
+  const testRun = z
+    .object({
+      command: z.string().min(1).describe("The test command you ran, as you ran it"),
+      exitCode: z.number().int().describe("Its exit code"),
+      transcript: pathSchema.describe(`The file in the evidence folder that holds the command's full output, as a path relative to it. ${RESERVED_NAMES_DESCRIPTION}`),
+    })
+    .optional()
+    .describe("The rerun of the project's configured test command. Required when the prompt names a test command");
   return z.object({
     writeUp: z.string().describe("Markdown write-up of the verification for the human reviewer"),
     criteria: z
@@ -35,6 +43,7 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
         }),
       )
       .describe("Regression and working-agreement checks"),
+    testRun,
   });
 }
 

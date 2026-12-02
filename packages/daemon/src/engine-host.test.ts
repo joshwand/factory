@@ -33,10 +33,18 @@ const okResult: SessionResult = {
   costUsd: 0.01,
 };
 
+/** What a verify session returns: a valid report with nothing in it. */
+const verifyResult: SessionResult = {
+  ...okResult,
+  output: { ok: true, value: { writeUp: "verified", criteria: [], checks: [] } },
+};
+
 class FakeRunner implements SessionRunner {
+  /** Inputs of implement sessions; verify sessions answer with an empty report and are not recorded. */
   inputs: SessionRunInput[] = [];
   constructor(private readonly behavior: (input: SessionRunInput) => Promise<SessionResult> = async () => okResult) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
+    if (input.step === "verify") return verifyResult as SessionResult<T>;
     this.inputs.push(input as SessionRunInput);
     return (await this.behavior(input as SessionRunInput)) as SessionResult<T>;
   }

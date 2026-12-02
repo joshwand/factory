@@ -7,11 +7,11 @@ This file records implemented behavior; keep approved plans in the design doc.
 Implemented so far: library modules in `packages/core` and the `factoryd` process
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
-run engine takes each run through claim, worktree, prepare, implement and evidence to
+run engine takes each run through claim, worktree, prepare, implement, verify and evidence to
 awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 one POST route for replies) and the web app's board and runs views. There is no
-verify or review step yet.
+review step yet.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -22,7 +22,14 @@ verify or review step yet.
   `.backlog/config.yml` (honouring `backlog_directory`). Every `statusMap` value must
   be one of the project's statuses. An invalid project comes back disabled with typed
   errors naming file and field; other projects still load. Per-project `models` and
-  `budgets` are not merged with the global ones by the loader.
+  `budgets` are not merged with the global ones by the loader. `models.verify` is
+  optional and the engine falls back to the same block's `implement` model. `verify`
+  is `{tests?: string, app?: {start?: string, url: string, instructions?: string}}`
+  (an old list-shaped `verify` is rejected with a message saying so; `url` is
+  required when `app` is given, and a `{port}` in it needs `start`; `verify`, `verify.app`
+  and the `steps` blocks reject unknown keys, so a typo is an error, and `verify.app.mcp`
+  gets a message pointing at `steps.verify.mcp`). `steps.implement` and `steps.verify` each take
+  `mcp: {allow: string[], deny: string[]}` (see MCP discovery).
 - **Store** (`store/`): one SQLite file, WAL, foreign keys on, migrations tracked in
   `PRAGMA user_version`. Timestamps are epoch milliseconds. Tables: projects,
   task_snapshots, runs, steps (session metrics are columns on steps; no sessions
@@ -147,8 +154,8 @@ verify or review step yet.
   returns `questions`: each with id, stepId, question, askedAt, reply, repliedAt and
   `open` (true when a reply can answer it now), oldest first. `open` comes from the core
   function `replyableQuestions(store, run)`, the same rule `RunEngine.reply` uses: the run
-  is `awaiting-human` and the question has no reply and belongs to the latest implement
-  step, which is `asked`.
+  is `awaiting-human` and the question has no reply and belongs to the latest implement or
+  verify step, which is `asked`.
   The diff route runs `diffRun` in the project's main checkout with the run branch
   and a base branch from an injectable resolver (default: `baseBranch` from the
   project's factory.yml via `loadProject`), starting from the run's `baseSha` when
@@ -325,8 +332,22 @@ verify or review step yet.
   `DevServerTimeoutError`; both stop the group first. `stop()` is memoized: SIGTERM
   to the group only while the leader is unreaped, then after a 5 s grace SIGKILL to
   the group if any member remains. There is no retry if the server loses the port
-  race after allocation. Not yet used by a verifier (TASK-15).
-- **Guard** (`guard/`): not yet wired into the engine (TASK-26 does that).
+  race after allocation. The verify step starts it (see Engine).
+- **MCP discovery** (`mcp/`): `discoverMcpServers({projectPath, homeDir?})` reads server
+  definitions by name, read only, from the user's `~/.claude.json` (top-level `mcpServers`,
+  then `projects[<main checkout path>].mcpServers`, tried under the path as given and its
+  realpath) and the project's `.mcp.json` (`mcpServers`); the project wins a name clash. It
+  converts them to the SDK's stdio, sse and http shapes and ignores a definition with no
+  command or url; a file that exists but is not valid JSON throws `McpDiscoveryError`. Order on a name clash: project `.mcp.json`, then the user's per-project
+  entry, then the user's top level. `discoverMcpServers` returns `{servers, invalid}`: a definition
+  that cannot be used is in `invalid` with its reason and still shadows lower sources, and the block
+  reason says "defined but invalid (<reason>)" instead of "not found".
+  `selectMcpServers(discovered, policy)` applies a step's `allow` (`"*"` is every
+  discovered server) and `deny`, and lists allowed names nothing defines as `missing`. The
+  engine only runs discovery for a step whose policy has a non-empty `allow`. `homeDir`
+  defaults to the home of the running process (`RunEngineOptions.homeDir` overrides it).
+  Factory never writes either file.
+- **Guard** (`guard/`): used by the implement and verify steps.
   `checkBacklogUntouched({worktreePath, baseRef, backlogDir})` (backlogDir relative to
   the worktree, baseRef the run's fork point) collects paths under the backlog folder
   that differ from base (`git diff --name-only <base>` plus untracked files); if any,
@@ -342,7 +363,16 @@ verify or review step yet.
   command finds a simple command `git ... push` (skipping env assignments, common
   prefixes like sudo/env/xargs, git global options, and recursing into `sh -c`).
   Aliases, scripts, eval and expansions are not seen, so the hook is an early warning
-  and the post-step check is the real guard. `buildPromptHeader` appends
+  and the post-step check is the real guard. With `verifyEvidenceDir` the hook is in verify
+  mode: file tools are denied everywhere except inside that folder (realpath'd, so a
+  symlink out of it is denied), and the worktree gets no file-tool writes at all.
+  `snapshotWorktree(path)` (plain JSON) also records the branch ref HEAD names, the flag and content hash of tracked files
+  `git ls-files -v` marks other than ordinary (assume-unchanged, skip-worktree), and hashes of the shared git
+  dir's `info/exclude` and `hooks`; status runs with `--ignore-submodules=none`. It records HEAD plus, for every path `git status --porcelain -z
+  --untracked-files=all` lists (tracked changes and untracked, non-ignored files), its status
+  code and a content hash; `worktreeChanges(path, before, after)` returns the sorted paths
+  that differ (also the paths of commits made in between, or a note when HEAD moved without
+  a path change). Git-ignored output (node_modules, dist) is not part of it. `buildPromptHeader` appends
   `FACTORY_TASK_OWNERSHIP_NOTICE` (factory owns status and notes; do not run writing
   backlog commands or edit the backlog folder) to every step prompt.
 - **Engine** (`engine/`): `RunEngine({store, runner, factoryHome, factoryVersion,
@@ -350,7 +380,7 @@ verify or review step yet.
   `SessionRunInput.signal`, leaves that step `interrupted` and the run resumable, and
   starts no further step), `kick()`, `drain()` and
   `processNext()`. One run at a time: a run mid-flight (`claimed`, `worktree`,
-  `prepare`, `implement`, `evidence`) is resumed before the oldest `queued` one. Each step writes the run
+  `prepare`, `implement`, `verify`, `evidence`) is resumed before the oldest `queued` one. Each step writes the run
   state (`run.stateChanged` event) and a `running` step row in one transaction
   before acting, then marks the step `done` or `failed`. Steps: `claim` (task to the
   `active` status, comment `executor: factory <version>` / `run: <id>` /
@@ -378,7 +408,9 @@ verify or review step yet.
   `{changed, verified, left, verificationPlan, evidence}` passed as `outputSchema`; limits from
   project budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so
   far; `extraEnvAllow` = `worktree.envAllow`; `preToolUseHooks` = the guard hook for
-  the worktree and the project's `backlogDir`). After a successful session, inside
+  the worktree and the project's `backlogDir`; `extraMcpServers` from `steps.implement.mcp`,
+  none by default). The ask, reply and resume logic is one helper (`runAskableStep`)
+  parameterised by role, used by implement and verify. After a successful session, inside
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
@@ -411,14 +443,43 @@ verify or review step yet.
   its own run's plan and not restate the existing one; the interrupted-step note says
   `verification-plan.md` may already exist and must not be overwritten (check with `test -e`). The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
-  A finished implement that asked nothing runs the `evidence` step (run state `evidence`, plain
+  A finished implement that asked nothing runs the `verify` step (run state `verify`, an agent
+  session in the worktree; role `verify`, model `models.verify` or the implement model, the
+  same limits as implement). Before the session: `steps.verify.mcp` servers are resolved (an
+  allowed name that is not found blocks the step with `MCP server "<name>" allowed for the
+  verify step was not found in .mcp.json or ~/.claude.json`), the worktree is snapshotted and,
+  when `verify.app.start` is set, the dev server starts on a free port with the child env
+  allowlist (`worktree.envAllow` added), logging to `dev-server.log` in the evidence folder; a
+  failure to start or become ready blocks the run (an engine stop during startup interrupts the
+  step). The prompt (`buildVerifyPrompt`) has the task title, description, numbered acceptance
+  criteria and DoD (the numbers the evidence step stores), the task's implementation plan field
+  with a pointer to `verification-plan.md`, the diff against `baseSha` (capped at
+  `VERIFY_DIFF_MAX_CHARS`, with a note when cut), the app URL, `verify.app.instructions`, the
+  `verify.tests` command with the instruction to rerun it and report `testRun`, the evidence
+  folder as the only place file tools may write (guard verify mode), the reserved names, the
+  ask instruction, the three jobs, and the instruction to work out how to exercise the app from
+  the repo's guidance and to say so and suggest a verification skill when there is none. The
+  structured output is `verifyReportSchema` (write-up, criteria, checks, optional `testRun
+  {command, exitCode, transcript}`). After the session, in the step: the worktree is compared
+  with the run's baseline snapshot (taken after the dev server is ready by the first verify attempt and stored as
+  the event `run.verifyBaseline`, then reused by every later attempt; the comparison also runs when the session
+  fails, hits a limit or returns no valid report, and its paths are added to that reason; any change blocks the run, listing up to 20 paths; the check runs before the
+  backlog revert so the revert cannot hide it), `checkBacklogUntouched` runs as after implement,
+  a result without a valid structured report blocks the run, the valid report is saved on the
+  step (`saveStepOutput`), and when `verify.tests` is set a missing `testRun`, a non-zero exit
+  code, a `testRun.command` that differs from `verify.tests` (after trimming), or a transcript that is
+  not a real file inside the evidence folder (`checkArtifact`), is empty, was last written before the
+  first verify attempt started, or is `dev-server.log` or `verification-plan.md`, blocks the run. In verify
+  mode the guard hook also denies writes to `verification-plan.md`. The dev server is stopped in a `finally` and on engine stop. When verify
+  blocks, the evidence step does not run. On a resumed session after a reply the dev server is
+  started again and the reply prompt says its URL changed. Then the `evidence` step runs (run state `evidence`, plain
   code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds
   after the engine is built). It (1) empties and refills `<evidence>/factory/` with
   `git-log.txt` (`git log --oneline <base>..HEAD`), `diffstat.txt`, `git-status.txt` and a copy of the prepare logs
   (a symlink planted at `factory/` or `evidence.md` is removed, never written through; an
   evidence folder that is itself a symlink, or sits below one, blocks the run); (2) reads the
-  newest `verify` step's `output` (`verifyReportSchema`; TASK-15 writes it, nothing does yet, so
-  every item is "no result reported" for now), checks each cited artifact (relative, real path
+  newest finished `verify` step's `output` (`verifyReportSchema`, read back with
+  `storedVerifyReportSchema`; a `testRun` is shown in `evidence.md` under "Test rerun"), checks each cited artifact (relative, real path
   inside the evidence folder, regular file), drops bad ones with the reason in the note and turns
   a pass without a valid artifact into a fail, and adds a fail "no result reported" for every
   acceptance criterion and DoD item the report omits (matched by kind and 1-based number, text
@@ -437,7 +498,7 @@ verify or review step yet.
   3 implement rows, then blocked; a done implement is never rerun (only the hand-off
   is repeated). Gap: a crash inside `createRunWorktree` before the path is saved
   makes the rerun fail on the existing branch and block. Started by factoryd (see below).
-  Operator questions: `runAgentStep` runs every agent step (implement today) with
+  Operator questions: `runAgentStep` runs every agent step (implement and verify) with
   `mcpServers` holding an in-process MCP server named `factory` (`operator-question.ts`)
   whose one tool, `ask_operator` (argument `question`; the server is created with
   `alwaysLoad: true`, so the tool is in the first prompt and not deferred behind
@@ -458,16 +519,16 @@ verify or review step yet.
   `asked` with no reply is not rerun; the run stays `awaiting-human`.
   `RunEngine.reply(runId, text)` throws `ReplyError` with a code: `not-found`,
   `empty-reply` (blank text), `not-waiting` (run not `awaiting-human`),
-  `no-open-question` (the latest implement step is not `asked`, or has no unanswered
+  `no-open-question` (the latest implement or verify step is not `asked`, or has no unanswered
   question) and `stopping` (the engine is shutting down). Otherwise, in one
   transaction, it stores the same reply on every open question of that latest asked
-  implement step, sets the run state to `implement` and appends a `run.replied`
+  step (`replyTarget`), sets the run state to that step's (`implement` or `verify`) and appends a `run.replied`
   event; then it comments `executor: factory` / `run: <id>` / `reply: <text>` on the
-  task (a failed write is logged) and calls `kick()`. The next implement step resumes
+  task (a failed write is logged) and calls `kick()`. The next attempt of that step resumes
   the asking session id with the prompt `The operator replied to your question:`
-  followed by the reply. An implement step interrupted after a reply is rerun with
-  the git-status note and the same reply again. The 3-attempt cap counts implement
-  rows since the last `asked` step. `kick()` during an active drain sets a pending
+  followed by the reply. A step interrupted after a reply is rerun with
+  the git-status note and the same reply again. The 3-attempt cap counts rows of that role
+  since the last `asked` step. `kick()` during an active drain sets a pending
   flag, so the drain runs again before it ends and a reply sent mid-drain is not lost.
   `EngineProject` carries `backlogDir` (from `LoadedProject.backlogDir`: the
   `backlog_directory` setting, otherwise `backlog` or `.backlog` by where the config

@@ -5,6 +5,7 @@ export const RUN_STATE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  verify: "verify",
   evidence: "evidence",
   awaitingHuman: "awaiting-human",
   blocked: "blocked",
@@ -16,6 +17,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.worktree,
   RUN_STATE.prepare,
   RUN_STATE.implement,
+  RUN_STATE.verify,
   RUN_STATE.evidence,
 ];
 
@@ -48,12 +50,23 @@ export const ENGINE_EVENT = {
   prepareFinished: "run.prepareFinished",
   /** The evidence step appended its summary to the task notes; keeps a rerun from appending it again. */
   evidenceNotesWritten: "run.evidenceNotesWritten",
+  /** The worktree state the verify step compares against; stored once, by the run's first verify attempt. */
+  verifyBaseline: "run.verifyBaseline",
 } as const;
 
 /** Author recorded on comments factory adds to tasks. */
 export const COMMENT_AUTHOR = "factory";
 
-/** An implement step is attempted at most this many times (first run plus reruns) before the run is blocked. */
+/** The agent steps that can stop and ask the operator a question. */
+export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.verify];
+
+/** The run state a reply puts the run in, so the asked step resumes: the state named for the step's role. */
+export const RUN_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
+  [STEP_ROLE.implement]: RUN_STATE.implement,
+  [STEP_ROLE.verify]: RUN_STATE.verify,
+};
+
+/** An agent step is attempted at most this many times (first run plus reruns) before the run is blocked. */
 export const MAX_STEP_ATTEMPTS = 3;
 
 /** SDK result subtypes that mean a limit ended the session. */
@@ -184,3 +197,37 @@ export const STRUCTURED_OUTPUT_FAILURE_SUBTYPE = "error_max_structured_output_re
 /** Blocked reason that keeps the questions the agent asked before it failed readable on the task. */
 export const blockedWithQuestionsReason = (reason: string, questions: readonly string[]): string =>
   `${reason}\nunanswered questions:\n${questions.map((q, i) => `${i + 1}. ${q}`).join("\n")}`;
+
+/** Name of the dev server's log inside the evidence folder (not a reserved name, so the report may cite it). */
+export const DEV_SERVER_LOG_FILE = "dev-server.log";
+
+/** The verify prompt includes the diff against base up to this many characters; the agent can run git diff for the rest. */
+export const VERIFY_DIFF_MAX_CHARS = 60_000;
+
+/** The block reason lists at most this many changed paths. */
+export const MAX_REPORTED_CHANGED_PATHS = 20;
+
+/** File in the run's evidence folder that holds the implementer's plan as it was before coding. */
+export const VERIFICATION_PLAN_FILE = "verification-plan.md";
+
+/** Files in the evidence folder that cannot stand as the test rerun's transcript: factory or the implementer wrote them. */
+export const NOT_A_TRANSCRIPT: readonly string[] = [DEV_SERVER_LOG_FILE, VERIFICATION_PLAN_FILE];
+
+/** File times can be rounded down by this much on some file systems, so a transcript counts as fresh from this long before the step started. */
+export const TRANSCRIPT_MTIME_SLACK_MS = 1_000;
+
+/** Why the verify step blocked the run, as it reads on the task. */
+export const VERIFY_BLOCK = {
+  worktreeChanged: (paths: readonly string[], more: number): string =>
+    `verify changed the worktree, which it may not (it may write only to the evidence folder). The changes may come from the agent, the test rerun or the dev server: ${paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
+  testCommandMismatch: (ran: string, configured: string): string =>
+    `the verify report says the test rerun ran \`${ran}\`, but verify.tests is \`${configured}\``,
+  testTranscriptStale: (cited: string): string => `the test rerun transcript "${cited}" is empty or was not written during the verify step`,
+  testTranscriptNotAllowed: (cited: string): string => `the test rerun transcript "${cited}" is a file factory or the implementer wrote`,
+  noReport: (failure: string | undefined): string =>
+    `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
+  testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,
+  testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
+  testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
+  devServer: (message: string): string => `the dev server did not start: ${message}`,
+} as const;

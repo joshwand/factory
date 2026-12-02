@@ -16,6 +16,8 @@ export const modelsSchema = z.object({
   implement: z.string().min(1).default("sonnet"),
   review: z.string().min(1).default("opus"),
   fix: z.string().min(1).default("sonnet"),
+  /** The verify step's model; the implement model when unset. */
+  verify: z.string().min(1).optional(),
 });
 export type Models = z.infer<typeof modelsSchema>;
 
@@ -35,23 +37,64 @@ export const globalConfigSchema = z.object({
 });
 export type GlobalConfig = z.infer<typeof globalConfigSchema>;
 
-export const verifyStepSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("commands"),
-    commands: z.array(z.string().min(1)).min(1),
-  }),
-  z.object({
-    kind: z.literal("agent-checklist"),
-    start: z.string().min(1),
-    url: z.string().min(1),
-    checklistFrom: z.string().min(1).default("acceptance-criteria"),
-  }),
-  z.object({
-    kind: z.literal("external"),
-    command: z.string().min(1),
-  }),
-]);
-export type VerifyStep = z.infer<typeof verifyStepSchema>;
+/** Shown when `verify` is the old list of verifier steps. */
+export const OLD_VERIFY_LIST_MESSAGE =
+  "verify must be a mapping with optional `tests` (a command) and `app` ({ start, url, instructions }); the old list of verify steps is no longer supported";
+
+/** Shown when `verify.app` still carries the `mcp` key from the first design. */
+export const OLD_VERIFY_APP_MCP_MESSAGE = "verify.app.mcp is no longer supported; list MCP servers under steps.verify.mcp.allow instead";
+/** Shown when `verify.app.url` has a `{port}` placeholder but nothing starts the app on that port. */
+export const URL_PORT_NEEDS_START_MESSAGE = "verify.app.url contains {port}, which factory fills in only when verify.app.start is set";
+const PORT_PLACEHOLDER_TEXT = "{port}";
+
+const verifyAppSchema = z
+  .unknown()
+  .refine((value) => !(typeof value === "object" && value !== null && "mcp" in value), { message: OLD_VERIFY_APP_MCP_MESSAGE, abort: true })
+  .pipe(
+    z
+      .strictObject({
+        start: z.string().min(1).optional(),
+        url: z.string().min(1),
+        instructions: z.string().min(1).optional(),
+      })
+      .refine((app) => app.start !== undefined || !app.url.includes(PORT_PLACEHOLDER_TEXT), {
+        message: URL_PORT_NEEDS_START_MESSAGE,
+        path: ["url"],
+      }),
+  );
+
+const verifyObjectSchema = z.strictObject({
+  /** Command the verify agent reruns as a backstop; its exit code and transcript go in the verify report. */
+  tests: z.string().min(1).optional(),
+  /** How to run the app for the verify agent. `start` is optional when the app is already reachable at `url`. */
+  app: verifyAppSchema.optional(),
+});
+
+export const verifySchema = z
+  .unknown()
+  .refine((value) => !Array.isArray(value), { message: OLD_VERIFY_LIST_MESSAGE, abort: true })
+  .pipe(verifyObjectSchema)
+  .prefault({});
+export type VerifyConfig = z.infer<typeof verifySchema>;
+
+/** Which MCP servers, discovered by name, a step may use. With no setting a step gets none besides factory's own. */
+export const mcpPolicySchema = z.strictObject({
+  allow: z.array(z.string().min(1)).default([]),
+  deny: z.array(z.string().min(1)).default([]),
+});
+export type McpPolicy = z.infer<typeof mcpPolicySchema>;
+
+/** Name in `allow` that stands for every discovered server. */
+export const MCP_ALLOW_ALL = "*";
+
+export const STEP_SETTING_ROLES = ["implement", "verify"] as const;
+const stepSettingsSchema = z.strictObject({ mcp: mcpPolicySchema.optional() });
+export type StepSettings = z.infer<typeof stepSettingsSchema>;
+export const stepsSchema = z.strictObject({
+  implement: stepSettingsSchema.optional(),
+  verify: stepSettingsSchema.optional(),
+});
+export type StepsConfig = z.infer<typeof stepsSchema>;
 
 export const projectConfigSchema = z.object({
   statusMap: z.object({
@@ -77,7 +120,8 @@ export const projectConfigSchema = z.object({
       envAllow: z.array(z.string()).default([]),
     })
     .prefault({}),
-  verify: z.array(verifyStepSchema).default([]),
+  verify: verifySchema,
+  steps: stepsSchema.prefault({}),
 });
 export type ProjectConfig = z.infer<typeof projectConfigSchema>;
 

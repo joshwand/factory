@@ -26,8 +26,9 @@ import type { VerifyReport } from "./verify-report.js";
 
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
 const LINE_BREAKS = /\r?\n|\r/g;
-const MARKDOWN_SPECIALS = /[\\|[\]<>`]/g;
+const MARKDOWN_SPECIALS = /[\\|[\]<>]/g;
 const LINK_TARGET_PARENS = /[()]/g;
+const BACKTICKS = /`/g;
 
 /** Outcome of checking one artifact path a verify report cites. */
 export type ArtifactCheck = { ok: true; path: string } | { ok: false; reason: string };
@@ -301,6 +302,16 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
     "",
     input.report?.writeUp.trim() || WRITE_UP_FALLBACK[input.verify],
     "",
+    ...(input.report?.testRun
+      ? [
+          "## Test rerun",
+          "",
+          `- Command: \`${input.report.testRun.command.replace(LINE_BREAKS, " ").replace(BACKTICKS, "'")}\``,
+          `- Exit code: ${input.report.testRun.exitCode}`,
+          `- Transcript: [${cell(input.report.testRun.transcript)}](${linkTarget(input.report.testRun.transcript)})`,
+          "",
+        ]
+      : []),
     "## Results",
     "",
     "| Item | Result | Artifacts | Note |",
