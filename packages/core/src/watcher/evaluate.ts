@@ -13,6 +13,10 @@ import {
 
 export const RUN_QUEUED_EVENT = "trigger.queued";
 export const QUEUED_RUN_STATE = "queued";
+export const AWAITING_HUMAN_RUN_STATE = "awaiting-human";
+export const DONE_RUN_STATE = "done";
+/** Event recorded when a run is closed because its task reached the done status outside factory. */
+export const RUN_CLOSED_EVENT = "run.closedTaskDone";
 
 /** Hold kinds that mean "entered ready but could not start yet; start when the cause clears". */
 const PENDING_HOLD_KINDS: readonly string[] = [HOLD_KINDS.unmetDependencies, HOLD_KINDS.mainOffBase];
@@ -76,12 +80,38 @@ export function applyTaskList(input: ApplyTaskListInput): ApplyTaskListResult {
       }
     }
 
+    if (previous) events.push(...closeRunsOfDoneTasks(store, projectId, config, tasks));
+
     const queuedRuns = evaluateTrigger(input, entered);
     for (const run of queuedRuns) {
       events.push(store.appendEvent({ projectId, kind: RUN_QUEUED_EVENT, taskId: run.taskId, payload: { runId: run.id } }));
     }
     return { changes, events, queuedRuns };
   });
+}
+
+/**
+ * Closes the open run of every task in the done status whose run still waits on the operator.
+ * The operator can move a task to done outside factory (a merge, a manual edit); without this the
+ * run would stay awaiting-human forever. Runs in any other state are mid-flight or blocked and are left alone.
+ */
+function closeRunsOfDoneTasks(store: Store, projectId: number, config: ProjectConfig, tasks: readonly TaskSummary[]): StoredEvent[] {
+  const events: StoredEvent[] = [];
+  for (const task of tasks) {
+    if (task.status !== config.statusMap.done) continue;
+    const run = store.getOpenRun(projectId, task.id);
+    if (!run || run.state !== AWAITING_HUMAN_RUN_STATE) continue;
+    store.updateRun(run.id, { state: DONE_RUN_STATE });
+    events.push(
+      store.appendEvent({
+        projectId,
+        taskId: task.id,
+        kind: RUN_CLOSED_EVENT,
+        payload: { runId: run.id, from: run.state, to: DONE_RUN_STATE, taskStatus: task.status },
+      }),
+    );
+  }
+  return events;
 }
 
 /**
