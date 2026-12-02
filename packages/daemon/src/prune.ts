@@ -10,11 +10,25 @@ const DURATION_UNITS_MS: Record<string, number> = {
   w: 604_800_000,
 };
 
-/** Parses durations such as 30m, 12h, 7d, 2w. */
+export class DurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DurationError";
+  }
+}
+
+/** Parses durations such as 30m, 12h, 7d, 2w. Throws DurationError for anything else. */
 export function parseDuration(text: string): number {
   const match = /^(\d+)([smhdw])$/.exec(text.trim());
-  if (!match) throw new Error(`invalid duration "${text}" (use e.g. 30m, 12h, 7d, 2w)`);
+  if (!match) throw new DurationError(`invalid duration "${text}" (use e.g. 30m, 12h, 7d, 2w)`);
   return Number(match[1]) * (DURATION_UNITS_MS[match[2] as string] as number);
+}
+
+/** Formats a duration in the largest unit that divides it exactly (30m, 12h, 2w), else in ms. */
+export function formatDuration(ms: number): string {
+  const largestFirst = Object.entries(DURATION_UNITS_MS).sort((a, b) => b[1] - a[1]);
+  for (const [unit, size] of largestFirst) if (ms >= size && ms % size === 0) return `${ms / size}${unit}`;
+  return `${ms}ms`;
 }
 
 export interface PrunedRun extends PrunableRun {

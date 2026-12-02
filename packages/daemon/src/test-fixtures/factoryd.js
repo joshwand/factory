@@ -2,7 +2,8 @@
 // shows a factoryd command line. It writes FACTORY_HOME/factoryd.json for its own pid with
 // a port and token, answers GET /api/projects when given the bearer token, prints its
 // environment markers to stdout, and on SIGTERM removes factoryd.json and exits 0.
-// FIXTURE_MODE=exit exits at once with code 3; FIXTURE_MODE=hang never writes a port.
+// FIXTURE_MODE=exit exits at once with code 3; FIXTURE_MODE=hang never writes a port;
+// FIXTURE_MODE=mute writes a port but never answers requests.
 import { renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
@@ -30,6 +31,7 @@ if (process.env.FIXTURE_MODE === "hang") {
   setInterval(() => {}, 1000);
 } else {
   const server = createServer((req, res) => {
+    if (process.env.FIXTURE_MODE === "mute") return;
     const ok = req.url === "/api/projects" && req.headers.authorization === `Bearer ${token}`;
     res.writeHead(ok ? 200 : 401, { "Content-Type": "application/json" });
     res.end(ok ? "[]" : "{}");

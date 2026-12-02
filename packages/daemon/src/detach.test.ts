@@ -1,12 +1,14 @@
+import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DETACHED_ENV_VAR,
   DETACHED_ENV_VALUE,
   DetachError,
+  READY_CHECK_REQUEST_TIMEOUT_MS,
   detachedEnv,
   detachedOutPath,
-  logsToStdout,
+  takeDetachedMarker,
   startDetached,
 } from "./detach.js";
 import { InstanceAlreadyRunningError, isLiveInstance, readInstance, writeInstanceAtomic } from "./instance.js";
@@ -78,6 +80,24 @@ describe("startDetached", () => {
     await expect(attempt).rejects.toThrow(/exited before it was ready \(exit code 3\)[\s\S]*factoryd\.out[\s\S]*fixture failing on purpose/);
   });
 
+  it("does not hang on a child that accepts connections but never answers", async () => {
+    const started = Date.now();
+    const attempt = startDetached({
+      home,
+      cliPath: FIXTURE_FACTORYD,
+      env: { ...process.env, FIXTURE_MODE: "mute" },
+      pollMs: TEST_POLL_MS,
+      startupTimeoutMs: 500,
+    });
+    await expect(attempt).rejects.toThrow(/did not answer on its port within 0\.5 s; sent it SIGTERM/);
+    expect(Date.now() - started).toBeLessThan(READY_CHECK_REQUEST_TIMEOUT_MS);
+    const pid = (await readInstance(home))?.pid;
+    if (pid !== undefined) {
+      detachedPids.add(pid);
+      await waitUntilGone(pid);
+    }
+  });
+
   it("fails after the startup timeout and sends the child SIGTERM", async () => {
     const attempt = startDetached({
       home,
@@ -96,11 +116,17 @@ describe("startDetached", () => {
 });
 
 describe("detached environment", () => {
-  it("marks the child detached so it logs to factoryd.log only", () => {
-    const env = detachedEnv({ PATH: "/bin" }, "/h");
-    expect(env).toMatchObject({ PATH: "/bin", FACTORY_HOME: "/h", [DETACHED_ENV_VAR]: DETACHED_ENV_VALUE });
-    expect(logsToStdout(env)).toBe(false);
-    expect(logsToStdout({})).toBe(true);
+  it("marks the child detached; the child takes the marker out of its env so its own children never see it", () => {
+    const env = detachedEnv({ ...process.env, PATH: process.env.PATH }, "/h");
+    expect(env).toMatchObject({ FACTORY_HOME: "/h", [DETACHED_ENV_VAR]: DETACHED_ENV_VALUE });
+    expect(takeDetachedMarker(env)).toBe(true);
+    expect(env).not.toHaveProperty(DETACHED_ENV_VAR);
+    const seen = spawnSync(process.execPath, ["-e", `process.stdout.write(String(process.env.${DETACHED_ENV_VAR}))`], {
+      env,
+      encoding: "utf8",
+    });
+    expect(seen.stdout).toBe("undefined");
+    expect(takeDetachedMarker({})).toBe(false);
   });
 
   it("keeps ASDF_NODEJS_VERSION when set and fills in the running node version otherwise", () => {

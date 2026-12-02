@@ -18,6 +18,8 @@ export const DEFAULT_DETACH_STARTUP_TIMEOUT_MS = 60_000;
 const DEFAULT_DETACH_POLL_MS = 200;
 /** An authenticated route that answers 200 once the HTTP server is up. */
 export const READY_CHECK_PATH = "/api/projects";
+/** Longest a single readiness request may take before it counts as not ready. */
+export const READY_CHECK_REQUEST_TIMEOUT_MS = 2_000;
 const TAIL_LINES = 20;
 
 export class DetachError extends Error {
@@ -61,9 +63,15 @@ export function detachedOutPath(home: string): string {
   return path.join(home, LOG_DIRNAME, DETACHED_OUT_FILENAME);
 }
 
-/** A foreground factoryd echoes its log lines to stdout; a detached one only writes factoryd.log. */
-export function logsToStdout(env: NodeJS.ProcessEnv): boolean {
-  return env[DETACHED_ENV_VAR] !== DETACHED_ENV_VALUE;
+/**
+ * Reads and removes the detached marker from env (normally process.env), so processes the
+ * daemon spawns later do not inherit it. Returns true when this process was started detached:
+ * it then writes log lines to factoryd.log only, not also to stdout.
+ */
+export function takeDetachedMarker(env: NodeJS.ProcessEnv): boolean {
+  const detached = env[DETACHED_ENV_VAR] === DETACHED_ENV_VALUE;
+  delete env[DETACHED_ENV_VAR];
+  return detached;
 }
 
 /**
@@ -100,10 +108,15 @@ export async function startupOutput(home: string): Promise<string> {
   return parts.length > 0 ? parts.join("\n") : "(no output in the logs folder)";
 }
 
-async function answersReadyCheck(info: InstanceInfo & { port: number; token: string }, fetchFn: typeof fetch): Promise<boolean> {
+async function answersReadyCheck(
+  info: InstanceInfo & { port: number; token: string },
+  fetchFn: typeof fetch,
+  timeoutMs: number,
+): Promise<boolean> {
   try {
     const response = await fetchFn(`${baseUrl(info.port)}${READY_CHECK_PATH}`, {
       headers: { Authorization: `Bearer ${info.token}` },
+      signal: AbortSignal.timeout(timeoutMs),
     });
     await response.body?.cancel();
     return response.status === 200;
@@ -167,7 +180,8 @@ export async function startDetached(options: DetachOptions): Promise<DetachResul
     const info = await readInstance(home);
     if (info && info.pid === child.pid && info.port !== undefined && info.token !== undefined) {
       const ready = { ...info, port: info.port, token: info.token };
-      if (await answersReadyCheck(ready, fetchFn)) return { pid: info.pid, version: info.version, port: info.port };
+      const requestTimeoutMs = Math.max(1, Math.min(READY_CHECK_REQUEST_TIMEOUT_MS, deadline - Date.now()));
+      if (await answersReadyCheck(ready, fetchFn, requestTimeoutMs)) return { pid: info.pid, version: info.version, port: info.port };
     }
     if (Date.now() >= deadline) {
       if (exited === undefined) child.kill("SIGTERM");

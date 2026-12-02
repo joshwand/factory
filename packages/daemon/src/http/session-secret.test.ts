@@ -1,7 +1,7 @@
-import { chmod, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeTempHome, removeDir } from "../test-helpers.js";
-import { SESSION_SECRET_BYTES, SessionSecretError, loadOrCreateSessionSecret, sessionSecretPath } from "./session-secret.js";
+import { SESSION_SECRET_BYTES, SESSION_SECRET_FILENAME, SessionSecretError, loadOrCreateSessionSecret, sessionSecretPath } from "./session-secret.js";
 
 let home: string;
 beforeEach(async () => {
@@ -18,6 +18,13 @@ describe("loadOrCreateSessionSecret", () => {
     expect((await stat(sessionSecretPath(home))).mode & 0o777).toBe(0o600);
     expect((await readFile(sessionSecretPath(home), "utf8")).trim()).toBe(first);
     expect(await loadOrCreateSessionSecret(home)).toBe(first);
+  });
+
+  it("leaves no temporary file behind, and of concurrent creators all get the same secret", async () => {
+    const secrets = await Promise.all([1, 2, 3, 4].map(() => loadOrCreateSessionSecret(home)));
+    expect(new Set(secrets).size).toBe(1);
+    expect((await readFile(sessionSecretPath(home), "utf8")).trim()).toBe(secrets[0]);
+    expect(await readdir(home)).toEqual([SESSION_SECRET_FILENAME]);
   });
 
   it("refuses a file readable by group or other instead of replacing it", async () => {

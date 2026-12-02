@@ -1,11 +1,12 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
-import { Store } from "@factory/core";
+import { existsSync } from "node:fs";
+import { MIGRATIONS, Store, loadSqlite } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { STATE_DB_FILENAME } from "./factoryd.js";
 import { readInstance, writeInstanceAtomic } from "./instance.js";
 import { isPidAlive } from "./process-info.js";
-import { RestartError, runRestart } from "./restart.js";
+import { RestartError, formatElapsed, runRestart } from "./restart.js";
 import {
   TEST_POLL_MS,
   detachedPids,
@@ -18,6 +19,8 @@ import {
   waitForExit,
   waitUntilGone,
 } from "./test-helpers.js";
+
+const { DatabaseSync } = loadSqlite();
 
 let home: string;
 let lines: string[];
@@ -41,19 +44,31 @@ async function answers(port: number, token: string): Promise<number> {
   return response.status;
 }
 
-/** Seeds a running implement step for TASK-1 and returns a function that marks it done. */
-function seedRunningStep(): { runId: number; finish: () => void } {
+/** Creates state.db with the current schema, as a running factoryd would have. */
+function createStateDb(): void {
+  Store.open(path.join(home, STATE_DB_FILENAME)).close();
+}
+
+/**
+ * Seeds a TASK-1 run in state implement with a running implement step (or, with
+ * betweenSteps, a finished claim step and no running step) and returns a function that
+ * finishes it: the step done and the run awaiting the human.
+ */
+function seedActiveRun(options: { betweenSteps?: boolean } = {}): { runId: number; finish: () => void } {
   const store = Store.open(path.join(home, STATE_DB_FILENAME));
   try {
     const project = store.upsertProject({ mainPath: "/tmp/p", slug: "p" });
-    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "implementing", factoryVersion: "t" });
-    const step = store.createStep({ runId: run.id, role: "implement", state: "running", startedAt: 1 });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "implement", factoryVersion: "t" });
+    const step = options.betweenSteps
+      ? store.createStep({ runId: run.id, role: "claim", state: "done", startedAt: 1 })
+      : store.createStep({ runId: run.id, role: "implement", state: "running", startedAt: 1 });
     return {
       runId: run.id,
       finish: () => {
         const s = Store.open(path.join(home, STATE_DB_FILENAME));
         try {
           s.updateStep(step.id, { state: "done" });
+          s.updateRun(run.id, { state: "awaiting-human" });
         } finally {
           s.close();
         }
@@ -89,6 +104,8 @@ describe("factory restart", () => {
 
   it("restarts an idle factoryd: the old pid exits and the new one answers", async () => {
     const old = await startFixture(home, "v1");
+    createStateDb();
+    seedActiveRun().finish();
     const line = await runRestart({ home, start: startV2, write, pollMs: TEST_POLL_MS });
     const info = await readInstance(home);
     expect(line).toBe(`restarted factoryd: v1 (pid ${old.pid}) -> v2 (pid ${info!.pid}), port ${info!.port}`);
@@ -100,7 +117,7 @@ describe("factory restart", () => {
 
   it("waits for a running step to finish, reporting the wait, then restarts", async () => {
     const old = await startFixture(home, "v1");
-    const { runId, finish } = seedRunningStep();
+    const { runId, finish } = seedActiveRun();
     let finishedAt = 0;
     setTimeout(() => {
       finishedAt = Date.now();
@@ -114,30 +131,62 @@ describe("factory restart", () => {
     const line = await runRestart({ home, start, write, pollMs: TEST_POLL_MS, progressIntervalMs: 100 });
     expect(start).toHaveBeenCalledTimes(1);
     expect(lines[0]).toBe(
-      `waiting for running steps to finish before restarting (--now skips the wait): run ${runId} (TASK-1, implement)`,
+      `waiting for running work to finish before restarting (--now skips the wait): run ${runId} (TASK-1, implement)`,
     );
     expect(lines.filter((l) => l.startsWith("still waiting (")).length).toBeGreaterThan(0);
-    expect(lines.at(-1)).toMatch(/^no steps running after \d+s; restarting$/);
+    expect(lines.at(-1)).toMatch(/^no work running after \d+(ms|s); restarting$/);
     expect(line).toMatch(new RegExp(`^restarted factoryd: v1 \\(pid ${old.pid}\\) -> v2 \\(pid \\d+\\), port \\d+$`));
   });
 
   it("gives up after the wait timeout without stopping factoryd, naming the running step and --now", async () => {
     const old = await startFixture(home, "v1");
-    const { runId } = seedRunningStep();
+    const { runId } = seedActiveRun();
     const start = vi.fn(startV2);
     const attempt = runRestart({ home, start, write, pollMs: TEST_POLL_MS, waitTimeoutMs: 200 });
     await expect(attempt).rejects.toBeInstanceOf(RestartError);
     await expect(attempt).rejects.toThrow(
-      new RegExp(`gave up after 0s waiting for running steps: run ${runId} \\(TASK-1, implement\\); factoryd was not restarted\\. Use --now`),
+      new RegExp(`gave up after 200ms waiting for running work: run ${runId} \\(TASK-1, implement\\); factoryd was not restarted\\. Use --now`),
     );
     expect(start).not.toHaveBeenCalled();
     expect(isPidAlive(old.pid)).toBe(true);
     expect((await readInstance(home))!.pid).toBe(old.pid);
   });
 
+  it("waits for a run between steps (mid-flight state, no running step)", async () => {
+    const old = await startFixture(home, "v1");
+    const { runId, finish } = seedActiveRun({ betweenSteps: true });
+    setTimeout(finish, 300);
+    const line = await runRestart({ home, start: startV2, write, pollMs: TEST_POLL_MS });
+    expect(lines[0]).toBe(
+      `waiting for running work to finish before restarting (--now skips the wait): run ${runId} (TASK-1, run state implement)`,
+    );
+    expect(line).toMatch(new RegExp(`^restarted factoryd: v1 \\(pid ${old.pid}\\) -> v2`));
+  });
+
+  it("refuses to restart when state.db is missing, without creating it", async () => {
+    const old = await startFixture(home, "v1");
+    const start = vi.fn(startV2);
+    await expect(runRestart({ home, start, write })).rejects.toThrow(
+      /cannot check for running work: .*state\.db does not exist; factoryd was not restarted \(--now skips the check\)/,
+    );
+    expect(existsSync(path.join(home, STATE_DB_FILENAME))).toBe(false);
+    expect(start).not.toHaveBeenCalled();
+    expect(isPidAlive(old.pid)).toBe(true);
+  });
+
+  it("refuses to restart when state.db has a schema newer than this build, leaving it untouched", async () => {
+    await startFixture(home, "v1");
+    createStateDb();
+    const db = new DatabaseSync(path.join(home, STATE_DB_FILENAME));
+    db.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1}`);
+    db.close();
+    await expect(runRestart({ home, start: startV2, write })).rejects.toBeInstanceOf(RestartError);
+    await expect(runRestart({ home, start: startV2, write })).rejects.toThrow(/schema version \d+; this build understands/);
+  });
+
   it("--now restarts at once while a step is running", async () => {
     const old = await startFixture(home, "v1");
-    seedRunningStep();
+    seedActiveRun();
     const line = await runRestart({ home, now: true, start: startV2, write, pollMs: TEST_POLL_MS });
     expect(lines).toEqual([]);
     expect(line).toMatch(new RegExp(`^restarted factoryd: v1 \\(pid ${old.pid}\\) -> v2 \\(pid \\d+\\), port \\d+$`));
@@ -156,5 +205,13 @@ describe("factory restart", () => {
       `sent SIGTERM to factoryd (pid ${stubborn.pid}) but it is still running; not starting a second instance`,
     );
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe("formatElapsed", () => {
+  it("prints milliseconds below a second, then seconds, then minutes and seconds", () => {
+    expect(formatElapsed(200)).toBe("200ms");
+    expect(formatElapsed(42_000)).toBe("42s");
+    expect(formatElapsed(185_000)).toBe("3m05s");
   });
 });

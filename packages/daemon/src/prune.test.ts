@@ -4,7 +4,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { Store } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_PRUNE_MAX_AGE_MS, parseDuration, pruneWorktrees } from "./prune.js";
+import { DEFAULT_PRUNE_MAX_AGE_MS, DurationError, formatDuration, parseDuration, pruneWorktrees } from "./prune.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
 
 let home: string;
@@ -70,5 +70,16 @@ describe("parseDuration", () => {
     expect(parseDuration("12h")).toBe(12 * 3_600_000);
     expect(parseDuration("2w")).toBe(14 * DAY);
     expect(() => parseDuration("soon")).toThrow(/invalid duration/);
+    expect(() => parseDuration("soon")).toThrow(DurationError);
+  });
+});
+
+describe("formatDuration", () => {
+  it("uses the largest unit that divides exactly, and round-trips through parseDuration", () => {
+    expect(formatDuration(30 * 60_000)).toBe("30m");
+    expect(formatDuration(36 * 3_600_000)).toBe("36h");
+    expect(formatDuration(14 * DAY)).toBe("2w");
+    expect(formatDuration(1500)).toBe("1500ms");
+    for (const text of ["30m", "12h", "3d", "2w", "45s"]) expect(formatDuration(parseDuration(text))).toBe(text);
   });
 });
