@@ -13,7 +13,7 @@ export const SETTING_SOURCES: readonly ("project" | "user")[] = ["project", "use
 
 /**
  * The SDK stops only after the turn that crosses maxTurns (num_turns reports limit + 1),
- * so factory's own turn abort fires one assistant message later than that.
+ * so factory's own turn abort fires one model response later than that.
  */
 export const TURN_ABORT_SLACK = 1;
 
@@ -188,6 +188,7 @@ export class SdkSessionRunner implements SessionRunner {
     });
     const stream = titledPrompt(buildSessionTitle(input), prompt, finished);
     let resultsSeen = 0;
+    let lastResponseId: string | null = null;
 
     try {
       for await (const message of this.query({ prompt: stream, options })) {
@@ -201,8 +202,13 @@ export class SdkSessionRunner implements SessionRunner {
         }
         // Assistant messages before the first result belong to the /rename command.
         if (message.type === "assistant" && message.parent_tool_use_id === null && resultsSeen >= 1) {
-          turns += 1;
-          if (turns > input.limits.maxTurns + TURN_ABORT_SLACK) stop("turns");
+          // The SDK sends one assistant message per content block; blocks of one API response share an id.
+          const responseId = message.message?.id;
+          if (!responseId || responseId !== lastResponseId) {
+            turns += 1;
+            if (turns > input.limits.maxTurns + TURN_ABORT_SLACK) stop("turns");
+          }
+          lastResponseId = responseId || null;
         }
         input.onMessage?.(message);
         const messageResult = lastResult(message);

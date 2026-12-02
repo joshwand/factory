@@ -312,6 +312,49 @@ describe("limits", () => {
   });
 });
 
+describe("turn counting", () => {
+  const block = (id: string, kind: string) =>
+    msg({ type: "assistant", session_id: "sess-1", parent_tool_use_id: null, message: { id, content: [{ type: kind }] } });
+
+  it("counts blocks of one API response (same message id) as a single turn", async () => {
+    // 3 responses, 7 assistant messages: text + tool calls per response.
+    const blocks = [
+      block("m1", "text"), block("m1", "tool_use"), block("m1", "tool_use"),
+      block("m2", "text"), block("m2", "tool_use"),
+      block("m3", "text"), block("m3", "tool_use"),
+    ];
+    const out = await runner(fakeQuery([init, ...blocks])).run(
+      input({ limits: { maxTurns: 2, maxBudgetUsd: 1, wallClockMs: 5000 } }),
+    );
+    // 3 responses is the SDK's overshoot (limit + 1): no factory abort, and turns equals the response count.
+    expect(out).toMatchObject({ limitHit: null, turns: 3 });
+  });
+
+  it("does not stop a session whose block count passes the limit but whose responses do not", async () => {
+    const blocks = Array.from({ length: 20 }, (_, i) => block(`m${Math.floor(i / 4)}`, i % 4 ? "tool_use" : "text"));
+    const out = await runner(fakeQuery([init, ...blocks, resultMsg({ num_turns: 5 })])).run(
+      input({ limits: { maxTurns: 5, maxBudgetUsd: 1, wallClockMs: 5000 } }),
+    );
+    expect(out.limitHit).toBeNull();
+    expect(out.turns).toBe(5);
+  });
+
+  it("aborts once distinct responses pass the limit plus slack", async () => {
+    const blocks = Array.from({ length: 30 }, (_, i) => block(`m${Math.floor(i / 2)}`, "tool_use"));
+    const query: QueryFn = async function* (params) {
+      const signal = params.options!.abortController!.signal;
+      yield init;
+      yield renameResult();
+      for (const b of blocks) {
+        if (signal.aborted) return;
+        yield b;
+      }
+    };
+    const out = await runner(query).run(input({ limits: { maxTurns: 2, maxBudgetUsd: 1, wallClockMs: 5000 } }));
+    expect(out).toMatchObject({ limitHit: "turns", turns: 4 });
+  });
+});
+
 describe("structured output", () => {
   const schema = z.object({ verdict: z.enum(["pass", "fail"]), notes: z.string() });
 
