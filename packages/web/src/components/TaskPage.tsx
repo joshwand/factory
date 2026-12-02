@@ -121,7 +121,7 @@ export interface TaskPageProps {
   now: number;
 }
 
-/** The task page: header, runs, questions, evidence, diff, task detail, step timeline and decisions. */
+/** The task page: header, runs, questions, evidence, task detail, step timeline, decisions and diff. */
 export function TaskPage({ route, state, now }: TaskPageProps) {
   const { project, taskId } = route;
   const liveKey = taskLiveKey(state, project, taskId);
@@ -203,10 +203,6 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
               <ArtifactViewer runId={shown.id} path={artifactPath} backHref={backHref} />
             )}
           </section>
-          <section className="task-section">
-            <h3>Diff</h3>
-            <DiffView runId={shown.id} reloadKey={contentKey} />
-          </section>
         </>
       ) : null}
       <TaskDetailSections detail={data.detail} detailError={data.detailError} />
@@ -225,6 +221,10 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           <section className="task-section">
             <h3>Decisions</h3>
             {runData.kind === "ready" ? <DecisionHistory decisions={runData.data.decisions} /> : <p className="muted">Loading decisions...</p>}
+          </section>
+          <section className="task-section">
+            <h3>Diff</h3>
+            <DiffView runId={shown.id} reloadKey={contentKey} />
           </section>
         </>
       ) : null}
