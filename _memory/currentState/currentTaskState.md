@@ -5,7 +5,7 @@ Build the read-only web slice (TASK-18 board, TASK-19 task page; TASK-17 HTTP AP
 done) so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
 
 ## Current mode
-TASK-33 (operator questions) done, merged 37e730b. Next: TASK-34 (verification plan before coding), then TASK-12 and TASK-14.
+TASK-14 (evidence bundle) in Pending Review on branch task-14; review record in its notes. Next: TASK-15 (verify step: evidence agent), then TASK-12.
 
 ## Current status
 - m1 complete. The design was reworked on 2026-11-28 (verification plan, human
@@ -47,6 +47,7 @@ TASK-33 (operator questions) done, merged 37e730b. Next: TASK-34 (verification p
 2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
 
 ## Action log
+- 2026-12-01: Design corrected with the user: verify is one agent session that proves the task's requirements, checks regressions and working agreements, and packages the evidence; the repo owns how the app is exercised (design 8.3, 6aba9c3). TASK-15 renamed and reworded. TASK-14 built on task-14 (Sonnet, Opus review, one fix round), live-checked on /tmp/task33-scratch with FACTORY_HOME=/tmp/task14-home (port 4848); Pending Review.
 - 2026-12-01: TASK-33 approved and merged (37e730b); closed. ask_operator tool, questions table, POST /api/runs/:id/reply, factory reply CLI, task page callout with reply box. Live demos in /tmp/task33-scratch with FACTORY_HOME=/tmp/task33-home (port 4848). TASK-44 filed (asdf backlog shim). The user's factoryd (pid in /tmp/factoryd-main.pid) still runs pre-TASK-33 code until restarted; migration 3 applies on restart.
 - 2026-11-30: TASK-19 approved and merged (c433179); closed.
 - 2026-11-30: TASK-19 built by Sonnet agents in three waves plus two fix rounds after two Opus reviews; browser-checked against run 1; Pending Review. TASK-42 (in-app transcript viewer) filed.
