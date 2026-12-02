@@ -1,11 +1,11 @@
 ---
 id: TASK-15
 title: 'Verify step: evidence agent'
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-12-02T04:45:23Z'
+updated_date: '2026-12-02T05:33:31Z'
 labels:
   - m2
   - verify
@@ -27,22 +27,22 @@ The verify step is an agent session that reads the task's requirements and the r
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The verify step runs an agent session in the worktree that reads the task (description, acceptance criteria, DoD, verification plan), the diff against base and the repo's own guidance; factory starts the configured dev server first and gives the session the MCP servers the project's config allows for the verify step
-- [ ] #2 The agent reports a result per acceptance criterion and DoD item, plus its regression and working-agreement checks, each citing an artifact it captured; a result without one counts as fail
-- [ ] #3 The agent packages its write-up, artifacts and results in the evidence format defined by TASK-14, and the verify step's cost is recorded on its step
-- [ ] #4 The agent may write only to the run's evidence folder; a change to the worktree during the step blocks the run (tested)
-- [ ] #5 The agent reruns the project's configured test command as a backstop and reports its exit code and the transcript file in its report; factory blocks the run when the exit code is non-zero or the transcript is missing, regardless of other results
-- [ ] #6 When the repo has no verification guidance, the write-up says so and suggests adding a verification skill
-- [ ] #7 Project config: verify.tests and verify.app (start, url, instructions) replace the old verify list schema
-- [ ] #8 Demonstrated on a sample project with one passing and one failing check
-- [ ] #9 MCP servers are discovered from the project's .mcp.json and the user's ~/.claude.json (read only); factory.yml can allow or deny discovered servers by name per step (implement and verify); with no setting a step gets none besides factory's own; an allowed name that is not found blocks the step with a clear reason
+- [x] #1 The verify step runs an agent session in the worktree that reads the task (description, acceptance criteria, DoD, verification plan), the diff against base and the repo's own guidance; factory starts the configured dev server first and gives the session the MCP servers the project's config allows for the verify step
+- [x] #2 The agent reports a result per acceptance criterion and DoD item, plus its regression and working-agreement checks, each citing an artifact it captured; a result without one counts as fail
+- [x] #3 The agent packages its write-up, artifacts and results in the evidence format defined by TASK-14, and the verify step's cost is recorded on its step
+- [x] #4 The agent may write only to the run's evidence folder; a change to the worktree during the step blocks the run (tested)
+- [x] #5 The agent reruns the project's configured test command as a backstop and reports its exit code and the transcript file in its report; factory blocks the run when the exit code is non-zero or the transcript is missing, regardless of other results
+- [x] #6 When the repo has no verification guidance, the write-up says so and suggests adding a verification skill
+- [x] #7 Project config: verify.tests and verify.app (start, url, instructions) replace the old verify list schema
+- [x] #8 Demonstrated on a sample project with one passing and one failing check
+- [x] #9 MCP servers are discovered from the project's .mcp.json and the user's ~/.claude.json (read only); factory.yml can allow or deny discovered servers by name per step (implement and verify); with no setting a step gets none besides factory's own; an allowed name that is not found blocks the step with a clear reason
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -178,3 +178,9 @@ Plus a cosmetic fix from the live run: inline code in evidence table cells now r
 - Daemon: tests for verify questions and replies.
 - Docs: design sections 4, 6, 7, 8.3; systemArchitecture.md, repoStructure.md.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Runs now go implement, verify, evidence, awaiting-human. Verify is an agent session (models.verify, falling back to implement) that reads the task, plan, diff and repo guidance, exercises the change, reruns verify.tests and returns a report per acceptance criterion, DoD item and check. Factory limits its file tools to the evidence folder, blocks the run on any worktree change against a baseline kept across restarts, and accepts the test rerun only for the exact configured command with a fresh non-empty transcript. MCP servers are discovered read-only from .mcp.json and ~/.claude.json and chosen per step with allow and deny lists. Demonstrated live on the scratch project (runs 17 and 18: one pass, one fail, operator question and reply). Dev server and MCP servers are covered by tests only; a live check is left to the Studio pilot (TASK-24, user decision). Approved and merged as 5c59802; tests on main: core 426 + 2 skipped, daemon 118, web 168. Follow-up: TASK-53 (stray files after implement).
+<!-- SECTION:FINAL_SUMMARY:END -->
