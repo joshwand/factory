@@ -80,6 +80,17 @@ describe("POST /api/runs/:id/reply", () => {
     expect((await getQuestions(runId)).map((q) => q.open)).toEqual([true]);
   });
 
+  it("marks the question of an asked verify step as open, and an earlier implement question as not", async () => {
+    store.answerQuestion(store.listQuestions(runId)[0]!.id, "sqlite");
+    store.createStep({ runId, role: "implement", state: "done" });
+    const verify = store.createStep({ runId, role: "verify", state: "asked" });
+    store.addQuestion({ runId, stepId: verify.id, question: "which user?" });
+    expect((await getQuestions(runId)).map((q) => [q.question, q.open])).toEqual([
+      ["which db?", false],
+      ["which user?", true],
+    ]);
+  });
+
   it("marks an answered question as not open", async () => {
     store.answerQuestion(store.listQuestions(runId)[0]!.id, "sqlite");
     expect((await getQuestions(runId)).map((q) => q.open)).toEqual([false]);
