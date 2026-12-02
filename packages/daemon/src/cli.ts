@@ -1,18 +1,33 @@
 #!/usr/bin/env node
-import { parseArgs } from "node:util";
+import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Store, loadGlobalConfig, resolveFactoryHome } from "@factory/core";
 import path from "node:path";
 import { installSignalHandlers, startFactoryd, STATE_DB_FILENAME } from "./factoryd.js";
+import { DETACH_FLAG, DetachError, START_COMMAND_NAME, detachedOutPath, startDetached, takeDetachedMarker } from "./detach.js";
 import { InstanceAlreadyRunningError, stopInstance } from "./instance.js";
+import { logFilePath } from "./logger.js";
 import { OPEN_COMMAND_NAME, OPEN_PRINT_FLAG, OpenCommandError, runOpenCommand } from "./open.js";
-import { DEFAULT_PRUNE_MAX_AGE_MS, parseDuration, pruneWorktrees } from "./prune.js";
+import { DEFAULT_PRUNE_MAX_AGE_MS, DurationError, formatDuration, parseDuration, pruneWorktrees } from "./prune.js";
 import { REPLY_COMMAND_NAME, ReplyCommandError, runReplyCommand } from "./reply.js";
+import {
+  DEFAULT_RESTART_WAIT_TIMEOUT_MS,
+  RESTART_COMMAND_NAME,
+  RESTART_NOW_FLAG,
+  RESTART_WAIT_TIMEOUT_FLAG,
+  RestartError,
+  runRestart,
+} from "./restart.js";
 import { addProject, removeProject } from "./projects-config.js";
 
 const USAGE = `usage: factory <command>
 
-  start                         run factoryd in the foreground
+  ${START_COMMAND_NAME} [--${DETACH_FLAG}]              run factoryd in the foreground (--${DETACH_FLAG}: in the background,
+                                logging to FACTORY_HOME/logs/; returns once it answers)
   stop                          stop the running factoryd
+  ${RESTART_COMMAND_NAME} [--${RESTART_NOW_FLAG}] [--${RESTART_WAIT_TIMEOUT_FLAG} <duration>]
+                                wait until no step or run is in flight (--${RESTART_NOW_FLAG} skips the wait;
+                                default timeout ${formatDuration(DEFAULT_RESTART_WAIT_TIMEOUT_MS)}), stop factoryd and start it detached
+                                from the current build
   ${OPEN_COMMAND_NAME} [--${OPEN_PRINT_FLAG}]                open the web app (--${OPEN_PRINT_FLAG} only prints its URL)
   ${REPLY_COMMAND_NAME} <run-id> <text...>       answer a run's open question (a lone - as the text reads stdin)
   projects add <path>           add a project to config.yml
@@ -23,21 +38,79 @@ const USAGE = `usage: factory <command>
                                 the duration (30m, 12h, 7d, 2w; default 7d)
 `;
 
+const USAGE_HINT = "run `factory help` for usage";
+
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
   process.exit(1);
+}
+
+/**
+ * parseArgs with a one-line failure for bad input. The configs passed here are fixed, so
+ * anything parseArgs throws is about the arguments (unknown option, stray positional,
+ * missing option value).
+ */
+function parseCommandArgs<T extends ParseArgsConfig>(config: T): ReturnType<typeof parseArgs<T>> {
+  try {
+    return parseArgs(config);
+  } catch (err) {
+    fail(`${(err as Error).message}; ${USAGE_HINT}`);
+  }
+}
+
+/** parseDuration with a one-line failure naming the flag. */
+function parseDurationFlag(flag: string, text: string): number {
+  try {
+    return parseDuration(text);
+  } catch (err) {
+    if (err instanceof DurationError) fail(`--${flag}: ${err.message}; ${USAGE_HINT}`);
+    throw err;
+  }
 }
 
 async function main(argv: string[]): Promise<void> {
   const home = resolveFactoryHome();
   const [command, sub, ...rest] = argv;
   switch (command) {
-    case "start": {
+    case START_COMMAND_NAME: {
+      const args = [sub, ...rest].filter((a): a is string => a !== undefined);
+      const { values } = parseCommandArgs({ args, options: { [DETACH_FLAG]: { type: "boolean" } } });
       try {
-        const daemon = await startFactoryd({ home, stdout: true });
+        if (values[DETACH_FLAG] === true) {
+          const started = await startDetached({ home });
+          process.stdout.write(
+            `factoryd started in the background: pid ${started.pid}, version ${started.version}, port ${started.port}\n` +
+              `logs: ${logFilePath(home)} (stdout and stderr: ${detachedOutPath(home)})\n`,
+          );
+          return;
+        }
+        const detached = takeDetachedMarker(process.env);
+        const daemon = await startFactoryd({ home, stdout: !detached });
         installSignalHandlers(daemon);
       } catch (err) {
-        if (err instanceof InstanceAlreadyRunningError) fail(err.message);
+        if (err instanceof InstanceAlreadyRunningError || err instanceof DetachError) fail(err.message);
+        throw err;
+      }
+      return;
+    }
+    case RESTART_COMMAND_NAME: {
+      const args = [sub, ...rest].filter((a): a is string => a !== undefined);
+      const { values } = parseCommandArgs({
+        args,
+        options: { [RESTART_NOW_FLAG]: { type: "boolean" }, [RESTART_WAIT_TIMEOUT_FLAG]: { type: "string" } },
+      });
+      const waitTimeout = values[RESTART_WAIT_TIMEOUT_FLAG];
+      try {
+        const line = await runRestart({
+          home,
+          now: values[RESTART_NOW_FLAG] === true,
+          waitTimeoutMs: waitTimeout ? parseDurationFlag(RESTART_WAIT_TIMEOUT_FLAG, waitTimeout) : DEFAULT_RESTART_WAIT_TIMEOUT_MS,
+        });
+        process.stdout.write(`${line}\n`);
+      } catch (err) {
+        if (err instanceof RestartError || err instanceof DetachError || err instanceof InstanceAlreadyRunningError) {
+          fail(err.message);
+        }
         throw err;
       }
       return;
@@ -61,7 +134,7 @@ async function main(argv: string[]): Promise<void> {
     }
     case OPEN_COMMAND_NAME: {
       const args = [sub, ...rest].filter((a): a is string => a !== undefined);
-      const { values } = parseArgs({ args, options: { [OPEN_PRINT_FLAG]: { type: "boolean" } } });
+      const { values } = parseCommandArgs({ args, options: { [OPEN_PRINT_FLAG]: { type: "boolean" } } });
       try {
         await runOpenCommand({ home, print: values[OPEN_PRINT_FLAG] === true });
       } catch (err) {
@@ -102,8 +175,8 @@ async function main(argv: string[]): Promise<void> {
     }
     case "worktrees": {
       if (sub === "prune") {
-        const { values } = parseArgs({ args: rest, options: { "max-age": { type: "string" } } });
-        const maxAgeMs = values["max-age"] ? parseDuration(values["max-age"]) : DEFAULT_PRUNE_MAX_AGE_MS;
+        const { values } = parseCommandArgs({ args: rest, options: { "max-age": { type: "string" } } });
+        const maxAgeMs = values["max-age"] ? parseDurationFlag("max-age", values["max-age"]) : DEFAULT_PRUNE_MAX_AGE_MS;
         const store = Store.open(path.join(home, STATE_DB_FILENAME));
         try {
           const pruned = await pruneWorktrees(store, maxAgeMs);

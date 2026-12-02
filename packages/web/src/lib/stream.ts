@@ -21,7 +21,7 @@ export interface StreamHandlers {
   onOpen(): void;
   /** The browser is retrying by itself. */
   onReconnecting(): void;
-  /** The browser closed the stream for good (for example a 401 after a daemon restart); a new one opens after `retryInMs`. */
+  /** The browser closed the stream for good (for example a 401 once the session cookie is missing or revoked); a new one opens after `retryInMs`. */
   onClosed(retryInMs: number): void;
   /** Handlers for named server events. */
   messages: Record<string, (event: MessageEvent) => void>;

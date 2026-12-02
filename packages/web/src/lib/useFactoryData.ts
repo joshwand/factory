@@ -29,7 +29,7 @@ export interface FactoryData {
   error: string | undefined;
 }
 
-/** Banner text for a stream the browser closed for good, which usually means factoryd restarted with a new token. */
+/** Banner text for a stream the browser closed for good, which usually means the session cookie is missing or was revoked. */
 export const SIGN_IN_AGAIN_MESSAGE = (retryInMs: number): string =>
   `Live updates stopped (the session may have expired after a factoryd restart). Run \`factory open\` to sign in again; retrying in ${Math.round(retryInMs / 1000)}s`;
 

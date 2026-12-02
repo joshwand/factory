@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
 import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type ReplyFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
-import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, presentedToken, tokenCookie, tokensMatch } from "./auth.js";
+import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, generateToken, isRequestAuthorized, sessionCookie, tokensMatch } from "./auth.js";
 import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
 import { defaultWebDistDir, serveWebApp } from "./static.js";
 import { createTranscriptFinder } from "./transcripts.js";
@@ -14,6 +14,11 @@ const ROOT_PATH = "/";
 export interface HttpServerOptions {
   store: Store;
   token: string;
+  /**
+   * Secret the persistent browser session cookie carries, normally from
+   * loadOrCreateSessionSecret; defaults to a random one that lasts only this server.
+   */
+  sessionSecret?: string;
   /** Port to bind on 127.0.0.1; 0 picks a free port. */
   port: number;
   /** FACTORY_HOME, where run evidence folders live. */
@@ -70,6 +75,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
   });
 
   const webDistDir = options.webDistDir ?? defaultWebDistDir();
+  const sessionSecret = options.sessionSecret ?? generateToken();
   let boundPort = options.port;
   const server: Server = createServer((req, res) => {
     void handle(req, res).catch((err: unknown) => {
@@ -88,7 +94,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
 
     const isApi = url.pathname === API_PREFIX || url.pathname.startsWith(`${API_PREFIX}/`);
     if (!isApi) return handleWebApp(req, url, res);
-    if (!tokensMatch(options.token, presentedToken(req, boundPort))) {
+    if (!isRequestAuthorized(req, boundPort, options.token, sessionSecret)) {
       return sendError(res, STATUS.unauthorized, "unauthorized", "missing or invalid token");
     }
 
@@ -108,12 +114,12 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     }
   }
 
-  /** `/?token=<t>` sets the auth cookie and redirects to `/`. */
+  /** `/?token=<t>` with the API token sets the persistent session cookie and redirects to `/`. */
   function handleRootToken(url: URL, res: ServerResponse): void {
     if (!tokensMatch(options.token, url.searchParams.get(TOKEN_QUERY_PARAM) ?? "")) {
       return sendError(res, STATUS.unauthorized, "unauthorized", "invalid token");
     }
-    res.writeHead(STATUS.seeOther, { Location: ROOT_PATH, "Set-Cookie": tokenCookie(options.token, boundPort) });
+    res.writeHead(STATUS.seeOther, { Location: ROOT_PATH, "Set-Cookie": sessionCookie(sessionSecret, boundPort) });
     res.end();
   }
 

@@ -1,5 +1,5 @@
 import { request as httpRequest } from "node:http";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Store } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,7 +8,8 @@ import { instanceFilePath, readInstance } from "../instance.js";
 import { silentLogger } from "../logger.js";
 import { OpenCommandError, runOpenCommand } from "../open.js";
 import { makeTempHome, removeDir } from "../test-helpers.js";
-import { buildOpenUrl, tokenCookieName, generateToken, tokensMatch } from "./auth.js";
+import { SESSION_COOKIE_MAX_AGE_SECONDS, buildOpenUrl, sessionCookieName, tokenCookieName, generateToken, tokensMatch } from "./auth.js";
+import { sessionSecretPath } from "./session-secret.js";
 import { type FactoryHttpServer, startHttpServer } from "./server.js";
 
 interface Reply {
@@ -45,13 +46,15 @@ let home: string;
 let store: Store;
 let server: FactoryHttpServer;
 let token: string;
+let sessionSecret: string;
 const NOW = Date.now() + 60_000;
 
 beforeEach(async () => {
   home = await makeTempHome();
   store = Store.open(path.join(home, "state.db"));
   token = generateToken();
-  server = await startHttpServer({ store, token, home, port: 0, now: () => NOW, webDistDir: path.join(home, "no-dist") });
+  sessionSecret = generateToken();
+  server = await startHttpServer({ store, token, sessionSecret, home, port: 0, now: () => NOW, webDistDir: path.join(home, "no-dist") });
 });
 
 afterEach(async () => {
@@ -78,13 +81,40 @@ describe("auth", () => {
     expect(tokensMatch(token, undefined)).toBe(false);
   });
 
-  it("sets the cookie from /?token= and redirects to /", async () => {
+  it("sets the persistent session cookie from /?token= and redirects to /", async () => {
     const reply = await send(server.port, { path: `/?token=${encodeURIComponent(token)}` });
     expect(reply.status).toBe(303);
     expect(reply.headers.location).toBe("/");
-    expect(reply.headers["set-cookie"]).toEqual([`${tokenCookieName(server.port)}=${token}; HttpOnly; SameSite=Strict; Path=/`]);
+    expect(SESSION_COOKIE_MAX_AGE_SECONDS).toBe(34_560_000);
+    expect(reply.headers["set-cookie"]).toEqual([
+      `${sessionCookieName(server.port)}=${sessionSecret}; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}; HttpOnly; SameSite=Strict; Path=/`,
+    ]);
+    const withCookie = await send(server.port, { path: "/api/projects", headers: { cookie: `a=b; ${sessionCookieName(server.port)}=${sessionSecret}` } });
+    expect(withCookie.status).toBe(200);
+  });
+
+  it("still accepts the per-start token cookie", async () => {
     const withCookie = await send(server.port, { path: "/api/projects", headers: { cookie: `a=b; ${tokenCookieName(server.port)}=${token}` } });
     expect(withCookie.status).toBe(200);
+  });
+
+  it("rejects a wrong session cookie, the token in the session cookie, and a session cookie for another port", async () => {
+    const wrong = await send(server.port, { path: "/api/projects", headers: { cookie: `${sessionCookieName(server.port)}=${generateToken()}` } });
+    expect(wrong.status).toBe(401);
+    const tokenAsSession = await send(server.port, { path: "/api/projects", headers: { cookie: `${sessionCookieName(server.port)}=${token}` } });
+    expect(tokenAsSession.status).toBe(401);
+    const secretAsToken = await send(server.port, { path: "/api/projects", headers: { cookie: `${tokenCookieName(server.port)}=${sessionSecret}` } });
+    expect(secretAsToken.status).toBe(401);
+    const secretAsBearer = await send(server.port, { path: "/api/projects", headers: { authorization: `Bearer ${sessionSecret}` } });
+    expect(secretAsBearer.status).toBe(401);
+    const otherPort = await send(server.port, { path: "/api/projects", headers: { cookie: `${sessionCookieName(server.port + 1)}=${sessionSecret}` } });
+    expect(otherPort.status).toBe(401);
+  });
+
+  it("accepts a valid session cookie next to a stale token cookie, and a wrong bearer next to a valid cookie", async () => {
+    const cookie = `${tokenCookieName(server.port)}=${generateToken()}; ${sessionCookieName(server.port)}=${sessionSecret}`;
+    expect((await send(server.port, { path: "/api/projects", headers: { cookie } })).status).toBe(200);
+    expect((await send(server.port, { path: "/api/projects", headers: { cookie, authorization: "Bearer nope" } })).status).toBe(200);
   });
 
   it("ignores a token cookie named for another port", async () => {
@@ -294,6 +324,63 @@ describe("factoryd integration", () => {
       await removeDir(daemonHome);
     }
     await expect(send(daemon.http.port, { path: "/api/projects" })).rejects.toThrow();
+  });
+
+  it("keeps the session secret across starts so the session cookie survives a restart with a new token", async () => {
+    const daemonHome = await makeTempHome();
+    try {
+      const first = await startFactoryd({ home: daemonHome, webPort: 0, version: "test", log: silentLogger });
+      const firstToken = (await readInstance(daemonHome))!.token!;
+      const firstPort = first.http.port;
+      const bootstrap = await send(firstPort, { path: `/?token=${encodeURIComponent(firstToken)}` });
+      const setCookie = (bootstrap.headers["set-cookie"] as string[])[0]!;
+      const secret = setCookie.slice(setCookie.indexOf("=") + 1, setCookie.indexOf(";"));
+      expect(secret).toBe((await readFile(sessionSecretPath(daemonHome), "utf8")).trim());
+      expect((await stat(sessionSecretPath(daemonHome))).mode & 0o777).toBe(0o600);
+      await first.shutdown();
+
+      const second = await startFactoryd({ home: daemonHome, webPort: 0, version: "test", log: silentLogger });
+      try {
+        const secondToken = (await readInstance(daemonHome))!.token!;
+        expect(secondToken).not.toBe(firstToken);
+        const port = second.http.port;
+        const sessionOk = await send(port, { path: "/api/projects", headers: { cookie: `${sessionCookieName(port)}=${secret}` } });
+        expect(sessionOk.status).toBe(200);
+        const oldToken = await send(port, { path: "/api/projects", headers: { authorization: `Bearer ${firstToken}` } });
+        expect(oldToken.status).toBe(401);
+        const wrong = await send(port, { path: "/api/projects", headers: { cookie: `${sessionCookieName(port)}=${generateToken()}` } });
+        expect(wrong.status).toBe(401);
+      } finally {
+        await second.shutdown();
+      }
+    } finally {
+      await removeDir(daemonHome);
+    }
+  });
+
+  it("signs the browser out when the session secret file is deleted and factoryd restarts", async () => {
+    const daemonHome = await makeTempHome();
+    try {
+      const first = await startFactoryd({ home: daemonHome, webPort: 0, version: "test", log: silentLogger });
+      const oldSecret = (await readFile(sessionSecretPath(daemonHome), "utf8")).trim();
+      await first.shutdown();
+      await rm(sessionSecretPath(daemonHome));
+
+      const second = await startFactoryd({ home: daemonHome, webPort: 0, version: "test", log: silentLogger });
+      try {
+        const port = second.http.port;
+        const newSecret = (await readFile(sessionSecretPath(daemonHome), "utf8")).trim();
+        expect(newSecret).not.toBe(oldSecret);
+        const old = await send(port, { path: "/api/projects", headers: { cookie: `${sessionCookieName(port)}=${oldSecret}` } });
+        expect(old.status).toBe(401);
+        const fresh = await send(port, { path: "/api/projects", headers: { cookie: `${sessionCookieName(port)}=${newSecret}` } });
+        expect(fresh.status).toBe(200);
+      } finally {
+        await second.shutdown();
+      }
+    } finally {
+      await removeDir(daemonHome);
+    }
   });
 
   it("factory open fails clearly when factoryd is not running or the file has no port", async () => {

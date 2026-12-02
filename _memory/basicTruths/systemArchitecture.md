@@ -89,7 +89,7 @@ review step yet.
   from the result message, tokens summed over `modelUsage`. The runner never sets a
   step's state; the engine owns it. A structured-output step uses extra turns for
   the output tool call.
-- **factoryd and CLI** (`packages/daemon`): `factory start|stop`, `projects
+- **factoryd and CLI** (`packages/daemon`): `factory start [--detach]|stop|restart`, `projects
   add|list|remove`, `worktrees prune [--max-age]`, `reply <run-id> <text...>` (a lone `-` as the text
   reads the reply from stdin). State is `FACTORY_HOME/state.db`;
   `factoryd.json` {pid, version, startedAt, port, token} is written atomically and a second start
@@ -101,7 +101,39 @@ review step yet.
   command line is the SDK's claude binary (`claude-agent-sdk` and
   `--output-format stream-json`). `projects add/remove` edit `config.yml` through the
   yaml Document API, keeping comments; a config watcher reloads it on change and
-  publishes the result. Logs: `FACTORY_HOME/logs/factoryd.log` and stdout. Prune
+  publishes the result. Logs: `FACTORY_HOME/logs/factoryd.log` and stdout (a detached
+  factoryd skips stdout). `factory start --detach` (`detach.ts`) first refuses as plain
+  start does when a live factoryd holds the home, then spawns `process.execPath` with the
+  `cli.js` beside the running module (resolved from `import.meta.url`, so restart runs the
+  build on disk) and `start`: detached (own session), stdin ignored, stdout and stderr
+  appended to `logs/factoryd.out`, environment inherited plus `FACTORY_HOME`,
+  `FACTORY_DETACHED=1` and `ASDF_NODEJS_VERSION` (the running node version when unset).
+  The child's CLI reads `FACTORY_DETACHED` once, deletes it from `process.env` (so agent
+  steps and other processes it spawns never inherit it) and then logs to `factoryd.log`
+  only. The parent unrefs the child and polls until `factoryd.json` names the child's pid
+  with a port and token and `GET /api/projects` with the bearer answers 200 (each request
+  gives up after 2 s, `READY_CHECK_REQUEST_TIMEOUT_MS`, or at the overall deadline if that
+  is sooner), then prints pid, version and port. If
+  the child exits first, or 60 s pass (`DEFAULT_DETACH_STARTUP_TIMEOUT_MS`; the child is
+  then sent SIGTERM), it fails with the last 20 lines of `factoryd.out` and
+  `factoryd.log`. `factory restart [--now] [--wait-timeout <duration>]` (`restart.ts`)
+  reads `factoryd.json`: with none, or a stale one (reported), it only starts detached.
+  For a live factoryd, unless `--now`, it opens `state.db` read-only through core's
+  `openDatabaseReadOnly` (never creates the file, never migrates, so a newer build on disk
+  does not migrate the database under the running daemon) and polls every 2 s with
+  `listActiveWork` until no step is in state `running` and no run is in a mid-flight state
+  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, verify, evidence), so a
+  run between two steps is not interrupted. It prints the work it waits for (run id, task,
+  and step role or `run state <state>`) once and a "still waiting" line each minute; after
+  the timeout (default 30m) it fails naming them and mentioning `--now`, leaving factoryd
+  running. A missing or unreadable `state.db`, or a schema version outside 1 to this
+  build's migration count, fails the restart with a message. A queued run can still start
+  between the last check and SIGTERM; it is then interrupted and resumed on the next start,
+  as for any shutdown. Then `stopInstance`; if that times out it fails without starting a
+  second instance; otherwise it starts detached and prints
+  `restarted factoryd: <old version> (pid A) -> <new version> (pid B), port P`. Bad
+  arguments (unknown flag, stray positional, invalid duration) fail with one line and
+  "run `factory help` for usage". Prune
   uses a terminal run's `updated_at` as its end time. `factory reply` (`reply.ts`)
   reads `factoryd.json`, checks that the pid is a live factoryd and that port and
   token are present, then POSTs to `/api/runs/<id>/reply` on 127.0.0.1 with the
@@ -110,12 +142,23 @@ review step yet.
 - **HTTP API** (`packages/daemon/src/http/`): factoryd starts it after
   `engine.start()` on 127.0.0.1 at config `webPort` (tests pass 0), then rewrites
   `factoryd.json` (mode 0600) with `port` and a fresh random `token` (32 bytes,
-  base64url) per start. Every request must have Host `127.0.0.1:<port>` or
+  base64url) per start. A browser session secret (32 bytes, base64url) lives in
+  `FACTORY_HOME/session-secret` (`http/session-secret.ts`): on first start written to a
+  temporary sibling with mode 0600 and hard-linked into place (link fails if the file
+  exists, so only one creator wins and a crash cannot leave a partial file), then reused; a file that is readable by group or
+  other, unreadable, empty or malformed fails startup with a message instead of being
+  replaced. Deleting it and restarting signs every browser out. Every request must have Host `127.0.0.1:<port>` or
   `localhost:<port>` (else 421) and, if it sends Origin, a matching origin (else
   403); methods other than GET and HEAD need Origin (so a POST without Origin gets 403). `/api/*` needs the token as
-  `Authorization: Bearer` or the `factory_token_<port>` cookie (HttpOnly, SameSite=Strict),
-  compared in constant time; otherwise 401. `/?token=<t>` sets the cookie and
-  redirects to `/`; `factory open [--print]` builds that URL from `factoryd.json`.
+  `Authorization: Bearer` or in the `factory_token_<port>` cookie (no longer set, still
+  accepted), or the session secret in the `factory_session_<port>` cookie, all compared
+  in constant time; otherwise 401. `/?token=<t>` with the API token sets
+  `factory_session_<port>=<secret>; Max-Age=34560000 (400 days); HttpOnly; SameSite=Strict;
+  Path=/` and redirects to `/`, so the browser stays signed in across restarts;
+  `factory open [--print]` builds that URL from `factoryd.json`. Browsers do not scope
+  cookies by port, so any other local HTTP service on 127.0.0.1 receives the session
+  cookie and could replay it to factoryd until `session-secret` is deleted (the per-start
+  token cookie had the same exposure, but its value stopped working at the next restart).
   Any other non-`/api` GET or HEAD is the web app (`static.ts`): a regular file
   from `@factory/web`'s `dist/` (option `webDistDir`; default resolved from the
   module path as `../../../web/dist`), else `index.html` so client routes survive a
@@ -202,8 +245,8 @@ review step yet.
   run's highest step id), refetches projects on `project` messages, a project's
   tasks on `event` messages, the runs list when a run is unknown or a step reports
   cost, and everything on each open (the first load waits for the first open).
-  When the browser closes the stream for good (a 401 after a factoryd restart
-  mints a new token) a banner says to run `factory open` and a new stream is tried
+  When the browser closes the stream for good (a 401, for example after the session
+  secret was deleted and factoryd restarted) a banner says to run `factory open` and a new stream is tried
   after 2 s, doubling to 30 s. `RequestSequence` drops fetch responses older than
   the latest request for the same resource. Task cards sort by task number.
   Fetches use the cookie. `proxy.ts` gives `vite dev` an `/api` proxy to the

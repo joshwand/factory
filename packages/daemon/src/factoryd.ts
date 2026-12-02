@@ -11,7 +11,7 @@ import {
 } from "@factory/core";
 import { createEngine } from "./engine-host.js";
 import { ConfigWatcher } from "./config-watcher.js";
-import { type FactoryHttpServer, generateToken, startHttpServer } from "./http/index.js";
+import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, startHttpServer } from "./http/index.js";
 import { type InstanceInfo, acquireInstance, releaseInstance, writeInstanceAtomic } from "./instance.js";
 import { type Logger, createLogger, logFilePath } from "./logger.js";
 import { cleanupOrphans } from "./orphans.js";
@@ -95,9 +95,11 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     if (loaded.ok) await syncProjects(loaded.value, store, watchers, log, statusRegistry);
     // Binds the port before any run work starts, so a taken port fails startup cleanly.
     const token = generateToken();
+    const sessionSecret = await loadOrCreateSessionSecret(home);
     http = await startHttpServer({
       store,
       token,
+      sessionSecret,
       home,
       projectStatuses: (mainPath) => statusRegistry.get(mainPath),
       isProjectConfigured: (mainPath) => statusRegistry.isConfigured(mainPath),

@@ -598,7 +598,14 @@ checked, so other pages open in the browser cannot trigger a merge.
 - **Auth**: the token is presented as a bearer header or as an HttpOnly,
   SameSite=Strict cookie. `factory open` opens `/?token=<t>`, which sets the cookie
   and redirects to `/`, so the token never stays in the address bar (user decision,
-  2026-11-28).
+  2026-11-28). The cookie it sets is `factory_session_<port>`, holding a session secret
+  kept in `FACTORY_HOME/session-secret` (owner-only, created on first start) with a
+  400-day Max-Age, so the browser stays signed in across factoryd restarts while the API
+  token still changes per start; to sign every browser out, delete `session-secret` and
+  restart factoryd (TASK-52). Browsers do not scope cookies by port, so other local HTTP
+  services on 127.0.0.1 receive this cookie and could replay it until `session-secret` is
+  deleted; the per-start token cookie was sent to them too, but its value expired at the
+  next restart.
 - **Live events**: `/api/events` sends one SSE message per committed store write,
   named `run`, `step` or `event`. Run and step messages carry the row summary the
   UI shows, so it does not refetch; event messages use the store event id as the
