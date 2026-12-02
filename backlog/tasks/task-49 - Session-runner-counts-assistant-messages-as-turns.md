@@ -4,6 +4,7 @@ title: Session runner counts assistant messages as turns
 status: To Do
 assignee: []
 created_date: '2026-12-01T23:06:01Z'
+updated_date: '2026-12-02T00:01:06Z'
 labels:
   - m2
   - runner
@@ -31,3 +32,9 @@ Count turns the way the SDK does: group assistant messages by their message id (
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Seen in the TASK-39 live demo (2026-12-01, evidence in ../../_memory/knowledgeBase/evidence/TASK-39/live-demo.md): turns and cost recorded per step look cumulative across a resumed session. Run 1 step 4 (implement, asked) recorded 7 turns and $0.0729. After the reply, step 8 on the same session 03a21d74 recorded 11 turns and $0.1194. TASK-33's demo showed the same pattern ($0.0345, then $0.0552). The steps row and the factoryd log line agree, so the figures come from the runner, probably from the SDK result's session totals. Check whether step turns and cost should be the difference from the previous step on the same session, and whether run cost sums double-count them.
+<!-- SECTION:NOTES:END -->

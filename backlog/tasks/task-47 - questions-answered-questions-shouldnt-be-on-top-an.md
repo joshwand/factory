@@ -7,7 +7,7 @@ status: Pending Review
 assignee:
   - '@factory'
 created_date: '2026-12-01T22:11:00Z'
-updated_date: '2026-12-01T23:57:48Z'
+updated_date: '2026-12-02T00:01:06Z'
 labels: []
 dependencies: []
 ---
@@ -17,6 +17,14 @@ dependencies: []
 <!-- SECTION:DESCRIPTION:BEGIN -->
 belongs closer to 'steps' since its part of the overall history. ux tbd.
 <!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 When the agent asks a follow-up question right after a reply, the attention box shows only the new question: no leftover "Reply sent." that makes the new question look answered
+- [ ] #2 Focus moves to a sensible place (the new question or its reply box) when a follow-up question arrives, instead of dropping to the page body
+- [ ] #3 Between sending a reply and the confirmation there is no moment where the page shows neither the form nor a sent or sending state
+- [ ] #4 The reply confirmation looks like a deliberate status message, not a bare line with a focus ring
+<!-- AC:END -->
 
 ## Implementation Notes
 
@@ -61,6 +69,15 @@ created: 2026-12-01T22:17:20Z
 executor: factory dc1364f
 run: 5
 starting: worktree
+
+---
+
+author: @josh
+created: 2026-12-02T00:01:06Z
+
+---
+
+Sent back after the live demo (2026-12-01). Round 1 (b274b5a on factory/TASK-47-r1) works for the main case; build on that branch rather than starting from main. Problems found, now acceptance criteria 1 to 4: [followup-question-after-vague-reply.png](../../_memory/knowledgeBase/evidence/TASK-47/followup-question-after-vague-reply.png), [web-reply.gif](../../_memory/knowledgeBase/evidence/TASK-47/web-reply.gif), details in [live-demo.md](../../_memory/knowledgeBase/evidence/TASK-47/live-demo.md). Verify with a real run in the browser, including a follow-up question.
 
 ---
 <!-- COMMENTS:END -->
