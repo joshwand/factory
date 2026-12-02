@@ -1,0 +1,122 @@
+=== review-fixes live check, Tue Dec  1 22:07:26 PST 2026 ===
+FACTORY_HOME=<scratch home>
+
+$ node <repo>/packages/daemon/dist/cli.js start foo
+Unexpected argument 'foo'. This command does not take positional arguments; run `factory help` for usage
+[exit 1]
+
+$ node <repo>/packages/daemon/dist/cli.js start --bogus
+Unknown option '--bogus'; run `factory help` for usage
+[exit 1]
+
+$ node <repo>/packages/daemon/dist/cli.js restart --wait-timeout bogus
+--wait-timeout: invalid duration "bogus" (use e.g. 30m, 12h, 7d, 2w); run `factory help` for usage
+[exit 1]
+
+$ node <repo>/packages/daemon/dist/cli.js help
+usage: factory <command>
+
+  start [--detach]              run factoryd in the foreground (--detach: in the background,
+                                logging to FACTORY_HOME/logs/; returns once it answers)
+  stop                          stop the running factoryd
+  restart [--now] [--wait-timeout <duration>]
+                                wait until no step is running (--now skips the wait;
+                                default timeout 30m), stop factoryd and start it detached
+                                from the current build
+  open [--print]                open the web app (--print only prints its URL)
+  reply <run-id> <text...>       answer a run's open question (a lone - as the text reads stdin)
+  projects add <path>           add a project to config.yml
+  projects list                 list configured projects
+  projects remove <path>        remove a project from config.yml
+  worktrees prune [--max-age <duration>]
+                                remove worktrees of aborted or blocked runs older than
+                                the duration (30m, 12h, 7d, 2w; default 7d)
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js start --detach
+factoryd started in the background: pid 31090, version 9136fb9, port 4797
+logs: <scratch home>/logs/factoryd.log (stdout and stderr: <scratch home>/logs/factoryd.out)
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart
+restarted factoryd: 9136fb9 (pid 31090) -> 9136fb9 (pid 31138), port 4797
+[exit 0]
+
+$ zsh -c node <scripts>/step.mjs <repo>/packages/core/dist/index.js <scratch home>/state.db seed-midflight
+seeded run 1 in state worktree with no running step
+[exit 0]
+
+$ (in background after 4 s) step.mjs finish
+$ node <repo>/packages/daemon/dist/cli.js restart
+waiting for running work to finish before restarting (--now skips the wait): run 1 (TASK-98, run state worktree)
+[background] moved run 1 to awaiting-human
+no work running after 4s; restarting
+restarted factoryd: 9136fb9 (pid 31138) -> 9136fb9 (pid 31221), port 4797
+[exit 0]
+
+$ zsh -c node <scripts>/step.mjs <repo>/packages/core/dist/index.js <scratch home>/state.db seed
+seeded running step 2 in run 2
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart --wait-timeout 3s
+waiting for running work to finish before restarting (--now skips the wait): run 2 (TASK-99, implement)
+gave up after 3s waiting for running work: run 2 (TASK-99, implement); factoryd was not restarted. Use --now to restart anyway (running work is interrupted and resumes on the next start)
+[exit 1]
+
+$ (in background after 4 s) step.mjs finish
+$ node <repo>/packages/daemon/dist/cli.js restart
+waiting for running work to finish before restarting (--now skips the wait): run 2 (TASK-99, implement)
+[background] marked step 2 done
+no work running after 4s; restarting
+restarted factoryd: 9136fb9 (pid 31221) -> 9136fb9 (pid 31340), port 4797
+[exit 0]
+
+$ zsh -c node <scripts>/step.mjs <repo>/packages/core/dist/index.js <scratch home>/state.db seed
+seeded running step 3 in run 3
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart --now
+restarted factoryd: 9136fb9 (pid 31340) -> 9136fb9 (pid 31398), port 4797
+[exit 0]
+
+$ (wrong home: no state.db) FACTORY_HOME=<new empty dir with a copy of factoryd.json> factory restart
+cannot check for running work: <scratch home>/state.db does not exist; factoryd was not restarted (--now skips the check)
+[exit 1]
+$ ls <scratch home>
+factoryd.json
+
+$ node <repo>/packages/daemon/dist/cli.js stop
+factoryd stopped (pid 31398)
+[exit 0]
+
+$ ls <scratch home>/logs
+factoryd.log
+factoryd.out
+[exit 0]
+
+$ wc -c logs/factoryd.out
+       0
+
+$ ps -ax -o pid,command | grep '<repo>/packages/daemon/dist/cli.js start'
+[no line above: no factoryd from this worktree's build is left running]
+$ lsof -nP -iTCP:4797 -sTCP:LISTEN
+[exit 1]
+
+$ factory help (after the usage wording fix, rebuilt)
+usage: factory <command>
+
+  start [--detach]              run factoryd in the foreground (--detach: in the background,
+                                logging to FACTORY_HOME/logs/; returns once it answers)
+  stop                          stop the running factoryd
+  restart [--now] [--wait-timeout <duration>]
+                                wait until no step or run is in flight (--now skips the wait;
+                                default timeout 30m), stop factoryd and start it detached
+                                from the current build
+  open [--print]                open the web app (--print only prints its URL)
+  reply <run-id> <text...>       answer a run's open question (a lone - as the text reads stdin)
+  projects add <path>           add a project to config.yml
+  projects list                 list configured projects
+  projects remove <path>        remove a project from config.yml
+  worktrees prune [--max-age <duration>]
+                                remove worktrees of aborted or blocked runs older than
+                                the duration (30m, 12h, 7d, 2w; default 7d)

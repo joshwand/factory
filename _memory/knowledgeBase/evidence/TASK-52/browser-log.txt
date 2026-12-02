@@ -1,0 +1,22 @@
+2026-12-02T05:53:24.668Z response 303 /?token=<redacted>
+2026-12-02T05:53:24.788Z response 200 /api/events
+2026-12-02T05:53:24.813Z response 200 /api/projects
+2026-12-02T05:53:24.815Z response 200 /api/runs
+2026-12-02T05:53:24.871Z screenshot before-restart.png
+2026-12-02T05:53:25.598Z factory restart: restarted factoryd: c1f2be8 (pid 26085) -> c1f2be8 (pid 26161), port 4798
+2026-12-02T05:53:28.085Z response 200 /api/events (after restart)
+2026-12-02T05:53:28.086Z event stream reconnected 3215 ms after the restart began
+2026-12-02T05:53:28.090Z response 200 /api/projects (after restart)
+2026-12-02T05:53:28.090Z response 200 /api/runs (after restart)
+2026-12-02T05:53:29.599Z banner "Live updates stopped" elements after restart: 0
+2026-12-02T05:53:29.634Z screenshot after-restart.png
+2026-12-02T05:53:29.650Z response 200 /api/events (after restart)
+2026-12-02T05:53:29.650Z response 200 /api/projects (after restart)
+2026-12-02T05:53:29.651Z response 200 /api/runs (after restart)
+2026-12-02T05:53:29.663Z banner elements after reload: 0
+2026-12-02T05:53:29.691Z screenshot after-reload.png
+2026-12-02T05:53:29.694Z cookies: factory_session_4798
+2026-12-02T05:53:30.191Z deleted session-secret; factory restart: restarted factoryd: c1f2be8 (pid 26161) -> c1f2be8 (pid 26238), port 4798
+2026-12-02T05:53:32.883Z response 401 /api/events (after restart)
+2026-12-02T05:53:32.984Z banner shown 3290 ms after the revoking restart began
+2026-12-02T05:53:33.017Z screenshot after-revoke.png

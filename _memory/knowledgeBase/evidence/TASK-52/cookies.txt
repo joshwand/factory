@@ -1,0 +1,12 @@
+[
+  {
+    "name": "factory_session_4798",
+    "value": "<redacted, 43 chars>",
+    "domain": "127.0.0.1",
+    "path": "/",
+    "expires": 1830750804.659361,
+    "httpOnly": true,
+    "secure": false,
+    "sameSite": "Strict"
+  }
+]

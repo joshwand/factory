@@ -1,0 +1,87 @@
+FACTORY_HOME=<scratch home>
+
+$ node <repo>/packages/daemon/dist/cli.js start --detach
+factoryd started in the background: pid 24420, version c1f2be8, port 4799
+logs: <scratch home>/logs/factoryd.log (stdout and stderr: <scratch home>/logs/factoryd.out)
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js start --detach
+factoryd is already running (pid 24420, started 2026-12-02T05:51:19.806Z, version c1f2be8)
+[exit 1]
+
+$ node <repo>/packages/daemon/dist/cli.js open --print
+http://127.0.0.1:4799/?token=<redacted>
+[exit 0]
+
+$ ls -l <scratch home>/session-secret
+-rw-------@ 1 josh  wheel  44 Dec  1 21:51 <scratch home>/session-secret
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart
+restarted factoryd: c1f2be8 (pid 24420) -> c1f2be8 (pid 24510), port 4799
+[exit 0]
+
+$ node <scripts>/step.mjs <repo>/packages/core/dist/index.js <scratch home>/state.db seed
+seeded running step 1 in run 1
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart --wait-timeout 3s
+waiting for running steps to finish before restarting (--now skips the wait): run 1 (TASK-99, implement)
+gave up after 3s waiting for running steps: run 1 (TASK-99, implement); factoryd was not restarted. Use --now to restart anyway (running steps are interrupted and resume on the next start)
+[exit 1]
+
+$ (in background after 4 s) node step.mjs ... finish
+$ node <repo>/packages/daemon/dist/cli.js restart
+waiting for running steps to finish before restarting (--now skips the wait): run 1 (TASK-99, implement)
+no steps running after 4s; restarting
+[background] marked step 1 done
+restarted factoryd: c1f2be8 (pid 24510) -> c1f2be8 (pid 24655), port 4799
+[exit 0]
+
+$ node <scripts>/step.mjs <repo>/packages/core/dist/index.js <scratch home>/state.db seed
+seeded running step 2 in run 2
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart --now
+restarted factoryd: c1f2be8 (pid 24655) -> c1f2be8 (pid 24704), port 4799
+[exit 0]
+
+$ node <scripts>/step.mjs <repo>/packages/core/dist/index.js <scratch home>/state.db finish
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js stop
+factoryd stopped (pid 24704)
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart
+factoryd is not running (no factoryd.json); starting it
+started factoryd c1f2be8 (pid 24735), port 4799
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js stop
+factoryd stopped (pid 24735)
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js restart
+factoryd.json names pid 999999, which is not a running factoryd; starting a new one
+started factoryd c1f2be8 (pid 24773), port 4799
+[exit 0]
+
+$ node <repo>/packages/daemon/dist/cli.js stop
+factoryd stopped (pid 24773)
+[exit 0]
+
+$ ls <scratch home>/logs
+factoryd.log
+factoryd.out
+[exit 0]
+
+$ tail -5 logs/factoryd.out
+
+$ grep -c 'factoryd started' logs/factoryd.log
+6
+
+$ ps -ax -o pid,command | grep '<repo>/packages/daemon/dist/cli.js start'
+[no line above: no factoryd from this worktree's build is left running]
+$ lsof -nP -iTCP:4799 -sTCP:LISTEN
+[exit 1]
