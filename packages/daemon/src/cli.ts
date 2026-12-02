@@ -3,16 +3,31 @@ import { parseArgs } from "node:util";
 import { Store, loadGlobalConfig, resolveFactoryHome } from "@factory/core";
 import path from "node:path";
 import { installSignalHandlers, startFactoryd, STATE_DB_FILENAME } from "./factoryd.js";
+import { DETACH_FLAG, DetachError, START_COMMAND_NAME, detachedOutPath, logsToStdout, startDetached } from "./detach.js";
 import { InstanceAlreadyRunningError, stopInstance } from "./instance.js";
+import { logFilePath } from "./logger.js";
 import { OPEN_COMMAND_NAME, OPEN_PRINT_FLAG, OpenCommandError, runOpenCommand } from "./open.js";
 import { DEFAULT_PRUNE_MAX_AGE_MS, parseDuration, pruneWorktrees } from "./prune.js";
 import { REPLY_COMMAND_NAME, ReplyCommandError, runReplyCommand } from "./reply.js";
+import {
+  DEFAULT_RESTART_WAIT_TIMEOUT_MS,
+  RESTART_COMMAND_NAME,
+  RESTART_NOW_FLAG,
+  RESTART_WAIT_TIMEOUT_FLAG,
+  RestartError,
+  runRestart,
+} from "./restart.js";
 import { addProject, removeProject } from "./projects-config.js";
 
 const USAGE = `usage: factory <command>
 
-  start                         run factoryd in the foreground
+  ${START_COMMAND_NAME} [--${DETACH_FLAG}]              run factoryd in the foreground (--${DETACH_FLAG}: in the background,
+                                logging to FACTORY_HOME/logs/; returns once it answers)
   stop                          stop the running factoryd
+  ${RESTART_COMMAND_NAME} [--${RESTART_NOW_FLAG}] [--${RESTART_WAIT_TIMEOUT_FLAG} <duration>]
+                                wait until no step is running (--${RESTART_NOW_FLAG} skips the wait;
+                                default timeout 30m), stop factoryd and start it detached
+                                from the current build
   ${OPEN_COMMAND_NAME} [--${OPEN_PRINT_FLAG}]                open the web app (--${OPEN_PRINT_FLAG} only prints its URL)
   ${REPLY_COMMAND_NAME} <run-id> <text...>       answer a run's open question (a lone - as the text reads stdin)
   projects add <path>           add a project to config.yml
@@ -32,12 +47,44 @@ async function main(argv: string[]): Promise<void> {
   const home = resolveFactoryHome();
   const [command, sub, ...rest] = argv;
   switch (command) {
-    case "start": {
+    case START_COMMAND_NAME: {
+      const args = [sub, ...rest].filter((a): a is string => a !== undefined);
+      const { values } = parseArgs({ args, options: { [DETACH_FLAG]: { type: "boolean" } } });
       try {
-        const daemon = await startFactoryd({ home, stdout: true });
+        if (values[DETACH_FLAG] === true) {
+          const started = await startDetached({ home });
+          process.stdout.write(
+            `factoryd started in the background: pid ${started.pid}, version ${started.version}, port ${started.port}\n` +
+              `logs: ${logFilePath(home)} (stdout and stderr: ${detachedOutPath(home)})\n`,
+          );
+          return;
+        }
+        const daemon = await startFactoryd({ home, stdout: logsToStdout(process.env) });
         installSignalHandlers(daemon);
       } catch (err) {
-        if (err instanceof InstanceAlreadyRunningError) fail(err.message);
+        if (err instanceof InstanceAlreadyRunningError || err instanceof DetachError) fail(err.message);
+        throw err;
+      }
+      return;
+    }
+    case RESTART_COMMAND_NAME: {
+      const args = [sub, ...rest].filter((a): a is string => a !== undefined);
+      const { values } = parseArgs({
+        args,
+        options: { [RESTART_NOW_FLAG]: { type: "boolean" }, [RESTART_WAIT_TIMEOUT_FLAG]: { type: "string" } },
+      });
+      const waitTimeout = values[RESTART_WAIT_TIMEOUT_FLAG];
+      try {
+        const line = await runRestart({
+          home,
+          now: values[RESTART_NOW_FLAG] === true,
+          waitTimeoutMs: waitTimeout ? parseDuration(waitTimeout) : DEFAULT_RESTART_WAIT_TIMEOUT_MS,
+        });
+        process.stdout.write(`${line}\n`);
+      } catch (err) {
+        if (err instanceof RestartError || err instanceof DetachError || err instanceof InstanceAlreadyRunningError) {
+          fail(err.message);
+        }
         throw err;
       }
       return;
