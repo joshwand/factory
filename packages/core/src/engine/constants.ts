@@ -195,3 +195,24 @@ export const STRUCTURED_OUTPUT_FAILURE_SUBTYPE = "error_max_structured_output_re
 /** Blocked reason that keeps the questions the agent asked before it failed readable on the task. */
 export const blockedWithQuestionsReason = (reason: string, questions: readonly string[]): string =>
   `${reason}\nunanswered questions:\n${questions.map((q, i) => `${i + 1}. ${q}`).join("\n")}`;
+
+/** Name of the dev server's log inside the evidence folder (not a reserved name, so the report may cite it). */
+export const DEV_SERVER_LOG_FILE = "dev-server.log";
+
+/** The verify prompt includes the diff against base up to this many characters; the agent can run git diff for the rest. */
+export const VERIFY_DIFF_MAX_CHARS = 60_000;
+
+/** The block reason lists at most this many changed paths. */
+export const MAX_REPORTED_CHANGED_PATHS = 20;
+
+/** Why the verify step blocked the run, as it reads on the task. */
+export const VERIFY_BLOCK = {
+  worktreeChanged: (paths: readonly string[], more: number): string =>
+    `verify changed the worktree, which it may not (it may write only to the evidence folder): ${paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
+  noReport: (failure: string | undefined): string =>
+    `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
+  testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,
+  testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
+  testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
+  devServer: (message: string): string => `the dev server did not start: ${message}`,
+} as const;

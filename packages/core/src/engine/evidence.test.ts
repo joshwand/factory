@@ -187,4 +187,20 @@ describe("renderEvidenceMarkdown", () => {
     expect(render({ verify: "invalid" })).not.toContain("Verify has not run");
     expect(render({ verify: "missing" })).toContain("Verify has not run");
   });
+
+  it("links the test rerun transcript and shows its command and exit code", () => {
+    const md = render({
+      report: {
+        writeUp: "w",
+        criteria: [],
+        checks: [],
+        testRun: { command: "pnpm -r test", exitCode: 0, transcript: "logs/tests (1).log" },
+      },
+    });
+    expect(md).toContain("## Test rerun");
+    expect(md).toContain("- Command: `pnpm -r test`");
+    expect(md).toContain("- Exit code: 0");
+    expect(md).toContain("[logs/tests (1).log](logs/tests%20%281%29.log)");
+    expect(render({})).not.toContain("## Test rerun");
+  });
 });

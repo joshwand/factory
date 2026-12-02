@@ -1,0 +1,129 @@
+import { describe, expect, it } from "vitest";
+import type { TaskDetail } from "../backlog/schemas.js";
+import { VERIFY_DIFF_MAX_CHARS } from "./constants.js";
+import { taskItems } from "./task-items.js";
+import {
+  ASK_OPERATOR_INSTRUCTION,
+  buildVerifyPrompt,
+  capDiff,
+  devServerRestartedNote,
+  VERIFICATION_PLAN_FILE,
+  type VerifyPromptInput,
+} from "./prompt.js";
+import { verifyReportSchema } from "./verify-report.js";
+
+const EVIDENCE_DIR = "/home/x/.factory/runs/7/evidence";
+
+const task = {
+  id: "TASK-15",
+  title: "Verify step",
+  description: "Prove it works",
+  acceptanceCriteria: [
+    { index: 1, text: "First criterion", checked: false },
+    { index: 3, text: "Third criterion", checked: false },
+  ],
+  definitionOfDone: [{ index: 2, text: "Docs updated", checked: false }],
+  implementationPlan: "### Run 7 plan\n- exercise the page",
+} as unknown as TaskDetail;
+
+const input = (overrides: Partial<VerifyPromptInput> = {}): VerifyPromptInput => ({
+  task,
+  evidenceDir: EVIDENCE_DIR,
+  diff: "diff --git a/x b/x\n+added line",
+  ...overrides,
+});
+
+describe("buildVerifyPrompt", () => {
+  it("lists the task with the numbers the evidence step stores", () => {
+    const prompt = buildVerifyPrompt(input());
+    expect(prompt).toContain("Verify TASK-15: Verify step");
+    expect(prompt).toContain("## Description\nProve it works");
+    expect(prompt).toContain("## Acceptance criteria\n1. First criterion\n3. Third criterion");
+    expect(prompt).toContain("## Definition of done\n2. Docs updated");
+    for (const item of taskItems(task)) expect(prompt).toContain(`${item.number}. ${item.text}`);
+  });
+
+  it("includes the run's plan, a pointer to the saved plan file and the diff", () => {
+    const prompt = buildVerifyPrompt(input());
+    expect(prompt).toContain(`as ${VERIFICATION_PLAN_FILE} in the evidence folder`);
+    expect(prompt).toContain("### Run 7 plan\n- exercise the page");
+    expect(prompt).toContain("## Diff against the base commit\ndiff --git a/x b/x\n+added line");
+    expect(buildVerifyPrompt(input({ diff: "  \n" }))).toContain("## Diff against the base commit\n(no changes)");
+  });
+
+  it("states the three jobs, that every result cites an artifact, and the repo-guidance fallback", () => {
+    const prompt = buildVerifyPrompt(input());
+    expect(prompt).toContain("1. Prove the task's requirements were met");
+    expect(prompt).toContain("2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md");
+    expect(prompt).toContain("3. Package that proof as evidence");
+    expect(prompt).toContain("A result without an artifact counts as fail");
+    expect(prompt).toContain("a verification skill under .claude/skills, CLAUDE.md and AGENTS.md");
+    expect(prompt).toContain("say so in your write-up, and suggest adding a verification skill");
+  });
+
+  it("names the evidence folder as the only place to write, the unchanged worktree and the reserved names", () => {
+    const prompt = buildVerifyPrompt(input());
+    expect(prompt).toContain(`The evidence folder is: ${EVIDENCE_DIR}`);
+    expect(prompt).toContain("file edit tools may write only there, and the worktree must not change");
+    expect(prompt).not.toContain("the file edit tools are limited to the worktree");
+    expect(prompt).toContain("Do not save or cite evidence.md or anything under factory/");
+    expect(prompt).toContain(ASK_OPERATOR_INSTRUCTION);
+  });
+
+  it("gives the dev server URL, the test command and the project's instructions only when set", () => {
+    const bare = buildVerifyPrompt(input());
+    expect(bare).not.toContain("## App");
+    expect(bare).not.toContain("Rerun the project's test command");
+    expect(bare).not.toContain("Project instructions");
+    const full = buildVerifyPrompt(
+      input({ appUrl: "http://127.0.0.1:5123/", devServerStarted: true, testCommand: "pnpm -r test", appInstructions: "Use the verify-studio skill." }),
+    );
+    expect(full).toContain("It answers at http://127.0.0.1:5123/");
+    expect(full).toContain("`pnpm -r test`");
+    expect(full).toContain("Factory blocks the run when the exit code is not 0");
+    expect(full).toContain("## Project instructions for exercising the app\nUse the verify-studio skill.");
+    expect(buildVerifyPrompt(input({ appUrl: "http://localhost:3000/" }))).toContain("The app is reachable at http://localhost:3000/.");
+  });
+
+  it("ends with the interruption note when given one", () => {
+    expect(buildVerifyPrompt(input({ resumeNote: "NOTE" })).endsWith("\n\nNOTE")).toBe(true);
+  });
+
+  it("mentions testRun in the report instruction only when a test command is set", () => {
+    expect(buildVerifyPrompt(input())).not.toContain("and `testRun`");
+    expect(buildVerifyPrompt(input({ testCommand: "x" }))).toContain("and `testRun`");
+  });
+});
+
+describe("capDiff", () => {
+  it("keeps a diff within the limit as it is", () => {
+    const diff = "x".repeat(VERIFY_DIFF_MAX_CHARS);
+    expect(capDiff(diff)).toBe(diff);
+  });
+
+  it("cuts a longer diff at the limit and says so", () => {
+    const capped = capDiff("y".repeat(VERIFY_DIFF_MAX_CHARS + 500));
+    expect(capped.startsWith("y".repeat(VERIFY_DIFF_MAX_CHARS))).toBe(true);
+    expect(capped).toContain(`[diff truncated at ${VERIFY_DIFF_MAX_CHARS} of ${VERIFY_DIFF_MAX_CHARS + 500} characters`);
+  });
+});
+
+describe("devServerRestartedNote", () => {
+  it("names the new URL", () => {
+    expect(devServerRestartedNote("http://127.0.0.1:1/")).toContain("http://127.0.0.1:1/");
+  });
+});
+
+describe("verify report schema with testRun", () => {
+  const base = { writeUp: "w", criteria: [], checks: [] };
+
+  it("takes a report with or without testRun", () => {
+    expect(verifyReportSchema.safeParse(base).success).toBe(true);
+    expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "pnpm test", exitCode: 0, transcript: "tests.log" } }).success).toBe(true);
+  });
+
+  it("rejects a testRun with an absolute transcript path or a non-integer exit code", () => {
+    expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0, transcript: "/tmp/t.log" } }).success).toBe(false);
+    expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0.5, transcript: "t.log" } }).success).toBe(false);
+  });
+});

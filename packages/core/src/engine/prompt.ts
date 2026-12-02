@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { notesSessionHeading } from "./constants.js";
+import { RESERVED_NAMES_DESCRIPTION, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { numberItems } from "./task-items.js";
 
 /** Structured final output requested from the implement session. */
@@ -106,4 +106,104 @@ export function formatMissingSummaryNotes(
     `Result: ${resultText && resultText.trim() ? resultText.trim() : "(no result text)"}`,
     ...(planFileLine ? [planFileLine] : []),
   ].join("\n");
+}
+
+/** Where the repo keeps skills that tell an agent how to verify its app. */
+export const VERIFICATION_SKILL_DIR = ".claude/skills";
+
+export const VERIFY_JOBS_INSTRUCTION = [
+  "You are the verify step. You have three jobs:",
+  "1. Prove the task's requirements were met: each acceptance criterion and each definition of done item, worked through from the verification plan.",
+  "2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md (where they exist) were followed.",
+  "3. Package that proof as evidence for the operator, who will compare it with what they meant.",
+  "Every result you report must cite an artifact you captured in the evidence folder (a screenshot, a recording, a transcript, test output). A result without an artifact counts as fail.",
+].join("\n");
+
+export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If the repo has no such guidance, do your best from the code, say so in your write-up, and suggest adding a verification skill.`;
+
+/** Tells the verify agent where it may write. */
+export function verifyWriteInstruction(evidenceDir: string): string {
+  return [
+    `The evidence folder is: ${evidenceDir}`,
+    "The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. Save captured output from the shell into the evidence folder, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run `backlog` commands.",
+    `${RESERVED_NAMES_DESCRIPTION}.`,
+  ].join("\n");
+}
+
+/** Tells the verify agent to rerun the project's test command and report it. */
+export function verifyTestInstruction(testCommand: string): string {
+  return [
+    `Rerun the project's test command as a backstop and report it in \`testRun\`: \`${testCommand}\``,
+    "Save its full output in the evidence folder (for example with `tee`) and set `testRun.transcript` to that file's path relative to the evidence folder, `testRun.exitCode` to the command's exit code and `testRun.command` to what you ran. Factory blocks the run when the exit code is not 0, the file is missing, or `testRun` is absent.",
+  ].join("\n");
+}
+
+export interface VerifyPromptInput {
+  task: TaskDetail;
+  evidenceDir: string;
+  /** Output of `git diff` against the run's base commit. */
+  diff: string;
+  /** URL of the dev server factory started, or of the app when it needs no start. */
+  appUrl?: string;
+  /** Whether factory started the app's dev server itself. */
+  devServerStarted?: boolean;
+  testCommand?: string;
+  /** Project config `verify.app.instructions`. */
+  appInstructions?: string;
+  /** Added when an earlier attempt of the step was interrupted. */
+  resumeNote?: string;
+}
+
+/** The diff as the prompt carries it: at most VERIFY_DIFF_MAX_CHARS, with a note when it was cut. */
+export function capDiff(diff: string): string {
+  if (diff.length <= VERIFY_DIFF_MAX_CHARS) return diff;
+  return `${diff.slice(0, VERIFY_DIFF_MAX_CHARS)}\n\n[diff truncated at ${VERIFY_DIFF_MAX_CHARS} of ${diff.length} characters: run \`git diff\` against the base commit for the rest]`;
+}
+
+/** Note for a resumed verify session whose dev server was restarted on a new port. */
+export const devServerRestartedNote = (url: string): string =>
+  `Factory restarted the dev server and it is now at ${url}; the port changed, so use this URL instead of the earlier one.`;
+
+/**
+ * Verify prompt: the task as the implementer saw it (numbered items match the numbers factory stores),
+ * the run's verification plan, the diff, how to reach the app, the test command, the write limits and
+ * the report to return.
+ */
+export function buildVerifyPrompt(input: VerifyPromptInput): string {
+  const { task } = input;
+  const lines = [`Verify ${task.id}: ${task.title}`, "", VERIFY_JOBS_INSTRUCTION, ""];
+  if (task.description) lines.push("## Description", task.description, "");
+  const criteria = numberItems("ac", task.acceptanceCriteria);
+  if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c) => `${c.number}. ${c.text}`), "");
+  const dod = numberItems("dod", task.definitionOfDone);
+  if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
+  const plan = task.implementationPlan?.trim();
+  lines.push(
+    "## Verification plan",
+    `The implementer saved its plan from before coding as ${VERIFICATION_PLAN_FILE} in the evidence folder.${plan ? " The task's implementation plan field, which holds this run's plan, follows." : ""}`,
+    ...(plan ? ["", plan] : []),
+    "",
+  );
+  lines.push("## Diff against the base commit", input.diff.trim() ? capDiff(input.diff) : "(no changes)", "");
+  if (input.appUrl) {
+    lines.push(
+      "## App",
+      input.devServerStarted
+        ? `Factory started the app's dev server. It answers at ${input.appUrl}; factory stops it when your session ends.`
+        : `The app is reachable at ${input.appUrl}.`,
+      "",
+    );
+  }
+  if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
+  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "");
+  if (input.testCommand) lines.push(verifyTestInstruction(input.testCommand), "");
+  lines.push(
+    verifyWriteInstruction(input.evidenceDir),
+    "",
+    ASK_OPERATOR_INSTRUCTION,
+    "",
+    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
+  );
+  if (input.resumeNote) lines.push("", input.resumeNote);
+  return lines.join("\n");
 }
