@@ -10,7 +10,7 @@ import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../gua
 import { buildChildEnv } from "../runner/env.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import { createRunWorktree, type CreateRunWorktreeOptions, type RunWorktree } from "../git/worktrees.js";
-import { discoverMcpServers, missingMcpServersReason, selectMcpServers } from "../mcp/discovery.js";
+import { discoverMcpServers, selectMcpServers, unusableMcpServersReason } from "../mcp/discovery.js";
 import {
   FACTORY_ABORTED_SUBTYPE,
   type McpServerConfig,
@@ -465,9 +465,11 @@ export class RunEngine {
     } catch (err) {
       throw new BlockRun(describe(err));
     }
-    const { servers, missing } = selectMcpServers(discovered, policy);
-    if (missing.length > 0) throw new BlockRun(missingMcpServersReason(role, missing));
-    return servers;
+    const selected = selectMcpServers(discovered, policy);
+    if (selected.missing.length > 0 || Object.keys(selected.invalid).length > 0) {
+      throw new BlockRun(unusableMcpServersReason(role, selected));
+    }
+    return selected.servers;
   }
 
   /**

@@ -8,7 +8,9 @@ import {
   loadGlobalConfig,
   loadProject,
   loadProjects,
+  OLD_VERIFY_APP_MCP_MESSAGE,
   OLD_VERIFY_LIST_MESSAGE,
+  URL_PORT_NEEDS_START_MESSAGE,
   projectConfigSchema,
   resolveFactoryHome,
   substitutePort,
@@ -194,6 +196,41 @@ describe("loadProject", () => {
       await project("nostart", { backlogAt: "backlog/config.yml", factory: `${STATUS_MAP_YML}verify:\n  app:\n    url: "http://localhost:3000"\n` }),
     );
     expect(noStart.enabled && noStart.config.verify.app).toEqual({ url: "http://localhost:3000" });
+  });
+
+  const withYaml = async (name: string, extra: string) =>
+    loadProject(await project(name, { backlogAt: "backlog/config.yml", factory: `${STATUS_MAP_YML}${extra}` }));
+
+  it.each([
+    ["steps: { verfy: { mcp: { allow: [a] } } }\n", "steps", "verfy"],
+    ["steps: { verify: { mpc: { allow: [a] } } }\n", "steps.verify", "mpc"],
+    ["steps: { verify: { mcp: { deni: [a] } } }\n", "steps.verify.mcp", "deni"],
+    ["verify: { test: 'x' }\n", "verify", "test"],
+    ["verify: { app: { url: 'http://x', start_cmd: 'y' } }\n", "verify.app", "start_cmd"],
+  ])("rejects an unknown key, naming it: %s", async (yaml, field, key) => {
+    const r = await withYaml(`strict-${key}`, yaml);
+    expect(r.enabled).toBe(false);
+    if (!r.enabled) {
+      expect(r.errors[0]).toMatchObject({ code: "invalid-schema", field });
+      expect(r.errors[0]!.message).toContain(key);
+    }
+  });
+
+  it("points verify.app.mcp at steps.verify.mcp", async () => {
+    const r = await withYaml("appmcp", "verify:\n  app:\n    url: http://x\n    mcp: [chrome-devtools]\n");
+    expect(r.enabled).toBe(false);
+    if (!r.enabled) {
+      expect(r.errors[0]).toMatchObject({ field: "verify.app", message: OLD_VERIFY_APP_MCP_MESSAGE });
+      expect(r.errors[0]!.message).toContain("steps.verify.mcp");
+    }
+  });
+
+  it("requires start when verify.app.url has a {port} placeholder", async () => {
+    const bad = await withYaml("portnostart", "verify:\n  app:\n    url: 'http://127.0.0.1:{port}/'\n");
+    expect(bad.enabled).toBe(false);
+    if (!bad.enabled) expect(bad.errors[0]).toMatchObject({ field: "verify.app.url", message: URL_PORT_NEEDS_START_MESSAGE });
+    const ok = await withYaml("portstart", "verify:\n  app:\n    start: 'serve {port}'\n    url: 'http://127.0.0.1:{port}/'\n");
+    expect(ok.enabled).toBe(true);
   });
 
   it("defaults verify to empty and steps to none when absent", async () => {

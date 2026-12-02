@@ -25,8 +25,14 @@ export interface DiscoverMcpOptions {
   homeDir?: string;
 }
 
-/** The server definitions found, by name, as the Agent SDK takes them. */
+/** The definitions found, by name, as the Agent SDK takes them. */
 export type DiscoveredMcpServers = Record<string, McpServerConfig>;
+
+/** What discovery found: usable definitions, and names whose winning definition could not be used, with why. */
+export interface McpDiscovery {
+  servers: DiscoveredMcpServers;
+  invalid: Record<string, string>;
+}
 
 async function readJsonIfPresent(file: string): Promise<unknown> {
   let text: string;
@@ -55,42 +61,53 @@ const stringRecord = (value: unknown): Record<string, string> | undefined => {
 const stringArray = (value: unknown): string[] | undefined =>
   Array.isArray(value) && value.every((v) => typeof v === "string") ? (value as string[]) : undefined;
 
-/** Converts one definition from a Claude Code file to the SDK shape; undefined when it has no usable command or url. */
-export function toMcpServerConfig(definition: unknown): McpServerConfig | undefined {
-  if (!isRecord(definition)) return undefined;
+export type ParsedMcpDefinition = { ok: true; config: McpServerConfig } | { ok: false; reason: string };
+
+/** Converts one definition from a Claude Code file to the SDK shape, or says why it cannot be used. */
+export function parseMcpServerDefinition(definition: unknown): ParsedMcpDefinition {
+  if (!isRecord(definition)) return { ok: false, reason: "the definition is not an object" };
   const type = definition["type"];
   if (type === TRANSPORT.sse || type === TRANSPORT.http) {
     const url = definition["url"];
-    if (typeof url !== "string" || url === "") return undefined;
+    if (typeof url !== "string" || url === "") return { ok: false, reason: `a ${type} server needs a url` };
     const headers = stringRecord(definition["headers"]);
-    return { type, url, ...(headers ? { headers } : {}) };
+    return { ok: true, config: { type, url, ...(headers ? { headers } : {}) } };
   }
-  if (type !== undefined && type !== TRANSPORT.stdio) return undefined;
+  if (type !== undefined && type !== TRANSPORT.stdio) return { ok: false, reason: `unsupported server type "${String(type)}"` };
   const command = definition["command"];
-  if (typeof command !== "string" || command === "") return undefined;
+  if (typeof command !== "string" || command === "") return { ok: false, reason: "a stdio server needs a command" };
   const args = stringArray(definition["args"]);
   const env = stringRecord(definition["env"]);
-  return { type: TRANSPORT.stdio, command, ...(args ? { args } : {}), ...(env ? { env } : {}) };
+  return { ok: true, config: { type: TRANSPORT.stdio, command, ...(args ? { args } : {}), ...(env ? { env } : {}) } };
 }
 
-function serversOf(container: unknown): DiscoveredMcpServers {
-  const out: DiscoveredMcpServers = {};
+/** Converts one definition to the SDK shape; undefined when it cannot be used. */
+export function toMcpServerConfig(definition: unknown): McpServerConfig | undefined {
+  const parsed = parseMcpServerDefinition(definition);
+  return parsed.ok ? parsed.config : undefined;
+}
+
+/** Layers the definitions of one source over what lower-precedence sources found: a name defined here replaces the earlier one, valid or not. */
+function layer(into: McpDiscovery, container: unknown): void {
   const servers = isRecord(container) ? container[MCP_SERVERS_KEY] : undefined;
-  if (!isRecord(servers)) return out;
+  if (!isRecord(servers)) return;
   for (const [name, definition] of Object.entries(servers)) {
-    const config = toMcpServerConfig(definition);
-    if (config) out[name] = config;
+    const parsed = parseMcpServerDefinition(definition);
+    delete into.servers[name];
+    delete into.invalid[name];
+    if (parsed.ok) into.servers[name] = parsed.config;
+    else into.invalid[name] = parsed.reason;
   }
-  return out;
 }
 
 /**
- * Finds MCP server definitions by name: the user's `~/.claude.json` (top-level `mcpServers`, then the
- * entry for the project's main checkout) first, then the project's `.mcp.json`, which wins on a name
- * clash. Both files are only read. A definition without a usable command or url is ignored. Throws
+ * Finds MCP server definitions by name. Precedence on a name clash, highest first: the project's
+ * `.mcp.json`, the user's `~/.claude.json` entry for the project's main checkout, the user's top-level
+ * `mcpServers`. (Claude Code itself orders these differently.) Both files are only read. A definition
+ * without a usable command or url is reported in `invalid` with the reason, and shadows lower sources. Throws
  * McpDiscoveryError when a file exists but cannot be read as JSON.
  */
-export async function discoverMcpServers(options: DiscoverMcpOptions): Promise<DiscoveredMcpServers> {
+export async function discoverMcpServers(options: DiscoverMcpOptions): Promise<McpDiscovery> {
   const homeDir = options.homeDir ?? os.homedir();
   const user = await readJsonIfPresent(path.join(homeDir, USER_CLAUDE_FILE));
   const projects = isRecord(user) ? user[USER_PROJECTS_KEY] : undefined;
@@ -100,12 +117,13 @@ export async function discoverMcpServers(options: DiscoverMcpOptions): Promise<D
   } catch {
     // The checkout is gone; the other keys still apply.
   }
-  const userProject: DiscoveredMcpServers = {};
+  const found: McpDiscovery = { servers: {}, invalid: {} };
+  layer(found, user);
   if (isRecord(projects)) {
-    for (const key of checkoutKeys) Object.assign(userProject, serversOf(projects[key]));
+    for (const key of checkoutKeys) layer(found, projects[key]);
   }
-  const project = serversOf(await readJsonIfPresent(path.join(options.projectPath, PROJECT_MCP_FILE)));
-  return { ...serversOf(user), ...userProject, ...project };
+  layer(found, await readJsonIfPresent(path.join(options.projectPath, PROJECT_MCP_FILE)));
+  return found;
 }
 
 export interface SelectedMcpServers {
@@ -113,31 +131,43 @@ export interface SelectedMcpServers {
   servers: Record<string, McpServerConfig>;
   /** Allowed names that no file defines. */
   missing: string[];
+  /** Allowed names that a file defines but whose definition is unusable, with the reason. */
+  invalid: Record<string, string>;
 }
 
 /**
- * Applies a step's MCP policy to the discovered servers: `allow` names servers (`"*"` is every discovered
- * one), `deny` removes names. With no policy or an empty allow list the step gets none.
+ * Applies a step's MCP policy to the discovered servers: `allow` names servers (`"*"` is every
+ * discovered usable one), `deny` removes names. With no policy or an empty allow list the step gets none.
  */
-export function selectMcpServers(discovered: DiscoveredMcpServers, policy: McpPolicy | undefined): SelectedMcpServers {
+export function selectMcpServers(discovered: McpDiscovery, policy: McpPolicy | undefined): SelectedMcpServers {
   const allow = policy?.allow ?? [];
   const deny = new Set(policy?.deny ?? []);
   const wanted = new Set<string>();
   for (const name of allow) {
-    if (name === MCP_ALLOW_ALL) for (const found of Object.keys(discovered)) wanted.add(found);
+    if (name === MCP_ALLOW_ALL) for (const found of Object.keys(discovered.servers)) wanted.add(found);
     else wanted.add(name);
   }
   const servers: Record<string, McpServerConfig> = {};
   const missing: string[] = [];
+  const invalid: Record<string, string> = {};
   for (const name of wanted) {
     if (deny.has(name)) continue;
-    const config = discovered[name];
+    const config = discovered.servers[name];
+    const reason = discovered.invalid[name];
     if (config) servers[name] = config;
+    else if (reason !== undefined) invalid[name] = reason;
     else missing.push(name);
   }
-  return { servers, missing };
+  return { servers, missing, invalid };
 }
 
-/** Why a step is blocked when an allowed server was not found. */
-export const missingMcpServersReason = (step: string, missing: readonly string[]): string =>
-  `MCP ${missing.length === 1 ? "server" : "servers"} ${missing.map((n) => `"${n}"`).join(", ")} allowed for the ${step} step ${missing.length === 1 ? "was" : "were"} not found in ${PROJECT_MCP_FILE} or ~/${USER_CLAUDE_FILE}`;
+/** Why a step is blocked when an allowed server was not found or cannot be used. */
+export const unusableMcpServersReason = (step: string, selected: Pick<SelectedMcpServers, "missing" | "invalid">): string => {
+  const parts = [
+    ...selected.missing.map((n) => `MCP server "${n}" allowed for the ${step} step was not found in ${PROJECT_MCP_FILE} or ~/${USER_CLAUDE_FILE}`),
+    ...Object.entries(selected.invalid).map(
+      ([n, why]) => `MCP server "${n}" allowed for the ${step} step is defined but invalid (${why})`,
+    ),
+  ];
+  return parts.join("; ");
+};

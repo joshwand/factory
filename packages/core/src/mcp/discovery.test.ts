@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   discoverMcpServers,
   McpDiscoveryError,
-  missingMcpServersReason,
+  unusableMcpServersReason,
   selectMcpServers,
   toMcpServerConfig,
 } from "./discovery.js";
@@ -43,7 +43,7 @@ describe("toMcpServerConfig", () => {
 
 describe("discoverMcpServers", () => {
   it("finds nothing when neither file exists", async () => {
-    expect(await discoverMcpServers({ projectPath, homeDir })).toEqual({});
+    expect(await discoverMcpServers({ projectPath, homeDir })).toEqual({ servers: {}, invalid: {} });
   });
 
   it("reads .mcp.json, the user's top-level servers and the entry for the main checkout", async () => {
@@ -55,7 +55,7 @@ describe("discoverMcpServers", () => {
         "/some/other/project": { mcpServers: { other: { command: "o" } } },
       },
     });
-    const found = await discoverMcpServers({ projectPath, homeDir });
+    const found = (await discoverMcpServers({ projectPath, homeDir })).servers;
     expect(Object.keys(found).sort()).toEqual(["chrome-devtools", "db", "slack"]);
     expect(found["db"]).toEqual({ type: "stdio", command: "db-mcp" });
   });
@@ -66,7 +66,7 @@ describe("discoverMcpServers", () => {
       mcpServers: { shared: { command: "user-version" } },
       projects: { [projectPath]: { mcpServers: { shared: { command: "user-project-version" } } } },
     });
-    expect((await discoverMcpServers({ projectPath, homeDir }))["shared"]).toEqual({ type: "stdio", command: "project-version" });
+    expect((await discoverMcpServers({ projectPath, homeDir })).servers["shared"]).toEqual({ type: "stdio", command: "project-version" });
   });
 
   it("never writes either file", async () => {
@@ -87,14 +87,17 @@ describe("discoverMcpServers", () => {
 
 describe("selectMcpServers", () => {
   const discovered = {
-    a: { type: "stdio" as const, command: "a" },
-    b: { type: "stdio" as const, command: "b" },
-    c: { type: "http" as const, url: "http://c" },
+    servers: {
+      a: { type: "stdio" as const, command: "a" },
+      b: { type: "stdio" as const, command: "b" },
+      c: { type: "http" as const, url: "http://c" },
+    },
+    invalid: { broken: "a stdio server needs a command" },
   };
 
   it("gives no servers without a policy or with an empty allow list", () => {
-    expect(selectMcpServers(discovered, undefined)).toEqual({ servers: {}, missing: [] });
-    expect(selectMcpServers(discovered, { allow: [], deny: ["a"] })).toEqual({ servers: {}, missing: [] });
+    expect(selectMcpServers(discovered, undefined)).toEqual({ servers: {}, missing: [], invalid: {} });
+    expect(selectMcpServers(discovered, { allow: [], deny: ["a"] })).toEqual({ servers: {}, missing: [], invalid: {} });
   });
 
   it("allows named servers", () => {
@@ -110,8 +113,44 @@ describe("selectMcpServers", () => {
     expect(selectMcpServers(discovered, { allow: ["ghost"], deny: ["ghost"] }).missing).toEqual([]);
   });
 
-  it("words the block reason with the missing names", () => {
-    expect(missingMcpServersReason("verify", ["ghost"])).toBe('MCP server "ghost" allowed for the verify step was not found in .mcp.json or ~/.claude.json');
-    expect(missingMcpServersReason("implement", ["x", "y"])).toContain('"x", "y"');
+  it("separates a defined but unusable server from a missing one", () => {
+    const selected = selectMcpServers(discovered, { allow: ["a", "broken", "ghost"], deny: [] });
+    expect(Object.keys(selected.servers)).toEqual(["a"]);
+    expect(selected.missing).toEqual(["ghost"]);
+    expect(selected.invalid).toEqual({ broken: "a stdio server needs a command" });
+    expect(selectMcpServers(discovered, { allow: ["*"], deny: [] }).invalid).toEqual({});
+  });
+
+  it("words the block reason with the missing names and the invalid ones with their reason", () => {
+    expect(unusableMcpServersReason("verify", { missing: ["ghost"], invalid: {} })).toBe(
+      'MCP server "ghost" allowed for the verify step was not found in .mcp.json or ~/.claude.json',
+    );
+    expect(unusableMcpServersReason("verify", { missing: [], invalid: { broken: "a stdio server needs a command" } })).toBe(
+      'MCP server "broken" allowed for the verify step is defined but invalid (a stdio server needs a command)',
+    );
+  });
+});
+
+describe("invalid definitions", () => {
+  it("reports an unusable definition with its reason and lets it shadow a lower source", async () => {
+    await writeProjectMcp({ shared: { type: "http" }, bad: { type: "carrier-pigeon", url: "x" } });
+    await writeUserFile({ mcpServers: { shared: { command: "user-version" } } });
+    const found = await discoverMcpServers({ projectPath, homeDir });
+    expect(found.servers).toEqual({});
+    expect(found.invalid).toEqual({ shared: "a http server needs a url", bad: 'unsupported server type "carrier-pigeon"' });
+  });
+
+  it("applies the project, then user per-project, then user top-level order", async () => {
+    await writeProjectMcp({ a: { command: "project" } });
+    await writeUserFile({
+      mcpServers: { a: { command: "top" }, b: { command: "top" }, c: { command: "top" } },
+      projects: { [projectPath]: { mcpServers: { a: { command: "per-project" }, b: { command: "per-project" } } } },
+    });
+    const { servers } = await discoverMcpServers({ projectPath, homeDir });
+    expect([servers["a"], servers["b"], servers["c"]]).toEqual([
+      { type: "stdio", command: "project" },
+      { type: "stdio", command: "per-project" },
+      { type: "stdio", command: "top" },
+    ]);
   });
 });

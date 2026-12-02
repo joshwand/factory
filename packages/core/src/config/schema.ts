@@ -41,17 +41,33 @@ export type GlobalConfig = z.infer<typeof globalConfigSchema>;
 export const OLD_VERIFY_LIST_MESSAGE =
   "verify must be a mapping with optional `tests` (a command) and `app` ({ start, url, instructions }); the old list of verify steps is no longer supported";
 
-const verifyObjectSchema = z.object({
+/** Shown when `verify.app` still carries the `mcp` key from the first design. */
+export const OLD_VERIFY_APP_MCP_MESSAGE = "verify.app.mcp is no longer supported; list MCP servers under steps.verify.mcp.allow instead";
+/** Shown when `verify.app.url` has a `{port}` placeholder but nothing starts the app on that port. */
+export const URL_PORT_NEEDS_START_MESSAGE = "verify.app.url contains {port}, which factory fills in only when verify.app.start is set";
+const PORT_PLACEHOLDER_TEXT = "{port}";
+
+const verifyAppSchema = z
+  .unknown()
+  .refine((value) => !(typeof value === "object" && value !== null && "mcp" in value), { message: OLD_VERIFY_APP_MCP_MESSAGE, abort: true })
+  .pipe(
+    z
+      .strictObject({
+        start: z.string().min(1).optional(),
+        url: z.string().min(1),
+        instructions: z.string().min(1).optional(),
+      })
+      .refine((app) => app.start !== undefined || !app.url.includes(PORT_PLACEHOLDER_TEXT), {
+        message: URL_PORT_NEEDS_START_MESSAGE,
+        path: ["url"],
+      }),
+  );
+
+const verifyObjectSchema = z.strictObject({
   /** Command the verify agent reruns as a backstop; its exit code and transcript go in the verify report. */
   tests: z.string().min(1).optional(),
   /** How to run the app for the verify agent. `start` is optional when the app is already reachable at `url`. */
-  app: z
-    .object({
-      start: z.string().min(1).optional(),
-      url: z.string().min(1),
-      instructions: z.string().min(1).optional(),
-    })
-    .optional(),
+  app: verifyAppSchema.optional(),
 });
 
 export const verifySchema = z
@@ -62,7 +78,7 @@ export const verifySchema = z
 export type VerifyConfig = z.infer<typeof verifySchema>;
 
 /** Which MCP servers, discovered by name, a step may use. With no setting a step gets none besides factory's own. */
-export const mcpPolicySchema = z.object({
+export const mcpPolicySchema = z.strictObject({
   allow: z.array(z.string().min(1)).default([]),
   deny: z.array(z.string().min(1)).default([]),
 });
@@ -72,9 +88,9 @@ export type McpPolicy = z.infer<typeof mcpPolicySchema>;
 export const MCP_ALLOW_ALL = "*";
 
 export const STEP_SETTING_ROLES = ["implement", "verify"] as const;
-const stepSettingsSchema = z.object({ mcp: mcpPolicySchema.optional() });
+const stepSettingsSchema = z.strictObject({ mcp: mcpPolicySchema.optional() });
 export type StepSettings = z.infer<typeof stepSettingsSchema>;
-export const stepsSchema = z.object({
+export const stepsSchema = z.strictObject({
   implement: stepSettingsSchema.optional(),
   verify: stepSettingsSchema.optional(),
 });
