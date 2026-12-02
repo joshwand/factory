@@ -7,7 +7,7 @@ This file records implemented behavior; keep approved plans in the design doc.
 Implemented so far: library modules in `packages/core` and the `factoryd` process
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
-run engine takes each run through claim, worktree, prepare and implement to
+run engine takes each run through claim, worktree, prepare, implement and evidence to
 awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 one POST route for replies) and the web app's board and runs views. There is no
@@ -26,7 +26,7 @@ verify or review step yet.
 - **Store** (`store/`): one SQLite file, WAL, foreign keys on, migrations tracked in
   `PRAGMA user_version`. Timestamps are epoch milliseconds. Tables: projects,
   task_snapshots, runs, steps (session metrics are columns on steps; no sessions
-  table), review_findings, decisions, events, held_writes, questions (migration 3). A `questions` row is one question an agent
+  table), review_findings, decisions, events, held_writes, questions (migration 3), evidence_results (migration 4; `steps` also gained a nullable `output` TEXT column holding a step's structured report as JSON). A `questions` row is one question an agent
   asked the operator: run, step, question text and `asked_at`, with `reply` and
   `replied_at` null until answered. Rows are deleted with their run or step. A run is open unless its
   state is `done` or `aborted`; run and step states are free text.
@@ -350,7 +350,7 @@ verify or review step yet.
   `SessionRunInput.signal`, leaves that step `interrupted` and the run resumable, and
   starts no further step), `kick()`, `drain()` and
   `processNext()`. One run at a time: a run mid-flight (`claimed`, `worktree`,
-  `prepare`, `implement`) is resumed before the oldest `queued` one. Each step writes the run
+  `prepare`, `implement`, `evidence`) is resumed before the oldest `queued` one. Each step writes the run
   state (`run.stateChanged` event) and a `running` step row in one transaction
   before acting, then marks the step `done` or `failed`. Steps: `claim` (task to the
   `active` status, comment `executor: factory <version>` / `run: <id>` /
@@ -411,8 +411,24 @@ verify or review step yet.
   its own run's plan and not restate the existing one; the interrupted-step note says
   `verification-plan.md` may already exist and must not be overwritten (check with `test -e`). The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
-  A finished implement that asked nothing sets the task to `review` and the run to
-  `awaiting-human`; the engine writes only `active` and `review`, never the ready status. A thrown
+  A finished implement that asked nothing runs the `evidence` step (run state `evidence`, plain
+  code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds
+  after the engine is built). It (1) empties and refills `<evidence>/factory/` with
+  `git-log.txt` (`git log --oneline <base>..HEAD`), `diffstat.txt`, `git-status.txt` and a copy of the prepare logs
+  (a symlink planted at `factory/` or `evidence.md` is removed, never written through; an
+  evidence folder that is itself a symlink, or sits below one, blocks the run); (2) reads the
+  newest `verify` step's `output` (`verifyReportSchema`; TASK-15 writes it, nothing does yet, so
+  every item is "no result reported" for now), checks each cited artifact (relative, real path
+  inside the evidence folder, regular file), drops bad ones with the reason in the note and turns
+  a pass without a valid artifact into a fail, and adds a fail "no result reported" for every
+  acceptance criterion and DoD item the report omits (matched by kind and 1-based number, text
+  taken from the task at that moment); (3) replaces the run's `evidence_results` rows; (4) writes
+  `evidence.md` (facts, write-up, results table, links to captured files; all links relative to
+  the evidence folder); (5) appends `Evidence for run N: x pass, y fail` plus the failing items and
+  `http://127.0.0.1:<port>/p/<slug>/t/<task>?run=<id>` to the task notes (once per run, recorded by the event `run.evidenceNotesWritten`; a failed write is
+  logged); (6) sets the task to `review`, then the run goes to `awaiting-human`. An error blocks the
+  run as step `evidence` and leaves the task `active`. GET /api/runs/:id returns the rows as
+  `evidenceResults`. The engine writes only `active` and `review`, never the ready status. A thrown
   error, a factory or SDK limit, an error result, a spent budget or an unavailable
   project moves the run to `blocked` (`runs.outcome`, `run.blocked` event) and
   comments `blocked: <step>` / `reason: ...` on the task (a failed comment write is

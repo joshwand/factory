@@ -23,6 +23,7 @@ import {
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
   UNKNOWN_SESSION_ID,
+  VERIFY_STATUS,
   backlogRevertedComment,
   blockedComment,
   blockedWithQuestionsReason,
@@ -32,7 +33,16 @@ import {
   replyComment,
   replyPrompt,
   type ReplyErrorCode,
+  type VerifyStatus,
 } from "./constants.js";
+import {
+  buildEvidenceResults,
+  captureFactoryFiles,
+  formatEvidenceNotes,
+  renderEvidenceMarkdown,
+  trustedEvidenceFolder,
+  writeEvidenceFile,
+} from "./evidence.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
@@ -44,6 +54,8 @@ import {
   implementSummarySchema,
   type ImplementSummary,
 } from "./prompt.js";
+import { taskItems } from "./task-items.js";
+import { storedVerifyReportSchema, type VerifyReport } from "./verify-report.js";
 
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan">;
@@ -75,6 +87,8 @@ export interface RunEngineOptions {
   setupTimeoutMs?: number;
   /** Environment the setup commands' allowlist is applied to; defaults to process.env. */
   env?: NodeJS.ProcessEnv;
+  /** The port the web app listens on, for the run page link written to task notes; read when the link is built. */
+  webPort: () => number;
   /** Called for engine diagnostics that have no other home (such as a failed comment write). */
   log?: (message: string) => void;
 }
@@ -240,7 +254,10 @@ export class RunEngine {
         });
       }
       currentStep = STEP_ROLE.implement;
-      await this.implement(initial.id, ctx);
+      if (await this.implement(initial.id, ctx)) {
+        currentStep = STEP_ROLE.evidence;
+        await this.runEvidence(initial.id, ctx);
+      }
     } catch (err) {
       if (this.abort?.signal.aborted) return;
       await this.block(initial.id, currentStep, err instanceof BlockRun ? err.message : describe(err), project);
@@ -300,14 +317,14 @@ export class RunEngine {
     });
   }
 
-  private async implement(runId: number, ctx: EngineProject): Promise<void> {
+  /** Runs or resumes the implement step. Returns true when it has finished and the evidence step is due, false when the run waits for the operator. */
+  private async implement(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
     const run = store.getRun(runId)!;
     const previous = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.implement);
     if (previous.some((s) => s.state === STEP_STATE.done)) {
-      // A finished session is never rerun; only the hand-off to review was cut short.
-      await this.handOffToReview(runId, run.taskId, ctx);
-      return;
+      // A finished session is never rerun; only the evidence step was cut short.
+      return true;
     }
     const last = previous.at(-1);
     const openOnLast = last ? store.openQuestions(runId).filter((q) => q.stepId === last.id) : [];
@@ -316,7 +333,7 @@ export class RunEngine {
       store.updateStep(last.id, { state: STEP_STATE.asked });
       this.setRunState(runId, RUN_STATE.awaitingHuman);
       await this.commentQuestions(runId, openOnLast.map((q) => q.question), ctx);
-      return;
+      return false;
     }
     const lastAskedIndex = previous.findLastIndex((s) => s.state === STEP_STATE.asked);
     const lastAsked = lastAskedIndex >= 0 ? previous[lastAskedIndex] : undefined;
@@ -324,7 +341,7 @@ export class RunEngine {
     if (last?.state === STEP_STATE.asked && reply === undefined) {
       // Still waiting for the operator; nothing to rerun.
       this.setRunState(runId, RUN_STATE.awaitingHuman);
-      return;
+      return false;
     }
     const attemptsSinceAsked = previous.length - (lastAskedIndex + 1);
     if (attemptsSinceAsked >= MAX_STEP_ATTEMPTS) {
@@ -384,9 +401,9 @@ export class RunEngine {
       // Awaiting-human first: the comment write waits on the backlog CLI and the run is already replyable.
       this.setRunState(runId, RUN_STATE.awaitingHuman);
       await this.commentQuestions(runId, outcome.questions, ctx);
-      return;
+      return false;
     }
-    await this.handOffToReview(runId, run.taskId, ctx);
+    return true;
   }
 
   /** The operator's reply to the questions asked in a step, or undefined while any of them is unanswered. */
@@ -536,10 +553,90 @@ export class RunEngine {
     }
   }
 
-  /** Until verify and review exist the finished implement step hands the task to review. */
-  private async handOffToReview(runId: number, taskId: string, ctx: EngineProject): Promise<void> {
-    await ctx.backlog.setStatus(taskId, ctx.config.statusMap.review);
+  /**
+   * The evidence step, plain code with no agent session. It captures git and setup output into the
+   * evidence folder, stores a result per acceptance criterion, DoD item and check from the latest verify
+   * report, writes evidence.md, appends the summary to the task notes and hands the task to review.
+   * Rerunning it after an interruption replaces what the earlier attempt wrote.
+   */
+  private async runEvidence(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    if (store.listSteps(runId).some((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done)) {
+      this.setRunState(runId, RUN_STATE.awaitingHuman);
+      return;
+    }
+    const project = store.getProject(run.projectId)!;
+    await this.step(runId, STEP_ROLE.evidence, RUN_STATE.evidence, async (step) => {
+      const root = await trustedEvidenceFolder(this.options.factoryHome, runId);
+      const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
+      const captured = await captureFactoryFiles({
+        evidenceRoot: root,
+        factoryHome: this.options.factoryHome,
+        runId,
+        worktreePath: run.worktreePath!,
+        baseSha: run.baseSha!,
+      });
+      const { report, status: verify } = this.latestVerifyReport(runId);
+      const results = await buildEvidenceResults(root, taskItems(task), report);
+      store.replaceEvidenceResults(runId, results);
+      await writeEvidenceFile(
+        root,
+        renderEvidenceMarkdown({
+          task,
+          branch: run.branch,
+          baseSha: run.baseSha,
+          gitLog: captured.gitLog,
+          steps: store.listSteps(runId).filter((s) => s.id !== step.id),
+          report,
+          verify,
+          results,
+          capturedFiles: captured.files,
+        }),
+      );
+      if (!this.evidenceNotesWritten(run)) {
+        try {
+          await ctx.backlog.appendNotes(
+            run.taskId,
+            formatEvidenceNotes({
+              results,
+              verify,
+              webPort: this.options.webPort(),
+              projectSlug: project.slug,
+              taskId: run.taskId,
+              runId,
+            }),
+          );
+          store.appendEvent({
+            projectId: run.projectId,
+            taskId: run.taskId,
+            kind: ENGINE_EVENT.evidenceNotesWritten,
+            payload: { runId },
+          });
+        } catch (err) {
+          this.options.log?.(`could not append the evidence summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
+        }
+      }
+      await ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.review);
+    });
     this.setRunState(runId, RUN_STATE.awaitingHuman);
+  }
+
+  /** Whether an earlier attempt of the evidence step already appended this run's summary to the task notes. */
+  private evidenceNotesWritten(run: Run): boolean {
+    return this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .some((e) => e.kind === ENGINE_EVENT.evidenceNotesWritten && (e.payload as { runId?: number }).runId === run.id);
+  }
+
+  /** The report saved on the newest finished verify step of the run, and whether it was there and valid. */
+  private latestVerifyReport(runId: number): { report: VerifyReport | undefined; status: VerifyStatus } {
+    const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done);
+    if (stored === undefined) return { report: undefined, status: VERIFY_STATUS.missing };
+    const parsed = storedVerifyReportSchema.safeParse(stored);
+    if (parsed.success) return { report: parsed.data, status: VERIFY_STATUS.ran };
+    this.options.log?.(`the verify report of run ${runId} is not valid and was ignored: ${parsed.error.message}`);
+    return { report: undefined, status: VERIFY_STATUS.invalid };
   }
 
   /** Moves the run to blocked and tells the task why. Comment failures are logged, not thrown. */

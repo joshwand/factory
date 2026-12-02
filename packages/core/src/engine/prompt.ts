@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { notesSessionHeading } from "./constants.js";
+import { numberItems } from "./task-items.js";
 
 /** Structured final output requested from the implement session. */
 export const implementSummarySchema = z.object({
@@ -15,13 +16,6 @@ export const implementSummarySchema = z.object({
     .describe("The files saved in the run's evidence folder, one per line, each with what it shows"),
 });
 export type ImplementSummary = z.infer<typeof implementSummarySchema>;
-
-function items(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .map((i: { text?: unknown } | null) => (typeof i?.text === "string" ? i.text : ""))
-    .filter((t) => t.length > 0);
-}
 
 export const IMPLEMENT_COMMIT_INSTRUCTION =
   "Commit your work on the current branch at checkpoints (do not push, do not switch branches).";
@@ -63,10 +57,10 @@ export const ASK_OPERATOR_INSTRUCTION =
 export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, resumeNote?: string): string {
   const lines = [`Implement ${task.id}: ${task.title}`, ""];
   if (task.description) lines.push("## Description", task.description, "");
-  const criteria = items(task.acceptanceCriteria);
-  if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c, i) => `${i + 1}. ${c}`), "");
-  const dod = items(task.definitionOfDone);
-  if (dod.length) lines.push("## Definition of done", ...dod.map((c, i) => `${i + 1}. ${c}`), "");
+  const criteria = numberItems("ac", task.acceptanceCriteria);
+  if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c) => `${c.number}. ${c.text}`), "");
+  const dod = numberItems("dod", task.definitionOfDone);
+  if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
   const existingPlan = task.implementationPlan?.trim();
   if (existingPlan) lines.push(EXISTING_PLAN_HEADING, existingPlan, "", EXISTING_PLAN_INSTRUCTION, "");
   const references = (task.references ?? []).filter((r) => r.length > 0);

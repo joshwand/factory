@@ -5,6 +5,7 @@ export const RUN_STATE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  evidence: "evidence",
   awaitingHuman: "awaiting-human",
   blocked: "blocked",
 } as const;
@@ -15,6 +16,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.worktree,
   RUN_STATE.prepare,
   RUN_STATE.implement,
+  RUN_STATE.evidence,
 ];
 
 /** Step states. A step left `running` or `interrupted` in the store is an interrupted step. */
@@ -33,6 +35,9 @@ export const STEP_ROLE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  /** The verify agent's step; it saves its report on the step row for the evidence step to read. */
+  verify: "verify",
+  evidence: "evidence",
 } as const;
 
 /** Event kinds the engine appends. */
@@ -41,6 +46,8 @@ export const ENGINE_EVENT = {
   blocked: "run.blocked",
   backlogReverted: "run.backlogReverted",
   prepareFinished: "run.prepareFinished",
+  /** The evidence step appended its summary to the task notes; keeps a rerun from appending it again. */
+  evidenceNotesWritten: "run.evidenceNotesWritten",
 } as const;
 
 /** Author recorded on comments factory adds to tasks. */
@@ -91,6 +98,36 @@ export const PREPARE_DIR = "prepare";
 /** Folder under `<home>/runs/<run id>/` that holds a run's evidence. */
 export const EVIDENCE_DIR = "evidence";
 export const prepareLogName = (index: number): string => `${String(index + 1).padStart(2, "0")}-setup.log`;
+
+/** Evidence step: layout of the evidence folder and the text factory stores in it. */
+export const EVIDENCE_FILE = "evidence.md";
+/** Folder inside the evidence folder that holds what factory captured itself. */
+export const FACTORY_CAPTURE_DIR = "factory";
+export const GIT_LOG_FILE = "git-log.txt";
+export const DIFF_STAT_FILE = "diffstat.txt";
+/** `git status --porcelain` of the worktree, so uncommitted changes are visible. */
+export const GIT_STATUS_FILE = "git-status.txt";
+/** What the verify report may not cite as its own evidence: factory writes and replaces these. */
+export const RESERVED_ARTIFACT_NOTE = "the name is reserved for factory";
+/** How the schema tells the verify agent about the names factory reserves. */
+export const RESERVED_NAMES_DESCRIPTION = `Do not save or cite ${EVIDENCE_FILE} or anything under ${FACTORY_CAPTURE_DIR}/: factory writes and replaces them`;
+/** How a verify report stands when the evidence step reads it. */
+export const VERIFY_STATUS = { ran: "ran", missing: "missing", invalid: "invalid" } as const;
+export type VerifyStatus = (typeof VERIFY_STATUS)[keyof typeof VERIFY_STATUS];
+/** Folder inside the capture folder that holds copies of the prepare step's setup logs. */
+export const CAPTURED_PREPARE_DIR = "prepare";
+/** Note stored for an acceptance criterion, DoD item or check the verify report left out. */
+export const NO_RESULT_NOTE = "no result reported";
+/** Text stored for a report entry that names an acceptance criterion or DoD item the task does not have. */
+export const UNMATCHED_ITEM_TEXT = "(no such item in the task)";
+/** Note on a report entry for an item the task does not have; keeps what the agent claimed. */
+export const UNMATCHED_ITEM_NOTE = (claimed: "pass" | "fail", note: string): string =>
+  `the task has no such item (the report claimed ${claimed}${note ? `: ${note}` : ""})`;
+
+/** Host and URL pattern of the run page in the factory web app, used in links written to task notes. */
+export const WEB_APP_HOST = "127.0.0.1";
+export const runPageUrl = (webPort: number, projectSlug: string, taskId: string, runId: number): string =>
+  `http://${WEB_APP_HOST}:${webPort}/p/${encodeURIComponent(projectSlug)}/t/${encodeURIComponent(taskId)}?run=${runId}`;
 
 /** A single worktree.setup command is killed and the run blocked after this long. */
 export const SETUP_COMMAND_TIMEOUT_MS = 15 * 60_000;

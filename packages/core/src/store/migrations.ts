@@ -141,4 +141,21 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX questions_run ON questions(run_id, id);
   `,
+  `
+  ALTER TABLE steps ADD COLUMN output TEXT;
+
+  CREATE TABLE evidence_results (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('ac', 'dod', 'check')),
+    number INTEGER,
+    name TEXT,
+    text TEXT NOT NULL,
+    result TEXT NOT NULL CHECK (result IN ('pass', 'fail')),
+    artifacts TEXT NOT NULL DEFAULT '[]',
+    note TEXT NOT NULL DEFAULT '',
+    ordinal INTEGER NOT NULL,
+    UNIQUE (run_id, ordinal)
+  );
+  `,
 ];

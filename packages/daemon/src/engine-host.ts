@@ -19,6 +19,8 @@ export interface EngineHostOptions {
   home: string;
   version: string;
   log: Logger;
+  /** The port the HTTP server listens on, read when the engine builds a run page link; the server binds after the engine is built. */
+  webPort: () => number;
   budgets?: Budgets;
   models?: Models;
   /** Replaces the SDK session runner (tests). */
@@ -52,6 +54,7 @@ export function createEngine(options: EngineHostOptions): RunEngine {
     runner: options.runner ?? new SdkSessionRunner({ store }),
     factoryHome: options.home,
     factoryVersion: options.version,
+    webPort: options.webPort,
     budgets: options.budgets ?? budgetsSchema.parse({}),
     models: options.models ?? modelsSchema.parse({}),
     log: (message) => log.warn(message),

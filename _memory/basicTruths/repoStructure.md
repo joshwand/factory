@@ -23,7 +23,9 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `watcher/`: backlog `--watch` per project, task diffing, run trigger.
   - `guard/`: agent guardrails (PreToolUse deny hook, post-step backlog-folder check, prompt notice).
   - `devserver/`: per-run port allocation and dev server process-group lifecycle.
-  - Planned: verifiers, evidence.
+  - `engine/evidence.ts` (evidence step helpers: artifact checks, results, evidence.md, notes
+    summary) and `engine/verify-report.ts` (the verify report schema) live in `engine/`.
+  - Planned: verifiers.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager
