@@ -2095,7 +2095,7 @@ describe("verify step", () => {
       expect(resumed).toMatch(/Factory restarted the dev server and it is now at http:\/\/127\.0\.0\.1:\d+\//);
     });
 
-    it("replyableQuestions covers a verify step and still covers an implement step", async () => {
+    it("replyableQuestions answers for the asked verify step and for nothing once it has failed", async () => {
       const run = queue("TASK-V9C");
       await engine(new FakeRunner(undefined, askThenReport())).processNext();
       const asked = stepsOf(run.id, "verify")[0]!;
@@ -2137,6 +2137,187 @@ describe("verify step", () => {
     expect((await engine(second).processNext())!.state).toBe(RUN_STATE.awaitingHuman);
     expect(second.inputs).toHaveLength(0);
     expect(second.verifyInputs).toHaveLength(0);
+  });
+
+  describe("baseline and failed sessions", () => {
+    const editApp = (text = "v2\n") => (input: SessionRunInput) => writeFile(join(input.cwd, "app.txt"), text);
+
+    it("compares every attempt with the baseline of the first: an edit before a restart is still caught", async () => {
+      const run = queue("TASK-V12");
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const first = new FakeRunner(implementWithCommit, async (input) => {
+        await editApp()(input);
+        markStarted();
+        await new Promise<void>((resolve) => input.signal!.addEventListener("abort", () => resolve()));
+        return okResult({ exitSubtype: "factory_aborted", isError: true, error: "session aborted by factory" });
+      });
+      const eng = engine(first);
+      eng.start();
+      await started;
+      await eng.stop();
+      expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.interrupted);
+
+      const second = new FakeRunner(implementWithCommit, verifySession());
+      const finished = await engine(second).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("verify changed the worktree");
+      expect(finished!.outcome).toContain("app.txt");
+      expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+    });
+
+    it("stores the baseline once per run and reuses it for later attempts", async () => {
+      const run = queue("TASK-V12B");
+      await engine(new FakeRunner(implementWithCommit, () => { throw new Error("first attempt fails"); })).processNext();
+      const baselines = () => store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.verifyBaseline");
+      expect(baselines()).toHaveLength(1);
+      store.updateRun(run.id, { state: RUN_STATE.verify, outcome: undefined });
+      store.createStep({ runId: run.id, role: "verify", state: STEP_STATE.interrupted });
+      await engine(new FakeRunner(implementWithCommit, verifySession())).processNext();
+      expect(baselines()).toHaveLength(1);
+    });
+
+    it("lists the changed paths next to the reason when the session fails", async () => {
+      const run = queue("TASK-V12C");
+      const runner = new FakeRunner(implementWithCommit, async (input) => {
+        await editApp()(input);
+        throw new Error("session crashed");
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("session crashed; verify changed the worktree");
+      expect(finished!.outcome).toContain("app.txt");
+      expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
+    });
+
+    it("lists the changed paths next to a limit reason", async () => {
+      queue("TASK-V12D");
+      const runner = new FakeRunner(implementWithCommit, async (input) => {
+        await editApp()(input);
+        return okResult({ exitSubtype: "error_max_turns", isError: true });
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.outcome).toContain("max turns");
+      expect(finished!.outcome).toContain("app.txt");
+    });
+
+    it("lists the changed paths next to a structured output failure", async () => {
+      queue("TASK-V12E");
+      const runner = new FakeRunner(implementWithCommit, async (input) => {
+        await editApp()(input);
+        return okResult({ output: { ok: false, kind: "invalid_json", message: "not json" } });
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.outcome).toContain("did not return a valid report");
+      expect(finished!.outcome).toContain("app.txt");
+    });
+
+    it("reverts a task file edit made in a session that then failed, and comments on it", async () => {
+      queue("TASK-V12F");
+      const runner = new FakeRunner(implementWithCommit, async (input) => {
+        await mkdir(join(input.cwd, "backlog/tasks"), { recursive: true });
+        await writeFile(join(input.cwd, "backlog/tasks/task-9 - X.md"), "edit\n");
+        throw new Error("session crashed");
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(existsSync(join(finished!.worktreePath!, "backlog/tasks/task-9 - X.md"))).toBe(false);
+      expect(backlog.comments.some((c) => c.text.includes("reverted: changes the agent made under the backlog folder"))).toBe(true);
+    });
+
+    it("says the changes may come from the agent, the test rerun or the dev server", async () => {
+      queue("TASK-V12G");
+      const finished = await engine(new FakeRunner(implementWithCommit, verifySession(report(), { act: editApp() }))).processNext();
+      expect(finished!.outcome).toContain("may come from the agent, the test rerun or the dev server");
+    });
+
+    it("takes the baseline after the dev server is ready, so files it writes at startup do not block the run", async () => {
+      const start = `${NODE} -e "require('fs').writeFileSync('server-state.txt','up'); require('http').createServer((q,r)=>r.end('ok')).listen({port},'127.0.0.1')"`;
+      queue("TASK-V12H");
+      const runner = new FakeRunner(implementWithCommit, verifySession());
+      const finished = await engine(runner, { verify: { app: { start, url: DEV_SERVER_URL } } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    });
+
+    it("stops the dev server when the worktree check blocks the run", async () => {
+      queue("TASK-V12I");
+      let urlSeen = "";
+      const runner = new FakeRunner(
+        implementWithCommit,
+        verifySession(report(), {
+          act: async (input) => {
+            urlSeen = URL_IN_PROMPT.exec(input.prompt)![0];
+            await editApp()(input);
+          },
+        }),
+      );
+      const finished = await engine(runner, { verify: { app: { start: DEV_SERVER_START, url: DEV_SERVER_URL } } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(await isUp(urlSeen)).toBe(false);
+    });
+
+    it("stops the dev server when the session asks a question", async () => {
+      queue("TASK-V12J");
+      let urlSeen = "";
+      const runner = new FakeRunner(undefined, async (input) => {
+        urlSeen = URL_IN_PROMPT.exec(input.prompt)![0];
+        await askOperator(input, "Which user?");
+        return okResult({ sessionId: "sess-vask" });
+      });
+      const finished = await engine(runner, { verify: { app: { start: DEV_SERVER_START, url: DEV_SERVER_URL } } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(await isUp(urlSeen)).toBe(false);
+    });
+
+    it("names the base commit in the verify prompt", async () => {
+      queue("TASK-V12K");
+      const runner = new FakeRunner(undefined, verifySession());
+      const finished = await engine(runner).processNext();
+      expect(runner.verifyInputs[0]!.prompt).toContain(`## Diff against the base commit ${finished!.baseSha}`);
+    });
+  });
+
+  describe("test rerun checks beyond the exit code", () => {
+    const tests = { tests: "pnpm -r test" };
+    const rerun = (overrides: Record<string, unknown> = {}) => ({
+      testRun: { command: "pnpm -r test", exitCode: 0, transcript: "tests.log", ...overrides },
+    });
+
+    it("accepts the configured command with surrounding whitespace", async () => {
+      queue("TASK-V13");
+      const runner = new FakeRunner(undefined, verifySession(report(rerun({ command: "  pnpm -r test \n" })), { files: { [PROOF]: "p\n", "tests.log": "green\n" } }));
+      expect((await engine(runner, { verify: tests }).processNext())!.state).toBe(RUN_STATE.awaitingHuman);
+    });
+
+    it.each([
+      ["a different command than the configured one", rerun({ command: "true" }), { [PROOF]: "p\n", "tests.log": "green\n" }, "but verify.tests is `pnpm -r test`"],
+      ["an empty transcript", rerun(), { [PROOF]: "p\n", "tests.log": "" }, "is empty or was not written during the verify step"],
+      ["the dev server log as the transcript", rerun({ transcript: "dev-server.log" }), { [PROOF]: "p\n", "dev-server.log": "x\n" }, "a file factory or the implementer wrote"],
+      ["the implementer's plan file as the transcript", rerun({ transcript: "verification-plan.md" }), { [PROOF]: "p\n", "verification-plan.md": "plan\n" }, "a file factory or the implementer wrote"],
+    ])("blocks the run for %s", async (_label, extra, files, reason) => {
+      queue("TASK-V13B");
+      const runner = new FakeRunner(undefined, verifySession(report(extra), { files }));
+      const finished = await engine(runner, { verify: tests }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain(reason);
+    });
+
+    it("blocks the run when the transcript was written before the verify step started", async () => {
+      queue("TASK-V13C");
+      const old = new Date("2001-01-01T00:00:00Z");
+      const runner = new FakeRunner(
+        undefined,
+        verifySession(report(rerun()), {
+          files: { [PROOF]: "p\n", "tests.log": "green from an earlier run\n" },
+          act: async (_input, dir) => utimes(join(dir, "tests.log"), old, old),
+        }),
+      );
+      const finished = await engine(runner, { verify: tests }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("is empty or was not written during the verify step");
+    });
   });
 
   describe("MCP servers", () => {
@@ -2194,6 +2375,23 @@ describe("verify step", () => {
       }).processNext();
       expect(finished!.state).toBe(RUN_STATE.blocked);
       expect(finished!.outcome).toContain(".mcp.json is not valid JSON");
+    });
+
+    it("lets deny remove a server for the verify step", async () => {
+      await writeFile(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: MCP_SERVERS }));
+      queue("TASK-V11E");
+      const runner = new FakeRunner(undefined, verifySession());
+      await engine(runner, { steps: { verify: { mcp: { allow: ["*"], deny: ["slack", "db"] } } } }, undefined, undefined, { homeDir }).processNext();
+      expect(Object.keys(runner.verifyInputs[0]!.mcpServers ?? {}).sort()).toEqual(["chrome-devtools", OPERATOR_QUESTION_SERVER]);
+    });
+
+    it("blocks the step with the reason when an allowed server is defined but invalid, not 'not found'", async () => {
+      await writeFile(join(repo, ".mcp.json"), JSON.stringify({ mcpServers: { broken: { type: "http" } } }));
+      queue("TASK-V11F");
+      const runner = new FakeRunner(undefined, verifySession());
+      const finished = await engine(runner, { steps: { verify: { mcp: { allow: ["broken"] } } } }, undefined, undefined, { homeDir }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toBe('MCP server "broken" allowed for the verify step is defined but invalid (a http server needs a url)');
     });
   });
 });

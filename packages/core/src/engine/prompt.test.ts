@@ -1,17 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { VERIFY_DIFF_MAX_CHARS } from "./constants.js";
+import { VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS } from "./constants.js";
 import { taskItems } from "./task-items.js";
 import {
   ASK_OPERATOR_INSTRUCTION,
   buildVerifyPrompt,
   capDiff,
   devServerRestartedNote,
-  VERIFICATION_PLAN_FILE,
   type VerifyPromptInput,
 } from "./prompt.js";
 import { verifyReportSchema } from "./verify-report.js";
 
+const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
 const EVIDENCE_DIR = "/home/x/.factory/runs/7/evidence";
 
 const task = {
@@ -29,6 +29,7 @@ const task = {
 const input = (overrides: Partial<VerifyPromptInput> = {}): VerifyPromptInput => ({
   task,
   evidenceDir: EVIDENCE_DIR,
+  baseSha: BASE_SHA,
   diff: "diff --git a/x b/x\n+added line",
   ...overrides,
 });
@@ -47,8 +48,8 @@ describe("buildVerifyPrompt", () => {
     const prompt = buildVerifyPrompt(input());
     expect(prompt).toContain(`as ${VERIFICATION_PLAN_FILE} in the evidence folder`);
     expect(prompt).toContain("### Run 7 plan\n- exercise the page");
-    expect(prompt).toContain("## Diff against the base commit\ndiff --git a/x b/x\n+added line");
-    expect(buildVerifyPrompt(input({ diff: "  \n" }))).toContain("## Diff against the base commit\n(no changes)");
+    expect(prompt).toContain(`## Diff against the base commit ${BASE_SHA}\ndiff --git a/x b/x\n+added line`);
+    expect(buildVerifyPrompt(input({ diff: "  \n" }))).toContain(`## Diff against the base commit ${BASE_SHA}\n(no changes)`);
   });
 
   it("states the three jobs, that every result cites an artifact, and the repo-guidance fallback", () => {
@@ -85,6 +86,18 @@ describe("buildVerifyPrompt", () => {
     expect(buildVerifyPrompt(input({ appUrl: "http://localhost:3000/" }))).toContain("The app is reachable at http://localhost:3000/.");
   });
 
+  it("names the base commit in full wherever it mentions the base, including the truncation note", () => {
+    const prompt = buildVerifyPrompt(input());
+    expect(prompt).toContain(BASE_SHA);
+    const cut = buildVerifyPrompt(input({ diff: "z".repeat(VERIFY_DIFF_MAX_CHARS + 1) }));
+    expect(cut).toContain(`run \`git diff ${BASE_SHA}\` for the rest`);
+  });
+
+  it("tells the agent not to change files the implementer saved, and that it may add new ones", () => {
+    const prompt = buildVerifyPrompt(input());
+    expect(prompt).toContain(`do not change a file the implementer saved (such as ${VERIFICATION_PLAN_FILE}); add new files instead`);
+  });
+
   it("ends with the interruption note when given one", () => {
     expect(buildVerifyPrompt(input({ resumeNote: "NOTE" })).endsWith("\n\nNOTE")).toBe(true);
   });
@@ -98,11 +111,11 @@ describe("buildVerifyPrompt", () => {
 describe("capDiff", () => {
   it("keeps a diff within the limit as it is", () => {
     const diff = "x".repeat(VERIFY_DIFF_MAX_CHARS);
-    expect(capDiff(diff)).toBe(diff);
+    expect(capDiff(diff, BASE_SHA)).toBe(diff);
   });
 
   it("cuts a longer diff at the limit and says so", () => {
-    const capped = capDiff("y".repeat(VERIFY_DIFF_MAX_CHARS + 500));
+    const capped = capDiff("y".repeat(VERIFY_DIFF_MAX_CHARS + 500), BASE_SHA);
     expect(capped.startsWith("y".repeat(VERIFY_DIFF_MAX_CHARS))).toBe(true);
     expect(capped).toContain(`[diff truncated at ${VERIFY_DIFF_MAX_CHARS} of ${VERIFY_DIFF_MAX_CHARS + 500} characters`);
   });

@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 import { git } from "../git/exec.js";
 import { MS_PER_SECOND, PLAN_FILE_NOTE } from "./constants.js";
-import { VERIFICATION_PLAN_FILE } from "./prompt.js";
+import { VERIFICATION_PLAN_FILE } from "./constants.js";
 
 /** Log format that prints a commit's author time in whole seconds. */
 const COMMIT_AUTHOR_TIME_FORMAT = "%at";

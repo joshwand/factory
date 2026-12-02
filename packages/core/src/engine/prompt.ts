@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { RESERVED_NAMES_DESCRIPTION, VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { numberItems } from "./task-items.js";
 
 /** Structured final output requested from the implement session. */
@@ -23,7 +23,6 @@ export const IMPLEMENT_SUMMARY_INSTRUCTION =
   "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how), `left` (what is left), `verificationPlan` (the final version of your own run's verification plan: the plan you saved before coding, with any later change marked as a change, written as a plan and not as a report of results; do not restate the task's existing plan, and use headings of level 3 or deeper inside it) and `evidence` (the files you saved in the evidence folder, one per line, each with what it shows).";
 
 /** File in the run's evidence folder that holds the plan as it was before coding. */
-export const VERIFICATION_PLAN_FILE = "verification-plan.md";
 
 export const VERIFICATION_PLAN_INSTRUCTION = [
   "Before you write any code, write a verification plan. It covers:",
@@ -125,7 +124,8 @@ export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app fro
 export function verifyWriteInstruction(evidenceDir: string): string {
   return [
     `The evidence folder is: ${evidenceDir}`,
-    "The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. Save captured output from the shell into the evidence folder, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run `backlog` commands.",
+    `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved (such as ${VERIFICATION_PLAN_FILE}); add new files instead.`,
+    "Save captured output from the shell into the evidence folder, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run `backlog` commands.",
     `${RESERVED_NAMES_DESCRIPTION}.`,
   ].join("\n");
 }
@@ -141,7 +141,9 @@ export function verifyTestInstruction(testCommand: string): string {
 export interface VerifyPromptInput {
   task: TaskDetail;
   evidenceDir: string;
-  /** Output of `git diff` against the run's base commit. */
+  /** The run's base commit, in full. */
+  baseSha: string;
+  /** Output of `git diff` against the base commit. */
   diff: string;
   /** URL of the dev server factory started, or of the app when it needs no start. */
   appUrl?: string;
@@ -155,9 +157,9 @@ export interface VerifyPromptInput {
 }
 
 /** The diff as the prompt carries it: at most VERIFY_DIFF_MAX_CHARS, with a note when it was cut. */
-export function capDiff(diff: string): string {
+export function capDiff(diff: string, baseSha: string): string {
   if (diff.length <= VERIFY_DIFF_MAX_CHARS) return diff;
-  return `${diff.slice(0, VERIFY_DIFF_MAX_CHARS)}\n\n[diff truncated at ${VERIFY_DIFF_MAX_CHARS} of ${diff.length} characters: run \`git diff\` against the base commit for the rest]`;
+  return `${diff.slice(0, VERIFY_DIFF_MAX_CHARS)}\n\n[diff truncated at ${VERIFY_DIFF_MAX_CHARS} of ${diff.length} characters: run \`git diff ${baseSha}\` for the rest]`;
 }
 
 /** Note for a resumed verify session whose dev server was restarted on a new port. */
@@ -184,7 +186,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     ...(plan ? ["", plan] : []),
     "",
   );
-  lines.push("## Diff against the base commit", input.diff.trim() ? capDiff(input.diff) : "(no changes)", "");
+  lines.push(`## Diff against the base commit ${input.baseSha}`, input.diff.trim() ? capDiff(input.diff, input.baseSha) : "(no changes)", "");
   if (input.appUrl) {
     lines.push(
       "## App",

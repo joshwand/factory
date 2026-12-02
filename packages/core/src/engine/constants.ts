@@ -50,6 +50,8 @@ export const ENGINE_EVENT = {
   prepareFinished: "run.prepareFinished",
   /** The evidence step appended its summary to the task notes; keeps a rerun from appending it again. */
   evidenceNotesWritten: "run.evidenceNotesWritten",
+  /** The worktree state the verify step compares against; stored once, by the run's first verify attempt. */
+  verifyBaseline: "run.verifyBaseline",
 } as const;
 
 /** Author recorded on comments factory adds to tasks. */
@@ -205,10 +207,23 @@ export const VERIFY_DIFF_MAX_CHARS = 60_000;
 /** The block reason lists at most this many changed paths. */
 export const MAX_REPORTED_CHANGED_PATHS = 20;
 
+/** File in the run's evidence folder that holds the implementer's plan as it was before coding. */
+export const VERIFICATION_PLAN_FILE = "verification-plan.md";
+
+/** Files in the evidence folder that cannot stand as the test rerun's transcript: factory or the implementer wrote them. */
+export const NOT_A_TRANSCRIPT: readonly string[] = [DEV_SERVER_LOG_FILE, VERIFICATION_PLAN_FILE];
+
+/** File times can be rounded down by this much on some file systems, so a transcript counts as fresh from this long before the step started. */
+export const TRANSCRIPT_MTIME_SLACK_MS = 1_000;
+
 /** Why the verify step blocked the run, as it reads on the task. */
 export const VERIFY_BLOCK = {
   worktreeChanged: (paths: readonly string[], more: number): string =>
-    `verify changed the worktree, which it may not (it may write only to the evidence folder): ${paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
+    `verify changed the worktree, which it may not (it may write only to the evidence folder). The changes may come from the agent, the test rerun or the dev server: ${paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
+  testCommandMismatch: (ran: string, configured: string): string =>
+    `the verify report says the test rerun ran \`${ran}\`, but verify.tests is \`${configured}\``,
+  testTranscriptStale: (cited: string): string => `the test rerun transcript "${cited}" is empty or was not written during the verify step`,
+  testTranscriptNotAllowed: (cited: string): string => `the test rerun transcript "${cited}" is a file factory or the implementer wrote`,
   noReport: (failure: string | undefined): string =>
     `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
   testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,

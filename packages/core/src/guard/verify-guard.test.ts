@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { HookInput } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildGuardHook, DENY_PUSH_MESSAGE, DENY_VERIFY_WRITE_MESSAGE } from "./hook.js";
-import { snapshotWorktree, worktreeChanges } from "./worktree-snapshot.js";
+import { VERIFICATION_PLAN_FILE } from "../engine/constants.js";
+import { buildGuardHook, DENY_PUSH_MESSAGE, DENY_VERIFY_PLAN_MESSAGE, DENY_VERIFY_WRITE_MESSAGE } from "./hook.js";
+import { SHARED_EXCLUDE_LABEL, SHARED_HOOKS_LABEL, snapshotWorktree, worktreeChanges } from "./worktree-snapshot.js";
 
 let dir: string;
 let wt: string;
@@ -47,6 +48,15 @@ describe("guard hook in verify mode", () => {
     expect(await run("Write", { file_path: join(evidence, "shot.png") })).toEqual({});
     expect(await run("Write", { file_path: join(evidence, "deep/er/notes.md") })).toEqual({});
     expect(await run("Edit", { file_path: join(evidence, "notes.md") })).toEqual({});
+  });
+
+  it("denies changing the implementer's saved plan file but allows other new files beside it", async () => {
+    for (const tool of ["Write", "Edit", "MultiEdit"]) {
+      expect(reason(await run(tool, { file_path: join(evidence, VERIFICATION_PLAN_FILE) })), tool).toBe(DENY_VERIFY_PLAN_MESSAGE);
+    }
+    expect(reason(await run("Write", { file_path: join(evidence, "../evidence/./" + VERIFICATION_PLAN_FILE) }))).toBe(DENY_VERIFY_PLAN_MESSAGE);
+    expect(await run("Write", { file_path: join(evidence, "verification-plan-notes.md") })).toEqual({});
+    expect(await run("Write", { file_path: join(evidence, "sub", VERIFICATION_PLAN_FILE) })).toEqual({});
   });
 
   it("denies file tools in the worktree, relative or absolute", async () => {
@@ -148,5 +158,70 @@ describe("worktree snapshot", () => {
         g("mv", "src/a.ts", "src/renamed.ts");
       }),
     ).toEqual(["src/a.ts", "src/renamed.ts"]);
+  });
+
+  describe("escapes around git status", () => {
+    it("reports an edit to a file marked assume-unchanged, and the flag itself", async () => {
+      expect(
+        await changes(() => {
+          g("update-index", "--assume-unchanged", "src/a.ts");
+          write("src/a.ts", "hidden edit\n");
+        }),
+      ).toEqual(["src/a.ts"]);
+    });
+
+    it("reports an edit to a file marked skip-worktree", async () => {
+      expect(
+        await changes(() => {
+          g("update-index", "--skip-worktree", "src/a.ts");
+          write("src/a.ts", "hidden edit\n");
+        }),
+      ).toEqual(["src/a.ts"]);
+    });
+
+    it("reports a further edit to a file that was already flagged", async () => {
+      g("update-index", "--assume-unchanged", "src/a.ts");
+      expect(await changes(() => write("src/a.ts", "edit\n"))).toEqual(["src/a.ts"]);
+      expect(await changes(() => undefined)).toEqual([]);
+    });
+
+    it("reports a pattern added to the shared info/exclude that hides a new file", async () => {
+      expect(
+        await changes(() => {
+          mkdirSync(join(wt, ".git/info"), { recursive: true });
+          writeFileSync(join(wt, ".git/info/exclude"), "secret.txt\n");
+          write("secret.txt", "hidden\n");
+        }),
+      ).toEqual([SHARED_EXCLUDE_LABEL]);
+    });
+
+    it("reports a hook written under the shared git dir", async () => {
+      expect(
+        await changes(() => {
+          mkdirSync(join(wt, ".git/hooks"), { recursive: true });
+          writeFileSync(join(wt, ".git/hooks/post-commit"), "#!/bin/sh\necho hi\n");
+        }),
+      ).toEqual([SHARED_HOOKS_LABEL]);
+    });
+
+    it("reports a switch to another branch at the same commit", async () => {
+      const result = await changes(() => {
+        g("checkout", "-q", "-b", "other");
+      });
+      expect(result).toHaveLength(1);
+      expect(result[0]).toBe("HEAD now names refs/heads/other, was refs/heads/main");
+    });
+
+    it("reports a detached HEAD at the same commit", async () => {
+      const result = await changes(() => {
+        g("checkout", "-q", "--detach");
+      });
+      expect(result).toEqual(["HEAD now names no branch (detached), was refs/heads/main"]);
+    });
+
+    it("serialises as plain JSON", async () => {
+      const snapshot = await snapshotWorktree(wt);
+      expect(JSON.parse(JSON.stringify(snapshot))).toEqual(snapshot);
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
@@ -29,6 +29,7 @@ import {
   LIMIT_SUBTYPES,
   MAX_REPORTED_CHANGED_PATHS,
   MAX_STEP_ATTEMPTS,
+  NOT_A_TRANSCRIPT,
   REPLY_ERROR_CODE,
   RESUMABLE_RUN_STATES,
   RUN_REPLIED_EVENT,
@@ -38,6 +39,7 @@ import {
   STEP_ROLE,
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
+  TRANSCRIPT_MTIME_SLACK_MS,
   UNKNOWN_SESSION_ID,
   VERIFY_BLOCK,
   VERIFY_STATUS,
@@ -490,11 +492,11 @@ export class RunEngine {
         store.updateStep(step.id, { model });
         const worktreePath = run.worktreePath!;
         const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.verify);
-        const before = await snapshotWorktree(worktreePath);
         const app = config.verify.app;
         let devServer: DevServerHandle | undefined;
         try {
           if (app?.start) devServer = await this.startVerifyDevServer(ctx, app.start, app.url, worktreePath, s.evidenceDir);
+          const before = await this.verifyBaseline(run, worktreePath);
           const appUrl = devServer?.url ?? app?.url;
           const diff = await git(worktreePath, ["diff", run.baseSha!]);
           const prompt = s.composePrompt(
@@ -502,6 +504,7 @@ export class RunEngine {
               buildVerifyPrompt({
                 task: s.task,
                 evidenceDir: s.evidenceDir,
+                baseSha: run.baseSha!,
                 diff,
                 appUrl,
                 devServerStarted: devServer !== undefined,
@@ -511,22 +514,40 @@ export class RunEngine {
               }),
             devServer && appUrl ? devServerRestartedNote(appUrl) : undefined,
           );
-          const outcome = await this.runAgentStep(step, {
-            taskId: run.taskId,
-            role: STEP_ROLE.verify,
-            title: s.task.title,
-            prompt,
-            cwd: worktreePath,
-            model,
-            resumeSessionId: s.resumeSessionId,
-            extraEnvAllow: config.worktree.envAllow,
-            outputSchema: verifyReportSchema,
-            preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: s.evidenceDir })],
-            extraMcpServers,
-            limits: s.limits,
-          });
-          await this.checkWorktreeUnchanged(worktreePath, before, runId, ctx);
-          if (outcome.kind === "result") await this.recordVerifyOutcome(step, outcome.result, ctx);
+          let outcome: AgentStepOutcome<VerifyReport>;
+          try {
+            outcome = await this.runAgentStep(step, {
+              taskId: run.taskId,
+              role: STEP_ROLE.verify,
+              title: s.task.title,
+              prompt,
+              cwd: worktreePath,
+              model,
+              resumeSessionId: s.resumeSessionId,
+              extraEnvAllow: config.worktree.envAllow,
+              outputSchema: verifyReportSchema,
+              preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: s.evidenceDir })],
+              extraMcpServers,
+              limits: s.limits,
+            });
+          } catch (err) {
+            if (err instanceof EngineAborted || this.abort?.signal.aborted) throw err;
+            // A failed or limited session may still have changed the worktree; say so next to the original reason.
+            const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
+            throw problem ? new BlockRun(`${describe(err)}; ${problem}`) : err;
+          }
+          const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
+          let reportError: unknown;
+          if (outcome.kind === "result") {
+            try {
+              await this.recordVerifyOutcome(step, outcome.result, ctx);
+            } catch (err) {
+              reportError = err;
+            }
+          }
+          if (reportError !== undefined && problem) throw new BlockRun(`${describe(reportError)}; ${problem}`);
+          if (reportError !== undefined) throw reportError;
+          if (problem) throw new BlockRun(problem);
           return outcome;
         } finally {
           await devServer?.stop();
@@ -567,17 +588,46 @@ export class RunEngine {
   }
 
   /**
-   * After a verify session: blocks the run when the worktree differs from before the session (the
-   * verify agent may write only to the evidence folder), and reverts backlog edits as after implement.
-   * The worktree comparison comes first so the backlog revert does not hide a change.
+   * The worktree state the verify step compares against. The run's first verify attempt takes it, after
+   * the dev server is ready, and stores it as an event; every later attempt (after an interruption, a
+   * restart or a reply) reuses it, so an edit made before the interruption is still caught.
    */
-  private async checkWorktreeUnchanged(worktreePath: string, before: WorktreeSnapshot, runId: number, ctx: EngineProject): Promise<void> {
+  private async verifyBaseline(run: Run, worktreePath: string): Promise<WorktreeSnapshot> {
+    const { store } = this.options;
+    const stored = store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => e.kind === ENGINE_EVENT.verifyBaseline && (e.payload as { runId?: number }).runId === run.id)
+      .at(-1);
+    if (stored) return (stored.payload as { snapshot: WorktreeSnapshot }).snapshot;
+    const snapshot = await snapshotWorktree(worktreePath);
+    store.appendEvent({
+      projectId: run.projectId,
+      taskId: run.taskId,
+      kind: ENGINE_EVENT.verifyBaseline,
+      payload: { runId: run.id, snapshot },
+    });
+    return snapshot;
+  }
+
+  /**
+   * After a verify session, however it ended: reverts backlog edits as after implement, and compares the
+   * worktree with the baseline (the verify agent may write only to the evidence folder). The comparison
+   * is taken first so the revert cannot hide a change. Returns the block reason, or undefined when all is
+   * clean.
+   */
+  private async worktreeProblem(worktreePath: string, before: WorktreeSnapshot, runId: number, ctx: EngineProject): Promise<string | undefined> {
     const changed = await worktreeChanges(worktreePath, before, await snapshotWorktree(worktreePath));
-    await this.revertBacklogEdits(runId, ctx);
+    const problems: string[] = [];
+    try {
+      await this.revertBacklogEdits(runId, ctx);
+    } catch (err) {
+      problems.push(describe(err));
+    }
     if (changed.length > 0) {
       const shown = changed.slice(0, MAX_REPORTED_CHANGED_PATHS);
-      throw new BlockRun(VERIFY_BLOCK.worktreeChanged(shown, changed.length - shown.length));
+      problems.unshift(VERIFY_BLOCK.worktreeChanged(shown, changed.length - shown.length));
     }
+    return problems.length > 0 ? problems.join("; ") : undefined;
   }
 
   /** Saves the validated report on the verify step, then enforces the test rerun when the project configures one. */
@@ -591,10 +641,19 @@ export class RunEngine {
     const { testRun } = output.value;
     if (!testRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
     const problems: string[] = [];
+    if (testRun.command.trim() !== command.trim()) problems.push(VERIFY_BLOCK.testCommandMismatch(testRun.command.trim(), command.trim()));
     if (testRun.exitCode !== 0) problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
     const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId);
     const transcript = await checkArtifact(root, testRun.transcript);
     if (!transcript.ok) problems.push(VERIFY_BLOCK.testTranscript(testRun.transcript, transcript.reason));
+    else if (NOT_A_TRANSCRIPT.includes(transcript.path)) problems.push(VERIFY_BLOCK.testTranscriptNotAllowed(testRun.transcript));
+    else {
+      const info = await stat(path.join(root, transcript.path));
+      const firstStart = store.listSteps(step.runId).find((s) => s.role === STEP_ROLE.verify)?.startedAt ?? step.startedAt ?? 0;
+      if (info.size === 0 || info.mtimeMs < firstStart - TRANSCRIPT_MTIME_SLACK_MS) {
+        problems.push(VERIFY_BLOCK.testTranscriptStale(testRun.transcript));
+      }
+    }
     if (problems.length > 0) throw new BlockRun(problems.join("; "));
   }
 
