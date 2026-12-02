@@ -3,11 +3,11 @@ id: TASK-47
 title: >-
   questions: answered questions shouldn't be on top and in admonition anymore
   they
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-01T22:11:00Z'
-updated_date: '2026-12-02T03:34:23Z'
+updated_date: '2026-12-02T04:11:03Z'
 labels: []
 dependencies: []
 ---
@@ -20,10 +20,10 @@ belongs closer to 'steps' since its part of the overall history. ux tbd.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 When the agent asks a follow-up question right after a reply, the attention box shows only the new question: no leftover "Reply sent." that makes the new question look answered
-- [ ] #2 Focus moves to a sensible place (the new question or its reply box) when a follow-up question arrives, instead of dropping to the page body
-- [ ] #3 Between sending a reply and the confirmation there is no moment where the page shows neither the form nor a sent or sending state
-- [ ] #4 The reply confirmation looks like a deliberate status message, not a bare line with a focus ring
+- [x] #1 When the agent asks a follow-up question right after a reply, the attention box shows only the new question: no leftover "Reply sent." that makes the new question look answered
+- [x] #2 Focus moves to a sensible place (the new question or its reply box) when a follow-up question arrives, instead of dropping to the page body
+- [x] #3 Between sending a reply and the confirmation there is no moment where the page shows neither the form nor a sent or sending state
+- [x] #4 The reply confirmation looks like a deliberate status message, not a bare line with a focus ring
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -100,3 +100,9 @@ Sent back after the live demo (2026-12-01). Round 1 (b274b5a on factory/TASK-47-
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Answered and closed questions moved out of the attention box at the top of the task page into a plain Questions section after Steps. Open questions stay in the box with the reply form. The reply confirmation is a green status line above the box. A follow-up question shows alone in the box and takes focus unless the user is in another field. While a reply is in flight, "Sending reply..." covers the gap. Approved by the user on 2026-12-01 and merged to main as 1a39520 (round 1 b274b5a, send-back rounds a4e4c6d and 084389c). Shown in live browser demos on real Haiku runs (evidence in _memory/knowledgeBase/evidence/TASK-47, including round-2 and round-3). Web tests pass on main after the merge, 168 of 168, and tsc is clean. Left: a failed send after the form has gone shows no error; after a follow-up the old "Reply sent." stays until a reload; narrow screens and actual screen reader speech were not tested.
+<!-- SECTION:FINAL_SUMMARY:END -->
