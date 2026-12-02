@@ -252,6 +252,17 @@ describe("QuestionList callout accessibility", () => {
       expect(document.activeElement).toBe(container.querySelector("h3.admonition-title"));
     });
 
+    it("moves focus to the status line when the box disappears after the reply was accepted", async () => {
+      const { list, finish } = startSend();
+      type("Make it simple.");
+      await click(sendButton());
+      await finish(updated);
+      expect(document.activeElement).toBe(container.querySelector("h3.admonition-title"));
+      act(() => root!.render(list("implement", [answered])));
+      expect(container.querySelector(".admonition-attention")).toBeNull();
+      expect(document.activeElement).toBe(container.querySelector(".reply-status"));
+    });
+
     it("does not take focus from a field the operator is using when a follow-up arrives", () => {
       const { list } = startSend();
       const other = document.createElement("input");

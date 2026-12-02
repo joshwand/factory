@@ -353,6 +353,10 @@ export function QuestionList(props: {
   useEffect(() => {
     if (progress === "sent") (titleRef.current ?? statusRef.current)?.focus();
   }, [progress]);
+  const boxGone = open.length === 0;
+  useEffect(() => {
+    if (boxGone && progress === "sent" && focusIsLost()) statusRef.current?.focus();
+  }, [boxGone, progress]);
   const statusText = progress === "sent" ? REPLY_SENT_MESSAGE : progress === "sending" && open.length === 0 ? REPLY_SENDING_MESSAGE : "";
   if (open.length === 0 && progress === "idle") return null;
   const status = (
