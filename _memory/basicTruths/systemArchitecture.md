@@ -85,7 +85,7 @@ review step yet.
   are not counted as turns. An optional `signal` aborts the
   query; the result is `exitSubtype: factory_aborted` (`FACTORY_ABORTED_SUBTYPE`),
   `isError`, no limit hit, and the step's child pid is kept. Factory's
-  own wall-clock limit and a turn limit (SDK limit + 1) abort the query. Metrics come
+  own wall-clock limit and a turn limit (SDK limit + 1) abort the query. Factory counts a turn as one model response: the SDK sends one assistant message per content block, so consecutive top-level assistant messages sharing a `message.id` count once (a message with no id counts once). Metrics come
   from the result message, tokens summed over `modelUsage`. The runner never sets a
   step's state; the engine owns it. A structured-output step uses extra turns for
   the output tool call.
