@@ -19,8 +19,8 @@ const REPLY_COMMAND_STDIN_ARG = "-";
 export const REPLY_FALLBACK_LABEL = "Or from a terminal:";
 const AWAITING_HUMAN_STATE = "awaiting-human";
 export const ADMONITION_ATTENTION_CLASS = "admonition admonition-attention";
-export const ADMONITION_INFO_CLASS = "admonition admonition-info";
 export const REPLY_SENT_MESSAGE = "Reply sent.";
+export const REPLY_SENDING_MESSAGE = "Sending reply...";
 export const QUESTION_TITLE_ONE = "Question from the agent";
 export const QUESTION_TITLE_MANY = "Questions from the agent";
 /** Run cell text: the run number within the task, then factory's global run id, which `factory reply` takes. */
@@ -261,11 +261,63 @@ export function replyCommand(runId: number): string {
   return `factory reply ${runId} ${REPLY_COMMAND_STDIN_ARG}`;
 }
 
+/** One question with its asked time and its reply, or a note that it was never answered. */
+function QuestionItem(props: { question: QuestionRecord; runState: string }) {
+  const q = props.question;
+  return (
+    <li>
+      <p className="question-text">{q.question}</p>
+      <span className="muted">Asked {formatTime(q.askedAt)}</span>
+      {q.reply !== null ? (
+        <>
+          <p className="question-reply">{q.reply}</p>
+          <span className="muted">Replied {q.repliedAt === null ? EMPTY_CELL : formatTime(q.repliedAt)}</span>
+        </>
+      ) : q.open ? (
+        <p className="question-waiting">
+          <strong>{WAITING_FOR_REPLY_MESSAGE}</strong>
+        </p>
+      ) : (
+        <p className="muted">{`Not answered (run ${props.runState})`}</p>
+      )}
+    </li>
+  );
+}
+
 /**
- * Questions the run's agent asked the operator, oldest first, as plain text. An answered
- * question shows its reply; an open one (the run waits for it) shows the reply command with a
- * Copy button and a hint; any other unanswered one says it was not answered.
- * Renders nothing when there are no questions.
+ * Questions that are no longer open (answered, or never answered because the run moved on),
+ * oldest first, as plain history with no admonition. Renders nothing when there are none.
+ */
+export function QuestionHistory(props: { runState: string; questions: QuestionRecord[] }) {
+  const closed = props.questions.filter((q) => !q.open);
+  if (closed.length === 0) return null;
+  return (
+    <ul className="question-list">
+      {closed.map((q) => (
+        <QuestionItem key={q.id} question={q} runState={props.runState} />
+      ))}
+    </ul>
+  );
+}
+
+type ReplyProgress = "idle" | "sending" | "sent";
+
+/** True when nothing holds focus, as after the element that had it was removed. */
+function focusIsLost(): boolean {
+  return document.activeElement === null || document.activeElement === document.body;
+}
+
+/**
+ * The questions the run's agent asked that still wait for the operator, in an attention box
+ * with the reply form and, as a fallback, the reply command with a Copy button and a hint.
+ * Questions that are no longer open are left to `QuestionHistory`.
+ *
+ * Reply progress is a status line above the box, outside it, so a follow-up question in the box
+ * never looks answered. It reads "Sending reply..." from the start of a send until the server
+ * answers (shown only when the form is gone, since the form shows its own sending state) and
+ * "Reply sent." afterwards, so there is no moment with neither form nor status. A question that
+ * opens after the first render takes focus when focus was lost or sat on the status line.
+ * Renders nothing when no question is open and no reply was sent or is being sent.
  */
 export function QuestionList(props: {
   runId: number;
@@ -276,7 +328,8 @@ export function QuestionList(props: {
   onReplied?: (run: RunResponse) => void;
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const [sent, setSent] = useState(false);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const [progress, setProgress] = useState<ReplyProgress>("idle");
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -284,58 +337,72 @@ export function QuestionList(props: {
       mounted.current = false;
     };
   }, []);
-  if (props.questions.length === 0) return null;
+  const open = props.questions.filter((q) => q.open);
+  const seenOpenIds = useRef<Set<number> | null>(null);
+  if (seenOpenIds.current === null) seenOpenIds.current = new Set(open.map((q) => q.id));
+  const openIdsKey = open.map((q) => q.id).join(",");
+  useEffect(() => {
+    const seen = seenOpenIds.current;
+    if (seen === null) return;
+    const arrived = open.some((q) => !seen.has(q.id));
+    for (const q of open) seen.add(q.id);
+    if (arrived && (focusIsLost() || document.activeElement === statusRef.current)) titleRef.current?.focus();
+    // `open` is derived from props; its ids say when to run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openIdsKey]);
+  useEffect(() => {
+    if (progress === "sent") (titleRef.current ?? statusRef.current)?.focus();
+  }, [progress]);
+  const boxGone = open.length === 0;
+  useEffect(() => {
+    if (boxGone && progress === "sent" && focusIsLost()) statusRef.current?.focus();
+  }, [boxGone, progress]);
+  const statusText = progress === "sent" ? REPLY_SENT_MESSAGE : progress === "sending" && open.length === 0 ? REPLY_SENDING_MESSAGE : "";
+  if (open.length === 0 && progress === "idle") return null;
+  const status = (
+    <div className="reply-status" role="status" aria-live="polite" tabIndex={-1} ref={statusRef}>
+      {statusText}
+    </div>
+  );
+  if (open.length === 0) return status;
   const onCopy = props.onCopy ?? copyToClipboard;
   const command = replyCommand(props.runId);
-  const replyable = props.runState === AWAITING_HUMAN_STATE && props.questions.some((q) => q.reply === null && q.open);
-  const anyOpen = props.questions.some((q) => q.open);
+  const replyable = props.runState === AWAITING_HUMAN_STATE && open.some((q) => q.reply === null);
   const titleId = `question-title-${props.runId}`;
   const onReplied = (run: RunResponse): void => {
     if (!mounted.current) return;
-    setSent(true);
-    titleRef.current?.focus();
+    setProgress("sent");
     props.onReplied?.(run);
   };
+  const onSending = (sending: boolean): void => {
+    if (!mounted.current) return;
+    setProgress((previous) => (sending ? "sending" : previous === "sending" ? "idle" : previous));
+  };
   return (
-    <div className={anyOpen ? ADMONITION_ATTENTION_CLASS : ADMONITION_INFO_CLASS} role="region" aria-labelledby={titleId}>
-    <h3 className="admonition-title" id={titleId} ref={titleRef} tabIndex={-1}>
-      {props.questions.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}
-    </h3>
-    <p className="reply-sent muted" role="status" aria-live="polite">
-      {sent ? REPLY_SENT_MESSAGE : ""}
-    </p>
-    <ul className="question-list">
-      {props.questions.map((q) => (
-        <li key={q.id}>
-          <p className="question-text">{q.question}</p>
-          <span className="muted">Asked {formatTime(q.askedAt)}</span>
-          {q.reply !== null ? (
-            <>
-              <p className="question-reply">{q.reply}</p>
-              <span className="muted">Replied {q.repliedAt === null ? EMPTY_CELL : formatTime(q.repliedAt)}</span>
-            </>
-          ) : q.open ? (
-            <p className="question-waiting">
-              <strong>{WAITING_FOR_REPLY_MESSAGE}</strong>
+    <>
+      {status}
+      <div className={ADMONITION_ATTENTION_CLASS} role="region" aria-labelledby={titleId}>
+        <h3 className="admonition-title" id={titleId} ref={titleRef} tabIndex={-1}>
+          {open.length === 1 ? QUESTION_TITLE_ONE : QUESTION_TITLE_MANY}
+        </h3>
+        <ul className="question-list">
+          {open.map((q) => (
+            <QuestionItem key={q.id} question={q} runState={props.runState} />
+          ))}
+        </ul>
+        {replyable ? (
+          <>
+            <ReplyForm runId={props.runId} post={props.post} onReplied={onReplied} onSending={onSending} />
+            <p className="reply-fallback muted">
+              {REPLY_FALLBACK_LABEL} <code className="reply-command">{command}</code>{" "}
+              <button type="button" className="copy-path" onClick={() => onCopy(command)}>
+                Copy
+              </button>{" "}
+              <span>{REPLY_COMMAND_HINT}</span>
             </p>
-          ) : (
-            <p className="muted">{`Not answered (run ${props.runState})`}</p>
-          )}
-        </li>
-      ))}
-    </ul>
-    {replyable ? (
-      <>
-        <ReplyForm runId={props.runId} post={props.post} onReplied={onReplied} />
-        <p className="reply-fallback muted">
-          {REPLY_FALLBACK_LABEL} <code className="reply-command">{command}</code>{" "}
-          <button type="button" className="copy-path" onClick={() => onCopy(command)}>
-            Copy
-          </button>{" "}
-          <span>{REPLY_COMMAND_HINT}</span>
-        </p>
-      </>
-    ) : null}
-    </div>
+          </>
+        ) : null}
+      </div>
+    </>
   );
 }

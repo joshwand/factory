@@ -17,7 +17,7 @@ import {
   replyErrorMessage,
   SENDING_LABEL,
 } from "./ReplyForm.js";
-import { QuestionList, replyCommand, REPLY_FALLBACK_LABEL, REPLY_SENT_MESSAGE } from "./TaskParts.js";
+import { QuestionList, replyCommand, REPLY_FALLBACK_LABEL, REPLY_SENDING_MESSAGE, REPLY_SENT_MESSAGE } from "./TaskParts.js";
 
 const open: QuestionRecord = { id: 1, stepId: 4, question: "Which branch?", askedAt: 1_000_000, reply: null, repliedAt: null, open: true };
 const updated = { run: { id: 7 }, steps: [], findings: [], decisions: [], questions: [] } as unknown as RunResponse;
@@ -198,6 +198,103 @@ describe("replyErrorMessage", () => {
 });
 
 describe("QuestionList callout accessibility", () => {
+  describe("reply progress and follow-up questions", () => {
+    const answered: QuestionRecord = { ...open, open: false, reply: "Make it simple.", repliedAt: 2_000_000 };
+    const followUp: QuestionRecord = { ...open, id: 2, question: "Simple how?", askedAt: 3_000_000 };
+
+    function startSend() {
+      let finish: (run: RunResponse) => void = () => {};
+      const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
+      const list = (state: string, questions: QuestionRecord[]): ReactElement => (
+        <QuestionList runId={7} runState={state} questions={questions} post={post} />
+      );
+      mount(list("awaiting-human", [open]));
+      return { list, finish: (run: RunResponse) => act(async () => finish(run)) };
+    }
+
+    it("shows a sending status once a live update has removed the form, then the sent status (no gap)", async () => {
+      const { list, finish } = startSend();
+      type("Make it simple.");
+      await click(sendButton());
+      expect(container.querySelector("textarea")).not.toBeNull();
+      act(() => root!.render(list("implement", [answered])));
+      expect(container.querySelector("textarea")).toBeNull();
+      expect(container.querySelector(".reply-status")?.textContent).toBe(REPLY_SENDING_MESSAGE);
+      await finish(updated);
+      expect(container.querySelector(".reply-status")?.textContent).toBe(REPLY_SENT_MESSAGE);
+    });
+
+    it("keeps the sent status outside the attention box when a follow-up question arrives", async () => {
+      const { list, finish } = startSend();
+      type("Make it simple.");
+      await click(sendButton());
+      act(() => root!.render(list("awaiting-human", [answered, followUp])));
+      await finish(updated);
+      const status = container.querySelector(".reply-status")!;
+      expect(status.textContent).toBe(REPLY_SENT_MESSAGE);
+      const box = container.querySelector(".admonition-attention")!;
+      expect(box.contains(status)).toBe(false);
+      expect(box.textContent).toContain("Simple how?");
+      expect(box.textContent).not.toContain(REPLY_SENT_MESSAGE);
+      expect(box.textContent).not.toContain("Which branch?");
+    });
+
+    it("moves focus to the new question's title when a follow-up arrives after the form lost focus", async () => {
+      const { list, finish } = startSend();
+      type("Make it simple.");
+      textarea().focus();
+      await click(sendButton());
+      act(() => root!.render(list("implement", [answered])));
+      expect(document.activeElement).toBe(document.body);
+      await finish(updated);
+      expect(document.activeElement).toBe(container.querySelector(".reply-status"));
+      act(() => root!.render(list("awaiting-human", [answered, followUp])));
+      expect(document.activeElement).toBe(container.querySelector("h3.admonition-title"));
+    });
+
+    it("moves focus to the status line when the box disappears after the reply was accepted", async () => {
+      const { list, finish } = startSend();
+      type("Make it simple.");
+      await click(sendButton());
+      await finish(updated);
+      expect(document.activeElement).toBe(container.querySelector("h3.admonition-title"));
+      act(() => root!.render(list("implement", [answered])));
+      expect(container.querySelector(".admonition-attention")).toBeNull();
+      expect(document.activeElement).toBe(container.querySelector(".reply-status"));
+    });
+
+    it("does not take focus from a field the operator is using when a follow-up arrives", () => {
+      const { list } = startSend();
+      const other = document.createElement("input");
+      document.body.appendChild(other);
+      other.focus();
+      act(() => root!.render(list("awaiting-human", [answered, followUp])));
+      expect(document.activeElement).toBe(other);
+      other.remove();
+    });
+
+    it("shows nothing for a failed send once the form is gone", async () => {
+      let fail: (error: unknown) => void = () => {};
+      const post = vi.fn().mockReturnValue(new Promise<RunResponse>((_resolve, reject) => (fail = reject)));
+      mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} post={post} />);
+      type("Make it simple.");
+      await click(sendButton());
+      act(() => root!.render(<QuestionList runId={7} runState="implement" questions={[answered]} post={post} />));
+      await act(async () => fail(new Error("boom")));
+      expect(container.querySelector(".reply-status")).toBeNull();
+    });
+
+    it("renders the confirmation as a polite status line", async () => {
+      const { finish } = startSend();
+      type("Make it simple.");
+      await click(sendButton());
+      await finish(updated);
+      const status = container.querySelector("[role=status]")!;
+      expect(status.className).toBe("reply-status");
+      expect(status.getAttribute("aria-live")).toBe("polite");
+    });
+  });
+
   it("titles the callout with a heading that labels the region", () => {
     mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} />);
     const region = container.querySelector("[role=region]")!;
@@ -219,7 +316,7 @@ describe("QuestionList callout accessibility", () => {
     expect(onReplied).toHaveBeenCalledWith(updated);
   });
 
-  it("announces Reply sent. and focuses the title when a live update unmounts the form before the send resolves", async () => {
+  it("announces Reply sent. and focuses the status when a live update unmounts the form before the send resolves", async () => {
     let finish: (run: RunResponse) => void = () => {};
     const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
     const onReplied = vi.fn();
@@ -235,7 +332,7 @@ describe("QuestionList callout accessibility", () => {
     expect(document.activeElement).toBe(document.body);
     await act(async () => finish(updated));
     expect(container.querySelector("[role=status]")?.textContent).toBe(REPLY_SENT_MESSAGE);
-    expect(document.activeElement).toBe(container.querySelector("h3.admonition-title"));
+    expect(document.activeElement).toBe(container.querySelector("[role=status]"));
     expect(onReplied).toHaveBeenCalledWith(updated);
   });
 
@@ -277,14 +374,91 @@ describe("QuestionList reply form", () => {
     expect(renderToString(<QuestionList runId={7} runState="running" questions={[open]} />)).not.toContain("Your reply");
   });
 
-  it("gives an open question and an answered question different callout classes", () => {
+  it("shows an open question in the attention callout and leaves an answered question out of it", () => {
     const answered = { ...open, open: false, reply: "Use main", repliedAt: 2_000_000 };
     const attention = renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[open]} />);
-    const info = renderToString(<QuestionList runId={7} runState="running" questions={[answered]} />);
+    const none = renderToString(<QuestionList runId={7} runState="running" questions={[answered]} />);
     expect(attention).toContain("admonition admonition-attention");
-    expect(attention).not.toContain("admonition-info");
-    expect(info).toContain("admonition admonition-info");
-    expect(info).not.toContain("admonition-attention");
+    expect(none).toBe("");
+  });
+
+  it("titles the callout with a heading that labels the region", () => {
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} />);
+    const region = container.querySelector("[role=region]")!;
+    const title = region.querySelector("h3.admonition-title")!;
+    expect(title.id).not.toBe("");
+    expect(region.getAttribute("aria-labelledby")).toBe(title.id);
+    expect(title.getAttribute("tabindex")).toBe("-1");
+    expect(container.querySelector("[role=status][aria-live=polite]")?.textContent).toBe("");
+  });
+
+  it("announces Reply sent. and moves focus to the title after a successful send", async () => {
+    const post = vi.fn().mockResolvedValue(updated);
+    const onReplied = vi.fn();
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} post={post} onReplied={onReplied} />);
+    type("Use main");
+    await click(sendButton());
+    expect(container.querySelector("[role=status]")?.textContent).toBe(REPLY_SENT_MESSAGE);
+    expect(document.activeElement).toBe(container.querySelector(".admonition-title"));
+    expect(onReplied).toHaveBeenCalledWith(updated);
+  });
+
+  it("announces Reply sent. and focuses the status when a live update unmounts the form before the send resolves", async () => {
+    let finish: (run: RunResponse) => void = () => {};
+    const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
+    const onReplied = vi.fn();
+    const list = (runState: string, question: QuestionRecord): ReactElement => (
+      <QuestionList runId={7} runState={runState} questions={[question]} post={post} onReplied={onReplied} />
+    );
+    mount(list("awaiting-human", open));
+    type("Use main");
+    textarea().focus();
+    await click(sendButton());
+    act(() => root!.render(list("implement", { ...open, open: false, reply: "Use main", repliedAt: 2_000_000 })));
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => finish(updated));
+    expect(container.querySelector("[role=status]")?.textContent).toBe(REPLY_SENT_MESSAGE);
+    expect(document.activeElement).toBe(container.querySelector("[role=status]"));
+    expect(onReplied).toHaveBeenCalledWith(updated);
+  });
+
+  it("ignores a reply that resolves after the question list has unmounted", async () => {
+    let finish: (run: RunResponse) => void = () => {};
+    const post = vi.fn().mockReturnValue(new Promise<RunResponse>((resolve) => (finish = resolve)));
+    const onReplied = vi.fn();
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} post={post} onReplied={onReplied} />);
+    type("Use main");
+    await click(sendButton());
+    act(() => root!.unmount());
+    root = undefined;
+    await act(async () => finish(updated));
+    expect(onReplied).not.toHaveBeenCalled();
+  });
+
+  it("copies exactly the reply command", () => {
+    const onCopy = vi.fn();
+    mount(<QuestionList runId={7} runState="awaiting-human" questions={[open]} onCopy={onCopy} />);
+    act(() => container.querySelector<HTMLButtonElement>("button.copy-path")!.click());
+    expect(onCopy).toHaveBeenCalledWith(replyCommand(7));
+    expect(replyCommand(7)).toBe("factory reply 7 -");
+  });
+});
+
+describe("QuestionList reply form", () => {
+  it("renders the form and the terminal fallback only for an open question of an awaiting-human run", () => {
+    const html = renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[open]} />);
+    expect(html).toContain("Your reply");
+    expect(html).toContain(REPLY_FALLBACK_LABEL);
+    expect(html).toContain(replyCommand(7));
+    expect(html).toContain("Copy</button>");
+  });
+
+  it("renders no form for an answered question or a run that is not waiting", () => {
+    const answered = { ...open, open: false, reply: "Use main", repliedAt: 2_000_000 };
+    expect(renderToString(<QuestionList runId={7} runState="running" questions={[answered]} />)).not.toContain("Your reply");
+    expect(renderToString(<QuestionList runId={7} runState="blocked" questions={[{ ...open, open: false }]} />)).not.toContain("Your reply");
+    expect(renderToString(<QuestionList runId={7} runState="running" questions={[open]} />)).not.toContain("Your reply");
   });
 
   it("titles the callout by question count", () => {

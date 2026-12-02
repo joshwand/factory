@@ -6,6 +6,7 @@ import { pickShownRun, runContentKey, shownRunQuestions, taskLiveKey, taskRunsKe
 import {
   DecisionHistory,
   NO_DECISIONS_MESSAGE,
+  QuestionHistory,
   QuestionList,
   REPLY_COMMAND_HINT,
   replyCommand,
@@ -140,13 +141,22 @@ describe("QuestionList", () => {
   const unanswered: QuestionRecord = { id: 1, stepId: 4, question: "Which <b>branch</b>?", askedAt: 1_000_000, reply: null, repliedAt: null, open: false };
   const asked: QuestionRecord = { ...unanswered, open: true };
 
+  it("leaves closed questions out of the attention callout", () => {
+    expect(renderToString(<QuestionList runId={7} runState="running" questions={[unanswered]} />)).toBe("");
+  });
+
+  it("history renders nothing for open questions", () => {
+    expect(renderToString(<QuestionHistory runState="awaiting-human" questions={[asked]} />)).toBe("");
+  });
+
   it("renders nothing without questions", () => {
     expect(renderToString(<QuestionList runId={7} runState="awaiting-human" questions={[]} />)).toBe("");
   });
 
   it("shows the reply and its time for an answered question", () => {
     const answered = { ...unanswered, reply: "Use main", repliedAt: 2_000_000 };
-    const html = renderToString(<QuestionList runId={7} runState="running" questions={[answered]} />);
+    const html = renderToString(<QuestionHistory runState="running" questions={[answered]} />);
+    expect(html).not.toContain("admonition");
     expect(html).toContain("Use main");
     expect(html).toContain("Replied");
     expect(html).not.toContain(WAITING_FOR_REPLY_MESSAGE);
@@ -169,7 +179,7 @@ describe("QuestionList", () => {
 
   it("says not answered, without a command, for an unanswered question that is not open", () => {
     for (const state of ["blocked", "awaiting-human"]) {
-      const html = renderToString(<QuestionList runId={7} runState={state} questions={[unanswered]} />);
+      const html = renderToString(<QuestionHistory runState={state} questions={[unanswered]} />);
       expect(html).toContain(`Not answered (run ${state})`);
       expect(html).not.toContain("factory reply");
       expect(html).not.toContain("Copy");

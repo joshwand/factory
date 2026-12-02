@@ -53,9 +53,10 @@ export function replyBodyBytes(text: string): number {
  * shows a message for the error code, marks the box invalid and moves focus back to it.
  * `onReplied` is called whenever the server accepts the reply, even if the form has unmounted
  * meanwhile (a live update can end the wait before the request resolves); an unmounted form
- * skips only its own state updates. The caller decides whether the reply is still relevant.
+ * skips only its own state updates. `onSending` reports the start and the end of every send, also
+ * after the form has unmounted (on success it fires after `onReplied`). The caller decides whether the reply is still relevant.
  */
-export function ReplyForm(props: { runId: number; post?: PostReply; onReplied?: (run: RunResponse) => void }) {
+export function ReplyForm(props: { runId: number; post?: PostReply; onReplied?: (run: RunResponse) => void; onSending?: (sending: boolean) => void }) {
   const post = props.post ?? postReply;
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -77,6 +78,7 @@ export function ReplyForm(props: { runId: number; post?: PostReply; onReplied?: 
     if (!canSend) return;
     setSending(true);
     setError(null);
+    props.onSending?.(true);
     try {
       const updated = await post(props.runId, text);
       if (mounted.current) setText("");
@@ -86,6 +88,7 @@ export function ReplyForm(props: { runId: number; post?: PostReply; onReplied?: 
       setError(replyErrorMessage(caught));
       textareaRef.current?.focus();
     } finally {
+      props.onSending?.(false);
       if (mounted.current) setSending(false);
     }
   };

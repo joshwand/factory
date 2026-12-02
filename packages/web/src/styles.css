@@ -644,8 +644,31 @@ table.runs {
   resize: vertical;
 }
 
-.reply-sent:empty {
-  display: none;
+.reply-status {
+  margin: 0 0 0.5rem;
+  padding: 0.4rem 0.75rem;
+  border-left: 4px solid var(--ok-text);
+  border-radius: 4px;
+  background: var(--ok-bg);
+  color: var(--ok-text);
+  font-weight: 600;
+}
+
+/* Empty but still in the accessibility tree, so a screen reader sees the first message written into it. */
+.reply-status:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.reply-status:focus-visible {
+  outline: 2px solid var(--ok-text);
+  outline-offset: 2px;
+}
+
+.reply-status:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .reply-actions {
