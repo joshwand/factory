@@ -5,7 +5,15 @@ import type { Budgets, Models, ProjectConfig } from "../config/schema.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import { createRunWorktree, type CreateRunWorktreeOptions, type RunWorktree } from "../git/worktrees.js";
-import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
+import { discoverMcpServers, missingMcpServersReason, selectMcpServers } from "../mcp/discovery.js";
+import {
+  FACTORY_ABORTED_SUBTYPE,
+  type McpServerConfig,
+  type SessionLimits,
+  type SessionResult,
+  type SessionRunInput,
+  type SessionRunner,
+} from "../runner/types.js";
 import type { Project, Run, Step, Store } from "../store/index.js";
 import {
   COMMENT_AUTHOR,
@@ -18,6 +26,7 @@ import {
   RESUMABLE_RUN_STATES,
   RUN_REPLIED_EVENT,
   RUN_STATE,
+  RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
   STEP_ROLE,
   STEP_STATE,
@@ -43,7 +52,7 @@ import {
   trustedEvidenceFolder,
   writeEvidenceFile,
 } from "./evidence.js";
-import { replyableQuestions } from "./open-questions.js";
+import { replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
 import { BlockRun, evidenceOutputDir, prepareWorktree } from "./prepare.js";
@@ -89,6 +98,8 @@ export interface RunEngineOptions {
   env?: NodeJS.ProcessEnv;
   /** The port the web app listens on, for the run page link written to task notes; read when the link is built. */
   webPort: () => number;
+  /** Home folder that holds `.claude.json`, where MCP servers are discovered; defaults to the process's home. */
+  homeDir?: string;
   /** Called for engine diagnostics that have no other home (such as a failed comment write). */
   log?: (message: string) => void;
 }
@@ -317,13 +328,55 @@ export class RunEngine {
     });
   }
 
-  /** Runs or resumes the implement step. Returns true when it has finished and the evidence step is due, false when the run waits for the operator. */
+  /** Runs or resumes the implement step. Returns true when it has finished and the next step is due, false when the run waits for the operator. */
   private async implement(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
+    return this.runAskableStep<ImplementSummary>(runId, ctx, {
+      role: STEP_ROLE.implement,
+      runState: RUN_STATE.implement,
+      freshPrompt: (task, evidenceDir, resumeNote) => buildImplementPrompt(task, evidenceDir, resumeNote),
+      session: async (step, s) => {
+        const run = store.getRun(runId)!;
+        const model = (ctx.config.models ?? this.options.models).implement;
+        store.updateStep(step.id, { model });
+        const worktreePath = run.worktreePath!;
+        const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.implement);
+        const result = await this.runAgentStep(step, {
+          taskId: run.taskId,
+          role: STEP_ROLE.implement,
+          title: s.task.title,
+          prompt: s.prompt,
+          cwd: worktreePath,
+          model,
+          resumeSessionId: s.resumeSessionId,
+          extraEnvAllow: ctx.config.worktree.envAllow,
+          outputSchema: implementSummarySchema,
+          preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
+          extraMcpServers,
+          limits: s.limits,
+        });
+        if (result.kind === "result") {
+          await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
+        }
+        return result;
+      },
+    });
+  }
+
+  /**
+   * Runs or resumes a step whose agent may ask the operator a question (implement or verify). A step
+   * that already finished is not rerun. A step that asked waits for the reply and then resumes the
+   * asking session with it; an interrupted step resumes its session with a note, at most
+   * MAX_STEP_ATTEMPTS times since the last question. Returns true when the step has finished and the
+   * next one is due, false when the run waits for the operator.
+   */
+  private async runAskableStep<T>(runId: number, ctx: EngineProject, spec: AskableStepSpec<T>): Promise<boolean> {
+    const { store } = this.options;
+    const { role } = spec;
     const run = store.getRun(runId)!;
-    const previous = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.implement);
+    const previous = store.listSteps(runId).filter((s) => s.role === role);
     if (previous.some((s) => s.state === STEP_STATE.done)) {
-      // A finished session is never rerun; only the evidence step was cut short.
+      // A finished session is never rerun; only a later step was cut short.
       return true;
     }
     const last = previous.at(-1);
@@ -345,15 +398,13 @@ export class RunEngine {
     }
     const attemptsSinceAsked = previous.length - (lastAskedIndex + 1);
     if (attemptsSinceAsked >= MAX_STEP_ATTEMPTS) {
-      throw new BlockRun(`implement was interrupted ${attemptsSinceAsked} times; not rerunning`);
+      throw new BlockRun(`${role} was interrupted ${attemptsSinceAsked} times; not rerunning`);
     }
     const interruptedBefore = last?.state === STEP_STATE.interrupted;
     const resumeSessionId =
       last?.state === STEP_STATE.asked || interruptedBefore ? (last?.sessionId ?? lastAsked?.sessionId ?? undefined) : undefined;
 
-    const { config } = ctx;
-    const budgets = { ...this.options.budgets, ...config.budgets };
-    const models = config.models ?? this.options.models;
+    const budgets = { ...this.options.budgets, ...ctx.config.budgets };
     const remainingUsd = budgets.perRunUsd - store.getRunCostUsd(runId);
     if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
 
@@ -363,37 +414,18 @@ export class RunEngine {
     let prompt: string;
     if (reply !== undefined && last?.state === STEP_STATE.asked) prompt = replyPrompt(reply);
     else if (reply !== undefined && interruptedBefore) prompt = `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}`;
-    else prompt = buildImplementPrompt(task, evidenceDir, interruptedBefore ? INTERRUPTED_NOTE : undefined);
+    else prompt = spec.freshPrompt(task, evidenceDir, interruptedBefore ? INTERRUPTED_NOTE : undefined);
 
+    const limits: SessionLimits = {
+      maxTurns: budgets.perStepTurns,
+      maxBudgetUsd: remainingUsd,
+      wallClockMs: minutesToMs(budgets.perStepMinutes),
+    };
     const outcome = await this.step(
       runId,
-      STEP_ROLE.implement,
-      RUN_STATE.implement,
-      async (step) => {
-        store.updateStep(step.id, { model: models.implement });
-        const worktreePath = run.worktreePath!;
-        const result = await this.runAgentStep(step, {
-          taskId: run.taskId,
-          role: STEP_ROLE.implement,
-          title: task.title,
-          prompt,
-          cwd: worktreePath,
-          model: models.implement,
-          resumeSessionId,
-          extraEnvAllow: config.worktree.envAllow,
-          outputSchema: implementSummarySchema,
-          preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
-          limits: {
-            maxTurns: budgets.perStepTurns,
-            maxBudgetUsd: remainingUsd,
-            wallClockMs: minutesToMs(budgets.perStepMinutes),
-          },
-        });
-        if (result.kind === "result") {
-          await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
-        }
-        return result;
-      },
+      role,
+      spec.runState,
+      (step) => spec.session(step, { task, evidenceDir, prompt, resumeSessionId, limits }),
       (result) => (result.kind === "asked" ? STEP_STATE.asked : STEP_STATE.done),
     );
 
@@ -404,6 +436,21 @@ export class RunEngine {
       return false;
     }
     return true;
+  }
+
+  /** The MCP servers the project's config allows a step, found by name in the project's and the user's Claude files. */
+  private async stepMcpServers(ctx: EngineProject, role: "implement" | "verify"): Promise<Record<string, McpServerConfig>> {
+    const policy = ctx.config.steps[role]?.mcp;
+    if (!policy || policy.allow.length === 0) return {};
+    let discovered;
+    try {
+      discovered = await discoverMcpServers({ projectPath: ctx.path, homeDir: this.options.homeDir });
+    } catch (err) {
+      throw new BlockRun(describe(err));
+    }
+    const { servers, missing } = selectMcpServers(discovered, policy);
+    if (missing.length > 0) throw new BlockRun(missingMcpServersReason(role, missing));
+    return servers;
   }
 
   /** The operator's reply to the questions asked in a step, or undefined while any of them is unanswered. */
@@ -421,15 +468,19 @@ export class RunEngine {
    */
   private async runAgentStep<T>(
     step: Step,
-    input: Omit<SessionRunInput<T>, "stepId" | "step" | "mcpServers" | "signal"> & { role: string },
+    input: Omit<SessionRunInput<T>, "stepId" | "step" | "mcpServers" | "signal"> & {
+      role: string;
+      /** MCP servers the project's config allows this step, added to factory's question server. */
+      extraMcpServers?: Record<string, McpServerConfig>;
+    },
   ): Promise<AgentStepOutcome<T>> {
-    const { role, ...rest } = input;
+    const { role, extraMcpServers, ...rest } = input;
     const collector = createQuestionCollector();
     const result = await this.options.runner.run<T>({
       ...rest,
       stepId: step.id,
       step: role,
-      mcpServers: collector.mcpServers,
+      mcpServers: { ...extraMcpServers, ...collector.mcpServers },
       signal: this.abort?.signal,
     });
     for (const question of collector.questions) {
@@ -458,8 +509,8 @@ export class RunEngine {
   }
 
   /**
-   * Records the operator's reply to the open questions of a run's asked implement step, puts the run
-   * back in the implement state and starts the engine; the next implement step resumes the asking session.
+   * Records the operator's reply to the open questions of a run's asked step (implement or verify), puts
+   * the run back in that step's state and starts the engine; the next attempt resumes the asking session.
    * Throws ReplyError when the run cannot take a reply.
    */
   async reply(runId: number, text: string): Promise<void> {
@@ -471,13 +522,14 @@ export class RunEngine {
     if (run.state !== RUN_STATE.awaitingHuman) {
       throw new ReplyError(REPLY_ERROR_CODE.notWaiting, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
     }
-    const open = replyableQuestions(store, run);
-    if (open.length === 0) {
+    const target = replyTarget(store, run);
+    const open = target?.questions ?? [];
+    if (!target || open.length === 0) {
       throw new ReplyError(REPLY_ERROR_CODE.noOpenQuestion, `run ${runId} has no open question`);
     }
     store.transaction(() => {
       for (const q of open) store.answerQuestion(q.id, text);
-      this.setRunState(runId, RUN_STATE.implement);
+      this.setRunState(runId, RUN_STATE_FOR_ROLE[target.step.role]!);
       store.appendEvent({
         projectId: run.projectId,
         taskId: run.taskId,
@@ -660,6 +712,27 @@ export class RunEngine {
       this.options.log?.(`could not comment on ${run.taskId} for blocked run ${runId}: ${describe(err)}`);
     }
   }
+}
+
+/** What differs between the agent steps that may ask the operator a question. */
+interface AskableStepSpec<T> {
+  role: string;
+  /** Run state while the step runs. */
+  runState: string;
+  /** The first prompt, with a note when an earlier attempt of the step was interrupted. */
+  freshPrompt: (task: TaskDetail, evidenceDir: string, resumeNote?: string) => string;
+  /** Runs the session inside the step row's callback. */
+  session: (step: Step, input: AskableSession) => Promise<AgentStepOutcome<T>>;
+}
+
+/** What runAskableStep works out before the session starts. */
+interface AskableSession {
+  task: TaskDetail;
+  evidenceDir: string;
+  /** The prompt for this attempt: the fresh prompt, or the operator's reply, with a note after an interruption. */
+  prompt: string;
+  resumeSessionId: string | undefined;
+  limits: SessionLimits;
 }
 
 /** What an agent step ended with: questions for the operator, or the session result. */

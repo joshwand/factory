@@ -5,6 +5,7 @@ export const RUN_STATE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  verify: "verify",
   evidence: "evidence",
   awaitingHuman: "awaiting-human",
   blocked: "blocked",
@@ -16,6 +17,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.worktree,
   RUN_STATE.prepare,
   RUN_STATE.implement,
+  RUN_STATE.verify,
   RUN_STATE.evidence,
 ];
 
@@ -53,7 +55,16 @@ export const ENGINE_EVENT = {
 /** Author recorded on comments factory adds to tasks. */
 export const COMMENT_AUTHOR = "factory";
 
-/** An implement step is attempted at most this many times (first run plus reruns) before the run is blocked. */
+/** The agent steps that can stop and ask the operator a question. */
+export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.verify];
+
+/** The run state a reply puts the run in, so the asked step resumes: the state named for the step's role. */
+export const RUN_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
+  [STEP_ROLE.implement]: RUN_STATE.implement,
+  [STEP_ROLE.verify]: RUN_STATE.verify,
+};
+
+/** An agent step is attempted at most this many times (first run plus reruns) before the run is blocked. */
 export const MAX_STEP_ATTEMPTS = 3;
 
 /** SDK result subtypes that mean a limit ended the session. */
