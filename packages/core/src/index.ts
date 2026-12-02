@@ -9,3 +9,4 @@ export * from "./watcher/index.js";
 export * from "./devserver/index.js";
 export * from "./guard/index.js";
 export * from "./engine/index.js";
+export * from "./mcp/index.js";

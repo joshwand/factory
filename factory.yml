@@ -14,3 +14,5 @@ worktree:
   setup:
     - "pnpm install --frozen-lockfile --prefer-offline"
     - "pnpm -r build"
+verify:
+  tests: "pnpm -r test"

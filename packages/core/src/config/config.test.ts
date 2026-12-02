@@ -8,19 +8,26 @@ import {
   loadGlobalConfig,
   loadProject,
   loadProjects,
+  OLD_VERIFY_LIST_MESSAGE,
+  projectConfigSchema,
   resolveFactoryHome,
   substitutePort,
 } from "./index.js";
 
 const STATUSES = ["To Do", "Next Up", "In Progress", "Pending Review", "Done"];
+const STATUS_MAP_YML = `statusMap: { ready: "Next Up", active: "In Progress", review: "Pending Review", done: "Done" }
+`;
 const FACTORY_YML = `
 statusMap: { ready: "Next Up", active: "In Progress", review: "Pending Review", done: "Done" }
 verify:
-  - kind: commands
-    commands: ["pytest -q"]
-  - kind: agent-checklist
+  tests: "pytest -q"
+  app:
     start: "./dev.sh --port {port}"
     url: "http://127.0.0.1:{port}"
+    instructions: "log in as the demo user"
+steps:
+  implement: { mcp: { allow: ["*"], deny: ["slack"] } }
+  verify: { mcp: { allow: ["chrome-devtools"] } }
 `;
 
 let tmp: string;
@@ -89,7 +96,12 @@ describe("loadProject", () => {
       expect(r.config.baseBranch).toBe("main");
       expect(r.config.trigger).toEqual({ assignee: "@factory", status: "ready" });
       expect(r.config.review.maxFixRounds).toBe(2);
-      expect(r.config.verify[1]).toMatchObject({ kind: "agent-checklist", checklistFrom: "acceptance-criteria" });
+      expect(r.config.verify).toEqual({
+        tests: "pytest -q",
+        app: { start: "./dev.sh --port {port}", url: "http://127.0.0.1:{port}", instructions: "log in as the demo user" },
+      });
+      expect(r.config.steps.implement?.mcp).toEqual({ allow: ["*"], deny: ["slack"] });
+      expect(r.config.steps.verify?.mcp).toEqual({ allow: ["chrome-devtools"], deny: [] });
       expect(r.statuses).toEqual(STATUSES);
     }
   });
@@ -159,10 +171,44 @@ describe("loadProject", () => {
     if (!bad.enabled) expect(bad.errors[0]).toMatchObject({ code: "invalid-schema", field: "budgets.perRunUsd" });
   });
 
-  it("rejects an unknown verify kind", async () => {
-    const root = await project("kind", { backlogAt: "backlog/config.yml", factory: FACTORY_YML + "  - kind: nope\n" });
+  it("rejects the old list-shaped verify with a message that says what to use", async () => {
+    const root = await project("oldverify", {
+      backlogAt: "backlog/config.yml",
+      factory: `${STATUS_MAP_YML}verify:\n  - kind: commands\n    commands: ["pytest -q"]\n`,
+    });
     const r = await loadProject(root);
     expect(r.enabled).toBe(false);
+    if (!r.enabled) {
+      expect(r.errors[0]).toMatchObject({ code: "invalid-schema", field: "verify", message: OLD_VERIFY_LIST_MESSAGE });
+      expect(r.errors[0]!.message).toContain("old list of verify steps");
+    }
+  });
+
+  it("requires a url when verify.app is given, and makes start optional", async () => {
+    const noUrl = await loadProject(
+      await project("nourl", { backlogAt: "backlog/config.yml", factory: `${STATUS_MAP_YML}verify:\n  app:\n    start: "npm start"\n` }),
+    );
+    expect(noUrl.enabled).toBe(false);
+    if (!noUrl.enabled) expect(noUrl.errors[0]).toMatchObject({ field: "verify.app.url" });
+    const noStart = await loadProject(
+      await project("nostart", { backlogAt: "backlog/config.yml", factory: `${STATUS_MAP_YML}verify:\n  app:\n    url: "http://localhost:3000"\n` }),
+    );
+    expect(noStart.enabled && noStart.config.verify.app).toEqual({ url: "http://localhost:3000" });
+  });
+
+  it("defaults verify to empty and steps to none when absent", async () => {
+    const r = await loadProject(await project("bare", { backlogAt: "backlog/config.yml", factory: STATUS_MAP_YML }));
+    expect(r.enabled && r.config.verify).toEqual({});
+    expect(r.enabled && r.config.steps).toEqual({});
+    expect(r.enabled && r.config.models).toBeUndefined();
+  });
+
+  it("keeps a models block with only implement, review and fix valid; models.verify is optional", () => {
+    const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
+    const withoutVerify = projectConfigSchema.parse({ statusMap, models: { implement: "x", review: "y", fix: "z" } });
+    expect(withoutVerify.models?.verify).toBeUndefined();
+    const withVerify = projectConfigSchema.parse({ statusMap, models: { verify: "v" } });
+    expect(withVerify.models).toMatchObject({ verify: "v", implement: "sonnet" });
   });
 
   it("loads other projects when one is invalid", async () => {
