@@ -4,7 +4,7 @@ title: 'Verify step: evidence agent'
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-12-01T23:38:23Z'
+updated_date: '2026-12-02T03:36:07Z'
 labels:
   - m2
   - verify
@@ -42,3 +42,9 @@ The verify step is an agent session that reads the task's requirements and the r
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Open from TASK-14 (user, 2026-12-01: decide in this task): when verify blocks a run (for example a failing test rerun), should the evidence step still run so the blocked run has evidence.md and results?
+<!-- SECTION:NOTES:END -->

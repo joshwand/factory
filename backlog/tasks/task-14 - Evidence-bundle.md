@@ -1,11 +1,11 @@
 ---
 id: TASK-14
 title: Evidence bundle
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-12-02T00:04:23Z'
+updated_date: '2026-12-02T03:36:07Z'
 labels:
   - m2
   - evidence
@@ -25,17 +25,17 @@ The human reviews a run from its evidence, and the task record needs a summary o
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The run's evidence folder under FACTORY_HOME/runs/<run-id>/evidence/ holds the verify agent's markdown write-up, the artifacts it cites and the command results factory captured, in a package format this task defines for the verify agent to deliver
-- [ ] #2 A pass or fail per acceptance criterion and DoD item is stored on the run, each linked to the artifacts that show it
-- [ ] #3 The evidence summary is appended to task notes with links to the run's page in the factory web app, never absolute or home paths (tested)
-- [ ] #4 The evidence step owns the transition to the review status once verify and review exist
+- [x] #1 The run's evidence folder under FACTORY_HOME/runs/<run-id>/evidence/ holds the verify agent's markdown write-up, the artifacts it cites and the command results factory captured, in a package format this task defines for the verify agent to deliver
+- [x] #2 A pass or fail per acceptance criterion and DoD item is stored on the run, each linked to the artifacts that show it
+- [x] #3 The evidence summary is appended to task notes with links to the run's page in the factory web app, never absolute or home paths (tested)
+- [x] #4 The evidence step owns the transition to the review status once verify and review exist
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -172,3 +172,9 @@ Built by Sonnet subagents; reviewed by an Opus subagent on the diff. It found no
 - Web: one test assertion for the new run state.
 - Docs: systemArchitecture.md, repoStructure.md, design section 8.3.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Runs now go implement, evidence, awaiting-human. The evidence step captures git log, diffstat, git status and setup logs under factory/ in the run's evidence folder, validates the verify report's cited artifacts, stores a pass or fail per acceptance criterion, DoD item and check on the run (evidence_results, migration 4), writes evidence.md, appends a notes summary with the run-page link (once per run), and moves the task to Pending Review. Defines the verify report format TASK-15 must deliver. Approved by the user and merged as d558e8d; tests on main: core 308 + 2 skipped, daemon 117, web 152. Open: whether evidence runs when verify blocks a run (decide in TASK-15); a second evidence round after send-back (TASK-31).
+<!-- SECTION:FINAL_SUMMARY:END -->
