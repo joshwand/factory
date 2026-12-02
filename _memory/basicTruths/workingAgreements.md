@@ -55,8 +55,9 @@ read in a few minutes and decide. Order (design 8.2 and section 9):
    commands to see the diff and to run the change (for example `factory open`).
 2. **What changed for you**: the change from the user's point of view, with
    screenshots and recordings inline next to the point they show.
-3. **Changes nobody asked for**: refactors, new dependencies, config or API
-   changes, deleted code, docs.
+3. **Significant changes**: changes a reviewer should know about before reading
+   the diff, whether the task asked for them or not: refactors, new dependencies,
+   schema, config or API changes, deleted code, docs.
 4. **Evidence per criterion**: a table with one row per acceptance criterion and
    DoD item, by number and with its text: result (shown / partly shown / not
    verified), how it was shown, and the artifact (test name, screenshot,
