@@ -1,0 +1,15 @@
+# Run 2026-12-01 in a detached worktree of 084389c, packages/web
+## 084389c full web suite
+ Test Files  12 passed (12)
+      Tests  166 passed (166)
+tsc --noEmit: clean
+## new test with TaskParts.tsx reverted to a4e4c6d
+ Test Files  1 passed (1)
+      Tests  35 passed (35)
+## new test with TaskParts.tsx reverted to a4e4c6d
+       × moves focus to the status line when the box disappears after the reply was accepted 8ms
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  src/components/ReplyForm.test.tsx > QuestionList callout accessibility > reply progress and follow-up questions > moves focus to the status line when the box disappears after the reply was accepted
+AssertionError: expected <body><div><div …(4)></div></div></body> to be <div class="reply-status" …(3)></div> // Object.is equality
+ Test Files  1 failed (1)
+      Tests  1 failed | 34 passed (35)

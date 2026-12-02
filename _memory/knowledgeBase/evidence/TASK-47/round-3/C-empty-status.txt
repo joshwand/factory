@@ -1,0 +1,12 @@
+{
+ "inDom": true,
+ "display": "block",
+ "visibility": "visible",
+ "padding": "0px",
+ "borderWidth": "0px 0px",
+ "bg": "rgba(0, 0, 0, 0)",
+ "height": 0,
+ "text": "",
+ "role": "status",
+ "live": "polite"
+}

@@ -7,7 +7,7 @@ status: Pending Review
 assignee:
   - '@factory'
 created_date: '2026-12-01T22:11:00Z'
-updated_date: '2026-12-02T00:01:06Z'
+updated_date: '2026-12-02T03:34:23Z'
 labels: []
 dependencies: []
 ---
@@ -56,6 +56,25 @@ Found during the demo (open questions for you):
 3. "Reply sent." is a small plain line with only the browser focus ring, so it looks unfinished.
 
 Not shown: a question closed without an answer, several answered questions on one page, and narrow screens.
+
+Send-back rounds 2 and 3 (2026-12-01):
+I resumed the implementer session 55385cd5 in its worktree twice with `claude -p --resume`, because factory has no send-back yet (TASK-20). Code on factory/TASK-47-r1: a4e4c6d (round 2: the four send-back criteria) and 084389c (round 3: fixes from an independent Opus review of a4e4c6d). Nothing is merged. Diff: `git diff dc1364f factory/TASK-47-r1`. Session cost: $1.23 and $1.31. Live demos: $0.42 more in Haiku runs.
+
+After a follow-up question, "Reply sent." is a green line above the box, and the box holds only the new question, with focus on its title:
+![follow-up](../../_memory/knowledgeBase/evidence/TASK-47/round-2/vague-4-followup-nocaption.png)
+
+| Item | Result | How it was shown | Artifact |
+|---|---|---|---|
+| AC #1 follow-up question shows alone in the box | shown | Real follow-up question after a vague reply; the status line is outside the box | [round-2/live-demo.md](../../_memory/knowledgeBase/evidence/TASK-47/round-2/live-demo.md), [followup-flow.gif](../../_memory/knowledgeBase/evidence/TASK-47/round-2/followup-flow.gif) |
+| AC #2 focus on a follow-up question | shown | activeElement was the box title when the follow-up arrived; with focus in the Project selector it stayed there | [vague-timing.txt](../../_memory/knowledgeBase/evidence/TASK-47/round-2/vague-timing.txt), [vague-select-timing.txt](../../_memory/knowledgeBase/evidence/TASK-47/round-2/vague-select-timing.txt) |
+| AC #3 no gap after sending | shown, from 50 ms on | DOM sampled every 50 ms in 4 real replies, including one with the run refetch delayed 1.5 s so the server answers first. Every sample had the form, "Sending reply..." or "Reply sent." Focus went to the status line and never stayed on the body. | [round-3/slow-timing.txt](../../_memory/knowledgeBase/evidence/TASK-47/round-3/slow-timing.txt), [round-3/normal-timing.txt](../../_memory/knowledgeBase/evidence/TASK-47/round-3/normal-timing.txt) |
+| AC #4 confirmation looks deliberate | shown | Green block with a left bar, role=status, green outline on keyboard focus | [slow-2-after.png](../../_memory/knowledgeBase/evidence/TASK-47/round-3/slow-2-after.png) |
+| Round 1 Questions section | still works | Answered questions under Questions after Steps | [round-2/normal-3-reload-full.png](../../_memory/knowledgeBase/evidence/TASK-47/round-2/normal-3-reload-full.png) |
+| Tests | pass | On 084389c the web suite passes 166 of 166 and tsc --noEmit is clean. The new focus test fails with round 3's TaskParts.tsx change reverted. | [tests-084389c.txt](../../_memory/knowledgeBase/evidence/TASK-47/round-3/tests-084389c.txt) |
+
+Independent review of a4e4c6d (Opus): (1) Focus fell to the page body if the server answered before the live update. The local demo never hit that order. Fixed in 084389c, with a test, and shown live with the delay. (2) No visible focus cue on the status line. Fixed. (3) The empty status was display:none and out of the accessibility tree. Fixed: it is now an empty block with zero height ([round-3/live-demo.md](../../_memory/knowledgeBase/evidence/TASK-47/round-3/live-demo.md)). It also noticed that ReplyForm.test.tsx has a duplicated describe block from before round 1. I left that alone.
+
+Left on purpose: after a follow-up question, the old "Reply sent." stays above the new box until a reload. If a send fails after a live update has removed the form, no error shows. Not tested: narrow screens, a question closed without an answer, and what a screen reader actually says.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
