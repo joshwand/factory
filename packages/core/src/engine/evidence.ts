@@ -26,7 +26,7 @@ import type { VerifyReport } from "./verify-report.js";
 
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
 const LINE_BREAKS = /\r?\n|\r/g;
-const MARKDOWN_SPECIALS = /[\\|[\]<>`]/g;
+const MARKDOWN_SPECIALS = /[\\|[\]<>]/g;
 const LINK_TARGET_PARENS = /[()]/g;
 const BACKTICKS = /`/g;
 

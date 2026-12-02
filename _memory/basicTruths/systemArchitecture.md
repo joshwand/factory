@@ -26,7 +26,9 @@ review step yet.
   optional and the engine falls back to the same block's `implement` model. `verify`
   is `{tests?: string, app?: {start?: string, url: string, instructions?: string}}`
   (an old list-shaped `verify` is rejected with a message saying so; `url` is
-  required when `app` is given). `steps.implement` and `steps.verify` each take
+  required when `app` is given, and a `{port}` in it needs `start`; `verify`, `verify.app`
+  and the `steps` blocks reject unknown keys, so a typo is an error, and `verify.app.mcp`
+  gets a message pointing at `steps.verify.mcp`). `steps.implement` and `steps.verify` each take
   `mcp: {allow: string[], deny: string[]}` (see MCP discovery).
 - **Store** (`store/`): one SQLite file, WAL, foreign keys on, migrations tracked in
   `PRAGMA user_version`. Timestamps are epoch milliseconds. Tables: projects,
@@ -336,7 +338,10 @@ review step yet.
   then `projects[<main checkout path>].mcpServers`, tried under the path as given and its
   realpath) and the project's `.mcp.json` (`mcpServers`); the project wins a name clash. It
   converts them to the SDK's stdio, sse and http shapes and ignores a definition with no
-  command or url; a file that exists but is not valid JSON throws `McpDiscoveryError`.
+  command or url; a file that exists but is not valid JSON throws `McpDiscoveryError`. Order on a name clash: project `.mcp.json`, then the user's per-project
+  entry, then the user's top level. `discoverMcpServers` returns `{servers, invalid}`: a definition
+  that cannot be used is in `invalid` with its reason and still shadows lower sources, and the block
+  reason says "defined but invalid (<reason>)" instead of "not found".
   `selectMcpServers(discovered, policy)` applies a step's `allow` (`"*"` is every
   discovered server) and `deny`, and lists allowed names nothing defines as `missing`. The
   engine only runs discovery for a step whose policy has a non-empty `allow`. `homeDir`
@@ -361,7 +366,9 @@ review step yet.
   and the post-step check is the real guard. With `verifyEvidenceDir` the hook is in verify
   mode: file tools are denied everywhere except inside that folder (realpath'd, so a
   symlink out of it is denied), and the worktree gets no file-tool writes at all.
-  `snapshotWorktree(path)` records HEAD plus, for every path `git status --porcelain -z
+  `snapshotWorktree(path)` (plain JSON) also records the branch ref HEAD names, the flag and content hash of tracked files
+  `git ls-files -v` marks other than ordinary (assume-unchanged, skip-worktree), and hashes of the shared git
+  dir's `info/exclude` and `hooks`; status runs with `--ignore-submodules=none`. It records HEAD plus, for every path `git status --porcelain -z
   --untracked-files=all` lists (tracked changes and untracked, non-ignored files), its status
   code and a content hash; `worktreeChanges(path, before, after)` returns the sorted paths
   that differ (also the paths of commits made in between, or a note when HEAD moved without
@@ -454,12 +461,16 @@ review step yet.
   the repo's guidance and to say so and suggest a verification skill when there is none. The
   structured output is `verifyReportSchema` (write-up, criteria, checks, optional `testRun
   {command, exitCode, transcript}`). After the session, in the step: the worktree is compared
-  with its snapshot (any change blocks the run, listing up to 20 paths; the check runs before the
+  with the run's baseline snapshot (taken after the dev server is ready by the first verify attempt and stored as
+  the event `run.verifyBaseline`, then reused by every later attempt; the comparison also runs when the session
+  fails, hits a limit or returns no valid report, and its paths are added to that reason; any change blocks the run, listing up to 20 paths; the check runs before the
   backlog revert so the revert cannot hide it), `checkBacklogUntouched` runs as after implement,
   a result without a valid structured report blocks the run, the valid report is saved on the
   step (`saveStepOutput`), and when `verify.tests` is set a missing `testRun`, a non-zero exit
-  code or a transcript that is not a real file inside the evidence folder (`checkArtifact`)
-  blocks the run. The dev server is stopped in a `finally` and on engine stop. When verify
+  code, a `testRun.command` that differs from `verify.tests` (after trimming), or a transcript that is
+  not a real file inside the evidence folder (`checkArtifact`), is empty, was last written before the
+  first verify attempt started, or is `dev-server.log` or `verification-plan.md`, blocks the run. In verify
+  mode the guard hook also denies writes to `verification-plan.md`. The dev server is stopped in a `finally` and on engine stop. When verify
   blocks, the evidence step does not run. On a resumed session after a reply the dev server is
   started again and the reply prompt says its URL changed. Then the `evidence` step runs (run state `evidence`, plain
   code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds

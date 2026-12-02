@@ -365,7 +365,18 @@ stateDiagram-v2
   `steps.<role>.mcp` allow and deny lists pick which of them each step gets (for
   example chrome-devtools for verify), added to factory's own `factory` server. With
   no setting a step gets none. An allowed name that no file defines blocks the step
-  with a reason naming it (user, 2026-12-01). Factory never writes either file.
+  with a reason naming it, and one that is defined but unusable (for example an http
+  server with no url) blocks it with the reason (user, 2026-12-01). Factory never
+  writes either file. A name defined in more than one place resolves project
+  `.mcp.json` first, then the user's entry for the project's main checkout, then the
+  user's top-level servers; Claude Code's own order differs. Factory also does not apply
+  Claude Code's MCP approval lists (the allow and deny lists in its settings): factory.yml
+  is the only gate. It does not expand `${VAR}` placeholders itself. The bundled Claude
+  Code binary has `${VAR}` expansion for the command, args, env, url and headers of
+  stdio, sse and http server configs (strings in the binary show it, and report "Missing
+  environment variables" otherwise); A live run has not confirmed that it applies to
+  servers passed through the SDK, and any expansion would read the step's allowlisted
+  environment (`worktree.envAllow`), not the full environment.
 - The user source also brings the user's skills, plugins, agents and SessionStart
   hooks (spike Q5: 83 slash commands with `user` against 56 without). Accepted for
   now under the 2026-11-28 decision; this is the first thing to drop if run metrics
@@ -527,7 +538,16 @@ anything else; factory running the command itself may come later (user,
 worktree: the guard hook limits its file tools to that folder, and because Bash
 cannot be limited by pattern, factory compares the worktree before and after the
 session (HEAD, and every changed or untracked file that git does not ignore) and
-blocks the run, listing the paths, if anything differs. The dev server's log
+blocks the run, listing the paths, if anything differs. The comparison also covers
+git state that `git status` does not show: files marked assume-unchanged or
+skip-worktree, the shared git dir's `info/exclude` and `hooks`, and the branch HEAD
+names. It is made against a baseline taken once per run, after the dev server is ready
+on the first attempt, so an edit before an interruption is still caught and files the
+dev server writes at startup are not counted; the check also runs when the session
+fails or hits a limit, and the block reason lists the paths next to the original reason.
+The rerun's `command` must equal `verify.tests`, and the transcript must be non-empty,
+written during the verify step, and not factory's dev server log or the implementer's
+`verification-plan.md` (which the guard also refuses to let verify change). The dev server's log
 goes into the evidence folder as `dev-server.log`.
 
 A project-owned pipeline such as vsagent's `pnpm verify-cloud` (E2B desktop VM)

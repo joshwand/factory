@@ -203,4 +203,18 @@ describe("renderEvidenceMarkdown", () => {
     expect(md).toContain("[logs/tests (1).log](logs/tests%20%281%29.log)");
     expect(render({})).not.toContain("## Test rerun");
   });
+
+  it("keeps inline code in a table cell as code, and a cell still cannot break the row", () => {
+    const md = render({
+      results: [
+        { kind: "ac", number: 1, text: "t", result: "pass", artifacts: [], note: "saw `HELLO WORLD` and `a|b`\n| extra | cells | <b>x</b>" },
+      ],
+    });
+    const row = md.split("\n").find((l) => l.startsWith("| AC 1"))!;
+    expect(row).toContain("`HELLO WORLD`");
+    expect(row).not.toContain("\\`");
+    expect(row).toContain("`a\\|b`");
+    expect(row).toContain("\\| extra \\| cells \\| \\<b\\>x\\</b\\>");
+    expect(md.split("\n").filter((l) => l.includes("HELLO WORLD"))).toHaveLength(1);
+  });
 });
