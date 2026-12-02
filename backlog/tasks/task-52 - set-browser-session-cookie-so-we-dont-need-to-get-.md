@@ -3,11 +3,11 @@ id: TASK-52
 title: >-
   set browser session cookie so we don't need to get a new nonce every time we
   restart factoryd
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02T03:32:00Z'
-updated_date: '2026-12-02T06:10:02Z'
+updated_date: '2026-12-02T06:19:05Z'
 labels:
   - daemon
   - web
@@ -22,11 +22,11 @@ Every factoryd start mints a new API token, so the browser's auth cookie stops w
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Opening the web app once with factory open keeps it signed in across factoryd restarts: after factory restart the open page's event stream reconnects without the sign-in banner, and a reload still loads data
-- [ ] #2 The browser cookie holds a session secret kept in FACTORY_HOME (owner-only file, created on first start, reused after); the per-start API token in factoryd.json is unchanged for CLI use
-- [ ] #3 The cookie is persistent (Max-Age), HttpOnly, SameSite=Strict, Path=/, and still named per port; the bearer token and the per-start token cookie keep working
-- [ ] #4 Deleting the session secret file and restarting signs every browser out (documented as the way to revoke)
-- [ ] #5 Tests cover: cookie from /?token= carries the session secret with Max-Age; the session cookie authorises /api after a restart with a new token; a wrong session value gets 401; secret file mode 0600 and reuse across starts
+- [x] #1 Opening the web app once with factory open keeps it signed in across factoryd restarts: after factory restart the open page's event stream reconnects without the sign-in banner, and a reload still loads data
+- [x] #2 The browser cookie holds a session secret kept in FACTORY_HOME (owner-only file, created on first start, reused after); the per-start API token in factoryd.json is unchanged for CLI use
+- [x] #3 The cookie is persistent (Max-Age), HttpOnly, SameSite=Strict, Path=/, and still named per port; the bearer token and the per-start token cookie keep working
+- [x] #4 Deleting the session secret file and restarting signs every browser out (documented as the way to revoke)
+- [x] #5 Tests cover: cookie from /?token= carries the session secret with Max-Age; the session cookie authorises /api after a restart with a new token; a wrong session value gets 401; secret file mode 0600 and reuse across starts
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -109,3 +109,9 @@ Reviewed by Sonnet (a different model from the Opus implementer) on the whole br
 - `packages/web/src/lib/stream.ts`, `useFactoryData.ts`: comment wording only.
 - `_memory` docs as listed above.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Browser login now survives factoryd restarts: /?token= sets a 400-day HttpOnly SameSite=Strict cookie factory_session_<port> holding a secret from FACTORY_HOME/session-secret (0600, created atomically, never recreated). The per-start API token is unchanged for the CLI. Revoke by deleting session-secret and restarting. The user accepted the separate-secret approach and the 400-day lifetime (personal machine use). Merged to main in a5496f6; full pnpm -r test on main: web 168, core 431 (2 skipped), daemon 148 passed.
+<!-- SECTION:FINAL_SUMMARY:END -->

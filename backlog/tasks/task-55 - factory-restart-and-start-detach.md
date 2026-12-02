@@ -1,11 +1,11 @@
 ---
 id: TASK-55
 title: factory restart and start --detach
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02T05:40:07Z'
-updated_date: '2026-12-02T06:10:30Z'
+updated_date: '2026-12-02T06:19:05Z'
 labels:
   - daemon
 dependencies: []
@@ -21,21 +21,21 @@ Restarting factoryd to pick up a new build needs PID lookups and nohup today (fa
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 factory start --detach starts factoryd in the background, logging to FACTORY_HOME/logs/, and returns once the new instance answers on its port, printing its pid, version and port
-- [ ] #2 factory restart stops the running factoryd through factoryd.json and starts a new one detached from the current build, then prints the old and new version
-- [ ] #3 By default factory restart waits until no step is running before stopping; --now skips the wait; the wait is reported while it lasts and has a timeout that fails with a clear message
-- [ ] #4 factory restart with no running factoryd starts one; a stale factoryd.json is reported and replaced
-- [ ] #5 Tests cover detach, restart while idle, restart waiting for a running step, --now, and the stale and not-running cases
+- [x] #1 factory start --detach starts factoryd in the background, logging to FACTORY_HOME/logs/, and returns once the new instance answers on its port, printing its pid, version and port
+- [x] #2 factory restart stops the running factoryd through factoryd.json and starts a new one detached from the current build, then prints the old and new version
+- [x] #3 By default factory restart waits until no step is running before stopping; --now skips the wait; the wait is reported while it lasts and has a timeout that fails with a clear message
+- [x] #4 factory restart with no running factoryd starts one; a stale factoryd.json is reported and replaced
+- [x] #5 Tests cover detach, restart while idle, restart waiting for a running step, --now, and the stale and not-running cases
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
-- [ ] #4 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #5 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #6 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #4 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #5 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #6 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -142,3 +142,9 @@ Sonnet reviewed the branch (the implementer was Opus). Findings and what was don
 - `packages/core/src/store/readonly.ts` and its test, plus the `store/index.ts` export: read-only database access for the idle check.
 - `_memory` docs.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Added factory start --detach (background start, logs in FACTORY_HOME/logs, returns once the new instance answers) and factory restart [--now] [--wait-timeout] (waits for running steps and runs between steps via a read-only state.db check, stops through factoryd.json, starts the build on disk detached, prints old and new versions; handles not-running and stale factoryd.json). Known gap: a queued run starting between the last check and SIGTERM is interrupted and resumes next start. Merged to main in a5496f6; full pnpm -r test on main: web 168, core 431 (2 skipped), daemon 148 passed.
+<!-- SECTION:FINAL_SUMMARY:END -->
