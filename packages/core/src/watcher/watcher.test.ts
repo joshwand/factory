@@ -4,7 +4,7 @@ import { Store } from "../store/index.js";
 import { diffTasks } from "./diff.js";
 import { applyTaskList, type MainStatus } from "./evaluate.js";
 import { JsonDocumentSplitter } from "./stream.js";
-import { gitIn, makeGitRepo, task, testConfig } from "./test-helpers.js";
+import { gitIn, makeGitRepo, task, TEST_STATUSES, testConfig } from "./test-helpers.js";
 import { HOLD_KINDS, WARNING_KINDS } from "./trigger.js";
 import { ProjectWatcher } from "./project-watcher.js";
 
@@ -97,6 +97,68 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
     expect(store.listEvents({ projectId }).length).toBe(before + 3);
     // An identical emission after that is a no-op.
     expect(apply([task("TASK-1", { status: "Done" }), task("TASK-3")]).changes).toEqual([]);
+  });
+
+  describe("closing runs of done tasks", () => {
+    const openRunIn = (taskId: string, state: string) => {
+      const run = store.createRun({ projectId, taskId, state, factoryVersion: "v1" });
+      return run.id;
+    };
+    const stateOf = (id: number) => store.getRun(id)!.state;
+
+    it("closes an awaiting-human run when its task moves to Done and records an event", () => {
+      apply([task("TASK-1", { status: "In Review" })]);
+      const id = openRunIn("TASK-1", "awaiting-human");
+      const result = apply([task("TASK-1", { status: "Done" })]);
+      expect(stateOf(id)).toBe("done");
+      expect(store.listOpenRuns(projectId)).toEqual([]);
+      expect(result.events.map((e) => e.kind)).toContain("run.closedTaskDone");
+    });
+
+    it("closes a stale awaiting-human run of a task already stored as Done", () => {
+      apply([task("TASK-1", { status: "Done" })]);
+      const id = openRunIn("TASK-1", "awaiting-human");
+      apply([task("TASK-1", { status: "Done" })]);
+      expect(stateOf(id)).toBe("done");
+    });
+
+    it("leaves mid-flight, queued and blocked runs of a done task alone", () => {
+      for (const state of ["queued", "implement", "verify", "evidence", "blocked"]) {
+        const tid = `TASK-${state}`;
+        apply([task(tid, { status: "In Progress" })]);
+        const id = openRunIn(tid, state);
+        apply([task(tid, { status: "Done" })]);
+        expect(stateOf(id)).toBe(state);
+      }
+    });
+
+    it("keeps the run of a task that is not Done and ignores tasks with no run", () => {
+      apply([task("TASK-1", { status: "In Review" }), task("TASK-2", { status: "Done" })]);
+      const id = openRunIn("TASK-1", "awaiting-human");
+      const result = apply([task("TASK-1", { status: "In Review" }), task("TASK-2", { status: "Done" })]);
+      expect(stateOf(id)).toBe("awaiting-human");
+      expect(result.events).toEqual([]);
+    });
+
+    it("uses the configured done status name and does not touch other tasks", () => {
+      const cfg = testConfig({ statusMap: { ...TEST_STATUSES, done: "Shipped" } });
+      apply([task("TASK-1", { status: "In Review" }), task("TASK-2", { status: "In Review" })], ON_BASE, cfg);
+      const a = openRunIn("TASK-1", "awaiting-human");
+      const b = openRunIn("TASK-2", "awaiting-human");
+      apply([task("TASK-1", { status: "Shipped" }), task("TASK-2", { status: "In Review" })], ON_BASE, cfg);
+      expect([stateOf(a), stateOf(b)]).toEqual(["done", "awaiting-human"]);
+    });
+
+    it("adds no second event on a repeated emission and queues no new run", () => {
+      apply([task("TASK-1", { status: "In Review", assignees: [ME] })]);
+      openRunIn("TASK-1", "awaiting-human");
+      apply([task("TASK-1", { status: "Done", assignees: [ME] })]);
+      const before = store.listEvents({ projectId }).length;
+      const again = apply([task("TASK-1", { status: "Done", assignees: [ME] })]);
+      expect(again.events).toEqual([]);
+      expect(again.queuedRuns).toEqual([]);
+      expect(store.listEvents({ projectId }).length).toBe(before);
+    });
   });
 
   describe("trigger rule", () => {
