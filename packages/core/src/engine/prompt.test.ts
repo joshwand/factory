@@ -56,6 +56,7 @@ describe("buildVerifyPrompt", () => {
     const prompt = buildVerifyPrompt(input());
     expect(prompt).toContain("1. Prove the task's requirements were met");
     expect(prompt).toContain("2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md");
+    expect(prompt).toContain("If the repo has neither file, say so in your write-up and do not report a working-agreement check");
     expect(prompt).toContain("3. Package that proof as evidence");
     expect(prompt).toContain("A result without an artifact counts as fail");
     expect(prompt).toContain("a verification skill under .claude/skills, CLAUDE.md and AGENTS.md");

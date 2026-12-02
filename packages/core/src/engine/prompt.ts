@@ -113,7 +113,7 @@ export const VERIFICATION_SKILL_DIR = ".claude/skills";
 export const VERIFY_JOBS_INSTRUCTION = [
   "You are the verify step. You have three jobs:",
   "1. Prove the task's requirements were met: each acceptance criterion and each definition of done item, worked through from the verification plan.",
-  "2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md (where they exist) were followed.",
+  "2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md were followed. If the repo has neither file, say so in your write-up and do not report a working-agreement check: there is nothing to check against.",
   "3. Package that proof as evidence for the operator, who will compare it with what they meant.",
   "Every result you report must cite an artifact you captured in the evidence folder (a screenshot, a recording, a transcript, test output). A result without an artifact counts as fail.",
 ].join("\n");
