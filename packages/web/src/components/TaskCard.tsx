@@ -1,3 +1,4 @@
+import { BlockedActions } from "./BlockedActions.js";
 import { formatCost } from "../lib/format.js";
 import { priorityBadge } from "../lib/kanban.js";
 import { needsHuman } from "../lib/runs.js";
@@ -29,6 +30,7 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
           <span className="muted">{formatCost(run.costUsd)}</span>
         </div>
       ) : null}
+      {run ? <BlockedActions runId={run.id} state={run.state} reason={run.outcome} /> : null}
       {task.hold ? (
         <div className="hold">
           Held ({task.hold.kind}): {task.hold.message}
