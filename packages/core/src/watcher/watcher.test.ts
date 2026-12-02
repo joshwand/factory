@@ -191,6 +191,20 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
       expect(store.listRunsForTask(projectId, "TASK-1")).toHaveLength(1);
     });
 
+    it("does not start a new run for a blocked run's task, but does after the run is aborted and the task re-enters ready", () => {
+      const ready = task("TASK-1", { assignees: [ME] });
+      const queued = apply([ready]).queuedRuns[0]!;
+      store.updateRun(queued.id, { state: "blocked" });
+      apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);
+      expect(apply([ready]).queuedRuns).toEqual([]);
+
+      store.updateRun(queued.id, { state: "aborted" });
+      apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);
+      const result = apply([ready]);
+      expect(result.queuedRuns).toHaveLength(1);
+      expect(result.queuedRuns[0]).toMatchObject({ taskId: "TASK-1", runNumber: 2, state: "queued" });
+    });
+
     it("sweeps current state when a project is first applied", () => {
       const result = apply([task("TASK-1", { assignees: [ME] }), task("TASK-2", { assignees: [ME] })]);
       expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-1", "TASK-2"]);

@@ -9,6 +9,7 @@ export const RUN_STATE = {
   evidence: "evidence",
   awaitingHuman: "awaiting-human",
   blocked: "blocked",
+  aborted: "aborted",
 } as const;
 
 /** Run states the engine resumes after a restart (the run was mid-flight). */
@@ -190,6 +191,29 @@ export const REPLY_ERROR_CODE = {
   stopping: "stopping",
 } as const;
 export type ReplyErrorCode = (typeof REPLY_ERROR_CODE)[keyof typeof REPLY_ERROR_CODE];
+
+/** Why RunEngine.abort or RunEngine.retry refused. */
+export const ABORT_ERROR_CODE = {
+  notFound: "not-found",
+  notBlocked: "not-blocked",
+  stopping: "stopping",
+} as const;
+export type AbortErrorCode = (typeof ABORT_ERROR_CODE)[keyof typeof ABORT_ERROR_CODE];
+
+/** Event kinds appended when a blocked run is aborted, and when it is retried (the fresh run's id is in the payload). */
+export const RUN_ABORTED_EVENT = "run.aborted";
+export const RUN_RETRIED_EVENT = "run.retried";
+
+/** Comment on the task saying a run was aborted, and by whom. */
+export const abortedComment = (runId: number, actor: string): string =>
+  `executor: factory\nrun: ${runId}\naborted by: ${actor}`;
+
+/** Comment on the task saying a blocked run was aborted and a fresh run was queued in its place. */
+export const retriedComment = (runId: number, actor: string, newRunNumber: number): string =>
+  `executor: factory\nrun: ${runId}\naborted by: ${actor}\nretry: run ${newRunNumber} queued`;
+
+/** Decision comment recording who aborted a run. */
+export const abortDecisionComment = (actor: string): string => `aborted by ${actor}`;
 
 /** exitSubtype of a session whose structured final output could not be produced. */
 export const STRUCTURED_OUTPUT_FAILURE_SUBTYPE = "error_max_structured_output_retries";

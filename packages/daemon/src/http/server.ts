@@ -2,7 +2,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
-import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type ReplyFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
+import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type ReplyFn, type AbortFn, type RetryFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
 import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, generateToken, isRequestAuthorized, sessionCookie, tokensMatch } from "./auth.js";
 import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
 import { defaultWebDistDir, serveWebApp } from "./static.js";
@@ -38,6 +38,10 @@ export interface HttpServerOptions {
   isProjectConfigured?: (mainPath: string) => boolean;
   /** Answers POST /api/runs/:id/reply, normally `(id, text) => engine.reply(id, text)`; without it the route answers 503. */
   reply?: ReplyFn;
+  /** Answers POST /api/runs/:id/abort, normally `(id, actor) => engine.abortRun(id, actor)`; without it the route answers 503. */
+  abort?: AbortFn;
+  /** Answers POST /api/runs/:id/retry, normally `(id, actor) => engine.retryRun(id, actor)`; without it the route answers 503. */
+  retry?: RetryFn;
   /** Interval between SSE heartbeat comments; defaults to SSE_HEARTBEAT_MS. */
   sseHeartbeatMs?: number;
   log?: Logger;
@@ -70,6 +74,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     ...(options.readTaskDetail ? { readTaskDetail: options.readTaskDetail } : {}),
     ...(options.claudeProjectsDir ? { findTranscript: createTranscriptFinder(options.claudeProjectsDir) } : {}),
     ...(options.reply ? { reply: options.reply } : {}),
+    ...(options.abort ? { abort: options.abort } : {}),
+    ...(options.retry ? { retry: options.retry } : {}),
     ...(options.now ? { now: options.now } : {}),
     log,
   });
