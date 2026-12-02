@@ -1,11 +1,11 @@
 ---
 id: TASK-15
 title: 'Verify step: evidence agent'
-status: In Progress
+status: Pending Review
 assignee:
   - '@claude'
 created_date: '2026-11-28T06:37:53Z'
-updated_date: '2026-12-02T03:55:32Z'
+updated_date: '2026-12-02T04:45:23Z'
 labels:
   - m2
   - verify
@@ -88,5 +88,93 @@ Nearby features to re-check: operator replies for implement questions; evidence 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Open from TASK-14 (user, 2026-12-01: decide in this task): when verify blocks a run (for example a failing test rerun), should the evidence step still run so the blocked run has evidence.md and results?
+## How to review
+
+- Branch `task-15` (7 commits on top of main 3b609ff). Nothing is merged; only this record and its artifacts are on main.
+- Diff: `git diff main...task-15`
+- Run it: a scratch factoryd built from this branch is running on port 4848 (`FACTORY_HOME=/tmp/task14-home`, project `/tmp/task33-scratch`). From the worktree `.claude/worktrees/agent-a326092a96df1026a`: `FACTORY_HOME=/tmp/task14-home node packages/daemon/dist/cli.js open`, then scratch tasks TASK-13 (run 17) and TASK-14 (run 18).
+
+## What changed for you
+
+Runs now go implement, verify, evidence, then wait for you. Verify is an agent session (its own model, `models.verify`, falling back to the implement model) that reads the task, the verification plan, the diff and the repo's own guidance, exercises the change, saves artifacts to the run's evidence folder and returns a report with a result per acceptance criterion and Definition of Done (DoD) item, its own regression and working-agreement checks, and the test rerun. The evidence step from TASK-14 turns that into evidence.md, stored results and the notes summary.
+
+Run 18 on the scratch project: the task asked for whisper.sh (criterion 1) and claimed greet.sh "still prints Good morning" (criterion 2, false on purpose). The implementer asked about the contradiction, I replied with `factory reply`, it finished, and verify passed criterion 1 and failed criterion 2 with the reason. It also reran `./tests.sh` and suggested adding a verification skill because the repo has none:
+
+![Task page for run 18](../../_memory/knowledgeBase/evidence/TASK-15/run18-verify.png)
+
+Run 17 (the first build, before the review fixes) shows the same with a different false criterion: [screenshot](../../_memory/knowledgeBase/evidence/TASK-15/run17-verify.png), [evidence.md](../../_memory/knowledgeBase/evidence/TASK-15/run17-evidence.md).
+
+Notes summary written for run 18:
+
+```
+Evidence for run 18: 3 pass, 2 fail
+Failing: AC 2, check 3
+Run page: http://127.0.0.1:4848/p/task33-scratch/t/TASK-14?run=18
+```
+
+Guards on the verify agent: its file tools may write only inside the evidence folder and never to the implementer's `verification-plan.md`. Because shell commands cannot be limited, factory snapshots the worktree after the dev server is ready (HEAD, branch, status, git index flags, the shared git exclude file and hooks) on the first verify attempt, keeps that snapshot across restarts, and blocks the run if anything changed, also when the session failed. The test rerun counts only if the reported command equals `verify.tests` exactly, the exit code is 0, and the transcript is a non-empty file in the evidence folder written during verify.
+
+## Significant changes
+
+- Config: the old `verify` list is replaced by `verify: { tests, app: { start, url, instructions } }`; a list-shaped `verify` is rejected with a message. New `models.verify` and `steps.<implement|verify>.mcp: { allow, deny }`. Unknown keys in these blocks are now errors. This repo's factory.yml gains `verify.tests: "pnpm -r test"`.
+- MCP servers: new discovery module reads (never writes) the project's `.mcp.json` and `~/.claude.json`. Steps with no setting get only factory's own question server, as before. This applies to implement too.
+- The asked/reply/resume logic of implement moved into a shared helper used by implement and verify; replies go to whichever step asked. Behaviour for implement is unchanged (checked by the reviewer against main).
+- The dev server module from TASK-28 is now used, by verify.
+- Report format: `testRun` field added.
+- Docs: design sections 4, 6, 7, 8.3; systemArchitecture.md and repoStructure.md.
+
+## Evidence per criterion
+
+| Item | Result | How it was shown | Artifact |
+| --- | --- | --- | --- |
+| AC 1: session reads task, plan, diff, guidance; dev server first; allowed MCP servers | shown in tests; partly live | Engine and prompt tests; live runs 17 and 18 show the session and prompt use. The dev server and MCP servers were not exercised live (the scratch project has neither) | engine.test.ts "verify step" group: dev server, MCP servers; prompt.test.ts buildVerifyPrompt; run 18 screenshot |
+| AC 2: a result per AC, DoD item and check, each citing an artifact, else fail | shown | Live run 18 (a check with no artifact became fail); TASK-14 tests | [run 18 evidence.md](../../_memory/knowledgeBase/evidence/TASK-15/run18-evidence.md) |
+| AC 3: packaged in TASK-14's format; verify cost on its step | shown | Live: verify $0.10 on its step; engine test checks the saved report and cost | run 18 steps table |
+| AC 4: writes only to the evidence folder; worktree change blocks (tested) | shown in tests | verify-guard.test.ts (verify mode, git-state escapes); engine "worktree must not change" and "baseline and failed sessions" groups | test names in those groups |
+| AC 5: agent reruns tests and reports them; factory blocks on non-zero, missing or invalid transcript | shown | Engine "test rerun" and "test rerun checks beyond the exit code" groups; live run 18 Test rerun section | [run 17 transcript](../../_memory/knowledgeBase/evidence/TASK-15/run17-tests-run.log) |
+| AC 6: no guidance means the write-up says so and suggests a skill | shown | Live runs 17 and 18 write-ups; prompt test | run 18 evidence.md, "How I checked" |
+| AC 7: verify.tests and verify.app replace the old schema | shown | config.test.ts (new shape, old list rejected, strict keys, url with {port} needs start) | config.test.ts |
+| AC 8: sample project with one passing and one failing check | shown | Live runs 17 and 18 | screenshots above |
+| AC 9: MCP discovery and per-step allow/deny | shown in tests only | discovery.test.ts; engine "MCP servers" group (allow, deny, "*", missing, invalid). Not run live with a real server | test names |
+| DoD 1: memory files reviewed | shown | systemArchitecture.md and repoStructure.md updated on the branch | diff |
+| DoD 2: design reconciled | shown | Sections 4, 6, 7, 8.3 updated on the branch | diff |
+| DoD 3: narrow tests, then pnpm -r test once | shown | core 426 + 2 skipped, daemon 118, web 152; typecheck clean | [test summary](../../_memory/knowledgeBase/evidence/TASK-15/test-summary.txt) |
+
+## Deviations, judgment calls and open questions
+
+1. The dev server and MCP servers are covered only by tests, not by a live run, because the scratch project has no app and no servers configured. Do you want a live run with chrome-devtools on a small web page before merging, or leave that to the Studio pilot (TASK-24)?
+2. When a repo has no CLAUDE.md or AGENTS.md, the verify agent reported a "working agreements" check as fail (no artifact to cite). That adds a fail that means "nothing to check". Should the prompt tell it to say so in the write-up instead of reporting a check?
+3. `${VAR}` placeholders in MCP server definitions: the bundled claude binary appears to expand them, but this is not confirmed for servers passed through the SDK, and only variables on factory's environment allowlist would be visible.
+4. Factory ignores Claude Code's approval lists for project MCP servers, so `allow: ["*"]` can start a project server you never approved in Claude Code. Noted in design section 7.
+5. Name clashes between MCP sources resolve project `.mcp.json` first, which differs from Claude Code's own order. Follows your wording; noted in the design.
+6. If factoryd is killed hard during verify, the dev server keeps running (its pid is not stored), and the resumed step starts another one.
+7. In run 17 the implementer left untracked log files in the worktree as well as the evidence folder. They are not committed, so they do not merge, but it is an implement prompt issue worth a follow-up task.
+8. Four core tests timed out once at 5 seconds under heavy machine load and passed on rerun.
+
+## Independent review
+
+Built by Sonnet subagents; reviewed by an Opus subagent. Nothing blocking. Findings and what was done:
+
+1. Git operations that left `git status` clean (assume-unchanged, skip-worktree, exclude file, branch switch, hooks) escaped the worktree check: snapshot now covers them; tests for each.
+2. The baseline was retaken on every attempt, so edits before a restart were absorbed, and failed sessions skipped the check: baseline stored once per run; check runs on failure too.
+3. The test rerun could be satisfied by another command or any old file: exact command, non-empty transcript written during verify, factory files refused.
+4. Dev server writes would block the run: baseline taken after the server is ready; reason names possible causes.
+5. The prompt never named the base commit: full sha now in the prompt.
+6. Verify could rewrite the implementer's plan file: denied.
+7. Unknown config keys dropped silently (a typo disabled a deny list): strict schemas.
+8. Invalid server definitions reported as missing: reported separately.
+9. MCP precedence differs from Claude Code: documented (open question 5).
+10. Overstated test name: renamed.
+11. Missing tests (dev server stop on asked and on worktree block; deny for verify): added.
+12. `{port}` in url without start: config error.
+Plus a cosmetic fix from the live run: inline code in evidence table cells now renders as code.
+
+## Diff summary
+
+- Config: `config/schema.ts` (verify, models.verify, steps.*.mcp, strict keys), tests; `factory.yml`.
+- MCP: `mcp/discovery.ts` (read-only discovery, allow/deny), tests.
+- Guard: `guard/hook.ts` (verify mode), `guard/worktree-snapshot.ts` (snapshot and compare), tests.
+- Engine: `engine.ts` (verify step, shared asked/reply helper, dev server, MCP per step, report saving, test rerun checks), `prompt.ts` (verify prompt), `verify-report.ts` (testRun), `open-questions.ts` (reply to either step), `evidence.ts` (Test rerun section, cell escaping), `constants.ts`, tests.
+- Daemon: tests for verify questions and replies.
+- Docs: design sections 4, 6, 7, 8.3; systemArchitecture.md, repoStructure.md.
 <!-- SECTION:NOTES:END -->

@@ -1,0 +1,6 @@
+packages/web test:  Test Files  12 passed (12)
+packages/web test:       Tests  152 passed (152)
+packages/core test:  Test Files  27 passed | 1 skipped (28)
+packages/core test:       Tests  426 passed | 2 skipped (428)
+packages/daemon test:  Test Files  15 passed (15)
+packages/daemon test:       Tests  118 passed (118)
