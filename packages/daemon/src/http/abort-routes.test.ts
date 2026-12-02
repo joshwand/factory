@@ -44,7 +44,7 @@ beforeEach(async () => {
   store.updateRun(run.id, { outcome: "factory turn limit reached" });
   runId = run.id;
   freshRun = { ...run, id: run.id + 100, runNumber: 2, state: "queued" };
-  server = await startHttpServer({ store, token, home, port: 0, abort: fakeEngine("abort"), retry: fakeEngine("retry") });
+  server = await startHttpServer({ store, token, home, port: 0, abort: async (id, actor) => void (await fakeEngine("abort")(id, actor)), retry: fakeEngine("retry") });
 });
 
 afterEach(async () => {
