@@ -6,8 +6,17 @@ export const LOCALHOST_NAME = "localhost";
 /** Cookies are not port-scoped, so the name carries the port to keep instances on different ports apart. */
 export const TOKEN_COOKIE_PREFIX = "factory_token_";
 
+/** The browser session cookie, holding the session secret; named per port like the token cookie. */
+export const SESSION_COOKIE_PREFIX = "factory_session_";
+/** 400 days, the longest lifetime browsers honour for a cookie. */
+export const SESSION_COOKIE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
+
 export function tokenCookieName(port: number): string {
   return `${TOKEN_COOKIE_PREFIX}${port}`;
+}
+
+export function sessionCookieName(port: number): string {
+  return `${SESSION_COOKIE_PREFIX}${port}`;
 }
 export const TOKEN_QUERY_PARAM = "token";
 export const TOKEN_BYTES = 32;
@@ -67,8 +76,9 @@ export function buildOpenUrl(port: number, token: string): string {
   return url.toString();
 }
 
-export function tokenCookie(token: string, port: number): string {
-  return `${tokenCookieName(port)}=${token}; HttpOnly; SameSite=Strict; Path=/`;
+/** Persistent cookie set by `/?token=`; it stays valid across restarts while the session secret file is unchanged. */
+export function sessionCookie(secret: string, port: number): string {
+  return `${sessionCookieName(port)}=${secret}; Max-Age=${SESSION_COOKIE_MAX_AGE_SECONDS}; HttpOnly; SameSite=Strict; Path=/`;
 }
 
 export function parseCookies(header: string | undefined): Map<string, string> {
@@ -82,11 +92,18 @@ export function parseCookies(header: string | undefined): Map<string, string> {
   return cookies;
 }
 
-/** The token a request presents, from the Authorization bearer header or else the cookie. */
-export function presentedToken(req: IncomingMessage, port: number): string | undefined {
+/**
+ * True when the request carries the API token as a bearer header or in the token cookie,
+ * or the session secret in the session cookie. Every comparison runs in constant time.
+ */
+export function isRequestAuthorized(req: IncomingMessage, port: number, token: string, sessionSecret: string): boolean {
   const authorization = req.headers.authorization;
-  if (authorization?.startsWith(BEARER_PREFIX)) return authorization.slice(BEARER_PREFIX.length).trim();
-  return parseCookies(req.headers.cookie).get(tokenCookieName(port));
+  const bearer = authorization?.startsWith(BEARER_PREFIX) ? authorization.slice(BEARER_PREFIX.length).trim() : undefined;
+  const cookies = parseCookies(req.headers.cookie);
+  const bearerOk = tokensMatch(token, bearer);
+  const tokenCookieOk = tokensMatch(token, cookies.get(tokenCookieName(port)));
+  const sessionCookieOk = tokensMatch(sessionSecret, cookies.get(sessionCookieName(port)));
+  return bearerOk || tokenCookieOk || sessionCookieOk;
 }
 
 export type RequestRejection = { status: number; code: string; message: string };

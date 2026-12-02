@@ -4,3 +4,4 @@ export * from "./events.js";
 export * from "./evidence.js";
 export * from "./router.js";
 export * from "./server.js";
+export * from "./session-secret.js";
