@@ -307,7 +307,8 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
     "| --- | --- | --- | --- |",
     ...input.results.map((r) => {
       const artifacts = r.artifacts.map((a) => `[${cell(a)}](${linkTarget(a)})`).join(", ") || "-";
-      return `| ${cell(`${resultLabel(r)}: ${r.text}`)} | ${r.result} | ${artifacts} | ${cell(r.note) || "-"} |`;
+      const item = r.kind === "check" ? resultLabel(r) : `${resultLabel(r)}: ${r.text}`;
+      return `| ${cell(item)} | ${r.result} | ${artifacts} | ${cell(r.note) || "-"} |`;
     }),
     "",
     "## Captured by factory",

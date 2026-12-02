@@ -1533,6 +1533,8 @@ describe("evidence step", () => {
     expect(text).not.toContain("injected");
     const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
     expect(md.split("\n").filter((l) => l.includes("/Users/x"))).toHaveLength(1);
+    const checkRow = md.split("\n").find((l) => l.includes("/Users/x"))!;
+    expect(checkRow.split("/Users/x")).toHaveLength(2);
     expect(md).not.toMatch(/^# injected heading/m);
   });
 
