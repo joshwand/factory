@@ -35,8 +35,11 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager
-  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`), `factory reply` (`reply.ts`). `src/http/` holds
-  the HTTP server: `auth.ts` (token, cookie, Host and Origin checks), `router.ts`
+  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`), `factory reply` (`reply.ts`), `factory start
+  --detach` (`detach.ts`), `factory restart` (`restart.ts`). `src/test-fixtures/factoryd.js`
+  is a plain-JS stand-in factoryd the detach and restart tests spawn. `src/http/` holds
+  the HTTP server: `auth.ts` (token, cookies, Host and Origin checks), `session-secret.ts`
+  (the persistent browser session secret in `FACTORY_HOME/session-secret`), `router.ts`
   (`Router` with `:param` and trailing `*rest` segments), `static.ts` (web app
   files with SPA fallback), `api-routes.ts` (JSON
   routes, diff), `evidence.ts` (evidence listing, containment, streaming),
