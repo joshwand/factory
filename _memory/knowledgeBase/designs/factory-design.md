@@ -180,7 +180,9 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
     run is not picked up; the board shows a warning.
   - An open run is any run not merged or aborted. After a run is aborted (or a
     blocked run is aborted from the web app), a new run starts only when the task
-    newly enters `ready` with the trigger assignee.
+    newly enters `ready` with the trigger assignee. Abort of a blocked run and Retry (abort plus a
+    fresh queued run for the same task, task status untouched) are built (TASK-58); the abort is a
+    `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31.
 - **Provenance**: on claim factory sets status `active` and adds a comment in the
   vsagent format (`executor: factory <version>`, `run: <run-id>`, `starting: ...`).
   Step results are appended to Implementation Notes prefixed `[<session-id>]`.

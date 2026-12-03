@@ -76,6 +76,34 @@ export async function postReply(runId: number, text: string, fetcher: Fetcher = 
   throw new ApiError(message, response.status, code);
 }
 
+/** The actions on a blocked run, each a POST to `/api/runs/:id/<action>`. */
+export type RunAction = "abort" | "retry";
+
+/**
+ * Aborts or retries a blocked run. Resolves with the old run's response (and, for a retry, the new
+ * run's id); on an error response throws an ApiError whose `code` is the server's error code.
+ */
+export async function postRunAction(runId: number, action: RunAction, fetcher: Fetcher = fetch): Promise<RunResponse & { newRunId?: number }> {
+  const path = `${API_PREFIX}/runs/${runId}/${action}`;
+  let response: Response;
+  try {
+    response = await fetcher(path, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" } });
+  } catch (error) {
+    throw new ApiError(`Cannot reach factoryd for ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (response.ok) return (await response.json()) as RunResponse & { newRunId?: number };
+  let code: string | undefined;
+  let message = `${path} failed with ${response.status}`;
+  try {
+    const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
+    if (typeof body.error?.code === "string") code = body.error.code;
+    if (typeof body.error?.message === "string") message = body.error.message;
+  } catch {
+    // The body was not JSON; the status line is enough.
+  }
+  throw new ApiError(message, response.status, code);
+}
+
 /** GETs a JSON path with the cookie credentials; throws ApiError with a readable message on any failure. */
 export async function getJson<T>(path: string, fetcher: Fetcher = fetch): Promise<T> {
   return (await (await getOk(path, "application/json", fetcher)).json()) as T;

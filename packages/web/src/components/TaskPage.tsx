@@ -1,3 +1,4 @@
+import { BlockedActions } from "./BlockedActions.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
@@ -171,6 +172,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
   }
 
   const { data } = task;
+  const shownRun = shown === undefined ? undefined : runData.kind === "ready" ? runData.data.run : shown;
   const base: TaskRoute = runRoute(route, undefined);
   const shownRoute: TaskRoute = shown !== undefined && shown.id === route.run ? { ...base, run: shown.id } : base;
   const backHref = routePath(shownRoute);
@@ -182,6 +184,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
       <section className="task-section">
         <h3>Run</h3>
         {shown === undefined ? <p className="muted">{NO_RUNS_MESSAGE}</p> : <RunFacts run={runData.kind === "ready" ? runData.data.run : shown} now={now} steps={runData.kind === "ready" ? runData.data.steps : undefined} />}
+        {shownRun !== undefined ? <BlockedActions runId={shownRun.id} state={shownRun.state} reason={shownRun.outcome} onDone={() => reloadRun()} /> : null}
         {task.refreshError !== undefined ? <p className="error">Could not refresh the task: {task.refreshError}</p> : null}
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}

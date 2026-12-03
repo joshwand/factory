@@ -1,4 +1,6 @@
 import {
+  ABORT_ERROR_CODE,
+  AbortError,
   BacklogAdapter,
   ExecTimeoutError,
   type ExecFn,
@@ -104,6 +106,15 @@ export function createTaskDetailReader(
 /** Records the operator's reply to a run's open question and resumes the run (RunEngine.reply). */
 export type ReplyFn = (runId: number, text: string) => Promise<void>;
 
+/** Aborts a blocked run (RunEngine.abortRun); the actor is recorded as who aborted it. */
+export type AbortFn = (runId: number, actor: string) => Promise<void>;
+
+/** Aborts a blocked run and queues a fresh run for its task (RunEngine.retryRun); resolves with the fresh run. */
+export type RetryFn = (runId: number, actor: string) => Promise<Run>;
+
+/** Recorded as the actor of an abort or retry made from the web app. */
+export const WEB_ACTOR = "web";
+
 /** Largest accepted JSON body for POST routes. */
 export const MAX_REPLY_BODY_BYTES = 64 * 1024;
 
@@ -113,6 +124,12 @@ const REPLY_STATUS: Record<string, number> = {
   [REPLY_ERROR_CODE.notWaiting]: STATUS.conflict,
   [REPLY_ERROR_CODE.noOpenQuestion]: STATUS.conflict,
   [REPLY_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
+const ABORT_STATUS: Record<string, number> = {
+  [ABORT_ERROR_CODE.notFound]: STATUS.notFound,
+  [ABORT_ERROR_CODE.notBlocked]: STATUS.conflict,
+  [ABORT_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
 export interface ApiDeps {
@@ -133,6 +150,10 @@ export interface ApiDeps {
   findTranscript?: TranscriptFinder;
   /** Answers POST /api/runs/:id/reply; without it that route answers 503. */
   reply?: ReplyFn;
+  /** Answers POST /api/runs/:id/abort; without it that route answers 503. */
+  abort?: AbortFn;
+  /** Answers POST /api/runs/:id/retry; without it that route answers 503. */
+  retry?: RetryFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -347,6 +368,32 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       throw err;
     }
     return runDetail(id);
+  });
+
+  /** Runs an abort or retry, mapping the engine's refusals to HTTP errors. */
+  const refusable = async <T>(action: () => Promise<T>): Promise<T> => {
+    try {
+      return await action();
+    } catch (err) {
+      if (err instanceof AbortError) throw new HttpError(ABORT_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
+  };
+
+  router.post(`${API_PREFIX}/runs/:id/abort`, async ({ params }) => {
+    const id = validRunId(params.id!);
+    const abort = deps.abort;
+    if (!abort) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    await refusable(() => abort(id, WEB_ACTOR));
+    return runDetail(id);
+  });
+
+  router.post(`${API_PREFIX}/runs/:id/retry`, async ({ params }) => {
+    const id = validRunId(params.id!);
+    const retry = deps.retry;
+    if (!retry) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    const fresh = await refusable(() => retry(id, WEB_ACTOR));
+    return { ...(await runDetail(id)), newRunId: fresh.id };
   });
 
   router.get(`${API_PREFIX}/runs/:id/diff`, async ({ params }) => {

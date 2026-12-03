@@ -30,9 +30,12 @@ import {
   MAX_REPORTED_CHANGED_PATHS,
   MAX_STEP_ATTEMPTS,
   NOT_A_TRANSCRIPT,
+  ABORT_ERROR_CODE,
   REPLY_ERROR_CODE,
   RESUMABLE_RUN_STATES,
+  RUN_ABORTED_EVENT,
   RUN_REPLIED_EVENT,
+  RUN_RETRIED_EVENT,
   RUN_STATE,
   RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
@@ -43,6 +46,8 @@ import {
   UNKNOWN_SESSION_ID,
   VERIFY_BLOCK,
   VERIFY_STATUS,
+  abortDecisionComment,
+  abortedComment,
   backlogRevertedComment,
   blockedComment,
   blockedWithQuestionsReason,
@@ -50,7 +55,9 @@ import {
   minutesToMs,
   questionComment,
   replyComment,
+  retriedComment,
   replyPrompt,
+  type AbortErrorCode,
   type ReplyErrorCode,
   type VerifyStatus,
 } from "./constants.js";
@@ -751,6 +758,69 @@ export class RunEngine {
     this.kick();
   }
 
+  /**
+   * Aborts a blocked run: the run moves to aborted, the abort is recorded as a decision (time and actor)
+   * and the task gets a comment when its project is available. Refuses a run in any other state and
+   * changes nothing then. Throws AbortError.
+   */
+  async abortRun(runId: number, actor: string): Promise<void> {
+    await this.abortBlocked(runId, actor, false);
+  }
+
+  /**
+   * Aborts a blocked run and queues a fresh run for the same task in the same transaction, so the task
+   * never has a gap with no open run. Returns the new run. Throws AbortError like abortRun.
+   */
+  async retryRun(runId: number, actor: string): Promise<Run> {
+    const fresh = await this.abortBlocked(runId, actor, true);
+    this.kick();
+    return fresh!;
+  }
+
+  private async abortBlocked(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
+    const { store } = this.options;
+    if (this.stopping) throw new AbortError(ABORT_ERROR_CODE.stopping, "the engine is shutting down");
+    const fresh = store.transaction(() => {
+      const run = store.getRun(runId);
+      if (!run) throw new AbortError(ABORT_ERROR_CODE.notFound, `run ${runId} does not exist`);
+      if (run.state !== RUN_STATE.blocked) {
+        throw new AbortError(ABORT_ERROR_CODE.notBlocked, `run ${runId} is ${run.state}, not ${RUN_STATE.blocked}`);
+      }
+      this.setRunState(runId, RUN_STATE.aborted);
+      store.addDecision({ runId, kind: "abort", comment: abortDecisionComment(actor) });
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_ABORTED_EVENT,
+        payload: { runId, actor },
+      });
+      if (!retry) return undefined;
+      const next = store.createRun({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        state: RUN_STATE.queued,
+        factoryVersion: this.options.factoryVersion,
+      });
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_RETRIED_EVENT,
+        payload: { runId, newRunId: next.id, actor },
+      });
+      return next;
+    });
+    const run = store.getRun(runId)!;
+    try {
+      const project = store.getProject(run.projectId);
+      const ctx = project && (await this.options.resolveProject(project));
+      const text = fresh ? retriedComment(runId, actor, fresh.runNumber) : abortedComment(runId, actor);
+      await ctx?.backlog.addComment(run.taskId, text, COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the abort on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+    return fresh;
+  }
+
   /** Reverts agent edits under the backlog folder and comments on them; blocks the run when they cannot be reverted. */
   private async revertBacklogEdits(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
@@ -960,6 +1030,17 @@ export class ReplyError extends Error {
   ) {
     super(message);
     this.name = "ReplyError";
+  }
+}
+
+/** Thrown by RunEngine.abortRun and retryRun when the run cannot be aborted. */
+export class AbortError extends Error {
+  constructor(
+    readonly code: AbortErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "AbortError";
   }
 }
 

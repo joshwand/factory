@@ -10,7 +10,7 @@ project in `config.yml`, queues runs (state `queued`) for triggered tasks, and i
 run engine takes each run through claim, worktree, prepare, implement, verify and evidence to
 awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
-one POST route for replies) and the web app's board and runs views. There is no
+POST routes for replies, abort and retry) and the web app's board and runs views. There is no
 review step yet.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
@@ -170,11 +170,11 @@ review step yet.
   `WatcherManager.statusOf(path)` and `ProjectWatcher.childAlive`. Each project also has
   `statuses` (Backlog config order) and `doneStatus` (factory.yml `statusMap.done`),
   from a registry `syncProjects` refills on every sync (empty and null when disabled). Routes, all GET
-  except the reply route (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
+  except the reply, abort and retry routes (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
   `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
   `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
   `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`, and
-  `POST /api/runs/:id/reply`. The task route also returns `detail` (description, acceptance criteria,
+  `POST /api/runs/:id/reply`, `POST /api/runs/:id/abort` and `POST /api/runs/:id/retry`. The task route also returns `detail` (description, acceptance criteria,
   definition of done, references) read per request by running the backlog CLI
   (`task view`) in the project's main checkout through one `BacklogAdapter` per
   checkout and base branch, with a 10 s timeout (`TASK_DETAIL_TIMEOUT_MS`). When
@@ -192,7 +192,14 @@ review step yet.
   string `text` is 400 `bad-request`) and calls `RunEngine.reply`. Success returns the
   run detail as `GET /api/runs/:id` does. `ReplyError` codes map to 404 `not-found`,
   400 `empty-reply`, 409 `not-waiting`, 409 `no-open-question` and 503 `stopping`;
-  without an engine the route answers 503 `unavailable`. The router has `post()`, and
+  without an engine the route answers 503 `unavailable`. `POST /api/runs/:id/abort` and `.../retry`
+  take no body and call `RunEngine.abortRun` and `RunEngine.retryRun` with actor `web`. Only a blocked run
+  can be aborted: the run becomes `aborted`, a `decisions` row (kind `abort`, time, comment `aborted by
+  <actor>`) is stored and the task gets a comment when the project is available. Retry also queues a fresh
+  run for the task in the same transaction. `AbortError` codes map to 404 `not-found`, 409 `not-blocked`
+  and 503 `stopping`; abort returns the run detail, retry adds `newRunId`. The web app shows the block
+  reason with Abort and Retry buttons (`BlockedActions.tsx`) on the task page and board cards.
+  The router has `post()`, and
   `readJsonBody(req, maxBytes)` reads and parses a body. `GET /api/runs/:id` also
   returns `questions`: each with id, stepId, question, askedAt, reply, repliedAt and
   `open` (true when a reply can answer it now), oldest first. `open` comes from the core

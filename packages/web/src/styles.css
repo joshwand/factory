@@ -696,3 +696,18 @@ table.runs {
   color: var(--muted, inherit);
   font-size: 0.85em;
 }
+
+.blocked-actions {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid #b3261e;
+  background: rgba(179, 38, 30, 0.06);
+}
+.blocked-reason {
+  margin: 0 0 0.4rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.blocked-actions .error {
+  margin: 0.4rem 0 0;
+}

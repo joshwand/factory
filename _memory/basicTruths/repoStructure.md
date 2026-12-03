@@ -58,7 +58,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   rewriting) and `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
   `diff.test.ts`; `lib/useRoute.tsx` (router hook and links) with
   `useRoute.test.tsx`; `src/components/` the views, including the task page
-  (`TaskPage.tsx`, `TaskParts.tsx`, `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
+  (`TaskPage.tsx`, `TaskParts.tsx`, `BlockedActions.tsx` (block reason, Abort and Retry), `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
   `DiffView.tsx`) with `TaskParts.test.tsx` and `evidenceDiff.test.tsx`;
   `src/styles.css` the one stylesheet; `proxy.ts` the dev proxy config. Tests render
   with `react-dom/server`; a test file that needs a DOM starts with
