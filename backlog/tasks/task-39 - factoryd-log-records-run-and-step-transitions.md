@@ -1,11 +1,11 @@
 ---
 id: TASK-39
 title: factoryd log records run and step transitions
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-11-29T07:31:09Z'
-updated_date: '2026-12-01T23:51:37Z'
+updated_date: '2026-12-03T05:50:11Z'
 labels:
   - m2
   - daemon
@@ -25,16 +25,16 @@ In the first dogfood run (TASK-38) factoryd's log showed only startup; every run
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each run state change and each step start and end is logged with project, task ID, run ID and, for agent steps, session ID, model, turns and cost
-- [ ] #2 Blocked runs and step errors are logged at warn or error level with the reason
-- [ ] #3 A test covers the log lines for one run going from queued to awaiting-human
+- [x] #1 Each run state change and each step start and end is logged with project, task ID, run ID and, for agent steps, session ID, model, turns and cost
+- [x] #2 Blocked runs and step errors are logged at warn or error level with the reason
+- [x] #3 A test covers the log lines for one run going from queued to awaiting-human
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -128,3 +128,9 @@ starting: worktree
 
 ---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The run engine now logs every run state change, step start and end, failed step (error level) and blocked run (warn level) to the factoryd log, each with project, task ID and run ID, plus session ID, model, turns, cost and duration on agent step end lines. Reviewed by Josh; merged as e5c4f85. The branch was 60 commits behind main, so the merge resolved conflicts in systemArchitecture.md (kept main's detach/restart text and added the logging sentence) and engine.test.ts (the queued-to-awaiting-human sequence now includes the verify, review and evidence steps that landed on main since). pnpm -r test after merging to main: web 185 passed; core 477 passed | 3 skipped; daemon 165 passed. pnpm -r typecheck clean. Open from the live demo: turns and cost look cumulative across a resumed session; the run blocked line lacks stepId and uses reason where step failed uses error.
+<!-- SECTION:FINAL_SUMMARY:END -->
