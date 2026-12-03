@@ -102,4 +102,13 @@ describe("TaskPage reply", () => {
     expect(container.textContent).toContain("run-b-step");
     expect(container.textContent).not.toContain("run-a-step");
   });
+
+  it("renders the Diff section after Steps and Decisions, as the last section", async () => {
+    await render(RUN_A);
+    const headings = [...container.querySelectorAll(".task-section > h3")].map((h) => h.textContent);
+    expect(headings).toContain("Diff");
+    expect(headings.indexOf("Diff")).toBe(headings.length - 1);
+    expect(headings.indexOf("Diff")).toBeGreaterThan(headings.indexOf("Steps"));
+    expect(headings.indexOf("Diff")).toBeGreaterThan(headings.indexOf("Decisions"));
+  });
 });
