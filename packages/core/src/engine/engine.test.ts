@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mergeRunPlan, runPlanEndMarker, runPlanHeading } from "../backlog/plan.js";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
-import type { SessionResult, SessionRunInput, SessionRunner } from "../runner/types.js";
+import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
 import { gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import {
@@ -20,6 +20,7 @@ import {
 import {
   ENGINE_LOG,
   ReplyError,
+  RoundError,
   RunEngine,
   type EngineBacklog,
   type EngineLogger,
@@ -2636,5 +2637,180 @@ describe("review step", () => {
     expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
     expect(second.reviewInputs).toHaveLength(1);
     expect(second.reviewInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+  });
+});
+
+describe("rounds", () => {
+  /** A verify session that saves one file in its round's evidence folder and cites it. */
+  const verifyWithFile = (label: string) => async (input: SessionRunInput) => {
+    const step = store.getStep(input.stepId)!;
+    const dir = evidenceOutputDir(home, step.runId, step.round);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "check.log"), `${label}\n`);
+    return okResult({
+      sessionId: `sess-verify-${label}`,
+      output: {
+        ok: true,
+        value: {
+          writeUp: `write-up ${label}`,
+          criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: ["check.log"], note: label }],
+          checks: [],
+        },
+      },
+    });
+  };
+  const verifyLabels = ["one", "two"];
+  const runner = () => {
+    let n = 0;
+    return new FakeRunner(undefined, (input) => verifyWithFile(verifyLabels[n++] ?? "more")(input));
+  };
+  const stepsOf = (runId: number, round: number, role: string) => store.listSteps(runId, round).filter((s) => s.role === role);
+  const evidenceRoot = (runId: number) => evidenceOutputDir(home, runId);
+
+  it("starts round 2 from verify: verify, review and evidence rerun, implement does not, and each round keeps its own evidence", async () => {
+    const run = queue("TASK-R1");
+    const fake = runner();
+    const eng = engine(fake);
+    await eng.processNext();
+    expect(store.getRun(run.id)!.round).toBe(1);
+    expect(store.listSteps(run.id).every((s) => s.round === 1)).toBe(true);
+
+    expect(eng.startRound(run.id, "verify")).toBe(2);
+    expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.verify });
+    const finished = await eng.processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(fake.inputs).toHaveLength(1);
+    expect(fake.verifyInputs).toHaveLength(2);
+    expect(fake.reviewInputs).toHaveLength(2);
+    expect(fake.verifyInputs[1]!.prompt).toContain(evidenceOutputDir(home, run.id, 2));
+    expect(stepsOf(run.id, 2, "verify")).toHaveLength(1);
+    expect(stepsOf(run.id, 2, "review")).toHaveLength(1);
+    expect(stepsOf(run.id, 2, "evidence")).toHaveLength(1);
+    expect(stepsOf(run.id, 2, "implement")).toHaveLength(0);
+    expect(stepsOf(run.id, 1, "claim")).toHaveLength(1);
+    expect(store.listSteps(run.id, 2).map((s) => s.role)).toEqual(["verify", "review", "evidence"]);
+
+    // Round 1 files stay in the evidence folder; round 2 files are under round-2/.
+    const root = evidenceRoot(run.id);
+    expect(await readFile(join(root, "check.log"), "utf8")).toBe("one\n");
+    expect(await readFile(join(root, "round-2", "check.log"), "utf8")).toBe("two\n");
+    expect(await readFile(join(root, "evidence.md"), "utf8")).toContain("write-up one");
+    const second = await readFile(join(root, "round-2", "evidence.md"), "utf8");
+    expect(second).toContain("write-up two");
+    expect(second).not.toContain("write-up one");
+    expect(second).toContain("(check.log)");
+    expect(existsSync(join(root, "factory", "git-log.txt"))).toBe(true);
+    expect(existsSync(join(root, "round-2", "factory", "git-log.txt"))).toBe(true);
+    // Stored results point at the file relative to the evidence folder, so the web app can open them.
+    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.artifacts).toEqual(["round-2/check.log"]);
+  });
+
+  it("scopes the verify baseline and the evidence notes to the round", async () => {
+    const run = queue("TASK-R2");
+    const eng = engine(runner());
+    await eng.processNext();
+    eng.startRound(run.id, "verify");
+    await eng.processNext();
+
+    const events = store.listEvents({ projectId: project.id, taskId: "TASK-R2" });
+    const baselines = events.filter((e) => e.kind === "run.verifyBaseline").map((e) => (e.payload as { round: number }).round);
+    expect([...baselines].sort()).toEqual([1, 2]);
+    expect(backlog.notes.filter((n) => n.text.startsWith(`Evidence for run ${run.id}`))).toHaveLength(2);
+    // The evidence step ran in round 1 and again in round 2.
+    expect(store.listSteps(run.id).filter((s) => s.role === "evidence" && s.state === STEP_STATE.done).map((s) => s.round)).toEqual([1, 2]);
+  });
+
+  it("takes the verify report and results from the current round only", async () => {
+    const run = queue("TASK-R3");
+    const eng = engine(runner());
+    await eng.processNext();
+    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toBe("one");
+    eng.startRound(run.id, "verify");
+    await eng.processNext();
+    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toBe("two");
+  });
+
+  it("resumes after a restart in round 2 without redoing round 1 or the finished verify", async () => {
+    const run = queue("TASK-R4");
+    const first = engine(runner());
+    await first.processNext();
+    first.startRound(run.id, "verify");
+
+    // Round 2: verify finishes, then the engine stops during review (as a factoryd shutdown does).
+    let interrupted: RunEngine | undefined;
+    const stopping = new FakeRunner(undefined, verifyWithFile("two"), async () => {
+      await interrupted!.stop();
+      return okResult({ exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+    });
+    interrupted = engine(stopping);
+    await interrupted.processNext();
+    expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.review });
+    expect(stepsOf(run.id, 2, "verify").map((s) => s.state)).toEqual([STEP_STATE.done]);
+    expect(stepsOf(run.id, 2, "review").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+    const stepCountBefore = store.listSteps(run.id).length;
+
+    // A new engine process picks the run up in round 2.
+    const after = new FakeRunner();
+    const finished = await engine(after).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(after.inputs).toHaveLength(0);
+    expect(after.verifyInputs).toHaveLength(0);
+    expect(after.reviewInputs).toHaveLength(1);
+    expect(after.reviewInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+    expect(stepsOf(run.id, 2, "review").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
+    expect(stepsOf(run.id, 2, "evidence").map((s) => s.state)).toEqual([STEP_STATE.done]);
+    // Round 1 is untouched and nothing from setup or round 1 was rerun.
+    expect(store.listSteps(run.id).length).toBe(stepCountBefore + 2);
+    expect(store.listSteps(run.id, 1).map((s) => s.role)).toEqual(
+      ["claim", "worktree", "prepare", "implement", "verify", "review", "evidence"],
+    );
+    expect(store.listSteps(run.id, 1).every((s) => s.state === STEP_STATE.done)).toBe(true);
+  });
+
+  it("counts interrupted attempts per round", async () => {
+    const run = queue("TASK-R5");
+    const eng = engine(runner());
+    await eng.processNext();
+    // Round 1's review used up attempts; round 2 starts with a fresh count.
+    for (let i = 0; i < MAX_STEP_ATTEMPTS; i++) store.createStep({ runId: run.id, role: "review", state: STEP_STATE.interrupted });
+    eng.startRound(run.id, "verify");
+    const finished = await eng.processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(stepsOf(run.id, 2, "review").map((s) => s.state)).toEqual([STEP_STATE.done]);
+  });
+
+  it("refuses a round from an unsupported role, a missing or unstartable run, a run with an open question and a stopping engine", async () => {
+    const run = queue("TASK-R6");
+    const eng = engine(new FakeRunner());
+    const code = (fn: () => unknown) => {
+      try {
+        fn();
+      } catch (err) {
+        expect(err).toBeInstanceOf(RoundError);
+        return (err as RoundError).code;
+      }
+      return "no error";
+    };
+    expect(code(() => eng.startRound(run.id, "nonsense"))).toBe("bad-role");
+    expect(code(() => eng.startRound(9999, "verify"))).toBe("not-found");
+    expect(code(() => eng.startRound(run.id, "verify"))).toBe("not-startable");
+    expect(store.getRun(run.id)!.round).toBe(1);
+
+    await eng.processNext();
+    const step = store.createStep({ runId: run.id, role: "verify", state: STEP_STATE.asked });
+    store.addQuestion({ runId: run.id, stepId: step.id, question: "Which one?" });
+    expect(code(() => eng.startRound(run.id, "verify"))).toBe("not-startable");
+    store.updateStep(step.id, { state: STEP_STATE.done });
+    store.answerQuestion(store.openQuestions(run.id)[0]!.id, "that one");
+    store.updateRun(run.id, { state: RUN_STATE.blocked });
+    expect(code(() => eng.startRound(run.id, "verify"))).toBe("not-startable");
+    store.updateRun(run.id, { state: RUN_STATE.awaitingHuman });
+    store.updateStep(step.id, { state: STEP_STATE.running });
+    expect(code(() => eng.startRound(run.id, "verify"))).toBe("not-startable");
+    store.updateStep(step.id, { state: STEP_STATE.done });
+    await eng.stop();
+    expect(code(() => eng.startRound(run.id, "verify"))).toBe("stopping");
+    expect(store.getRun(run.id)!.round).toBe(1);
   });
 });

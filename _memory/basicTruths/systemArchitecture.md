@@ -11,7 +11,13 @@ run engine takes each run through claim, worktree, prepare, implement, verify, r
 to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 POST routes for replies, abort and retry) and the web app's board and runs views. The review step stores its
-review and flag but nothing acts on the flag yet (no fix loop).
+review and flag but nothing acts on the flag yet (no fix loop). Steps can repeat in rounds:
+`RunEngine.startRound(runId, "verify")` raises the run's round and reruns verify, review and
+evidence; the finished-step checks, latest verify report, verify baseline, evidence-notes guard and
+attempt limit use the current round, and a restart resumes it. Round 1 keeps its evidence in
+the run's evidence folder, later rounds in `evidence/round-<n>/`. Nothing calls `startRound` yet
+(the fix loop, send-back and merge-time rerun do, in later tasks), and the web app shows only the
+root `evidence.md`.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -36,7 +42,7 @@ review and flag but nothing acts on the flag yet (no fix loop).
 - **Store** (`store/`): one SQLite file, WAL, foreign keys on, migrations tracked in
   `PRAGMA user_version`. Timestamps are epoch milliseconds. Tables: projects,
   task_snapshots, runs, steps (session metrics are columns on steps; no sessions
-  table), review_findings, decisions, events, held_writes, questions (migration 3), evidence_results (migration 4; `steps` also gained a nullable `output` TEXT column holding a step's structured report as JSON). A `questions` row is one question an agent
+  table), review_findings, decisions, events, held_writes, questions (migration 3), evidence_results (migration 4; `steps` also gained a nullable `output` TEXT column holding a step's structured report as JSON). Migration 5 adds `round` (default 1) to `steps` and `runs`: the run's current round, stamped on each step `createStep` makes; `listSteps(runId, round?)` and `latestStepOutput(runId, role, state, round?)` can filter by it. A `questions` row is one question an agent
   asked the operator: run, step, question text and `asked_at`, with `reply` and
   `replied_at` null until answered. Rows are deleted with their run or step. A run is open unless its
   state is `done` or `aborted`; run and step states are free text.

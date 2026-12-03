@@ -32,6 +32,8 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `engine/evidence.ts` (evidence step helpers: artifact checks, results, evidence.md, notes
     summary) and `engine/verify-report.ts` (the verify report schema) live in `engine/`; `engine/review.ts` holds the review
     prompt, report schema and notes text, and the review step is `RunEngine.review`;
+    rounds are the run's `round` column plus `RunEngine.startRound` (`RoundError`, `ROUND_START_ROLES` in
+    `engine/constants.ts`), and `evidenceOutputDir(home, runId, round)` gives a round's evidence folder;
     the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
     `engine/prompt.ts` (`buildVerifyPrompt`) and `engine/open-questions.ts` finding the asked
     step (implement or verify) a reply answers.
