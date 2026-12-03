@@ -42,6 +42,8 @@ export interface Run {
   createdAt: EpochMs;
   updatedAt: EpochMs;
   outcome: string | null;
+  /** The round the run is in; steps created now carry it. Starts at 1. */
+  round: number;
 }
 
 export interface NewRun {
@@ -54,12 +56,14 @@ export interface NewRun {
   baseSha?: string;
 }
 
-export type RunPatch = Partial<Pick<Run, "state" | "branch" | "worktreePath" | "baseSha" | "outcome">>;
+export type RunPatch = Partial<Pick<Run, "state" | "branch" | "worktreePath" | "baseSha" | "outcome" | "round">>;
 
 export interface Step {
   id: number;
   runId: number;
   ordinal: number;
+  /** The run's round when the step was created; 1 for every step of a run that never repeats. */
+  round: number;
   role: string;
   state: string;
   startedAt: EpochMs | null;
@@ -89,7 +93,7 @@ export interface NewStep {
   settingSources?: string[];
 }
 
-export type StepPatch = Partial<Omit<Step, "id" | "runId" | "ordinal">>;
+export type StepPatch = Partial<Omit<Step, "id" | "runId" | "ordinal" | "round">>;
 
 /** Metrics and identity of a finished (or interrupted) agent session. */
 export type SessionMetrics = Partial<
@@ -258,6 +262,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   worktreePath: "worktree_path",
   baseSha: "base_sha",
   outcome: "outcome",
+  round: "round",
 };
 
 const json = (v: unknown): string => JSON.stringify(v ?? null);
@@ -298,6 +303,7 @@ function toRun(r: Row): Run {
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
     outcome: r.outcome as string | null,
+    round: r.round as number,
   };
 }
 
@@ -307,6 +313,7 @@ function toStep(r: Row): Step {
     id: r.id as number,
     runId: r.run_id as number,
     ordinal: r.ordinal as number,
+    round: r.round as number,
     role: r.role as string,
     state: r.state as string,
     startedAt: r.started_at as number | null,
@@ -687,15 +694,17 @@ export class Store {
 
   // Steps
 
-  /** Creates the next step (ordinal = previous max + 1) of a run. */
+  /** Creates the next step (ordinal = previous max + 1) of a run, in the run's current round. */
   createStep(input: NewStep): Step {
     return this.transaction(() => {
       const next = this.get("SELECT COALESCE(MAX(ordinal), 0) + 1 AS n FROM steps WHERE run_id = ?", input.runId)!.n as number;
+      const round = this.get("SELECT round FROM runs WHERE id = ?", input.runId)!.round as number;
       const id = this.run(
-        `INSERT INTO steps (run_id, ordinal, role, state, started_at, model, setting_sources)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO steps (run_id, ordinal, round, role, state, started_at, model, setting_sources)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         input.runId,
         next,
+        round,
         input.role,
         input.state,
         input.startedAt ?? null,
@@ -721,8 +730,10 @@ export class Store {
     this.updateStep(stepId, metrics);
   }
 
-  listSteps(runId: number): Step[] {
-    return this.all("SELECT * FROM steps WHERE run_id = ? ORDER BY ordinal", runId).map(toStep);
+  /** A run's steps in order; with `round`, only that round's. */
+  listSteps(runId: number, round?: number): Step[] {
+    if (round === undefined) return this.all("SELECT * FROM steps WHERE run_id = ? ORDER BY ordinal", runId).map(toStep);
+    return this.all("SELECT * FROM steps WHERE run_id = ? AND round = ? ORDER BY ordinal", runId, round).map(toStep);
   }
 
   /** Steps that were running when the process stopped, for restart recovery. */
@@ -741,14 +752,23 @@ export class Store {
     this.emitStepChange(stepId);
   }
 
-  /** The newest saved report of the run's steps with this role and state, or undefined when none has one. */
-  latestStepOutput(runId: number, role: string, state: string): unknown {
-    const r = this.get(
-      "SELECT output FROM steps WHERE run_id = ? AND role = ? AND state = ? AND output IS NOT NULL ORDER BY ordinal DESC LIMIT 1",
-      runId,
-      role,
-      state,
-    );
+  /** The newest saved report of the run's steps with this role and state (in this round when given), or undefined when none has one. */
+  latestStepOutput(runId: number, role: string, state: string, round?: number): unknown {
+    const r =
+      round === undefined
+        ? this.get(
+            "SELECT output FROM steps WHERE run_id = ? AND role = ? AND state = ? AND output IS NOT NULL ORDER BY ordinal DESC LIMIT 1",
+            runId,
+            role,
+            state,
+          )
+        : this.get(
+            "SELECT output FROM steps WHERE run_id = ? AND role = ? AND state = ? AND round = ? AND output IS NOT NULL ORDER BY ordinal DESC LIMIT 1",
+            runId,
+            role,
+            state,
+            round,
+          );
     return r === undefined ? undefined : JSON.parse(r.output as string);
   }
 
