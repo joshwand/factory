@@ -46,25 +46,37 @@ function emptyVerifyResult(): SessionResult {
   return okResult({ sessionId: "sess-verify", output: { ok: true, value: { writeUp: "verified", criteria: [], checks: [] } } });
 }
 
+/** A review session's default result: a valid review that blocks nothing. */
+function cleanReviewResult(): SessionResult {
+  return okResult({
+    sessionId: "sess-review",
+    output: { ok: true, value: { review: "## Review\nLooks fine.", blocking: false, summary: "Nothing blocks merging." } },
+  });
+}
+
 class FakeRunner implements SessionRunner {
   /** Inputs of implement sessions. */
   inputs: SessionRunInput[] = [];
   /** Inputs of verify sessions. */
   verifyInputs: SessionRunInput[] = [];
+  /** Inputs of review sessions. */
+  reviewInputs: SessionRunInput[] = [];
   active = 0;
   maxActive = 0;
   /** Sessions with step "implement" use `behavior`; sessions with step "verify" use `verifyBehavior`. */
   constructor(
     private behavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = () => okResult(),
     private verifyBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = emptyVerifyResult,
+    private reviewBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = cleanReviewResult,
   ) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    (input.step === "verify" ? this.verifyInputs : this.inputs).push(input as SessionRunInput);
+    (input.step === "review" ? this.reviewInputs : input.step === "verify" ? this.verifyInputs : this.inputs).push(input as SessionRunInput);
     this.active++;
     this.maxActive = Math.max(this.maxActive, this.active);
     try {
       await new Promise((r) => setTimeout(r, 1));
-      const result = await (input.step === "verify" ? this.verifyBehavior : this.behavior)(input as SessionRunInput);
+      const behavior = input.step === "review" ? this.reviewBehavior : input.step === "verify" ? this.verifyBehavior : this.behavior;
+      const result = await behavior(input as SessionRunInput);
       if (result.sessionId) store.recordSessionMetrics(input.stepId, { sessionId: result.sessionId });
       return result as SessionResult<T>;
     } finally {
@@ -190,6 +202,7 @@ describe("RunEngine", () => {
       ["prepare", "done"],
       ["implement", "done"],
       ["verify", "done"],
+      ["review", "done"],
       ["evidence", "done"],
     ]);
     const transitions = store
@@ -197,7 +210,7 @@ describe("RunEngine", () => {
       .reverse()
       .filter((e) => e.kind === "run.stateChanged")
       .map((e) => (e.payload as { to: string }).to);
-    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "verify", "evidence", "awaiting-human"]);
+    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "verify", "review", "evidence", "awaiting-human"]);
 
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
     expect(backlog.comments).toHaveLength(1);
@@ -554,7 +567,7 @@ describe("RunEngine", () => {
       const finished = await engine(runner).processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
-      expect(backlog.notes).toHaveLength(2);
+      expect(backlog.notes).toHaveLength(3);
       expect(backlog.notes[0]!.text).toBe(
         "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff\nPlan file: missing",
       );
@@ -1089,7 +1102,7 @@ describe("operator questions", () => {
       eng.start();
       await eng.idle();
       expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: `${runPlanHeading(run.id)}\n\nfinal plan\n\n${runPlanEndMarker(run.id)}` }]);
-      expect(backlog.notes).toHaveLength(2);
+      expect(backlog.notes).toHaveLength(3);
     });
 
     it("does not rerun anything while a question is unanswered", async () => {
@@ -1757,7 +1770,7 @@ describe("verify step", () => {
     expect(input.prompt).toContain("+v1");
     expect(input.prompt).toContain(`The evidence folder is: ${evidenceOutputDir(home, run.id)}`);
 
-    expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["claim", "worktree", "prepare", "implement", "verify", "evidence"]);
+    expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["claim", "worktree", "prepare", "implement", "verify", "review", "evidence"]);
     const verify = stepsOf(run.id, "verify")[0]!;
     expect(verify).toMatchObject({ state: STEP_STATE.done, costUsd: 0.25, sessionId: "sess-verify" });
     expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ writeUp: "# Verified\n\nChecked it." });
@@ -1771,13 +1784,13 @@ describe("verify step", () => {
   it("uses models.verify when set and falls back to the implement model otherwise", async () => {
     const withVerify = new FakeRunner(undefined, verifySession());
     queue("TASK-V2");
-    await engine(withVerify, { models: { implement: "m-impl", verify: "m-ver" } }).processNext();
+    await engine(withVerify, { models: { implement: "m-impl", review: "m-rev", verify: "m-ver" } }).processNext();
     expect(withVerify.inputs[0]!.model).toBe("m-impl");
     expect(withVerify.verifyInputs[0]!.model).toBe("m-ver");
 
     const fallback = new FakeRunner(undefined, verifySession());
     queue("TASK-V2B");
-    await engine(fallback, { models: { implement: "m-impl" } }).processNext();
+    await engine(fallback, { models: { implement: "m-impl", review: "m-rev" } }).processNext();
     expect(fallback.verifyInputs[0]!.model).toBe("m-impl");
   });
 
@@ -2393,5 +2406,132 @@ describe("verify step", () => {
       expect(finished!.state).toBe(RUN_STATE.blocked);
       expect(finished!.outcome).toBe('MCP server "broken" allowed for the verify step is defined but invalid (a http server needs a url)');
     });
+  });
+});
+
+describe("review step", () => {
+  const reviewResult = (value: unknown, overrides: Partial<SessionResult> = {}) => () =>
+    okResult({ sessionId: "sess-review", output: { ok: true, value }, ...overrides });
+  const blockingReview = { review: "## Review\nCriterion 2 is not met.", blocking: true, summary: "Criterion 2 is not met." };
+  const implementWithCommit = async (input: SessionRunInput) => {
+    await writeFile(join(input.cwd, "app.txt"), "v1\n");
+    await gitIn(input.cwd, "add", "-A");
+    await gitIn(input.cwd, "commit", "-q", "-m", "work");
+    return okResult();
+  };
+  const stepsOf = (runId: number, role: string) => store.listSteps(runId).filter((s) => s.role === role);
+
+  it("gives the reviewer the task, plan, diff and verify results, and only read-only tools with no MCP servers", async () => {
+    backlog.implementationPlan = "### Verification plan\n- check the thing";
+    queue("TASK-R1");
+    const runner = new FakeRunner(implementWithCommit);
+    await engine(runner).processNext();
+
+    expect(runner.reviewInputs).toHaveLength(1);
+    const input = runner.reviewInputs[0]!;
+    expect(input.step).toBe("review");
+    expect(input.tools).toEqual(["Read", "Grep", "Glob"]);
+    expect(input.mcpServers ?? {}).toEqual({});
+    expect(input.preToolUseHooks).toBeUndefined();
+    expect(input.model).toBe(modelsSchema.parse({}).review);
+    expect(input.model).not.toBe(runner.inputs[0]!.model);
+    expect(input.cwd).toBe(runner.inputs[0]!.cwd);
+    expect(input.prompt).toContain("It works");
+    expect(input.prompt).toContain("Docs updated");
+    expect(input.prompt).toContain("check the thing");
+    expect(input.prompt).toContain("+v1");
+    expect(input.prompt).toContain("verified");
+    expect(input.prompt).toContain("CLAUDE.md");
+  });
+
+  it("saves the review on the step row and appends its summary and flag to the task notes", async () => {
+    const run = queue("TASK-R2");
+    const runner = new FakeRunner(implementWithCommit, undefined, reviewResult(blockingReview));
+    const finished = await engine(runner).processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    const review = stepsOf(run.id, "review")[0]!;
+    expect(review).toMatchObject({ state: STEP_STATE.done, model: modelsSchema.parse({}).review });
+    expect(store.latestStepOutput(run.id, "review", STEP_STATE.done)).toEqual(blockingReview);
+    const note = backlog.notes.find((n) => n.text.startsWith(`Review of run ${run.id}`))!;
+    expect(note.text).toBe(`Review of run ${run.id} by ${modelsSchema.parse({}).review}: blocks merging\nCriterion 2 is not met.`);
+    expect(stepsOf(run.id, "evidence")[0]!.state).toBe(STEP_STATE.done);
+  });
+
+  it("says nothing blocks merging when the flag is false", async () => {
+    const run = queue("TASK-R3");
+    await engine(new FakeRunner()).processNext();
+    expect(backlog.notes.some((n) => n.text.startsWith(`Review of run ${run.id}`) && n.text.includes("nothing blocks merging"))).toBe(true);
+  });
+
+  it("blocks the run before any session when equal models get past config validation", async () => {
+    const run = queue("TASK-R4");
+    const runner = new FakeRunner();
+    const finished = await new RunEngine({
+      store,
+      runner,
+      factoryHome: home,
+      factoryVersion: VERSION,
+      env: process.env,
+      webPort: () => TEST_WEB_PORT,
+      budgets: budgetsSchema.parse({}),
+      models: { implement: "opus", review: " Opus ", fix: "x" },
+      resolveProject: async () => ({ path: repo, config: testConfig(), backlogDir: "backlog", backlog }),
+    }).processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(finished!.outcome).toContain("same as the implement model");
+    expect(runner.reviewInputs).toHaveLength(0);
+    expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+  });
+
+  it("blocks the run when the review session changes the worktree", async () => {
+    queue("TASK-R5");
+    const runner = new FakeRunner(implementWithCommit, undefined, async (input) => {
+      await writeFile(join(input.cwd, "planted.txt"), "x\n");
+      return cleanReviewResult();
+    });
+    const finished = await engine(runner).processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(finished!.outcome).toContain("planted.txt");
+    expect(store.listSteps(finished!.id).filter((s) => s.role === "evidence")).toHaveLength(0);
+  });
+
+  it("blocks the run when the review is missing, invalid or the session fails", async () => {
+    queue("TASK-R6");
+    const missing = await engine(new FakeRunner(undefined, undefined, () => okResult())).processNext();
+    expect(missing!.state).toBe(RUN_STATE.blocked);
+    expect(missing!.outcome).toContain("did not return a valid review");
+
+    queue("TASK-R7");
+    const failed = await engine(
+      new FakeRunner(undefined, undefined, () => okResult({ isError: true, exitSubtype: "error_during_execution", error: "boom" })),
+    ).processNext();
+    expect(failed!.state).toBe(RUN_STATE.blocked);
+    expect(failed!.outcome).toBe("boom");
+  });
+
+  it("does not rerun a finished review when the evidence step was cut short", async () => {
+    const run = queue("TASK-R8");
+    await engine(new FakeRunner()).processNext();
+    const evidence = stepsOf(run.id, "evidence")[0]!;
+    store.updateStep(evidence.id, { state: STEP_STATE.interrupted });
+    store.updateRun(run.id, { state: RUN_STATE.evidence });
+    const second = new FakeRunner();
+    await engine(second).processNext();
+    expect(second.reviewInputs).toHaveLength(0);
+    expect(stepsOf(run.id, "review")).toHaveLength(1);
+  });
+
+  it("reruns an interrupted review with a note", async () => {
+    const run = queue("TASK-R9");
+    await engine(new FakeRunner()).processNext();
+    const review = stepsOf(run.id, "review")[0]!;
+    store.updateStep(review.id, { state: STEP_STATE.interrupted });
+    store.updateRun(run.id, { state: RUN_STATE.review });
+    const second = new FakeRunner();
+    const finished = await engine(second).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(second.reviewInputs).toHaveLength(1);
+    expect(second.reviewInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
   });
 });

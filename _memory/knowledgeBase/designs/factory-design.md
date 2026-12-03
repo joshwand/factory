@@ -268,6 +268,14 @@ stateDiagram-v2
   reviewer
   cannot edit files: its session is restricted with the SDK `tools` option to
   read-only tools and the diff is passed in the prompt.
+  Implemented in TASK-12 (2026-12-02): the tools are Read, Grep and Glob, the session has no
+  MCP servers (so no `ask_operator`; the review cannot stop to ask), and factory compares the
+  worktree before and after like verify and blocks the run on a change. The result is
+  `{review, blocking, summary}`: the extra short `summary` goes to the task notes with the flag
+  and the full markdown stays on the step row for the run page. Config that sets
+  `models.review` equal to `models.implement` (trimmed, case-insensitive; aliases such as
+  `opus` against a full model id are not resolved) is rejected at load, and the engine checks
+  again before the session. Nothing acts on `blocking` until the fix step exists.
 - **fix**: resumes the implement session (`resume: <session-id>`) with the blocking
   findings, or the human's send-back comment. Capped at `review.maxFixRounds`
   automatic rounds; human send-backs are not capped.

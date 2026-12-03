@@ -6,6 +6,7 @@ export const RUN_STATE = {
   prepare: "prepare",
   implement: "implement",
   verify: "verify",
+  review: "review",
   evidence: "evidence",
   awaitingHuman: "awaiting-human",
   blocked: "blocked",
@@ -19,6 +20,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.prepare,
   RUN_STATE.implement,
   RUN_STATE.verify,
+  RUN_STATE.review,
   RUN_STATE.evidence,
 ];
 
@@ -40,6 +42,8 @@ export const STEP_ROLE = {
   implement: "implement",
   /** The verify agent's step; it saves its report on the step row for the evidence step to read. */
   verify: "verify",
+  /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
+  review: "review",
   evidence: "evidence",
 } as const;
 
@@ -255,3 +259,22 @@ export const VERIFY_BLOCK = {
   testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
   devServer: (message: string): string => `the dev server did not start: ${message}`,
 } as const;
+
+/** Built-in tools the review session gets: read-only, so it cannot change the worktree. */
+export const REVIEW_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];
+
+/** The review prompt includes the diff up to this many characters; the reviewer can read the files for the rest. */
+export const REVIEW_DIFF_MAX_CHARS = VERIFY_DIFF_MAX_CHARS;
+
+/** The review prompt includes the verify write-up up to this many characters. */
+export const REVIEW_VERIFY_WRITEUP_MAX_CHARS = 20_000;
+
+export const REVIEW_BLOCK = {
+  sameModel: (model: string): string =>
+    `the review model "${model}" is the same as the implement model; set models.review to a different model`,
+  noReview: (detail?: string): string => `the review session did not return a valid review${detail ? ` (${detail})` : ""}`,
+};
+
+/** Notes line giving the review flag. */
+export const reviewNotesHeading = (runId: number, blocking: boolean, model: string): string =>
+  `Review of run ${runId} by ${model}: ${blocking ? "blocks merging" : "nothing blocks merging"}`;
