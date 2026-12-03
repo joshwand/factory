@@ -13,6 +13,8 @@ Run every command from the repo root (the worktree you are verifying). Scripts l
 S=.claude/skills/verify-factory/scripts
 ```
 
+If your shell does not keep variables between commands, set `S` again in each command.
+
 Node is managed by asdf; the scripts add `~/.asdf/shims` to PATH themselves. The browser driver needs the Python package `playwright` and a chromium build (`python3 -c "import playwright"` must succeed; the builds are in `~/Library/Caches/ms-playwright`). It does not use the workspace and adds no dependency to it.
 
 ## Launch
@@ -117,7 +119,7 @@ Run it after every verification, and after every failed attempt. It reads the st
 3. Removes the scratch root (home, project, worktrees under `home/worktrees`) and the state file.
 4. Leaves the evidence folder in place.
 
-Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the root `/tmp/verify-factory/runs/<id>` is gone, and `ls <evidence dir>` still lists your files. The user's factoryd (`~/.factory/factoryd.json`, port 4747) must be unchanged.
+Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the root `/tmp/verify-factory/runs/<id>` is gone, and `ls <evidence dir>` still lists your files. The user's factoryd must be unchanged: check it with `lsof -nP -iTCP:4747 -sTCP:LISTEN -t` (same pid as before). Do not print `~/.factory/factoryd.json`; it holds the user's API token.
 
 ## Helpers
 

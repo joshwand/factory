@@ -566,6 +566,8 @@ the real app and capture evidence, plus a feature map that helps pick nearby
 features to re-check. Its proof standards apply to factory's evidence: exercise
 the real user path, capture the action and the resulting state, verify side
 effects, and keep evidence after cleanup.
+Factory's own repo has one at `.claude/skills/verify-factory/` (TASK-61); `verify.app` and the
+verify step prompt do not point at it yet.
 
 The evidence for a run lives at `~/.factory/runs/<run-id>/evidence/`: the
 verify agent's markdown write-up, the artifacts it cites (including the transcript of

@@ -216,9 +216,9 @@ def journey_task_page(run, page):
     page.shot("task-page")
     run.check("header shows id, title, project and status",
               all(t in heading.inner_text() for t in ("TASK-5", "Seed: waiting for review", run.slug, "Pending Review")), heading.inner_text())
-    run.check("Run section says there are no runs", page.page.get_by_role("heading", name="Run", level=3).count() == 1
+    run.check("Run section says 'No runs yet.'", page.page.get_by_role("heading", name="Run", level=3).count() == 1
               and page.page.get_by_text("No runs yet.").count() == 1)
-    run.check("description and acceptance criteria come from Backlog",
+    run.check("description text and checkboxes named 'First criterion' and 'Second criterion' come from Backlog",
               page.page.get_by_text("A task with a description, for the task page.").count() == 1
               and page.page.get_by_role("checkbox", name="First criterion").count() == 1
               and page.page.get_by_role("checkbox", name="Second criterion").count() == 1)
