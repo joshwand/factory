@@ -158,4 +158,8 @@ export const MIGRATIONS: readonly string[] = [
     UNIQUE (run_id, ordinal)
   );
   `,
+  `
+  ALTER TABLE steps ADD COLUMN round INTEGER NOT NULL DEFAULT 1;
+  ALTER TABLE runs ADD COLUMN round INTEGER NOT NULL DEFAULT 1;
+  `,
 ];

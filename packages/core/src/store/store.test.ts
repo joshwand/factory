@@ -3,6 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MIGRATIONS, openDatabase, schemaVersion, Store } from "./index.js";
+import { migrate } from "./db.js";
+import { DatabaseSync } from "./sqlite.js";
 
 let dir: string;
 let file: string;
@@ -49,6 +51,43 @@ describe("migrations", () => {
     store = Store.open(file);
     expect(store.getRun(run.id)?.taskId).toBe("TASK-1");
     expect(store.listProjects()).toHaveLength(1);
+  });
+
+  it("migrates a version 4 database: existing steps and runs become round 1", () => {
+    store.close();
+    const old = join(dir, "v4.db");
+    const db = new DatabaseSync(old);
+    migrate(db, MIGRATIONS.slice(0, 4));
+    expect(schemaVersion(db)).toBe(4);
+    db.exec("INSERT INTO projects (id, main_path, slug, enabled) VALUES (1, '/p/a', 'a', 1)");
+    db.exec(
+      `INSERT INTO runs (id, project_id, task_id, run_number, state, factory_version, created_at, updated_at)
+       VALUES (7, 1, 'TASK-1', 1, 'awaiting-human', 'abc', 1, 1)`,
+    );
+    db.exec("INSERT INTO steps (id, run_id, ordinal, role, state) VALUES (1, 7, 1, 'implement', 'done'), (2, 7, 2, 'verify', 'done')");
+    db.close();
+
+    store = Store.open(old);
+    expect(store.getRun(7)!.round).toBe(1);
+    expect(store.listSteps(7).map((s) => s.round)).toEqual([1, 1]);
+    expect(store.createRun({ projectId: 1, taskId: "TASK-2", state: "queued", factoryVersion: "abc" }).round).toBe(1);
+  });
+
+  it("stamps new steps with the run's round and filters steps and outputs by round", () => {
+    const { run } = seedRun();
+    const first = store.createStep({ runId: run.id, role: "verify", state: "done" });
+    store.saveStepOutput(first.id, { n: 1 });
+    store.updateRun(run.id, { round: 2 });
+    const second = store.createStep({ runId: run.id, role: "verify", state: "done" });
+    store.saveStepOutput(second.id, { n: 2 });
+    expect([first.round, second.round]).toEqual([1, 2]);
+    expect(store.listSteps(run.id, 1).map((s) => s.id)).toEqual([first.id]);
+    expect(store.listSteps(run.id, 2).map((s) => s.id)).toEqual([second.id]);
+    expect(store.listSteps(run.id)).toHaveLength(2);
+    expect(store.latestStepOutput(run.id, "verify", "done", 1)).toEqual({ n: 1 });
+    expect(store.latestStepOutput(run.id, "verify", "done", 2)).toEqual({ n: 2 });
+    expect(store.latestStepOutput(run.id, "verify", "done")).toEqual({ n: 2 });
+    expect(store.latestStepOutput(run.id, "review", "done", 2)).toBeUndefined();
   });
 
   it("stores operator questions, answers them and cascades with the run", () => {

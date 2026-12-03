@@ -9,6 +9,7 @@ import {
   EVIDENCE_DIR,
   EVIDENCE_FILE,
   FACTORY_CAPTURE_DIR,
+  FIRST_ROUND,
   GIT_LOG_FILE,
   GIT_STATUS_FILE,
   NO_RESULT_NOTE,
@@ -17,6 +18,7 @@ import {
   UNMATCHED_ITEM_NOTE,
   UNMATCHED_ITEM_TEXT,
   VERIFY_STATUS,
+  roundFolderName,
   runPageUrl,
   type VerifyStatus,
 } from "./constants.js";
@@ -40,7 +42,7 @@ const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException).code
  * place under the factory home (not a symlink, and with no symlink above it). Creates it when missing.
  * Throws BlockRun when the folder or the run folder above it is a symlink.
  */
-export async function trustedEvidenceFolder(factoryHome: string, runId: number): Promise<string> {
+export async function trustedEvidenceFolder(factoryHome: string, runId: number, round: number = FIRST_ROUND): Promise<string> {
   const runFolder = path.join(factoryHome, RUNS_DIR, String(runId));
   const folder = path.join(runFolder, EVIDENCE_DIR);
   try {
@@ -52,7 +54,13 @@ export async function trustedEvidenceFolder(factoryHome: string, runId: number):
   if ((await lstat(folder)).isSymbolicLink()) throw new BlockRun("the evidence folder is a symlink");
   const expected = path.join(await realpath(factoryHome), RUNS_DIR, String(runId), EVIDENCE_DIR);
   if ((await realpath(folder)) !== expected) throw new BlockRun("the evidence folder resolves outside its expected place");
-  return expected;
+  if (round === FIRST_ROUND) return expected;
+  const roundFolder = path.join(folder, roundFolderName(round));
+  await mkdir(roundFolder, { recursive: true });
+  if ((await lstat(roundFolder)).isSymbolicLink()) throw new BlockRun("the round's evidence folder is a symlink");
+  const expectedRound = path.join(expected, roundFolderName(round));
+  if ((await realpath(roundFolder)) !== expectedRound) throw new BlockRun("the round's evidence folder resolves outside its expected place");
+  return expectedRound;
 }
 
 /** True for the names factory writes in the evidence folder: evidence.md and everything under factory/. */
@@ -94,13 +102,15 @@ async function judge(
   root: string,
   reported: Reported,
   extraNotes: readonly string[] = [],
+  artifactPrefix = "",
 ): Promise<Pick<NewEvidenceResult, "result" | "artifacts" | "note">> {
   const valid: string[] = [];
   const notes = reported.note.trim() ? [reported.note.trim()] : [];
   for (const cited of reported.artifacts) {
     const checked = await checkArtifact(root, cited);
     if (checked.ok) {
-      if (!valid.includes(checked.path)) valid.push(checked.path);
+      const stored = `${artifactPrefix}${checked.path}`;
+      if (!valid.includes(stored)) valid.push(stored);
     } else {
       notes.push(`artifact "${cited}" dropped: ${checked.reason}`);
     }
@@ -123,6 +133,7 @@ export async function buildEvidenceResults(
   root: string,
   items: readonly NumberedItem[],
   report: VerifyReport | undefined,
+  artifactPrefix = "",
 ): Promise<NewEvidenceResult[]> {
   const results: NewEvidenceResult[] = [];
   const claimed = new Set<string>();
@@ -137,7 +148,7 @@ export async function buildEvidenceResults(
       number: item.number,
       name: null,
       text: item.text,
-      ...(reported ? await judge(root, reported, duplicates) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
+      ...(reported ? await judge(root, reported, duplicates, artifactPrefix) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
     });
   }
   for (const entry of report?.criteria ?? []) {
@@ -154,7 +165,7 @@ export async function buildEvidenceResults(
     });
   }
   for (const check of report?.checks ?? []) {
-    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check)) });
+    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check, [], artifactPrefix)) });
   }
   return results;
 }

@@ -4,7 +4,7 @@ import { cp, mkdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { once } from "node:events";
 import { buildChildEnv } from "../runner/env.js";
-import { EVIDENCE_DIR, PREPARE_DIR, RUNS_DIR, SETUP_COMMAND_TIMEOUT_MS, SETUP_KILL_GRACE_MS, prepareLogName } from "./constants.js";
+import { EVIDENCE_DIR, FIRST_ROUND, PREPARE_DIR, roundFolderName, RUNS_DIR, SETUP_COMMAND_TIMEOUT_MS, SETUP_KILL_GRACE_MS, prepareLogName } from "./constants.js";
 
 /** Thrown for a problem that must block the run; the message goes on the task. */
 export class BlockRun extends Error {}
@@ -39,9 +39,14 @@ export interface PrepareResult {
 export const prepareOutputDir = (factoryHome: string, runId: number): string =>
   path.join(factoryHome, RUNS_DIR, String(runId), PREPARE_DIR);
 
-/** Directory where the implementer saves the output of its checks; the web app lists it as evidence. */
-export const evidenceOutputDir = (factoryHome: string, runId: number): string =>
-  path.join(factoryHome, RUNS_DIR, String(runId), EVIDENCE_DIR);
+/**
+ * Directory where a round's agents save the output of their checks; the web app lists it as evidence.
+ * Round 1 uses the run's evidence folder itself, later rounds a `round-<n>` folder inside it.
+ */
+export const evidenceOutputDir = (factoryHome: string, runId: number, round: number = FIRST_ROUND): string => {
+  const root = path.join(factoryHome, RUNS_DIR, String(runId), EVIDENCE_DIR);
+  return round === FIRST_ROUND ? root : path.join(root, roundFolderName(round));
+};
 
 function isInside(root: string, target: string): boolean {
   const rel = path.relative(root, target);

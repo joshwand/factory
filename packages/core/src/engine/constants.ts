@@ -57,7 +57,21 @@ export const ENGINE_EVENT = {
   evidenceNotesWritten: "run.evidenceNotesWritten",
   /** The worktree state the verify step compares against; stored once, by the run's first verify attempt. */
   verifyBaseline: "run.verifyBaseline",
+  /** A new round began; the payload names the run, the round and the role it starts from. */
+  roundStarted: "run.roundStarted",
 } as const;
+
+/** Roles a new round can start from (the pipeline steps before the evidence step); more are added as the steps exist. */
+export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.verify];
+
+/** Error codes of RunEngine.startRound. */
+export const ROUND_ERROR_CODE = {
+  notFound: "not-found",
+  stopping: "stopping",
+  badRole: "bad-role",
+  notStartable: "not-startable",
+} as const;
+export type RoundErrorCode = (typeof ROUND_ERROR_CODE)[keyof typeof ROUND_ERROR_CODE];
 
 /** Author recorded on comments factory adds to tasks. */
 export const COMMENT_AUTHOR = "factory";
@@ -115,6 +129,10 @@ export const RUNS_DIR = "runs";
 export const PREPARE_DIR = "prepare";
 /** Folder under `<home>/runs/<run id>/` that holds a run's evidence. */
 export const EVIDENCE_DIR = "evidence";
+/** The first round of a run; its evidence stays directly in the evidence folder. */
+export const FIRST_ROUND = 1;
+/** Rounds after the first keep their evidence in `<evidence folder>/round-<n>/`. */
+export const roundFolderName = (round: number): string => `round-${round}`;
 export const prepareLogName = (index: number): string => `${String(index + 1).padStart(2, "0")}-setup.log`;
 
 /** Evidence step: layout of the evidence folder and the text factory stores in it. */

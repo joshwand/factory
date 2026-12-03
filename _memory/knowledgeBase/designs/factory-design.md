@@ -279,6 +279,19 @@ stateDiagram-v2
 - **fix**: resumes the implement session (`resume: <session-id>`) with the blocking
   findings, or the human's send-back comment. Capped at `review.maxFixRounds`
   automatic rounds; human send-backs are not capped.
+- **Rounds** (TASK-62): a run can repeat steps. Each step row carries the run's round (the
+  run has a current round, starting at 1; migration 5). The fix loop, a human send-back and a
+  merge-time rerun each start a new round through one engine entry point,
+  `RunEngine.startRound(runId, fromRole)`, which raises the round and reruns that role and every
+  role after it (today only `verify` is accepted; `fix` joins when TASK-13 adds it). Claim, worktree
+  and prepare run only in round 1. Finished-step checks, the latest verify and review output, the
+  verify worktree baseline, the evidence-notes guard and the attempt limit are per round; run cost
+  and the budget stay per run. A restart resumes the run's current round. Round 1 writes
+  evidence directly in the run's evidence folder, as before; round N later than 1 writes in
+  `evidence/round-N/` (its own `evidence.md`, `factory/` capture and agent files), and earlier
+  rounds' files stay. Stored evidence results keep paths relative to the evidence root
+  (`round-2/check.log`). The web app still renders the root `evidence.md` (round 1's) until
+  the task that adds a second round to the UI picks the round to show.
 - **evidence**: assembles the bundle, appends its summary to the task notes, sets
   the task to `review` (Pending Review).
 - **merge**: on Approve, if base moved since the last verify, factory syncs and

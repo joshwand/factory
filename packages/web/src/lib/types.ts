@@ -118,6 +118,8 @@ export interface StepRecord {
   id: number;
   runId: number;
   ordinal: number;
+  /** The round the step ran in; absent from payloads of runs stored before rounds existed (round 1). */
+  round?: number;
   role: string;
   state: string;
   startedAt: number | null;

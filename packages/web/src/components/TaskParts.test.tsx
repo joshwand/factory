@@ -69,6 +69,12 @@ describe("RunFacts", () => {
 });
 
 describe("StepTimeline", () => {
+  it("renders steps with or without a round, as runs from before the migration have none", () => {
+    const html = renderToString(<StepTimeline steps={[step({ id: 1, role: "implement" }), step({ id: 2, role: "verify", round: 2 })]} />);
+    expect(html).toContain("implement");
+    expect(html).toContain("verify");
+  });
+
   it("shows the transcript link, copy button and computed duration", () => {
     const html = renderToString(<StepTimeline steps={[step({ transcriptPath: "/Users/me/my dir/s.jsonl" })]} />);
     expect(html).toContain("sess-1");

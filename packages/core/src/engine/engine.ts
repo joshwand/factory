@@ -25,6 +25,7 @@ import {
   DEV_SERVER_LOG_FILE,
   ENGINE_EVENT,
   FACTORY_LIMIT_REASONS,
+  FIRST_ROUND,
   INTERRUPTED_NOTE,
   LIMIT_SUBTYPES,
   MAX_REPORTED_CHANGED_PATHS,
@@ -33,6 +34,8 @@ import {
   ABORT_ERROR_CODE,
   REPLY_ERROR_CODE,
   REVIEW_BLOCK,
+  ROUND_ERROR_CODE,
+  ROUND_START_ROLES,
   REVIEW_TOOLS,
   RESUMABLE_RUN_STATES,
   RUN_ABORTED_EVENT,
@@ -58,9 +61,11 @@ import {
   questionComment,
   replyComment,
   retriedComment,
+  roundFolderName,
   replyPrompt,
   type AbortErrorCode,
   type ReplyErrorCode,
+  type RoundErrorCode,
   type VerifyStatus,
 } from "./constants.js";
 import {
@@ -254,9 +259,11 @@ export class RunEngine {
       if (!ctx) throw new BlockRun(`project ${project.mainPath} is not available (disabled or invalid config)`);
       this.markInterrupted(initial);
 
+      // Claim, worktree and prepare belong to the run, not to a round: they only run in round 1.
+      const setup = store.getRun(initial.id)!.round === FIRST_ROUND;
       const done = (role: string) => store.listSteps(initial.id).some((s) => s.role === role && s.state === STEP_STATE.done);
 
-      if (!done(STEP_ROLE.claim)) {
+      if (setup && !done(STEP_ROLE.claim)) {
         currentStep = STEP_ROLE.claim;
         await this.step(initial.id, STEP_ROLE.claim, RUN_STATE.claimed, async () => {
           const { statusMap } = ctx.config;
@@ -268,7 +275,7 @@ export class RunEngine {
           );
         });
       }
-      if (!done(STEP_ROLE.worktree)) {
+      if (setup && !done(STEP_ROLE.worktree)) {
         currentStep = STEP_ROLE.worktree;
         await this.step(initial.id, STEP_ROLE.worktree, RUN_STATE.worktree, async () => {
           if (store.getRun(initial.id)!.worktreePath) return;
@@ -283,7 +290,7 @@ export class RunEngine {
           store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha });
         });
       }
-      if (!done(STEP_ROLE.prepare)) {
+      if (setup && !done(STEP_ROLE.prepare)) {
         currentStep = STEP_ROLE.prepare;
         await this.step(initial.id, STEP_ROLE.prepare, RUN_STATE.prepare, async () => {
           const run = store.getRun(initial.id)!;
@@ -310,20 +317,93 @@ export class RunEngine {
           });
         });
       }
-      currentStep = STEP_ROLE.implement;
-      if (await this.implement(initial.id, ctx)) {
-        currentStep = STEP_ROLE.verify;
-        if (await this.verify(initial.id, ctx)) {
-          currentStep = STEP_ROLE.review;
-          await this.review(initial.id, ctx);
-          currentStep = STEP_ROLE.evidence;
-          await this.runEvidence(initial.id, ctx);
-        }
+      // A stage can start a new round (startRound); the loop then runs the new round's stages.
+      for (;;) {
+        const round = store.getRun(initial.id)!.round;
+        if (!(await this.runRound(initial.id, ctx, round, (role) => (currentStep = role)))) break;
+        if (store.getRun(initial.id)!.round === round) break;
       }
     } catch (err) {
       if (this.abort?.signal.aborted) return;
       await this.block(initial.id, currentStep, err instanceof BlockRun ? err.message : describe(err), project);
     }
+  }
+
+  /**
+   * Runs the stages of one round in order, starting from the round's start role and skipping stages the
+   * round has finished. Round 1 starts at implement; a later round starts at the role startRound named.
+   * Returns false when the run waits for the operator, true when it stopped for another reason (the
+   * round ended, or a stage started a new round and this one must not go on).
+   */
+  private async runRound(runId: number, ctx: EngineProject, round: number, setCurrent: (role: string) => void): Promise<boolean> {
+    const { store } = this.options;
+    const stages: { role: string; run: () => Promise<boolean | void> }[] = [
+      { role: STEP_ROLE.implement, run: () => this.implement(runId, ctx) },
+      { role: STEP_ROLE.verify, run: () => this.verify(runId, ctx) },
+      { role: STEP_ROLE.review, run: () => this.review(runId, ctx) },
+      { role: STEP_ROLE.evidence, run: () => this.runEvidence(runId, ctx) },
+    ];
+    const first = stages.findIndex((s) => s.role === this.roundStartRole(store.getRun(runId)!));
+    for (const stage of stages.slice(first)) {
+      setCurrent(stage.role);
+      if ((await stage.run()) === false) return false;
+      if (store.getRun(runId)!.round !== round) return true;
+    }
+    return true;
+  }
+
+  /** The role a run's current round starts from: implement in round 1, otherwise what startRound recorded (verify when none is found). */
+  private roundStartRole(run: Run): string {
+    if (run.round === FIRST_ROUND) return STEP_ROLE.implement;
+    const started = this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => {
+        const p = e.payload as { runId?: number; round?: number };
+        return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.round === run.round;
+      })
+      .at(-1);
+    return (started?.payload as { from?: string } | undefined)?.from ?? STEP_ROLE.verify;
+  }
+
+  /**
+   * Starts a new round of an open run from the given step role (see ROUND_START_ROLES): the run's round
+   * goes up by one, the run takes that role's state and the engine is kicked, so the new round runs that
+   * step and every step after it. Earlier rounds' steps and evidence are kept. The run must not be
+   * queued, blocked, finished, waiting on a question, or have a step running. Used by the fix loop and
+   * by send-back and merge-time reruns. Returns the new round number. Throws RoundError.
+   */
+  startRound(runId: number, from: string): number {
+    const { store } = this.options;
+    if (this.stopping) throw new RoundError(ROUND_ERROR_CODE.stopping, "the engine is shutting down");
+    if (!ROUND_START_ROLES.includes(from)) {
+      throw new RoundError(ROUND_ERROR_CODE.badRole, `a round cannot start from ${from}; use one of: ${ROUND_START_ROLES.join(", ")}`);
+    }
+    const run = store.getRun(runId);
+    if (!run) throw new RoundError(ROUND_ERROR_CODE.notFound, `run ${runId} does not exist`);
+    const midFlight = RESUMABLE_RUN_STATES.includes(run.state);
+    if (run.state !== RUN_STATE.awaitingHuman && !midFlight) {
+      throw new RoundError(ROUND_ERROR_CODE.notStartable, `run ${runId} is ${run.state}; a round can only start from a running or awaiting-human run`);
+    }
+    const round = store.transaction(() => {
+      if (store.listSteps(runId).some((s) => s.state === STEP_STATE.running)) {
+        throw new RoundError(ROUND_ERROR_CODE.notStartable, `run ${runId} has a step running`);
+      }
+      if (store.openQuestions(runId).length > 0) {
+        throw new RoundError(ROUND_ERROR_CODE.notStartable, `run ${runId} has an open question`);
+      }
+      const next = run.round + 1;
+      store.updateRun(runId, { round: next });
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: ENGINE_EVENT.roundStarted,
+        payload: { runId, round: next, from },
+      });
+      this.setRunState(runId, RUN_STATE_FOR_ROLE[from]!);
+      return next;
+    });
+    this.kick();
+    return round;
   }
 
   /** Turns steps left running by a stopped process into interrupted steps. */
@@ -452,7 +532,7 @@ export class RunEngine {
     const { store } = this.options;
     const { role } = spec;
     const run = store.getRun(runId)!;
-    const previous = store.listSteps(runId).filter((s) => s.role === role);
+    const previous = store.listSteps(runId, run.round).filter((s) => s.role === role);
     if (previous.some((s) => s.state === STEP_STATE.done)) {
       // A finished session is never rerun; only a later step was cut short.
       return true;
@@ -487,7 +567,7 @@ export class RunEngine {
     if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
 
     const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
-    const evidenceDir = evidenceOutputDir(this.options.factoryHome, runId);
+    const evidenceDir = evidenceOutputDir(this.options.factoryHome, runId, run.round);
     await mkdir(evidenceDir, { recursive: true });
     const composePrompt = (fresh: (resumeNote?: string) => string, replyAddendum?: string): string => {
       const addendum = replyAddendum ? `\n\n${replyAddendum}` : "";
@@ -626,7 +706,8 @@ export class RunEngine {
    */
   private async review(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
-    const previous = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.review);
+    const round = store.getRun(runId)!.round;
+    const previous = store.listSteps(runId, round).filter((s) => s.role === STEP_ROLE.review);
     if (previous.some((s) => s.state === STEP_STATE.done)) return;
     if (previous.length >= MAX_STEP_ATTEMPTS) throw new BlockRun(`review was interrupted ${previous.length} times; not rerunning`);
     const run = store.getRun(runId)!;
@@ -647,7 +728,7 @@ export class RunEngine {
       const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
       const before = await this.verifyBaseline(run, worktreePath);
       const diff = await git(worktreePath, ["diff", run.baseSha!]);
-      const { report: verifyReport } = this.latestVerifyReport(runId);
+      const { report: verifyReport } = this.latestVerifyReport(runId, run.round);
       const result = await this.options.runner.run<ReviewReport>({
         stepId: step.id,
         taskId: run.taskId,
@@ -717,15 +798,16 @@ export class RunEngine {
   }
 
   /**
-   * The worktree state the verify step compares against. The run's first verify attempt takes it, after
-   * the dev server is ready, and stores it as an event; every later attempt (after an interruption, a
-   * restart or a reply) reuses it, so an edit made before the interruption is still caught.
+   * The worktree state the verify step compares against. The round's first verify attempt takes it, after
+   * the dev server is ready, and stores it as an event; every later attempt in that round (after an
+   * interruption, a restart or a reply) reuses it, so an edit made before the interruption is still
+   * caught. A new round takes its own, since the earlier round's fixes changed the worktree.
    */
   private async verifyBaseline(run: Run, worktreePath: string): Promise<WorktreeSnapshot> {
     const { store } = this.options;
     const stored = store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
-      .filter((e) => e.kind === ENGINE_EVENT.verifyBaseline && (e.payload as { runId?: number }).runId === run.id)
+      .filter((e) => e.kind === ENGINE_EVENT.verifyBaseline && isEventOfRound(e.payload, run))
       .at(-1);
     if (stored) return (stored.payload as { snapshot: WorktreeSnapshot }).snapshot;
     const snapshot = await snapshotWorktree(worktreePath);
@@ -733,7 +815,7 @@ export class RunEngine {
       projectId: run.projectId,
       taskId: run.taskId,
       kind: ENGINE_EVENT.verifyBaseline,
-      payload: { runId: run.id, snapshot },
+      payload: { runId: run.id, round: run.round, snapshot },
     });
     return snapshot;
   }
@@ -772,13 +854,13 @@ export class RunEngine {
     const problems: string[] = [];
     if (testRun.command.trim() !== command.trim()) problems.push(VERIFY_BLOCK.testCommandMismatch(testRun.command.trim(), command.trim()));
     if (testRun.exitCode !== 0) problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
-    const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId);
+    const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
     const transcript = await checkArtifact(root, testRun.transcript);
     if (!transcript.ok) problems.push(VERIFY_BLOCK.testTranscript(testRun.transcript, transcript.reason));
     else if (NOT_A_TRANSCRIPT.includes(transcript.path)) problems.push(VERIFY_BLOCK.testTranscriptNotAllowed(testRun.transcript));
     else {
       const info = await stat(path.join(root, transcript.path));
-      const firstStart = store.listSteps(step.runId).find((s) => s.role === STEP_ROLE.verify)?.startedAt ?? step.startedAt ?? 0;
+      const firstStart = store.listSteps(step.runId, step.round).find((s) => s.role === STEP_ROLE.verify)?.startedAt ?? step.startedAt ?? 0;
       if (info.size === 0 || info.mtimeMs < firstStart - TRANSCRIPT_MTIME_SLACK_MS) {
         problems.push(VERIFY_BLOCK.testTranscriptStale(testRun.transcript));
       }
@@ -1018,13 +1100,13 @@ export class RunEngine {
   private async runEvidence(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
     const run = store.getRun(runId)!;
-    if (store.listSteps(runId).some((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done)) {
+    if (store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done)) {
       this.setRunState(runId, RUN_STATE.awaitingHuman);
       return;
     }
     const project = store.getProject(run.projectId)!;
     await this.step(runId, STEP_ROLE.evidence, RUN_STATE.evidence, async (step) => {
-      const root = await trustedEvidenceFolder(this.options.factoryHome, runId);
+      const root = await trustedEvidenceFolder(this.options.factoryHome, runId, run.round);
       const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
       const captured = await captureFactoryFiles({
         evidenceRoot: root,
@@ -1033,8 +1115,9 @@ export class RunEngine {
         worktreePath: run.worktreePath!,
         baseSha: run.baseSha!,
       });
-      const { report, status: verify } = this.latestVerifyReport(runId);
-      const results = await buildEvidenceResults(root, taskItems(task), report);
+      const { report, status: verify } = this.latestVerifyReport(runId, run.round);
+      const prefix = evidencePrefix(run.round);
+      const results = await buildEvidenceResults(root, taskItems(task), report, prefix);
       store.replaceEvidenceResults(runId, results);
       await writeEvidenceFile(
         root,
@@ -1046,7 +1129,8 @@ export class RunEngine {
           steps: store.listSteps(runId).filter((s) => s.id !== step.id),
           report,
           verify,
-          results,
+          // evidence.md sits in the round's folder, so its links are relative to that folder.
+          results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
           capturedFiles: captured.files,
         }),
       );
@@ -1067,7 +1151,7 @@ export class RunEngine {
             projectId: run.projectId,
             taskId: run.taskId,
             kind: ENGINE_EVENT.evidenceNotesWritten,
-            payload: { runId },
+            payload: { runId, round: run.round },
           });
         } catch (err) {
           this.options.log?.(`could not append the evidence summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
@@ -1078,16 +1162,16 @@ export class RunEngine {
     this.setRunState(runId, RUN_STATE.awaitingHuman);
   }
 
-  /** Whether an earlier attempt of the evidence step already appended this run's summary to the task notes. */
+  /** Whether an earlier attempt of the evidence step already appended this round's summary to the task notes. */
   private evidenceNotesWritten(run: Run): boolean {
     return this.options.store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
-      .some((e) => e.kind === ENGINE_EVENT.evidenceNotesWritten && (e.payload as { runId?: number }).runId === run.id);
+      .some((e) => e.kind === ENGINE_EVENT.evidenceNotesWritten && isEventOfRound(e.payload, run));
   }
 
-  /** The report saved on the newest finished verify step of the run, and whether it was there and valid. */
-  private latestVerifyReport(runId: number): { report: VerifyReport | undefined; status: VerifyStatus } {
-    const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done);
+  /** The report saved on the newest finished verify step of the run's round, and whether it was there and valid. */
+  private latestVerifyReport(runId: number, round: number): { report: VerifyReport | undefined; status: VerifyStatus } {
+    const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done, round);
     if (stored === undefined) return { report: undefined, status: VERIFY_STATUS.missing };
     const parsed = storedVerifyReportSchema.safeParse(stored);
     if (parsed.success) return { report: parsed.data, status: VERIFY_STATUS.ran };
@@ -1154,6 +1238,28 @@ export class ReplyError extends Error {
     super(message);
     this.name = "ReplyError";
   }
+}
+
+/** Thrown by RunEngine.startRound when a round cannot start. */
+export class RoundError extends Error {
+  constructor(
+    readonly code: RoundErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "RoundError";
+  }
+}
+
+/** Whether an event payload belongs to the run's current round; events written before rounds existed count as round 1. */
+function isEventOfRound(payload: unknown, run: Pick<Run, "id" | "round">): boolean {
+  const p = payload as { runId?: number; round?: number };
+  return p.runId === run.id && (p.round ?? FIRST_ROUND) === run.round;
+}
+
+/** The path prefix of a round's folder inside the evidence folder, such as `round-2/`; empty for round 1. */
+function evidencePrefix(round: number): string {
+  return round === FIRST_ROUND ? "" : `${roundFolderName(round)}/`;
 }
 
 /** Thrown by RunEngine.abortRun and retryRun when the run cannot be aborted. */
