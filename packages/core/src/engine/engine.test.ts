@@ -17,7 +17,14 @@ import {
   RUN_STATE,
   STEP_STATE,
 } from "./constants.js";
-import { ReplyError, RunEngine, type EngineBacklog, type RunEngineOptions } from "./engine.js";
+import {
+  ENGINE_LOG,
+  ReplyError,
+  RunEngine,
+  type EngineBacklog,
+  type EngineLogger,
+  type RunEngineOptions,
+} from "./engine.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
@@ -150,6 +157,20 @@ afterEach(async () => {
   await rm(repo, { recursive: true, force: true });
 });
 
+interface LogLine {
+  level: "info" | "warn" | "error";
+  message: string;
+  fields: Record<string, unknown>;
+}
+
+function recordingLogger(): { logger: EngineLogger; lines: LogLine[] } {
+  const lines: LogLine[] = [];
+  const at = (level: LogLine["level"]) => (message: string, fields: Record<string, unknown> = {}) => {
+    lines.push({ level, message, fields });
+  };
+  return { logger: { info: at("info"), warn: at("warn"), error: at("error") }, lines };
+}
+
 function engine(
   runner: SessionRunner,
   config: Record<string, unknown> = {},
@@ -217,6 +238,88 @@ describe("RunEngine", () => {
     expect(backlog.comments[0]!.text).toBe(`executor: factory ${VERSION}\nrun: ${run.id}\nstarting: worktree`);
     // The ready status is the trigger; factory must never write it.
     expect(backlog.statuses.some((s) => s.status === TEST_STATUSES.ready)).toBe(false);
+  });
+
+  describe("transition log", () => {
+    it("logs every state change and step start and end for a run from queued to awaiting-human", async () => {
+      const run = queue("TASK-30");
+      const { logger, lines } = recordingLogger();
+      const runner = new FakeRunner(() => okResult({ sessionId: "sess-log" }));
+      await engine(runner, {}, undefined, undefined, { logger }).processNext();
+
+      expect(lines.map((l) => `${l.level} ${l.message} ${l.fields.step ?? l.fields.to}`)).toEqual([
+        `info ${ENGINE_LOG.runState} claimed`,
+        `info ${ENGINE_LOG.stepStarted} claim`,
+        `info ${ENGINE_LOG.stepEnded} claim`,
+        `info ${ENGINE_LOG.runState} worktree`,
+        `info ${ENGINE_LOG.stepStarted} worktree`,
+        `info ${ENGINE_LOG.stepEnded} worktree`,
+        `info ${ENGINE_LOG.runState} prepare`,
+        `info ${ENGINE_LOG.stepStarted} prepare`,
+        `info ${ENGINE_LOG.stepEnded} prepare`,
+        `info ${ENGINE_LOG.runState} implement`,
+        `info ${ENGINE_LOG.stepStarted} implement`,
+        `info ${ENGINE_LOG.stepEnded} implement`,
+        `info ${ENGINE_LOG.runState} verify`,
+        `info ${ENGINE_LOG.stepStarted} verify`,
+        `info ${ENGINE_LOG.stepEnded} verify`,
+        `info ${ENGINE_LOG.runState} review`,
+        `info ${ENGINE_LOG.stepStarted} review`,
+        `info ${ENGINE_LOG.stepEnded} review`,
+        `info ${ENGINE_LOG.runState} evidence`,
+        `info ${ENGINE_LOG.stepStarted} evidence`,
+        `info ${ENGINE_LOG.stepEnded} evidence`,
+        `info ${ENGINE_LOG.runState} awaiting-human`,
+      ]);
+      for (const l of lines) expect(l.fields).toMatchObject({ project: "proj", taskId: "TASK-30", runId: run.id });
+      expect(lines[0]!.fields).toMatchObject({ from: "queued", to: "claimed" });
+      const implementEnd = lines.find((l) => l.message === ENGINE_LOG.stepEnded && l.fields.step === "implement")!;
+      expect(implementEnd.fields).toMatchObject({
+        state: "done",
+        sessionId: "sess-log",
+        model: modelsSchema.parse({}).implement,
+      });
+      const claimEnd = lines.find((l) => l.message === ENGINE_LOG.stepEnded && l.fields.step === "claim")!;
+      expect(claimEnd.fields).not.toHaveProperty("sessionId");
+    });
+
+    it("logs the turns of an agent step from the step row", async () => {
+      queue("TASK-31");
+      const { logger, lines } = recordingLogger();
+      const runner = new FakeRunner((input) => {
+        store.recordSessionMetrics(input.stepId, { turns: 7, costUsd: 0.25 });
+        return okResult();
+      });
+      await engine(runner, {}, undefined, undefined, { logger }).processNext();
+      const end = lines.find((l) => l.message === ENGINE_LOG.stepEnded && l.fields.step === "implement")!;
+      expect(end.fields).toMatchObject({ turns: 7, costUsd: 0.25 });
+    });
+
+    it("logs a failed step at error and the blocked run at warn, both with the reason", async () => {
+      const run = queue("TASK-32");
+      const { logger, lines } = recordingLogger();
+      await engine(new FakeRunner(), { worktree: { setup: ["echo broke >&2; exit 3"] } }, undefined, undefined, { logger }).processNext();
+
+      const failed = lines.find((l) => l.message === ENGINE_LOG.stepFailed)!;
+      expect(failed.level).toBe("error");
+      expect(failed.fields).toMatchObject({ step: "prepare", runId: run.id, taskId: "TASK-32", project: "proj" });
+      expect(String(failed.fields.error)).toContain("exited with code 3");
+      const blocked = lines.find((l) => l.message === ENGINE_LOG.runBlocked)!;
+      expect(blocked.level).toBe("warn");
+      expect(blocked.fields).toMatchObject({ step: "prepare", runId: run.id, taskId: "TASK-32", project: "proj" });
+      expect(String(blocked.fields.reason)).toContain("exited with code 3");
+      expect(lines.at(-1)!.fields).toMatchObject({ to: "blocked" });
+    });
+
+    it("logs a run blocked by an agent session failure with its reason", async () => {
+      queue("TASK-33");
+      const { logger, lines } = recordingLogger();
+      const runner = new FakeRunner(() => okResult({ isError: true, error: "boom", exitSubtype: "error_during_execution" }));
+      await engine(runner, {}, undefined, undefined, { logger }).processNext();
+      const blocked = lines.find((l) => l.message === ENGINE_LOG.runBlocked)!;
+      expect(blocked.level).toBe("warn");
+      expect(blocked.fields).toMatchObject({ step: "implement", reason: "boom" });
+    });
   });
 
   describe("prepare step", () => {

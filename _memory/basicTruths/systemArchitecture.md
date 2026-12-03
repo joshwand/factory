@@ -105,7 +105,7 @@ review and flag but nothing acts on the flag yet (no fix loop).
   `--output-format stream-json`). `projects add/remove` edit `config.yml` through the
   yaml Document API, keeping comments; a config watcher reloads it on change and
   publishes the result. Logs: `FACTORY_HOME/logs/factoryd.log` and stdout (a detached
-  factoryd skips stdout). `factory start --detach` (`detach.ts`) first refuses as plain
+  factoryd skips stdout). The engine writes one line per run state change (`run state changed`, with `from` and `to`), step start and end (`step started`, `step ended`, with the step's session ID, model, turns, cost and duration once known), each failed step (`step failed`, error level, with `error`) and each blocked run (`run blocked`, warn level, with `reason`); every line carries `project` (slug), `taskId` and `runId`. `factory start --detach` (`detach.ts`) first refuses as plain
   start does when a live factoryd holds the home, then spawns `process.execPath` with the
   `cli.js` beside the running module (resolved from `import.meta.url`, so restart runs the
   build on disk) and `start`: detached (own session), stdin ignored, stdout and stderr
