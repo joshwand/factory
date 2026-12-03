@@ -1,0 +1,142 @@
+---
+name: verify-factory
+description: Launch a scratch factoryd (the factory daemon) from this checkout and drive it the way a user does, through its web app (board, task page, runs view, reply form, Abort and Retry), the `factory` CLI (start, stop, restart, open, reply, projects) and the HTTP API under /api. Use it to prove a change to packages/daemon, packages/core or packages/web works in the real app, or when a task asks for a live demonstration. Never touches the user's own factoryd on port 4747.
+---
+
+# Verify factory
+
+Everything runs against a scratch instance: its own `FACTORY_HOME`, its own Backlog.md project, its own port. Read `features/README.md` for the per-feature recipes after the first run through Launch, Doctor and Drive.
+
+Run every command from the repo root (the worktree you are verifying). Scripts live in `.claude/skills/verify-factory/scripts/`; `S` below stands for that folder:
+
+```
+S=.claude/skills/verify-factory/scripts
+```
+
+Node is managed by asdf; the scripts add `~/.asdf/shims` to PATH themselves. The browser driver needs the Python package `playwright` and a chromium build (`python3 -c "import playwright"` must succeed; the builds are in `~/Library/Caches/ms-playwright`). It does not use the workspace and adds no dependency to it.
+
+## Launch
+
+```
+$S/launch.sh [--no-build] [--evidence-dir DIR]
+```
+
+What it does, in order:
+
+1. Refuses when a state file already exists (`/tmp/verify-factory/current.env`; run Cleanup first), when an exported `FACTORY_HOME` is `~/.factory`, or when the chosen port is 4747 or already listening. It never uses `FACTORY_HOME` from the environment: it creates `/tmp/verify-factory/runs/<id>/home` and exports that to every `factory` command itself. It never stops or restarts a factoryd it did not start.
+2. Builds the checkout with `pnpm -r build` (skip with `--no-build` only when the build is current; Doctor checks the version).
+3. Creates the scratch project `/tmp/verify-factory/runs/<id>/projects/vf-demo` with `seed-project.sh`: a git repo on `main`, `backlog init`, statuses To Do, Up Next, In Progress, Pending Review, Done, a `factory.yml` (haiku model, `perRunUsd` 0.5, `perStepTurns` 12), and six seed tasks (TASK-1 to TASK-6, one per column, none assigned to `@factory`, so no agent run starts).
+4. Writes `home/config.yml` (`projects`, a free `webPort` from 4800 to 4999, haiku models and the same caps).
+5. Starts `FACTORY_HOME=<home> node packages/daemon/dist/cli.js start --detach`.
+6. Waits up to 60 s for ready, which means `GET /api/projects` answers 200 with the bearer token from `home/factoryd.json`, lists `vf-demo` as enabled, and reports its watcher as `running`. A process that answers is not enough.
+7. Records `RUN_ID`, `ROOT`, `FACTORY_HOME`, `PROJECT`, `PORT`, `PID`, `EVIDENCE_DIR` in the state file. A failed launch copies the daemon logs to `<evidence>/launch-failure-logs/` and runs Cleanup itself.
+
+To run the factory CLI by hand against the scratch home: `. /tmp/verify-factory/current.env; FACTORY_HOME=$FACTORY_HOME node packages/daemon/dist/cli.js <command>`. Never run it without `FACTORY_HOME` pointing at the scratch home: with it unset the CLI talks to `~/.factory`, the user's instance.
+
+Set `VERIFY_FACTORY_BASE` and `VERIFY_FACTORY_STATE` to run two verifications side by side.
+
+## Doctor
+
+```
+$S/doctor.sh
+```
+
+Read-only. Run it first whenever anything looks off, and before every drive. It prints PASS or FAIL per check and exits 1 when any fails:
+
+- `state`: the home is scratch and the port is not 4747.
+- `pid`: the recorded pid is alive and `home/factoryd.json` names the same pid.
+- `version`: the version in `factoryd.json` starts with `git rev-parse --short HEAD` of this checkout (a `-dirty` suffix is fine).
+- `port`: the recorded port is listened on by that pid.
+- `token`: `GET /api/projects` is 200 with the token and 401 without it.
+- `web`: `packages/web/dist/index.html` exists and `GET /` answers 200.
+- `watcher`: `vf-demo` is listed and its watcher is `running`.
+
+A failing `version` means the build or the daemon is stale: Cleanup, then Launch without `--no-build`.
+
+## Drive
+
+Headless Playwright in its own Chromium process (`chromium.launch(headless=True)`); it never attaches to the user's Chrome and uses no debugging port. Do not use chrome-devtools MCP for this. The driver signs in the way a user does: it runs `factory open --print` with the scratch home and opens that URL (`/?token=...`), which sets the session cookie and lands on the board.
+
+```
+$S/drive.py journeys                       # list built-in journeys
+$S/drive.py journey board                  # lanes, columns, sort, Needs you strip
+$S/drive.py journey task-page
+$S/drive.py journey runs
+$S/drive.py journey signin-persistence     # restarts the scratch factoryd
+$S/drive.py journey blocked-run            # after: $S/seed-agent-task.sh blocked   (no spend)
+$S/drive.py journey agent-question         # after: $S/seed-agent-task.sh question  (agent spend)
+$S/drive.py journey agent-question-cli
+$S/drive.py snap /p/vf-demo/t/TASK-5 task5 # sign in, open a path, save screenshot, ARIA snapshot and HTML
+$S/drive.py api /api/runs                  # authenticated API call; --method POST --json '{}' for writes
+```
+
+Each step saves a full-page PNG and an ARIA snapshot, logs PASS or FAIL lines to `<journey>.log`, and exits 1 on the first failure.
+
+Stable handles taken from `packages/web/src` (there are no `data-testid` attributes; use these):
+
+| What | Handle |
+|---|---|
+| App title | heading level 1 named `factory` |
+| Navigation | links `Board`, `Runs`; project select labelled `Project` |
+| Routes | `/` board, `/p/<slug>` one project's board, `/p/<slug>/t/<TASK-ID>` task page (`?run=<id>` a specific run, `?artifact=<path>` an evidence file), `/runs` runs view, `/?sort=priority` or `updated` |
+| Board columns | `section.column` with `aria-label` equal to the status name (role listitem inside a role list `.lane`) |
+| Cards | `li.card`, title `.card-title`, id link `a.task-id`, run chip `.card-run .chip` |
+| Sort | select labelled `Sort` with options Backlog order, Priority, Recently updated |
+| Needs you strip | region labelled `Needs you`, heading `Needs you (N)` |
+| Task page | `.task-header h2`; level 3 headings `Run`, `Evidence`, `Diff`, `Description`, `Steps`, `Questions`, `Decisions`; checkboxes named by the criterion text |
+| Reply form | textarea labelled `Your reply`, button `Send`, confirmation role `status` containing `Reply sent` |
+| Blocked run | group labelled `Blocked run actions`, text `Blocked because`, buttons `Abort` and `Retry` |
+| Evidence and diff | region labelled `Evidence`, region labelled `Diff`, `details.diff-file`, `.diff-line-add` and `.diff-line-del` |
+| Runs table | `table.runs`, columns Project, Task, State, Step, Elapsed, Cost |
+| Errors | `.error-banner` (role alert) at the top of the app |
+
+To write a new journey, import the helpers from `drive.py` (`Run`, `Page`, `with_browser`) or copy a journey function into the file and register it in `JOURNEYS`. Where a handle is missing, say so in the feature file's Gotchas; do not add `data-testid` attributes or Playwright to the workspace without asking.
+
+## Evidence
+
+Proof standards:
+
+- Exercise the real user path: the browser, the `factory` CLI or the HTTP API with the token. Do not write to `state.db`, call engine functions, or edit task files to fake a state the user could not reach.
+- Capture the action and the resulting state, not only the final screen: a screenshot before and after, the ARIA snapshot, and the API response that backs it.
+- Check the side effects next to the screen: Backlog task files (`<project>/backlog/tasks/*.md`), store rows (`sqlite3 -readonly <home>/state.db "select id, task_id, state from runs"`; tables are `runs`, `steps`, `questions`, `decisions`, `events`, `evidence_results`, `task_snapshots`), and git refs (`git -C <project> branch --list 'factory/*'`, `git -C <project> worktree list`).
+- A dry run or a seeded state proves only what you observed it do. Say which entry point you used; do not report a skipped entry point as covered by another.
+- If a journey's precondition is missing (for example no agent run available), report the failure and the missing precondition. Do not weaken the journey.
+
+Where artifacts go: the evidence folder. By default `/tmp/verify-factory/evidence/<run id>`, printed by Launch and stored as `EVIDENCE_DIR` in the state file. Choose another with `launch.sh --evidence-dir DIR` or `drive.py --evidence-dir DIR ...`. The folder must be outside the scratch root; both scripts refuse otherwise. Cleanup never deletes it. Copy what you need into the task's own evidence folder before you finish.
+
+## Cleanup
+
+```
+$S/cleanup.sh
+```
+
+Run it after every verification, and after every failed attempt. It reads the state file and:
+
+1. Checks that the recorded pid is alive and that `home/factoryd.json` names that same pid. If another pid is running, it leaves that process alone and exits 1.
+2. Runs `factory stop` with the scratch `FACTORY_HOME`. Only if that fails does it send SIGTERM to that one pid. It never kills by process name.
+3. Removes the scratch root (home, project, worktrees under `home/worktrees`) and the state file.
+4. Leaves the evidence folder in place.
+
+Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the root `/tmp/verify-factory/runs/<id>` is gone, and `ls <evidence dir>` still lists your files. The user's factoryd (`~/.factory/factoryd.json`, port 4747) must be unchanged.
+
+## Helpers
+
+| Script | Invocation | Purpose |
+|---|---|---|
+| `launch.sh` | `$S/launch.sh [--no-build] [--evidence-dir DIR]` | Build, create scratch home and project, start, wait for ready |
+| `doctor.sh` | `$S/doctor.sh` | Read-only health check, exit 1 on any failure |
+| `drive.py` | `$S/drive.py journey NAME`, `snap PATH NAME`, `api PATH` | Headless Playwright journeys, snapshots, API calls |
+| `seed-agent-task.sh` | `$S/seed-agent-task.sh question\|blocked` | Create a task that starts an agent run (`question` spends about $0.2, `blocked` is free) |
+| `cleanup.sh` | `$S/cleanup.sh` | Stop our factoryd, remove scratch state, keep evidence |
+| `seed-project.sh` | `$S/seed-project.sh <new dir>` | Called by launch; creates the scratch Backlog project |
+| `lib.sh` | sourced by the others | Constants (ports, timeouts, models, caps) and guards |
+
+Every script prints its usage with `--help`. Constants (port range, timeouts, model, caps, default evidence location) are at the top of `lib.sh` and `drive.py`.
+
+## Agent runs and cost
+
+A run starts when a task is in `Up Next` and assigned to `@factory`. The scratch project uses `claude-haiku-4-5` for every role, `perRunUsd: 0.5` and `perStepTurns: 12`. Seen on this repo: the `question` task reaches awaiting-human after about 30 s and $0.09; after the reply the run continues through implement and verify and had cost about $0.21 when it was torn down mid-verify. The cap stops a run at $0.50. The `blocked` task costs nothing because worktree setup fails before any agent starts. Tear the instance down as soon as the proof is captured to stop spend.
+
+## Unverified here
+
+The skill was proved on macOS with asdf Node and Python Playwright. A fresh machine needs `pnpm install`, the `backlog` CLI on PATH, `sqlite3`, `lsof`, `curl`, and `pip install playwright` plus `playwright install chromium`.
