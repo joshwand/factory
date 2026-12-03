@@ -2,7 +2,7 @@ import { mkdir, stat } from "node:fs/promises";
 import path from "node:path";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
-import type { Budgets, Models, ProjectConfig } from "../config/schema.js";
+import { sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
 import { git } from "../git/exec.js";
 import { buildGuardHook } from "../guard/hook.js";
@@ -32,6 +32,8 @@ import {
   NOT_A_TRANSCRIPT,
   ABORT_ERROR_CODE,
   REPLY_ERROR_CODE,
+  REVIEW_BLOCK,
+  REVIEW_TOOLS,
   RESUMABLE_RUN_STATES,
   RUN_ABORTED_EVENT,
   RUN_REPLIED_EVENT,
@@ -83,6 +85,7 @@ import {
   implementSummarySchema,
   type ImplementSummary,
 } from "./prompt.js";
+import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, type ReviewReport } from "./review.js";
 import { taskItems } from "./task-items.js";
 import { storedVerifyReportSchema, verifyReportSchema, type VerifyReport } from "./verify-report.js";
 
@@ -290,6 +293,8 @@ export class RunEngine {
       if (await this.implement(initial.id, ctx)) {
         currentStep = STEP_ROLE.verify;
         if (await this.verify(initial.id, ctx)) {
+          currentStep = STEP_ROLE.review;
+          await this.review(initial.id, ctx);
           currentStep = STEP_ROLE.evidence;
           await this.runEvidence(initial.id, ctx);
         }
@@ -560,6 +565,74 @@ export class RunEngine {
           await devServer?.stop();
         }
       },
+    });
+  }
+
+  /**
+   * The review step: a session on the review model that reads the task, the plan, the diff against base
+   * and the verify results, and returns a markdown review with one blocking flag. It gets read-only
+   * tools and no MCP servers (so it cannot ask a question either); factory still compares the worktree
+   * before and after. The review is saved on the step row and its summary goes to the task notes.
+   * A finished review is not rerun.
+   */
+  private async review(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const previous = store.listSteps(runId).filter((s) => s.role === STEP_ROLE.review);
+    if (previous.some((s) => s.state === STEP_STATE.done)) return;
+    if (previous.length >= MAX_STEP_ATTEMPTS) throw new BlockRun(`review was interrupted ${previous.length} times; not rerunning`);
+    const run = store.getRun(runId)!;
+    const models = ctx.config.models ?? this.options.models;
+    if (sameModelName(models.review, models.implement)) throw new BlockRun(REVIEW_BLOCK.sameModel(models.review));
+    const budgets = { ...this.options.budgets, ...ctx.config.budgets };
+    const remainingUsd = budgets.perRunUsd - store.getRunCostUsd(runId);
+    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
+    const worktreePath = run.worktreePath!;
+    const limits: SessionLimits = {
+      maxTurns: budgets.perStepTurns,
+      maxBudgetUsd: remainingUsd,
+      wallClockMs: minutesToMs(budgets.perStepMinutes),
+    };
+
+    await this.step(runId, STEP_ROLE.review, RUN_STATE.review, async (step) => {
+      store.updateStep(step.id, { model: models.review });
+      const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
+      const before = await this.verifyBaseline(run, worktreePath);
+      const diff = await git(worktreePath, ["diff", run.baseSha!]);
+      const { report: verifyReport } = this.latestVerifyReport(runId);
+      const result = await this.options.runner.run<ReviewReport>({
+        stepId: step.id,
+        taskId: run.taskId,
+        step: STEP_ROLE.review,
+        title: task.title,
+        prompt: buildReviewPrompt({
+          task,
+          baseSha: run.baseSha!,
+          diff,
+          verifyReport,
+          resumeNote: previous.length > 0 ? INTERRUPTED_NOTE : undefined,
+        }),
+        cwd: worktreePath,
+        model: models.review,
+        extraEnvAllow: ctx.config.worktree.envAllow,
+        outputSchema: reviewReportSchema,
+        tools: [...REVIEW_TOOLS],
+        mcpServers: {},
+        limits,
+        signal: this.abort?.signal,
+      });
+      if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+      const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
+      const reason = failureReason(result);
+      if (reason) throw new BlockRun(problem ? `${reason}; ${problem}` : reason);
+      if (problem) throw new BlockRun(problem);
+      const output = result.output;
+      if (output?.ok !== true) throw new BlockRun(REVIEW_BLOCK.noReview(output && !output.ok ? output.message : undefined));
+      store.saveStepOutput(step.id, output.value);
+      try {
+        await ctx.backlog.appendNotes(run.taskId, formatReviewNotes(runId, models.review, output.value));
+      } catch (err) {
+        this.options.log?.(`could not append the review summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
+      }
     });
   }
 

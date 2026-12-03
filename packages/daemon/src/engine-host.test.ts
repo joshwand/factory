@@ -39,12 +39,19 @@ const verifyResult: SessionResult = {
   output: { ok: true, value: { writeUp: "verified", criteria: [], checks: [] } },
 };
 
+/** What a review session returns: a valid review that blocks nothing. */
+const reviewResult: SessionResult = {
+  ...okResult,
+  output: { ok: true, value: { review: "Looks fine.", blocking: false, summary: "Nothing blocks merging." } },
+};
+
 class FakeRunner implements SessionRunner {
-  /** Inputs of implement sessions; verify sessions answer with an empty report and are not recorded. */
+  /** Inputs of implement sessions; verify and review sessions answer with canned results and are not recorded. */
   inputs: SessionRunInput[] = [];
   constructor(private readonly behavior: (input: SessionRunInput) => Promise<SessionResult> = async () => okResult) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
     if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "review") return reviewResult as SessionResult<T>;
     this.inputs.push(input as SessionRunInput);
     return (await this.behavior(input as SessionRunInput)) as SessionResult<T>;
   }

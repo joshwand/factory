@@ -11,7 +11,9 @@ import {
   OLD_VERIFY_APP_MCP_MESSAGE,
   OLD_VERIFY_LIST_MESSAGE,
   URL_PORT_NEEDS_START_MESSAGE,
+  globalConfigSchema,
   projectConfigSchema,
+  REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE,
   resolveFactoryHome,
   substitutePort,
 } from "./index.js";
@@ -246,6 +248,19 @@ describe("loadProject", () => {
     expect(withoutVerify.models?.verify).toBeUndefined();
     const withVerify = projectConfigSchema.parse({ statusMap, models: { verify: "v" } });
     expect(withVerify.models).toMatchObject({ verify: "v", implement: "sonnet" });
+  });
+
+  it("rejects a review model equal to the implement model, in a project block and the global models", () => {
+    const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
+    const project = projectConfigSchema.safeParse({ statusMap, models: { implement: "opus", review: "opus" } });
+    expect(project.success).toBe(false);
+    expect(!project.success && project.error.issues[0]).toMatchObject({ path: ["models", "review"], message: REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE });
+    expect(projectConfigSchema.safeParse({ statusMap, models: { implement: "Opus ", review: "opus" } }).success).toBe(false);
+    // The defaults conflict when only the implement model is set to the default review model.
+    expect(projectConfigSchema.safeParse({ statusMap, models: { implement: "opus" } }).success).toBe(false);
+    expect(globalConfigSchema.safeParse({ models: { review: "sonnet" } }).success).toBe(false);
+    expect(globalConfigSchema.safeParse({ models: { implement: "haiku", review: "opus" } }).success).toBe(true);
+    expect(globalConfigSchema.safeParse({}).success).toBe(true);
   });
 
   it("loads other projects when one is invalid", async () => {

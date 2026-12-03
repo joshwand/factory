@@ -12,13 +12,27 @@ export const DEFAULT_TRIGGER_ASSIGNEE = "@factory";
 export const statusRoleSchema = z.enum(STATUS_ROLES);
 export type StatusRole = z.infer<typeof statusRoleSchema>;
 
-export const modelsSchema = z.object({
-  implement: z.string().min(1).default("sonnet"),
-  review: z.string().min(1).default("opus"),
-  fix: z.string().min(1).default("sonnet"),
-  /** The verify step's model; the implement model when unset. */
-  verify: z.string().min(1).optional(),
-});
+/** Shown when the reviewer and implementer models are the same. */
+export const REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE =
+  "models.review must differ from models.implement: the review is an adversarial read by a different model";
+
+/** Whether two model names are the same once case and surrounding spaces are ignored. */
+export function sameModelName(a: string, b: string): boolean {
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+export const modelsSchema = z
+  .object({
+    implement: z.string().min(1).default("sonnet"),
+    review: z.string().min(1).default("opus"),
+    fix: z.string().min(1).default("sonnet"),
+    /** The verify step's model; the implement model when unset. */
+    verify: z.string().min(1).optional(),
+  })
+  .refine((models) => !sameModelName(models.implement, models.review), {
+    message: REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE,
+    path: ["review"],
+  });
 export type Models = z.infer<typeof modelsSchema>;
 
 export const budgetsSchema = z.object({

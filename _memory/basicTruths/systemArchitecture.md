@@ -7,11 +7,11 @@ This file records implemented behavior; keep approved plans in the design doc.
 Implemented so far: library modules in `packages/core` and the `factoryd` process
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
-run engine takes each run through claim, worktree, prepare, implement, verify and evidence to
-awaiting-human. An agent can ask the operator a question and wait for a reply sent
+run engine takes each run through claim, worktree, prepare, implement, verify, review and evidence
+to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
-POST routes for replies, abort and retry) and the web app's board and runs views. There is no
-review step yet.
+POST routes for replies, abort and retry) and the web app's board and runs views. The review step stores its
+review and flag but nothing acts on the flag yet (no fix loop).
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -23,7 +23,10 @@ review step yet.
   be one of the project's statuses. An invalid project comes back disabled with typed
   errors naming file and field; other projects still load. Per-project `models` and
   `budgets` are not merged with the global ones by the loader. `models.verify` is
-  optional and the engine falls back to the same block's `implement` model. `verify`
+  optional and the engine falls back to the same block's `implement` model. A `models`
+  block whose `review` equals its `implement` (compared trimmed and case-insensitive,
+  defaults included) is rejected with `REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE`, in
+  global and project config; the review step re-checks it and blocks the run. `verify`
   is `{tests?: string, app?: {start?: string, url: string, instructions?: string}}`
   (an old list-shaped `verify` is rejected with a message saying so; `url` is
   required when `app` is given, and a `{port}` in it needs `start`; `verify`, `verify.app`
@@ -122,7 +125,7 @@ review step yet.
   `openDatabaseReadOnly` (never creates the file, never migrates, so a newer build on disk
   does not migrate the database under the running daemon) and polls every 2 s with
   `listActiveWork` until no step is in state `running` and no run is in a mid-flight state
-  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, verify, evidence), so a
+  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, verify, review, evidence), so a
   run between two steps is not interrupted. It prints the work it waits for (run id, task,
   and step role or `run state <state>`) once and a "still waiting" line each minute; after
   the timeout (default 30m) it fails naming them and mentioning `--now`, leaving factoryd
@@ -522,7 +525,24 @@ review step yet.
   first verify attempt started, or is `dev-server.log` or `verification-plan.md`, blocks the run. In verify
   mode the guard hook also denies writes to `verification-plan.md`. The dev server is stopped in a `finally` and on engine stop. When verify
   blocks, the evidence step does not run. On a resumed session after a reply the dev server is
-  started again and the reply prompt says its URL changed. Then the `evidence` step runs (run state `evidence`, plain
+  started again and the reply prompt says its URL changed. After verify the `review` step runs
+  (`RunEngine.review`, run state `review`, role `review`, model `models.review`; no question
+  server, so it cannot ask; it is not an askable step). It is a session in the worktree with
+  `tools: REVIEW_TOOLS` (Read, Grep, Glob; the SDK `tools` option removes every other built-in),
+  `mcpServers: {}` and no guard hook, so it cannot change the worktree; the same worktree
+  comparison as verify (against the stored baseline) still blocks the run if it did. The
+  prompt (`buildReviewPrompt` in `engine/review.ts`) has the task, numbered acceptance criteria and
+  DoD, the task's implementation plan field with a pointer to `verification-plan.md`, the verify
+  results (`formatVerifyResults`: write-up capped at `REVIEW_VERIFY_WRITEUP_MAX_CHARS`, per-item
+  results, checks, test rerun), the diff against `baseSha` (capped like verify's), and five jobs:
+  check the diff against the task, check CLAUDE.md and AGENTS.md, call out unrequested changes,
+  note what the plan missed, look for bugs. Output is `reviewReportSchema` `{review (markdown),
+  blocking (boolean), summary}`; it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
+  appends `Review of run N by <model>: blocks merging | nothing blocks merging` plus the summary to
+  the task notes. A failed session, a limit, a missing or invalid report or a changed worktree
+  blocks the run; a done review step is never rerun, an interrupted one reruns with the
+  interruption note (at most `MAX_STEP_ATTEMPTS` steps). Nothing reads `blocking` yet.
+  Then the `evidence` step runs (run state `evidence`, plain
   code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds
   after the engine is built). It (1) empties and refills `<evidence>/factory/` with
   `git-log.txt` (`git log --oneline <base>..HEAD`), `diffstat.txt`, `git-status.txt` and a copy of the prepare logs
