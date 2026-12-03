@@ -67,6 +67,12 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   dependencies besides React: `marked` (markdown) and `dompurify` (HTML sanitizing).
 - `spikes/`: throwaway experiments outside the workspace, each with its own
   package.json.
+- `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,
+  Doctor, Drive, Evidence, Cleanup, Helpers), `scripts/` (`launch.sh`, `doctor.sh`, `cleanup.sh`,
+  `seed-project.sh`, `seed-agent-task.sh`, `drive.py` Python Playwright journeys, `lib.sh`), and
+  `features/` (README index plus board, task page, runs view, agent question reply, abort and retry,
+  sign-in persistence). It starts a scratch factoryd with its own FACTORY_HOME, project and port
+  under `/tmp/verify-factory` and never touches the user's instance on 4747.
 - `backlog/`: this project's own tasks (Backlog.md).
 - `_memory/`: durable project context. `basicTruths/` first, designs and reference
   notes in `knowledgeBase/`, session handoffs in `currentState/`.
