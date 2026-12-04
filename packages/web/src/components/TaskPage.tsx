@@ -1,9 +1,11 @@
+import { ApproveAction, MergeStatus } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
+import { DONE_STATE } from "../lib/runs.js";
 import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
@@ -185,6 +187,8 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         <h3>Run</h3>
         {shown === undefined ? <p className="muted">{NO_RUNS_MESSAGE}</p> : <RunFacts run={runData.kind === "ready" ? runData.data.run : shown} now={now} steps={runData.kind === "ready" ? runData.data.steps : undefined} />}
         {shownRun !== undefined ? <BlockedActions runId={shownRun.id} state={shownRun.state} reason={shownRun.outcome} onDone={() => reloadRun()} /> : null}
+        {shownRun !== undefined ? <ApproveAction runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
+        {shownRun !== undefined ? <MergeStatus state={shownRun.state} merge={runData.kind === "ready" ? runData.data.merge : undefined} steps={runData.kind === "ready" ? runData.data.steps : undefined} testLogHref={artifactHref} /> : null}
         {task.refreshError !== undefined ? <p className="error">Could not refresh the task: {task.refreshError}</p> : null}
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
@@ -227,7 +231,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           </section>
           <section className="task-section">
             <h3>Diff</h3>
-            <DiffView runId={shown.id} reloadKey={contentKey} />
+            <DiffView runId={shown.id} reloadKey={contentKey} branchRemoved={shownRun?.state === DONE_STATE && runData.kind === "ready" && runData.data.merge?.status === "merged"} />
           </section>
         </>
       ) : null}

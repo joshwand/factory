@@ -203,3 +203,18 @@ describe("merge-plan writes", () => {
     expect(await adapter.flushHeld()).toMatchObject({ flushed: 0, remaining: 1 });
   });
 });
+
+describe("checkItems", () => {
+  it("passes each number as --check-ac or --check-dod in one edit", async () => {
+    const { adapter, calls } = scripted([]);
+    expect(await adapter.checkItems("TASK-1", { ac: [1, 3], dod: [2] })).toEqual({ status: "applied" });
+    const edit = calls.find((c) => c.file === "backlog")!;
+    expect(edit.args).toEqual(["task", "edit", "TASK-1", "--check-ac", "1", "--check-ac", "3", "--check-dod", "2"]);
+  });
+
+  it("makes no call when there is nothing to check", async () => {
+    const { adapter, calls } = scripted([]);
+    expect(await adapter.checkItems("TASK-1", { ac: [], dod: [] })).toEqual({ status: "applied" });
+    expect(calls).toEqual([]);
+  });
+});

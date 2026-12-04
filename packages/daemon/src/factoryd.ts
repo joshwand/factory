@@ -107,6 +107,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       reply: (runId, text) => engine!.reply(runId, text),
       abort: (runId, actor) => engine!.abortRun(runId, actor),
       retry: (runId, actor) => engine!.retryRun(runId, actor),
+      approve: (runId, actor) => engine!.approveRun(runId, actor),
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
       log,
     });

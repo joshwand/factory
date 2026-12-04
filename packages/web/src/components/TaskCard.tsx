@@ -1,3 +1,4 @@
+import { ApproveAction } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
 import { formatCost } from "../lib/format.js";
 import { priorityBadge } from "../lib/kanban.js";
@@ -31,6 +32,7 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
         </div>
       ) : null}
       {run ? <BlockedActions runId={run.id} state={run.state} reason={run.outcome} /> : null}
+      {run ? <ApproveAction runId={run.id} state={run.state} openQuestion={run.openQuestion === true} /> : null}
       {task.hold ? (
         <div className="hold">
           Held ({task.hold.kind}): {task.hold.message}

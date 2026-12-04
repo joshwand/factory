@@ -10,3 +10,4 @@ export * from "./review.js";
 export * from "./plan-file.js";
 export * from "./task-items.js";
 export * from "./verify-report.js";
+export * from "./merge.js";

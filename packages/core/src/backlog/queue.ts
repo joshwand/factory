@@ -7,7 +7,9 @@ export type WriteOp =
   /** Merges one run's verification plan into the task's current plan when the write is applied. */
   | { kind: "merge-plan"; taskId: string; runId: number; text: string }
   | { kind: "append-notes"; taskId: string; text: string }
-  | { kind: "set-final-summary"; taskId: string; text: string };
+  | { kind: "set-final-summary"; taskId: string; text: string }
+  /** Checks acceptance criteria and Definition of Done items by their 1-based numbers. */
+  | { kind: "check-items"; taskId: string; ac: readonly number[]; dod: readonly number[] };
 
 export interface QueuedWrite {
   /** Unique, increasing in enqueue order. */

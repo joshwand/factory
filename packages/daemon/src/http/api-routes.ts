@@ -1,17 +1,24 @@
 import {
   ABORT_ERROR_CODE,
+  APPROVE_ERROR_CODE,
   AbortError,
+  ApproveError,
   BacklogAdapter,
   ExecTimeoutError,
   type ExecFn,
+  MERGED_BRANCH_PARENT,
+  type MergeStepOutput,
   type Project,
   type Run,
   type Store,
   REPLY_ERROR_CODE,
   ReplyError,
+  STEP_ROLE,
+  STEP_STATE,
   TERMINAL_RUN_STATES,
   diffRun,
   gitRaw,
+  hasReplyableQuestion,
   loadProject,
   replyableQuestions,
 } from "@factory/core";
@@ -20,7 +27,7 @@ import { STATUS } from "./auth.js";
 import { type Logger, silentLogger } from "../logger.js";
 import { listEvidence, openEvidenceFile, streamEvidence, trustedEvidenceRoot, warnRefusedOnce } from "./evidence.js";
 import type { SseFilter, SseHub } from "./events.js";
-import { HttpError, type Router, readJsonBody } from "./router.js";
+import { HttpError, type Router, readJsonBody, readOptionalJsonBody } from "./router.js";
 import { type TranscriptFinder, createTranscriptFinder } from "./transcripts.js";
 
 export const API_PREFIX = "/api";
@@ -112,8 +119,15 @@ export type AbortFn = (runId: number, actor: string) => Promise<void>;
 /** Aborts a blocked run and queues a fresh run for its task (RunEngine.retryRun); resolves with the fresh run. */
 export type RetryFn = (runId: number, actor: string) => Promise<Run>;
 
-/** Recorded as the actor of an abort or retry made from the web app. */
+/** Approves an awaiting-human run (RunEngine.approveRun); resolves once the run is merging. */
+export type ApproveFn = (runId: number, actor: string) => Promise<void>;
+
+/** Recorded as the actor of an abort, retry or approve made from the web app. */
 export const WEB_ACTOR = "web";
+/** Recorded as the actor of an approve made with `factory approve`. */
+export const CLI_ACTOR = "cli";
+/** The actors a POST /api/runs/:id/approve body may name; without a body the actor is the web app. */
+export const APPROVE_ACTORS: readonly string[] = [WEB_ACTOR, CLI_ACTOR];
 
 /** Largest accepted JSON body for POST routes. */
 export const MAX_REPLY_BODY_BYTES = 64 * 1024;
@@ -130,6 +144,13 @@ const ABORT_STATUS: Record<string, number> = {
   [ABORT_ERROR_CODE.notFound]: STATUS.notFound,
   [ABORT_ERROR_CODE.notBlocked]: STATUS.conflict,
   [ABORT_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
+const APPROVE_STATUS: Record<string, number> = {
+  [APPROVE_ERROR_CODE.notFound]: STATUS.notFound,
+  [APPROVE_ERROR_CODE.notAwaitingHuman]: STATUS.conflict,
+  [APPROVE_ERROR_CODE.openQuestion]: STATUS.conflict,
+  [APPROVE_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
 export interface ApiDeps {
@@ -154,6 +175,8 @@ export interface ApiDeps {
   abort?: AbortFn;
   /** Answers POST /api/runs/:id/retry; without it that route answers 503. */
   retry?: RetryFn;
+  /** Answers POST /api/runs/:id/approve; without it that route answers 503. */
+  approve?: ApproveFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -177,6 +200,8 @@ export interface RunSummary {
   outcome: string | null;
   branch: string | null;
   currentStepRole: string | null;
+  /** True while the run waits on an unanswered operator question, so Approve is not offered. */
+  openQuestion: boolean;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -196,6 +221,16 @@ function projectBySlug(store: Store, slug: string, isConfigured: (mainPath: stri
 function validTaskId(taskId: string): string {
   if (!TASK_ID_PATTERN.test(taskId)) throw new HttpError(STATUS.badRequest, "invalid-task-id", `invalid task id: ${taskId}`);
   return taskId;
+}
+
+/** The actor an approve request names in its optional JSON body; the web app when there is no body. */
+function approveActor(body: unknown): string {
+  if (body === undefined) return WEB_ACTOR;
+  const actor = typeof body === "object" && body !== null ? (body as { actor?: unknown }).actor : undefined;
+  if (typeof actor !== "string" || !APPROVE_ACTORS.includes(actor)) {
+    throw new HttpError(STATUS.badRequest, "bad-request", `body must be JSON {"actor": ${APPROVE_ACTORS.map((a) => `"${a}"`).join(" | ")}} or empty`);
+  }
+  return actor;
 }
 
 function validRunId(raw: string): number {
@@ -219,6 +254,7 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     outcome: run.outcome,
     branch: run.branch,
     currentStepRole: steps.at(-1)?.role ?? null,
+    openQuestion: hasReplyableQuestion(store, run),
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     elapsedMs: Math.max(0, end - run.createdAt),
@@ -328,6 +364,16 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     };
   });
 
+  /** The run's latest finished merge step output, if it has one. */
+  const latestMergeOutput = (runId: number): MergeStepOutput | undefined =>
+    store.latestStepOutput(runId, STEP_ROLE.merge, STEP_STATE.done) as MergeStepOutput | undefined;
+
+  /** The run's merge output when its latest merge step merged the branch into base. */
+  const mergedOutput = (runId: number): Extract<MergeStepOutput, { status: "merged" }> | undefined => {
+    const output = latestMergeOutput(runId);
+    return output?.status === "merged" ? output : undefined;
+  };
+
   const runDetail = async (id: number) => {
     const run = store.getRun(id);
     if (!run) throw notFound("run", String(id));
@@ -338,6 +384,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       steps: await Promise.all(
         store.listSteps(id).map(async (step) => ({ ...step, transcriptPath: await findTranscript(step.sessionId) })),
       ),
+      merge: latestMergeOutput(id) ?? null,
       findings: store.listFindings(id),
       evidenceResults: store.listEvidenceResults(id),
       decisions: store.listDecisions(id),
@@ -396,6 +443,21 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     return { ...(await runDetail(id)), newRunId: fresh.id };
   });
 
+  router.post(`${API_PREFIX}/runs/:id/approve`, async ({ req, params }) => {
+    const id = validRunId(params.id!);
+    const body = await readOptionalJsonBody(req, MAX_REPLY_BODY_BYTES);
+    const actor = approveActor(body);
+    const approve = deps.approve;
+    if (!approve) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    try {
+      await approve(id, actor);
+    } catch (err) {
+      if (err instanceof ApproveError) throw new HttpError(APPROVE_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
+    return runDetail(id);
+  });
+
   router.get(`${API_PREFIX}/runs/:id/diff`, async ({ params }) => {
     const run = runById(params.id!);
     const project = store.getProject(run.projectId);
@@ -403,7 +465,9 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!existsSync(project.mainPath)) {
       throw new HttpError(STATUS.conflict, "project-unavailable", `main checkout ${project.mainPath} does not exist`);
     }
-    if (run.branch === null || !(await branchExists(project.mainPath, run.branch))) {
+    const merged = mergedOutput(run.id);
+    const branchPresent = run.branch !== null && (await branchExists(project.mainPath, run.branch));
+    if (!branchPresent && merged === undefined) {
       throw new HttpError(STATUS.conflict, "branch-missing", `run ${run.id} has no branch in ${project.mainPath}`);
     }
     const baseBranch = await resolveBaseBranch(project);
@@ -415,9 +479,10 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     }
     const diff = await diffRun({
       mainCheckout: project.mainPath,
-      branch: run.branch,
+      branch: run.branch ?? "",
       baseBranch,
       ...(run.baseSha ? { baseSha: run.baseSha } : {}),
+      ...(!branchPresent && merged ? { headCommit: `${merged.mergeSha}${MERGED_BRANCH_PARENT}` } : {}),
     });
     return { mergeBase: diff.mergeBase, files: diff.files, unified: diff.unified };
   });

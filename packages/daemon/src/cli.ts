@@ -8,6 +8,14 @@ import { InstanceAlreadyRunningError, stopInstance } from "./instance.js";
 import { logFilePath } from "./logger.js";
 import { OPEN_COMMAND_NAME, OPEN_PRINT_FLAG, OpenCommandError, runOpenCommand } from "./open.js";
 import { DEFAULT_PRUNE_MAX_AGE_MS, DurationError, formatDuration, parseDuration, pruneWorktrees } from "./prune.js";
+import {
+  APPROVE_COMMAND_NAME,
+  APPROVE_NO_WAIT_FLAG,
+  APPROVE_WAIT_TIMEOUT_FLAG,
+  ApproveCommandError,
+  DEFAULT_APPROVE_WAIT_TIMEOUT_MS,
+  runApproveCommand,
+} from "./approve.js";
 import { REPLY_COMMAND_NAME, ReplyCommandError, runReplyCommand } from "./reply.js";
 import {
   DEFAULT_RESTART_WAIT_TIMEOUT_MS,
@@ -30,6 +38,10 @@ const USAGE = `usage: factory <command>
                                 from the current build
   ${OPEN_COMMAND_NAME} [--${OPEN_PRINT_FLAG}]                open the web app (--${OPEN_PRINT_FLAG} only prints its URL)
   ${REPLY_COMMAND_NAME} <run-id> <text...>       answer a run's open question (a lone - as the text reads stdin)
+  ${APPROVE_COMMAND_NAME} <run-id> [--${APPROVE_NO_WAIT_FLAG}] [--${APPROVE_WAIT_TIMEOUT_FLAG} <duration>]
+                                approve an awaiting-human run and wait for the merge (--${APPROVE_NO_WAIT_FLAG}
+                                returns once merging starts; default timeout ${formatDuration(DEFAULT_APPROVE_WAIT_TIMEOUT_MS)});
+                                exits non-zero when the merge is refused
   projects add <path>           add a project to config.yml
   projects list                 list configured projects
   projects remove <path>        remove a project from config.yml
@@ -149,6 +161,28 @@ async function main(argv: string[]): Promise<void> {
         process.stdout.write(`${line}\n`);
       } catch (err) {
         if (err instanceof ReplyCommandError) fail(err.message);
+        throw err;
+      }
+      return;
+    }
+    case APPROVE_COMMAND_NAME: {
+      const args = [sub, ...rest].filter((a): a is string => a !== undefined);
+      const { values, positionals } = parseCommandArgs({
+        args,
+        allowPositionals: true,
+        options: { [APPROVE_NO_WAIT_FLAG]: { type: "boolean" }, [APPROVE_WAIT_TIMEOUT_FLAG]: { type: "string" } },
+      });
+      const waitTimeout = values[APPROVE_WAIT_TIMEOUT_FLAG];
+      try {
+        const text = await runApproveCommand({
+          home,
+          args: positionals,
+          noWait: values[APPROVE_NO_WAIT_FLAG] === true,
+          waitTimeoutMs: waitTimeout ? parseDurationFlag(APPROVE_WAIT_TIMEOUT_FLAG, waitTimeout) : DEFAULT_APPROVE_WAIT_TIMEOUT_MS,
+        });
+        process.stdout.write(`${text}\n`);
+      } catch (err) {
+        if (err instanceof ApproveCommandError) fail(err.message);
         throw err;
       }
       return;

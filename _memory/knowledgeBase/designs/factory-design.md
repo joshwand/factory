@@ -315,18 +315,26 @@ stateDiagram-v2
   a round to show in the web app is left to TASK-29.
 - **evidence**: assembles the bundle, appends its summary to the task notes, sets
   the task to `review` (Pending Review).
-- **merge**: on Approve, if base moved since the last verify, factory syncs and
-  reruns verify and review first. It then merges the branch into base with a merge
-  commit (`--no-ff`), built in a temporary worktree of base (decision 2026-11-28).
-  The main checkout is then fast-forwarded only when it is clean and on base; if it
-  is not, the merge waits and the web app says why. Factory never switches the main
-  checkout's branch, and it treats the main checkout being on any branch other than
-  base as a project warning, because task edits (and auto_commit commits) land on
-  whatever branch is checked out. After merging it
-  sets the task `done`, adds a final summary and removes the worktree and branch.
-  While the merge waits for the main checkout, the merge commit is kept at
-  `refs/factory/pending-merge/<branch>`; a retry re-merges against the current base
-  tip.
+- **merge**: on Approve (web button or `factory approve`; TASK-64), the run moves to `merging`
+  and the engine merges the branch into base with a merge commit (`--no-ff`), built in a
+  temporary worktree of base (decision 2026-11-28). If base moved since the run branch was
+  created (the branch's merge base is not the base tip), factory copies the configured files,
+  runs the setup commands and `verify.tests` on the merged result in that temporary worktree,
+  saves the logs under the run's `evidence/merge/`, and advances base only when they pass
+  (decision 2026-12-03). TASK-30 adds the sync before each verify and the verify and review
+  rerun at approve. The main checkout is fast-forwarded with git's own check (`git merge
+  --ff-only`): unrelated uncommitted edits do not block it, because the main checkout always
+  carries uncommitted backlog edits when `auto_commit` is false; edits to a file the merge
+  changes, or a main checkout that is not on base, leave base unchanged (decision 2026-12-03).
+  A refusal (conflict, failing tests, off base, local changes) returns the run to
+  `awaiting-human` with the reason, and approving again re-merges against the current base
+  tip. Factory never switches the main checkout's branch, and it treats the main checkout
+  being on any branch other than base as a project warning, because task edits (and
+  auto_commit commits) land on whatever branch is checked out. After merging it ticks the
+  criteria and DoD items the evidence shows as passed, writes a final summary from stored
+  data, sets the task `done`, commits the task file alone as `Close TASK-N` (decision
+  2026-12-03), removes the worktree and branch and marks the run `done`. Progress events make
+  a restart mid-merge finish without a second merge or close commit.
 - **Operator questions**: any agent step can stop and ask the operator a
   question or raise an issue (user requirement, 2026-11-28), through a small
   factory-provided MCP tool (`ask_operator`) that records the question and tells

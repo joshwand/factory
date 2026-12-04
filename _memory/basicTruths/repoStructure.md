@@ -37,11 +37,11 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
     `engine/prompt.ts` (`buildVerifyPrompt`) and `engine/open-questions.ts` finding the asked
     step (implement, fix or verify) a reply answers; `engine/fix.ts` holds the fix step's prompt, summary
-    schema and notes text (the step is `RunEngine.fix`, started by `RunEngine.startRound(runId, "fix", input)`).
+    schema and notes text (the step is `RunEngine.fix`, started by `RunEngine.startRound(runId, "fix", input)`); the merge step and close-out are `RunEngine.approveRun` and the `merge` step in `engine/engine.ts`, with helpers in `engine/merge.ts`, tested in `engine/merge.test.ts`.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager
-  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`), `factory reply` (`reply.ts`), `factory start
+  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`), `factory reply` (`reply.ts`), `factory approve` (`approve.ts`), the shared factoryd lookup and API call (`factoryd-client.ts`), `factory start
   --detach` (`detach.ts`), `factory restart` (`restart.ts`). `src/test-fixtures/factoryd.js`
   is a plain-JS stand-in factoryd the detach and restart tests spawn. `src/http/` holds
   the HTTP server: `auth.ts` (token, cookies, Host and Origin checks), `session-secret.ts`
@@ -62,7 +62,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   rewriting) and `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
   `diff.test.ts`; `lib/useRoute.tsx` (router hook and links) with
   `useRoute.test.tsx`; `src/components/` the views, including the task page
-  (`TaskPage.tsx`, `TaskParts.tsx`, `BlockedActions.tsx` (block reason, Abort and Retry), `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
+  (`TaskPage.tsx`, `TaskParts.tsx`, `BlockedActions.tsx` (block reason, Abort and Retry), `ApproveActions.tsx` (Approve with confirm, merging state, merge outcome), `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
   `DiffView.tsx`) with `TaskParts.test.tsx` and `evidenceDiff.test.tsx`;
   `src/styles.css` the one stylesheet; `proxy.ts` the dev proxy config. Tests render
   with `react-dom/server`; a test file that needs a DOM starts with

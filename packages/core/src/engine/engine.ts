@@ -9,7 +9,17 @@ import { buildGuardHook } from "../guard/hook.js";
 import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
 import { buildChildEnv } from "../runner/env.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
-import { createRunWorktree, type CreateRunWorktreeOptions, type RunWorktree } from "../git/worktrees.js";
+import {
+  commitPaths,
+  createRunWorktree,
+  findMergeCommit,
+  listUncommittedChanges,
+  mergeRun,
+  removeStaleMergeWorktrees,
+  removeRunWorktree,
+  type CreateRunWorktreeOptions,
+  type RunWorktree,
+} from "../git/worktrees.js";
 import { discoverMcpServers, selectMcpServers, unusableMcpServersReason } from "../mcp/discovery.js";
 import {
   FACTORY_ABORTED_SUBTYPE,
@@ -35,6 +45,18 @@ import {
   MAX_STEP_ATTEMPTS,
   NOT_A_TRANSCRIPT,
   ABORT_ERROR_CODE,
+  APPROVE_ERROR_CODE,
+  MERGE_COMMIT_SEARCH_LIMIT,
+  MERGE_DETAIL,
+  MERGE_REFUSAL,
+  RUN_APPROVED_EVENT,
+  approveDecisionComment,
+  closeCommitMessage,
+  mergeCommitMessage,
+  mergeRefusedComment,
+  mergedComment,
+  mergedOutcome,
+  type ApproveErrorCode,
   REPLY_ERROR_CODE,
   REVIEW_BLOCK,
   ROUND_ONE_EVIDENCE_FILE,
@@ -91,9 +113,17 @@ import {
   type FixInput,
   type FixSummary,
 } from "./fix.js";
-import { replyTarget } from "./open-questions.js";
+import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
+import {
+  buildFinalSummary,
+  passedItemNumbers,
+  runMergeTests,
+  type MergeRefusal,
+  type MergeStepOutput,
+  type WorkSummary,
+} from "./merge.js";
 import { BlockRun, evidenceOutputDir, prepareWorktree } from "./prepare.js";
 import {
   buildImplementPrompt,
@@ -128,7 +158,10 @@ export const ENGINE_LOG = {
 } as const;
 
 /** The slice of the backlog adapter the engine uses. */
-export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan">;
+export type EngineBacklog = Pick<
+  BacklogAdapter,
+  "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
+>;
 
 /** Everything the engine needs to act for one project. */
 export interface EngineProject {
@@ -182,6 +215,8 @@ export class RunEngine {
   private kickPending = false;
   /** Set by stop() and cleared by start(); reply() refuses while it is set. */
   private stopping = false;
+  /** Set by start(); the next drain first removes the merge worktrees an earlier process left behind. */
+  private sweepPending = false;
   private abort: AbortController | undefined;
 
   constructor(private readonly options: RunEngineOptions) {
@@ -192,6 +227,7 @@ export class RunEngine {
   start(): void {
     this.stopped = false;
     this.stopping = false;
+    this.sweepPending = true;
     this.kick();
   }
 
@@ -219,6 +255,10 @@ export class RunEngine {
   /** Drains again for as long as kick() was called during the previous pass; clears the loop handle with no gap after the last check. */
   private async drainUntilQuiet(): Promise<void> {
     try {
+      if (this.sweepPending) {
+        this.sweepPending = false;
+        await this.removeStaleMergeWorktrees();
+      }
       do {
         this.kickPending = false;
         await this.drain();
@@ -226,6 +266,22 @@ export class RunEngine {
     } finally {
       this.kickPending = false;
       this.loop = undefined;
+    }
+  }
+
+  /**
+   * Removes the temporary merge worktrees under the factory home that an interrupted merge left,
+   * for every project that resolves. A merge that was cut off is redone from scratch when its run is resumed.
+   */
+  private async removeStaleMergeWorktrees(): Promise<void> {
+    for (const project of this.options.store.listProjects()) {
+      try {
+        const ctx = await this.options.resolveProject(project);
+        if (!ctx) continue;
+        await removeStaleMergeWorktrees({ mainCheckout: ctx.path, factoryHome: this.options.factoryHome });
+      } catch (err) {
+        this.options.log?.(`could not remove leftover merge worktrees of ${project.mainPath}: ${describe(err)}`);
+      }
     }
   }
 
@@ -241,11 +297,13 @@ export class RunEngine {
     }
   }
 
-  /** The run to work on next: a mid-flight run to resume first, otherwise the oldest queued one. */
+  /** The run to work on next: an approved run being merged, then a mid-flight run to resume, otherwise the oldest queued one. */
   nextRun(): Run | undefined {
     const open = this.options.store.listOpenRuns();
     return (
-      open.find((r) => RESUMABLE_RUN_STATES.includes(r.state)) ?? open.find((r) => r.state === RUN_STATE.queued)
+      open.find((r) => r.state === RUN_STATE.merging) ??
+      open.find((r) => RESUMABLE_RUN_STATES.includes(r.state)) ??
+      open.find((r) => r.state === RUN_STATE.queued)
     );
   }
 
@@ -272,6 +330,12 @@ export class RunEngine {
       const ctx = await this.options.resolveProject(project);
       if (!ctx) throw new BlockRun(`project ${project.mainPath} is not available (disabled or invalid config)`);
       this.markInterrupted(initial);
+
+      if (initial.state === RUN_STATE.merging) {
+        currentStep = STEP_ROLE.merge;
+        await this.merge(initial.id, ctx);
+        return;
+      }
 
       // Claim, worktree and prepare belong to the run, not to a round: they only run in round 1.
       const setup = store.getRun(initial.id)!.round === FIRST_ROUND;
@@ -339,7 +403,12 @@ export class RunEngine {
       }
     } catch (err) {
       if (this.abort?.signal.aborted) return;
-      await this.block(initial.id, currentStep, err instanceof BlockRun ? err.message : describe(err), project);
+      const message = err instanceof BlockRun ? err.message : describe(err);
+      if (store.getRun(initial.id)?.state === RUN_STATE.merging) {
+        await this.failMergeStep(initial.id, message);
+        return;
+      }
+      await this.block(initial.id, currentStep, message, project);
     }
   }
 
@@ -447,7 +516,7 @@ export class RunEngine {
     }
     const run = store.getRun(runId);
     if (!run) throw new RoundError(ROUND_ERROR_CODE.notFound, `run ${runId} does not exist`);
-    const midFlight = RESUMABLE_RUN_STATES.includes(run.state);
+    const midFlight = RESUMABLE_RUN_STATES.includes(run.state) && run.state !== RUN_STATE.merging;
     if (run.state !== RUN_STATE.awaitingHuman && !midFlight) {
       throw new RoundError(ROUND_ERROR_CODE.notStartable, `run ${runId} is ${run.state}; a round can only start from a running or awaiting-human run`);
     }
@@ -581,6 +650,7 @@ export class RunEngine {
           limits: s.limits,
         });
         if (result.kind === "result") {
+          if (result.result.output?.ok === true) store.saveStepOutput(step.id, result.result.output.value);
           await this.recordImplementOutcome(runId, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
         }
         return result;
@@ -625,6 +695,7 @@ export class RunEngine {
           limits: s.limits,
         });
         if (result.kind === "result") {
+          if (result.result.output?.ok === true) store.saveStepOutput(step.id, result.result.output.value);
           await this.recordFixOutcome(runId, run.round, fix.source, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
         }
         return result;
@@ -1181,6 +1252,344 @@ export class RunEngine {
     return fresh;
   }
 
+  /**
+   * Approves a run that waits for the human: records the decision (time and actor), puts the run in
+   * `merging` and starts the engine, whose loop merges the run branch into base and closes the task.
+   * Refuses a run in any other state, and one that waits for the reply to an agent question, and
+   * changes nothing then. Throws ApproveError.
+   */
+  async approveRun(runId: number, actor: string): Promise<void> {
+    const { store } = this.options;
+    if (this.stopping) throw new ApproveError(APPROVE_ERROR_CODE.stopping, "the engine is shutting down");
+    store.transaction(() => {
+      const run = store.getRun(runId);
+      if (!run) throw new ApproveError(APPROVE_ERROR_CODE.notFound, `run ${runId} does not exist`);
+      if (run.state !== RUN_STATE.awaitingHuman) {
+        throw new ApproveError(APPROVE_ERROR_CODE.notAwaitingHuman, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
+      }
+      if (hasReplyableQuestion(store, run)) {
+        throw new ApproveError(APPROVE_ERROR_CODE.openQuestion, `run ${runId} is waiting for a reply to an agent question`);
+      }
+      store.addDecision({ runId, kind: "approve", comment: approveDecisionComment(actor) });
+      this.setRunState(runId, RUN_STATE.merging);
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_APPROVED_EVENT,
+        payload: { runId, actor },
+      });
+    });
+    this.kick();
+  }
+
+  /** Every event of this kind written for the run, oldest first. */
+  private runEvents(run: Run, kind: string): { payload: Record<string, unknown> }[] {
+    return this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => e.kind === kind && (e.payload as { runId?: number }).runId === run.id)
+      .map((e) => ({ payload: e.payload as Record<string, unknown> }));
+  }
+
+  /** The newest event of this kind written for the run, if any. */
+  private runEvent(run: Run, kind: string): { payload: Record<string, unknown> } | undefined {
+    return this.runEvents(run, kind).at(-1);
+  }
+
+  /**
+   * The merge step of an approved run: merges the run branch into base and closes the task. It ends
+   * in state done either way and saves a MergeStepOutput. A refusal, including `merge-failed` for an
+   * error the step hit, puts the run back to awaiting-human with a comment on the task; a merge marks
+   * the run done. Only an engine stop leaves the run in `merging`, with the step interrupted.
+   */
+  private async merge(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const outcome = await this.step(runId, STEP_ROLE.merge, RUN_STATE.merging, async (step) => {
+      let result: { output: MergeStepOutput; problems: string[] };
+      try {
+        result = await this.mergeAndClose(runId, ctx);
+      } catch (err) {
+        if (err instanceof EngineAborted || this.abort?.signal.aborted) throw err;
+        result = { output: mergeFailure(err), problems: [] };
+      }
+      store.saveStepOutput(step.id, result.output);
+      return result;
+    });
+    if (outcome.output.status === "refused") {
+      await this.returnRefusedMerge(runId, ctx, outcome.output);
+      return;
+    }
+    store.updateRun(runId, { outcome: mergedOutcome(outcome.output.mergeSha, outcome.problems) });
+    this.setRunState(runId, RUN_STATE.done);
+  }
+
+  /** Puts a run whose merge was refused back to awaiting-human and comments the refusal on the task when the project's backlog is available. */
+  private async returnRefusedMerge(runId: number, ctx: EngineProject | undefined, refusal: MergeRefusal): Promise<void> {
+    const run = this.options.store.getRun(runId)!;
+    this.setRunState(runId, RUN_STATE.awaitingHuman);
+    const { reason, detail, files } = refusal;
+    if (!ctx) {
+      this.options.log?.(`merge of run ${runId} refused (${reason}): ${detail}`);
+      return;
+    }
+    try {
+      await ctx.backlog.addComment(run.taskId, mergeRefusedComment(runId, reason, detail, files), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the merge refusal on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+  }
+
+  /**
+   * Refuses the merge of a run whose merge step could not start (for example its project does not
+   * resolve): a merge step of its own saves a `merge-failed` refusal and the run returns to awaiting-human.
+   * An engine stop ends it quietly and leaves the run in `merging`.
+   */
+  private async failMergeStep(runId: number, message: string, ctx?: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const output = mergeFailure(new Error(message));
+    try {
+      await this.step(runId, STEP_ROLE.merge, RUN_STATE.merging, async (step) => {
+        store.saveStepOutput(step.id, output);
+      });
+    } catch (err) {
+      if (err instanceof EngineAborted || this.abort?.signal.aborted) return;
+      throw err;
+    }
+    await this.returnRefusedMerge(runId, ctx, output);
+  }
+
+  /**
+   * Merges the run branch (unless an earlier attempt already did, which the run's merged event shows)
+   * and then closes the task. Each part records an event when it finishes, so a restart picks up where
+   * the last attempt stopped and never makes a second merge commit or close commit. Close-out problems
+   * after the merge are returned, not thrown: base already has the work.
+   */
+  private async mergeAndClose(runId: number, ctx: EngineProject): Promise<{ output: MergeStepOutput; problems: string[] }> {
+    const { store, factoryHome } = this.options;
+    const run = store.getRun(runId)!;
+    if (!run.branch || !run.worktreePath) throw new BlockRun(`run ${runId} has no branch and worktree to merge`);
+    const branch = run.branch;
+    const baseBranch = ctx.config.baseBranch;
+    const problems: string[] = [];
+    let task: TaskDetail | undefined;
+    try {
+      task = await ctx.backlog.getTask(run.taskId);
+    } catch (err) {
+      this.options.log?.(`could not read ${run.taskId} for the merge of run ${runId}: ${describe(err)}`);
+    }
+
+    const tests: { ran: boolean; log: string | undefined } = { ran: false, log: undefined };
+    const earlier = this.runEvent(run, ENGINE_EVENT.merged);
+    let mergeSha: string;
+    if (!earlier) {
+      const unsaved = await listUncommittedChanges(run.worktreePath!);
+      if (unsaved.length > 0) {
+        return {
+          output: { status: "refused", reason: MERGE_REFUSAL.uncommittedChanges, detail: MERGE_DETAIL.uncommittedChanges(unsaved), files: unsaved },
+          problems,
+        };
+      }
+    }
+    if (earlier) {
+      mergeSha = earlier.payload.mergeSha as string;
+      tests.ran = earlier.payload.testsRan === true;
+      tests.log = typeof earlier.payload.testLog === "string" ? earlier.payload.testLog : undefined;
+    } else {
+      const budgets = { ...this.options.budgets, ...ctx.config.budgets };
+      const result = await mergeRun({
+        mainCheckout: ctx.path,
+        factoryHome,
+        branch,
+        baseBranch,
+        message: mergeCommitMessage(run.taskId, task?.title),
+        checkMerged: async ({ worktreePath, mergeSha }) => {
+          const outcome = await runMergeTests({
+            mainCheckout: ctx.path,
+            worktreePath,
+            factoryHome,
+            runId,
+            copyFiles: ctx.config.worktree.copyFiles,
+            setup: ctx.config.worktree.setup,
+            envAllow: ctx.config.worktree.envAllow,
+            env: this.options.env,
+            tests: ctx.config.verify.tests,
+            timeoutMs: minutesToMs(budgets.perStepMinutes),
+            ...(this.abort ? { signal: this.abort.signal } : {}),
+          });
+          tests.ran = outcome.ran;
+          tests.log = outcome.log;
+          if (outcome.ran && outcome.check.passed) {
+            store.appendEvent({
+              projectId: run.projectId,
+              taskId: run.taskId,
+              kind: ENGINE_EVENT.mergeTested,
+              payload: { runId, mergeSha, ...(outcome.log ? { testLog: outcome.log } : {}) },
+            });
+          }
+          return outcome.check;
+        },
+      });
+      const refused = (reason: MergeStepOutput & { status: "refused" }): { output: MergeStepOutput; problems: string[] } => ({
+        output: reason,
+        problems,
+      });
+      switch (result.status) {
+        case "conflict":
+          return refused({ status: "refused", reason: MERGE_REFUSAL.conflict, detail: MERGE_DETAIL.conflict(result.files), files: result.files });
+        case "checks-failed":
+          return refused({
+            status: "refused",
+            reason: MERGE_REFUSAL.testsFailed,
+            detail: result.detail,
+            ...(tests.log ? { testLog: tests.log } : {}),
+          });
+        case "waiting":
+          return refused({
+            status: "refused",
+            reason: result.reason === "main-not-on-base" ? MERGE_REFUSAL.mainNotOnBase : MERGE_REFUSAL.localChanges,
+            detail:
+              result.reason === "main-not-on-base"
+                ? MERGE_DETAIL.mainNotOnBase(result.currentBranch, baseBranch)
+                : result.detail || MERGE_DETAIL.localChanges,
+          });
+        case "merged":
+          mergeSha = result.mergeSha;
+          if (!result.checked) tests.ran = false;
+          break;
+        case "up-to-date":
+          mergeSha = await findMergeCommit({ mainCheckout: ctx.path, baseBranch, branch, limit: MERGE_COMMIT_SEARCH_LIMIT });
+          {
+            const tested = this.runEvents(run, ENGINE_EVENT.mergeTested).filter((e) => e.payload.mergeSha === mergeSha).at(-1);
+            tests.ran = tested !== undefined;
+            tests.log = typeof tested?.payload.testLog === "string" ? tested.payload.testLog : undefined;
+          }
+          break;
+      }
+      if (!tests.ran) tests.log = undefined;
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: ENGINE_EVENT.merged,
+        payload: { runId, mergeSha, upToDate: result.status === "up-to-date", testsRan: tests.ran, ...(tests.log ? { testLog: tests.log } : {}) },
+      });
+    }
+
+    const closeSha = await this.closeTask(run, ctx, task, { mergeSha, testsRan: tests.ran, testLog: tests.log }, problems);
+    if (run.worktreePath) {
+      try {
+        await removeRunWorktree({ mainCheckout: ctx.path, worktreePath: run.worktreePath, branch });
+      } catch (err) {
+        problems.push(`removing the worktree: ${describe(err)}`);
+      }
+    }
+    return {
+      output: {
+        status: "merged",
+        mergeSha,
+        closeSha,
+        testsRan: tests.ran,
+        ...(tests.log ? { testLog: tests.log } : {}),
+        ...(problems.length > 0 ? { closeOutProblems: problems } : {}),
+      },
+      problems,
+    };
+  }
+
+  /**
+   * After a merge: checks the criteria and DoD items the stored evidence shows as passed, writes the
+   * final summary and a comment, sets the task to done and commits the task file alone as `Close <task>`.
+   * The writes are skipped when an earlier attempt finished them, the commit when an earlier attempt made
+   * it. Returns the close commit, or null when there was nothing to commit.
+   */
+  private async closeTask(
+    run: Run,
+    ctx: EngineProject,
+    task: TaskDetail | undefined,
+    merged: { mergeSha: string; testsRan: boolean; testLog: string | undefined },
+    problems: string[],
+  ): Promise<string | null> {
+    const { store } = this.options;
+    const closed = this.runEvent(run, ENGINE_EVENT.closed);
+    if (closed) return typeof closed.payload.closeSha === "string" ? closed.payload.closeSha : null;
+    if (!task) {
+      problems.push(`${run.taskId} could not be read`);
+      return null;
+    }
+    if (!this.runEvent(run, ENGINE_EVENT.closeWritten)) {
+      const attempt = async (what: string, write: () => Promise<{ status: string }>): Promise<void> => {
+        try {
+          const result = await write();
+          if (result.status !== "applied") problems.push(`${what} was held because the main checkout is not on ${ctx.config.baseBranch}`);
+        } catch (err) {
+          problems.push(`${what}: ${describe(err)}`);
+        }
+      };
+      await attempt("checking items", () =>
+        ctx.backlog.checkItems(run.taskId, passedItemNumbers(store.listEvidenceResults(run.id), task)),
+      );
+      await attempt("final summary", () =>
+        ctx.backlog.setFinalSummary(
+          run.taskId,
+          buildFinalSummary({
+            runId: run.id,
+            branch: run.branch!,
+            mergeSha: merged.mergeSha,
+            work: this.workSummary(run.id),
+            review: this.finalReview(run),
+            tests: { ran: merged.testsRan, command: ctx.config.verify.tests, log: merged.testLog },
+          }),
+        ),
+      );
+      await attempt("comment", () =>
+        ctx.backlog.addComment(run.taskId, mergedComment(run.id, merged.mergeSha, merged.testsRan), COMMENT_AUTHOR),
+      );
+      if (task.status !== ctx.config.statusMap.done) {
+        await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));
+      }
+      store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closeWritten, payload: { runId: run.id } });
+    }
+    if (!task.path) {
+      problems.push(`${run.taskId} has no file path to commit`);
+      return null;
+    }
+    const relative = path.isAbsolute(task.path) ? path.relative(ctx.path, task.path) : task.path;
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      problems.push(`the task file ${task.path} is outside the main checkout`);
+      return null;
+    }
+    let closeSha: string | null;
+    try {
+      closeSha = await commitPaths({
+        mainCheckout: ctx.path,
+        baseBranch: ctx.config.baseBranch,
+        paths: [relative],
+        message: closeCommitMessage(run.taskId),
+      });
+    } catch (err) {
+      problems.push(`committing the task file: ${describe(err)}`);
+      return null;
+    }
+    store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closed, payload: { runId: run.id, closeSha } });
+    return closeSha;
+  }
+
+  /** What every finished implement and fix step of the run reported, oldest first; steps without a valid summary are skipped. */
+  private workSummary(runId: number): WorkSummary[] {
+    const { store } = this.options;
+    const summaries: WorkSummary[] = [];
+    for (const step of store.listSteps(runId)) {
+      if (step.state !== STEP_STATE.done || (step.role !== STEP_ROLE.implement && step.role !== STEP_ROLE.fix)) continue;
+      const parsed = fixSummarySchema.safeParse(store.getStepOutput(step.id));
+      if (parsed.success) summaries.push({ round: step.round, changed: parsed.data.changed, verified: parsed.data.verified, left: parsed.data.left });
+    }
+    return summaries;
+  }
+
+  /** The review of the run's final round, when it has one. */
+  private finalReview(run: Run): { blocking: boolean; summary: string } | undefined {
+    const review = this.roundReview(run.id, run.round);
+    return review && { blocking: review.blocking, summary: review.summary };
+  }
+
   /** Reverts agent edits under the backlog folder and comments on them; blocks the run when they cannot be reverted. */
   private async revertBacklogEdits(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
@@ -1468,6 +1877,22 @@ export class AbortError extends Error {
     super(message);
     this.name = "AbortError";
   }
+}
+
+/** Thrown by RunEngine.approveRun when the run cannot be approved. */
+export class ApproveError extends Error {
+  constructor(
+    readonly code: ApproveErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApproveError";
+  }
+}
+
+/** The refusal saved when the merge step hit an error instead of reaching a verdict. */
+function mergeFailure(err: unknown): MergeRefusal {
+  return { status: "refused", reason: MERGE_REFUSAL.mergeFailed, detail: describe(err) };
 }
 
 /** Thrown inside a step when the engine was stopped; the step ends interrupted and the run stays resumable. */
