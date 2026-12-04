@@ -195,6 +195,45 @@ describe("prompt and options", () => {
   });
 });
 
+describe("credential source", () => {
+  const stepRow = () => store.getStep(stepId)!;
+  const initWith = (apiKeySource: string) => msg({ type: "system", subtype: "init", session_id: "sess-1", mcp_servers: [], apiKeySource });
+
+  it("records the apiKeySource of the init message on the step", async () => {
+    await runner(fakeQuery([initWith("ANTHROPIC_API_KEY"), resultMsg()])).run(input());
+    expect(stepRow().authSource).toBe("ANTHROPIC_API_KEY");
+  });
+
+  it("records the subscription value none", async () => {
+    await runner(fakeQuery([initWith("none"), resultMsg()])).run(input());
+    expect(stepRow().authSource).toBe("none");
+  });
+
+  it("records it as soon as the init message arrives, before the step ends", async () => {
+    let seenMidway: string | null | undefined;
+    const query: QueryFn = async function* () {
+      yield initWith("apiKeyHelper");
+      seenMidway = stepRow().authSource;
+      yield resultMsg();
+    };
+    await runner(query).run(input());
+    expect(seenMidway).toBe("apiKeyHelper");
+  });
+
+  it("leaves it null when the session sends no init message", async () => {
+    await runner(fakeQuery([resultMsg()])).run(input());
+    expect(stepRow().authSource).toBeNull();
+  });
+
+  it("records again for a resumed session on its own step row", async () => {
+    await runner(fakeQuery([initWith("none"), resultMsg()])).run(input());
+    const second = store.createStep({ runId: stepRow().runId, role: "fix", state: "running" });
+    await runner(fakeQuery([initWith("ANTHROPIC_API_KEY"), resultMsg()])).run(input({ stepId: second.id, resumeSessionId: "sess-1" }));
+    expect(store.getStep(second.id)!.authSource).toBe("ANTHROPIC_API_KEY");
+    expect(stepRow().authSource).toBe("none");
+  });
+});
+
 describe("recording", () => {
   it("records identity, setting sources and metrics from the result message", async () => {
     const times = [1000, 5000];

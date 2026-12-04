@@ -196,6 +196,9 @@ export class SdkSessionRunner implements SessionRunner {
           sessionId = message.session_id;
           store.recordSessionMetrics(stepId, { sessionId });
         }
+        if (message.type === "system" && message.subtype === "init") {
+          store.recordSessionMetrics(stepId, { authSource: message.apiKeySource });
+        }
         if (message.type === "result") {
           resultsSeen += 1;
           if (resultsSeen >= TITLED_RESULT_COUNT) finish();

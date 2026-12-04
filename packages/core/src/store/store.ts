@@ -82,6 +82,8 @@ export interface Step {
   costUsd: number | null;
   exitSubtype: string | null;
   error: string | null;
+  /** The session's apiKeySource from its system init message; null before init or for steps that start no session. */
+  authSource: string | null;
 }
 
 export interface NewStep {
@@ -111,6 +113,7 @@ export type SessionMetrics = Partial<
     | "cacheCreateTokens"
     | "costUsd"
     | "exitSubtype"
+    | "authSource"
   >
 >;
 
@@ -254,6 +257,7 @@ const STEP_COLUMNS: Record<keyof StepPatch, string> = {
   costUsd: "cost_usd",
   exitSubtype: "exit_subtype",
   error: "error",
+  authSource: "auth_source",
 };
 
 const RUN_COLUMNS: Record<keyof RunPatch, string> = {
@@ -332,6 +336,7 @@ function toStep(r: Row): Step {
     costUsd: r.cost_usd as number | null,
     exitSubtype: r.exit_subtype as string | null,
     error: r.error as string | null,
+    authSource: r.auth_source as string | null,
   };
 }
 
