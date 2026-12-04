@@ -238,9 +238,25 @@ stateDiagram-v2
 - **prepare**: a fresh worktree has no installed dependencies or untracked config.
   Factory copies the configured files from the main checkout and runs the setup
   commands in the worktree; a failing setup blocks the run.
-- **sync**: before each verify the run branch is updated from base in the worktree,
-  so verification covers what would be merged. A conflict becomes a fix step with
-  the conflicted files listed, then verify and review again.
+- **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
+  fix) the engine merges the current base branch into the run branch in the run worktree with a
+  merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
+  has nothing new it changes nothing. When the merge brought changes it reruns the project's setup
+  commands (logs under the run's `prepare/sync-round-N/`). The sync is a recorded step (role and run
+  state `sync`) in the run's current round, with a `SyncOutput` (`unchanged`, `merged` or `conflict`,
+  the base tips, the files) on the step row. The run's `baseSha` moves to the base tip each sync
+  merges, so the verify and review diffs, the evidence capture, the backlog-edit check and the web
+  app's run diff show only the run's own changes; the fork point stays in the first sync's output
+  (`from`). A restart makes no second merge commit (the branch already has the tip) and does not
+  repeat a finished sync; an attempt that died after the merge repairs `baseSha` and reruns setup.
+  A conflict leaves the markers in the worktree and starts a fix round with the fix source `conflict`
+  (`startRound(runId, "fix", {text, source: "conflict"})`); the text lists the conflicted files and
+  tells the agent to resolve them and commit the merge. The round then runs fix, sync, verify, review
+  and evidence. Conflict rounds do not count against `review.maxFixRounds` (only source `review`
+  counts) and run even when it is 0. The sync after such a fix blocks the run, with the files in the
+  reason, when a merge is still in progress, paths are unmerged, the base tip is not in HEAD (the merge
+  was aborted or not committed) or conflict markers remain in the conflicted files. Not covered: a
+  base that moves again during a conflict fix gets a new sync, which can start another conflict round.
 - **implement**: a session with the task's description, acceptance criteria,
   definition of done and references, plus the project's own CLAUDE.md/AGENTS.md
   (loaded through the project setting source). The agent writes a verification
@@ -295,10 +311,9 @@ stateDiagram-v2
   blocking finding, commit, and give a summary that factory appends to the task notes as "Fix
   round N". When rounds run out the run still goes to evidence: evidence.md and the task notes say
   the review still blocks after N automatic fix rounds and carry the final review (a "turned off"
-  line when `maxFixRounds` is 0). The sync step before each verify belongs to TASK-30.
+  line when `maxFixRounds` is 0). A fix round can also start from a sync conflict (source `conflict`, TASK-30; see sync).
 - **Rounds** (TASK-62): a run can repeat steps. Each step row carries the run's round (the
-  run has a current round, starting at 1; migration 5). The fix loop, a human send-back and a
-  merge-time rerun each start a new round through one engine entry point,
+  run has a current round, starting at 1; migration 5). The fix loop, a sync conflict and a human send-back each start a new round through one engine entry point,
   `RunEngine.startRound(runId, fromRole)`, which raises the round and reruns that role and every
   role after it (`fix`, which also takes the text to act on, or `verify`). Claim, worktree
   and prepare run only in round 1. Finished-step checks, the latest verify and review output, the
@@ -321,8 +336,9 @@ stateDiagram-v2
   created (the branch's merge base is not the base tip), factory copies the configured files,
   runs the setup commands and `verify.tests` on the merged result in that temporary worktree,
   saves the logs under the run's `evidence/merge/`, and advances base only when they pass
-  (decision 2026-12-03). TASK-30 adds the sync before each verify and the verify and review
-  rerun at approve. The main checkout is fast-forwarded with git's own check (`git merge
+  (decision 2026-12-03). A branch whose last sync merged the current base tip (TASK-30) has its
+  merge base equal to the tip, so no merge-time tests run for it; there is no verify and review rerun
+  at approve (decision 2026-12-03). The main checkout is fast-forwarded with git's own check (`git merge
   --ff-only`): unrelated uncommitted edits do not block it, because the main checkout always
   carries uncommitted backlog edits when `auto_commit` is false; edits to a file the merge
   changes, or a main checkout that is not on base, leave base unchanged (decision 2026-12-03).

@@ -18,6 +18,7 @@ export const FIX_SUMMARY_INSTRUCTION =
 const SOURCE_HEADING: Readonly<Record<FixSource, string>> = {
   [FIX_SOURCE.review]: "## Review to address",
   [FIX_SOURCE.human]: "## Comment from the human reviewer",
+  [FIX_SOURCE.conflict]: "## Merge conflict to resolve",
 };
 
 const SOURCE_INSTRUCTION: Readonly<Record<FixSource, string>> = {
@@ -25,6 +26,14 @@ const SOURCE_INSTRUCTION: Readonly<Record<FixSource, string>> = {
     "An adversarial reviewer on a different model read your change; its full review is below. Address each blocking finding in it. If you disagree with a finding, fix what you can and say why in your summary instead of ignoring it.",
   [FIX_SOURCE.human]:
     "The human who reviewed your change sent it back with the comment below. Address each point in it. If you disagree with a point, say why in your summary instead of ignoring it.",
+  [FIX_SOURCE.conflict]:
+    "The base branch moved while you worked, and merging it into your branch hit conflicts. Resolve them as described below and commit the merge.",
+};
+
+const SOURCE_LABEL: Readonly<Record<FixSource, string>> = {
+  [FIX_SOURCE.review]: "review",
+  [FIX_SOURCE.human]: "human comment",
+  [FIX_SOURCE.conflict]: "merge conflict",
 };
 
 export interface FixPromptInput {
@@ -65,7 +74,7 @@ export function buildFixPrompt(input: FixPromptInput): string {
 
 /** Heading of the notes block for a fix round. */
 export const fixNotesHeading = (round: number, source: FixSource, sessionId: string): string =>
-  `Fix round ${round} (${source === FIX_SOURCE.review ? "review" : "human comment"}), session ${sessionId}:`;
+  `Fix round ${round} (${SOURCE_LABEL[source]}), session ${sessionId}:`;
 
 /** Notes block for a finished fix session with a valid structured summary. */
 export function formatFixNotes(round: number, source: FixSource, sessionId: string, summary: FixSummary): string {

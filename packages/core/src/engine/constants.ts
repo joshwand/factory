@@ -6,6 +6,8 @@ export const RUN_STATE = {
   prepare: "prepare",
   implement: "implement",
   fix: "fix",
+  /** Merging the base branch into the run branch before verify. */
+  sync: "sync",
   verify: "verify",
   review: "review",
   evidence: "evidence",
@@ -25,6 +27,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.prepare,
   RUN_STATE.implement,
   RUN_STATE.fix,
+  RUN_STATE.sync,
   RUN_STATE.verify,
   RUN_STATE.review,
   RUN_STATE.evidence,
@@ -49,6 +52,8 @@ export const STEP_ROLE = {
   implement: "implement",
   /** Resumes the implement session with a review's blocking findings or a human's comment. */
   fix: "fix",
+  /** Merges the base branch into the run branch in the worktree before verify; it saves a SyncOutput on the step row. */
+  sync: "sync",
   /** The verify agent's step; it saves its report on the step row for the evidence step to read. */
   verify: "verify",
   /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
@@ -70,6 +75,8 @@ export const ENGINE_EVENT = {
   verifyBaseline: "run.verifyBaseline",
   /** A new round began; the payload names the run, the round and the role it starts from. */
   roundStarted: "run.roundStarted",
+  /** The sync step merged the base branch into the run branch (cleanly or with conflicts); the payload has the run, the round and the base commit merged. Lets a restart rerun the setup commands the merge called for. */
+  syncMerged: "run.syncMerged",
   /** Base now contains the run branch; the payload has the run, the merge commit and whether the branch was already merged. Written once, so a restart does not merge again. */
   merged: "run.merged",
   /** The merge commit's tests ran and passed; the payload has the run, the merge commit and the test log, so a restart after the fast-forward still knows the tests ran. */
@@ -83,8 +90,8 @@ export const ENGINE_EVENT = {
 /** Roles a new round can start from (the pipeline steps before the evidence step); more are added as the steps exist. */
 export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.fix, STEP_ROLE.verify];
 
-/** Where the text a fix step acts on came from: the reviewer (an automatic round) or a human's send-back comment. */
-export const FIX_SOURCE = { review: "review", human: "human" } as const;
+/** Where the text a fix step acts on came from: the reviewer (an automatic round), a human's send-back comment, or a conflict the sync step left in the worktree (not counted as an automatic round). */
+export const FIX_SOURCE = { review: "review", human: "human", conflict: "conflict" } as const;
 export type FixSource = (typeof FIX_SOURCE)[keyof typeof FIX_SOURCE];
 
 /** Error codes of RunEngine.startRound. */
@@ -409,3 +416,8 @@ export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean
 /** Run outcome text after a merge. */
 export const mergedOutcome = (mergeSha: string, problems: readonly string[]): string =>
   problems.length === 0 ? `merged ${mergeSha}` : `merged ${mergeSha}; close-out incomplete: ${problems.join("; ")}`;
+
+/** Folder under the run's prepare folder holding the logs of setup commands the sync step reran. */
+export const SYNC_SETUP_DIR = "sync";
+/** Lines a merge conflict leaves at the start and end of a conflicted block. */
+export const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>)( |$)";

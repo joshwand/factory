@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mergeRunPlan, runPlanEndMarker, runPlanHeading } from "../backlog/plan.js";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
+import { git as gitOut } from "../git/exec.js";
+import { diffRun } from "../git/worktrees.js";
 import { FACTORY_ABORTED_SUBTYPE, type SDKMessage, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
 import { gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
@@ -242,6 +244,7 @@ describe("RunEngine", () => {
       ["worktree", "done"],
       ["prepare", "done"],
       ["implement", "done"],
+      ["sync", "done"],
       ["verify", "done"],
       ["review", "done"],
       ["evidence", "done"],
@@ -251,7 +254,7 @@ describe("RunEngine", () => {
       .reverse()
       .filter((e) => e.kind === "run.stateChanged")
       .map((e) => (e.payload as { to: string }).to);
-    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "verify", "review", "evidence", "awaiting-human"]);
+    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "sync", "verify", "review", "evidence", "awaiting-human"]);
 
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
     expect(backlog.comments).toHaveLength(1);
@@ -280,6 +283,9 @@ describe("RunEngine", () => {
         `info ${ENGINE_LOG.runState} implement`,
         `info ${ENGINE_LOG.stepStarted} implement`,
         `info ${ENGINE_LOG.stepEnded} implement`,
+        `info ${ENGINE_LOG.runState} sync`,
+        `info ${ENGINE_LOG.stepStarted} sync`,
+        `info ${ENGINE_LOG.stepEnded} sync`,
         `info ${ENGINE_LOG.runState} verify`,
         `info ${ENGINE_LOG.stepStarted} verify`,
         `info ${ENGINE_LOG.stepEnded} verify`,
@@ -2000,7 +2006,7 @@ describe("verify step", () => {
     expect(input.prompt).toContain("+v1");
     expect(input.prompt).toContain(`The evidence folder is: ${evidenceOutputDir(home, run.id)}`);
 
-    expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["claim", "worktree", "prepare", "implement", "verify", "review", "evidence"]);
+    expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["claim", "worktree", "prepare", "implement", "sync", "verify", "review", "evidence"]);
     const verify = stepsOf(run.id, "verify")[0]!;
     expect(verify).toMatchObject({ state: STEP_STATE.done, costUsd: 0.25, sessionId: "sess-verify" });
     expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ writeUp: "# Verified\n\nChecked it." });
@@ -2815,7 +2821,7 @@ describe("rounds", () => {
     expect(stepsOf(run.id, 2, "evidence")).toHaveLength(1);
     expect(stepsOf(run.id, 2, "implement")).toHaveLength(0);
     expect(stepsOf(run.id, 1, "claim")).toHaveLength(1);
-    expect(store.listSteps(run.id, 2).map((s) => s.role)).toEqual(["verify", "review", "evidence"]);
+    expect(store.listSteps(run.id, 2).map((s) => s.role)).toEqual(["sync", "verify", "review", "evidence"]);
 
     // Round 1 files stay in the evidence folder; round 2 files are under round-2/.
     const root = evidenceRoot(run.id);
@@ -2894,7 +2900,7 @@ describe("rounds", () => {
     // Round 1 is untouched and nothing from setup or round 1 was rerun.
     expect(store.listSteps(run.id).length).toBe(stepCountBefore + 2);
     expect(store.listSteps(run.id, 1).map((s) => s.role)).toEqual(
-      ["claim", "worktree", "prepare", "implement", "verify", "review", "evidence"],
+      ["claim", "worktree", "prepare", "implement", "sync", "verify", "review", "evidence"],
     );
     expect(store.listSteps(run.id, 1).every((s) => s.state === STEP_STATE.done)).toBe(true);
   });
@@ -2990,8 +2996,8 @@ describe("fix loop", () => {
     const finished = await engine(runner, { models: { implement: "sonnet-x", review: "opus-x" } }, undefined, undefined, { logger }).processNext();
 
     expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
-    expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "verify", "review"]);
-    expect(rolesOf(run.id, 2)).toEqual(["fix", "verify", "review", "evidence"]);
+    expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "sync", "verify", "review"]);
+    expect(rolesOf(run.id, 2)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
     expect(runner.fixInputs).toHaveLength(1);
     const fix = runner.fixInputs[0]!;
     expect(fix.resumeSessionId).toBe("sess-implement");
@@ -3070,7 +3076,7 @@ describe("fix loop", () => {
     expect(runner.fixInputs[0]!.resumeSessionId).toBe("sess-implement");
     expect(runner.fixInputs[1]!.resumeSessionId).toBe("sess-fix");
     expect(runner.fixInputs[1]!.prompt).toContain("Blocking finding B.");
-    expect(rolesOf(run.id, 3)).toEqual(["fix", "verify", "review", "evidence"]);
+    expect(rolesOf(run.id, 3)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
     expect(roundStarts(run.id).map((r) => r.round)).toEqual([2, 3]);
     expect(backlog.statuses.at(-1)).toMatchObject({ status: TEST_STATUSES.review });
     const note = evidenceNote();
@@ -3290,7 +3296,251 @@ describe("fix loop", () => {
       expect(runner.fixInputs[1]!.resumeSessionId).toBe("sess-fix-ask");
       expect(runner.fixInputs[1]!.prompt).toContain("Rename it.");
       expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.asked, STEP_STATE.done]);
-      expect(rolesOf(run.id, 2)).toEqual(["fix", "fix", "verify", "review", "evidence"]);
+      expect(rolesOf(run.id, 2)).toEqual(["fix", "fix", "sync", "verify", "review", "evidence"]);
+    });
+  });
+});
+
+describe("sync step", () => {
+  const blocking = (label: string) => ({ review: `## Review\nBlocking finding ${label}.`, blocking: true, summary: `Finding ${label} blocks.` });
+  const clean = { review: "## Review\nAll findings addressed.", blocking: false, summary: "Nothing blocks merging." };
+  const reviews = (...values: unknown[]) => {
+    let n = 0;
+    return () => okResult({ sessionId: `sess-review-${n}`, output: { ok: true, value: values[Math.min(n++, values.length - 1)] } });
+  };
+  const fixResult = () =>
+    okResult({ sessionId: "sess-fix", output: { ok: true, value: { changed: "fixed", verified: "reran", left: "", evidence: "" } } });
+  const SETUP = { worktree: { setup: ["echo setup >> setup.log"] } };
+
+  const commit = async (dir: string, file: string, text: string): Promise<void> => {
+    await mkdir(dirname(join(dir, file)), { recursive: true });
+    await writeFile(join(dir, file), text);
+    await gitIn(dir, "add", file);
+    await gitIn(dir, "commit", "-q", "-m", `change ${file}`);
+  };
+  const rev = async (dir: string, ref: string): Promise<string> => (await gitOut(dir, ["rev-parse", ref])).trim();
+  const mergeCount = async (dir: string): Promise<number> => Number((await gitOut(dir, ["rev-list", "--merges", "--count", "HEAD"])).trim());
+  const setupRuns = async (dir: string): Promise<number> => (await readFile(join(dir, "setup.log"), "utf8")).split("\n").filter(Boolean).length;
+  const rolesOf = (runId: number, round: number) => store.listSteps(runId, round).map((s) => s.role);
+  const syncOutput = (runId: number, round: number) => store.latestStepOutput(runId, "sync", STEP_STATE.done, round) as Record<string, unknown>;
+  const roundStarts = (runId: number) =>
+    store
+      .listEvents({ projectId: project.id })
+      .filter((e) => e.kind === "run.roundStarted" && (e.payload as { runId: number }).runId === runId)
+      .map((e) => e.payload as { round: number; from: string; fix: { text: string; source: string } })
+      .sort((a, b) => a.round - b.round);
+  /** An implement session that commits its own file and then lets base move. */
+  const implementing = (own: [string, string], base: Array<[string, string]> = []) => async (input: SessionRunInput) => {
+    await commit(input.cwd!, own[0], own[1]);
+    for (const [file, text] of base) await commit(repo, file, text);
+    return okResult({ sessionId: "sess-implement" });
+  };
+
+  it("merges base into the run branch with a merge commit, reruns setup, and shows only the run's own changes", async () => {
+    const run = queue("TASK-S1");
+    const runner = new FakeRunner(implementing(["own.txt", "own\n"], [["base.txt", "base\n"], ["backlog/tasks/base-note.md", "note\n"]]));
+    const finished = await engine(runner, SETUP).processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    const wt = finished!.worktreePath!;
+    expect(await mergeCount(wt)).toBe(1);
+    expect((await gitOut(wt, ["rev-list", "--parents", "-n", "1", "HEAD"])).trim().split(" ")).toHaveLength(3);
+    expect((await gitOut(wt, ["log", "-1", "--format=%s"])).trim()).toBe("Merge main into factory/TASK-S1-r1");
+    expect(await readFile(join(wt, "base.txt"), "utf8")).toBe("base\n");
+    expect(await readFile(join(wt, "own.txt"), "utf8")).toBe("own\n");
+    expect(finished!.baseSha).toBe(await rev(repo, "main"));
+    expect(await setupRuns(wt)).toBe(2);
+    expect(syncOutput(run.id, 1)).toMatchObject({ status: "merged", setupRan: true, to: finished!.baseSha });
+    expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "sync", "verify", "review", "evidence"]);
+
+    // Own changes only: the verify prompt, the run diff and the evidence diffstat leave out what base brought in.
+    expect(runner.verifyInputs[0]!.prompt).toContain("own.txt");
+    expect(runner.verifyInputs[0]!.prompt).not.toContain("base.txt");
+    const diff = await diffRun({ mainCheckout: repo, branch: finished!.branch!, baseBranch: "main", baseSha: finished!.baseSha! });
+    expect(diff.files.map((f) => f.path)).toEqual(["own.txt"]);
+    const diffstat = await readFile(join(evidenceOutputDir(home, run.id), "factory", "diffstat.txt"), "utf8");
+    expect(diffstat).toContain("own.txt");
+    expect(diffstat).not.toContain("base.txt");
+    // Base's own backlog files are not mistaken for agent edits.
+    expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === "run.backlogReverted")).toBe(false);
+  });
+
+  it("changes nothing when base has not moved: no commit, no setup, a recorded step", async () => {
+    const run = queue("TASK-S2");
+    let head = "";
+    const runner = new FakeRunner(async (input) => {
+      await commit(input.cwd!, "own.txt", "own\n");
+      head = await rev(input.cwd!, "HEAD");
+      return okResult({ sessionId: "sess-implement" });
+    });
+    const { logger, lines } = recordingLogger();
+    const finished = await engine(runner, SETUP, undefined, undefined, { logger }).processNext();
+
+    expect(await rev(finished!.worktreePath!, "HEAD")).toBe(head);
+    expect(await mergeCount(finished!.worktreePath!)).toBe(0);
+    expect(await setupRuns(finished!.worktreePath!)).toBe(1);
+    expect(syncOutput(run.id, 1)).toMatchObject({ status: "unchanged", setupRan: false });
+    expect(finished!.baseSha).toBe(await rev(repo, "main"));
+    expect(lines.filter((l) => l.fields.step === "sync").map((l) => l.message)).toEqual([ENGINE_LOG.stepStarted, ENGINE_LOG.stepEnded]);
+  });
+
+  it("does not repeat a finished sync after a restart", async () => {
+    const run = queue("TASK-S3");
+    let first: RunEngine | undefined;
+    const stoppingVerify = async () => {
+      await first!.stop();
+      return okResult({ exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+    };
+    first = engine(new FakeRunner(implementing(["own.txt", "own\n"], [["base.txt", "base\n"]]), stoppingVerify), SETUP);
+    await first.processNext();
+    expect(store.getRun(run.id)).toMatchObject({ state: RUN_STATE.verify });
+
+    const finished = await engine(new FakeRunner(), SETUP).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(store.listSteps(run.id, 1).filter((s) => s.role === "sync")).toHaveLength(1);
+    expect(await mergeCount(finished!.worktreePath!)).toBe(1);
+    expect(await setupRuns(finished!.worktreePath!)).toBe(2);
+  });
+
+  it("makes no second merge commit when a restart interrupts the sync after the merge, and repairs the diff base", async () => {
+    const run = queue("TASK-S4");
+    // The setup log sits outside the worktree: the seeded interruption comes after verify took its baseline.
+    const setupLog = join(home, "s4-setup.log");
+    const outsideSetup = { worktree: { setup: [`echo setup >> ${setupLog}`] } };
+    let first: RunEngine | undefined;
+    const stoppingVerify = async () => {
+      await first!.stop();
+      return okResult({ exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+    };
+    first = engine(new FakeRunner(implementing(["own.txt", "own\n"], [["base.txt", "base\n"]]), stoppingVerify), outsideSetup);
+    await first.processNext();
+    const merged = store.getRun(run.id)!;
+    const forkPoint = (syncOutput(run.id, 1) as { from: string }).from;
+    // The process died after the merge commit but before the step ended and the diff base moved.
+    const syncStep = store.listSteps(run.id, 1).find((s) => s.role === "sync")!;
+    store.updateStep(syncStep.id, { state: STEP_STATE.running });
+    store.updateRun(run.id, { state: RUN_STATE.sync, baseSha: forkPoint });
+    const headBefore = await rev(merged.worktreePath!, "HEAD");
+
+    const finished = await engine(new FakeRunner(), outsideSetup).processNext();
+    expect(backlog.comments.at(-1)!.text).not.toContain("blocked");
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(await mergeCount(finished!.worktreePath!)).toBe(1);
+    expect(await rev(finished!.worktreePath!, "HEAD")).toBe(headBefore);
+    expect(finished!.baseSha).toBe(await rev(repo, "main"));
+    expect(store.listSteps(run.id, 1).filter((s) => s.role === "sync").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
+    expect((await readFile(setupLog, "utf8")).split("\n").filter(Boolean)).toHaveLength(3);
+  });
+
+  describe("conflicts", () => {
+    const conflicting = () => implementing(["conflict.txt", "mine\n"], [["conflict.txt", "theirs\n"]]);
+
+    it("leaves the markers, resolves them in a fix round that does not use up review.maxFixRounds, then verifies and reviews", async () => {
+      const run = queue("TASK-S5");
+      let fixCalls = 0;
+      const seen: { markers?: string; prompt?: string; roleSteps?: string[] } = {};
+      const fix = async (input: SessionRunInput) => {
+        if (fixCalls++ === 0) {
+          seen.markers = await readFile(join(input.cwd!, "conflict.txt"), "utf8");
+          seen.prompt = input.prompt;
+          await writeFile(join(input.cwd!, "conflict.txt"), "mine\ntheirs\n");
+          await gitIn(input.cwd!, "add", "conflict.txt");
+          await gitIn(input.cwd!, "commit", "-q", "--no-edit");
+        }
+        return fixResult();
+      };
+      const runner = new FakeRunner(conflicting(), undefined, reviews(blocking("A"), clean), fix);
+      const finished = await engine(runner, { ...SETUP, review: { maxFixRounds: 1 } }).processNext();
+
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(seen.markers).toContain("<<<<<<<");
+      expect(seen.prompt).toContain("## Merge conflict to resolve");
+      expect(seen.prompt).toContain("- conflict.txt");
+      expect(seen.prompt).toContain("git commit --no-edit");
+      expect(runner.fixInputs[0]!.resumeSessionId).toBe("sess-implement");
+      expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "sync"]);
+      expect(syncOutput(run.id, 1)).toMatchObject({ status: "conflict", files: ["conflict.txt"] });
+      expect(rolesOf(run.id, 2)).toEqual(["fix", "sync", "verify", "review"]);
+      // The conflict round did not use up the one automatic round, so the blocking review still got its fix round.
+      expect(roundStarts(run.id).map((r) => [r.round, r.from, r.fix.source])).toEqual([
+        [2, "fix", "conflict"],
+        [3, "fix", "review"],
+      ]);
+      expect(rolesOf(run.id, 3)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
+      expect(syncOutput(run.id, 2)).toMatchObject({ status: "unchanged", setupRan: true });
+      expect(await readFile(join(finished!.worktreePath!, "conflict.txt"), "utf8")).toBe("mine\ntheirs\n");
+      expect(await mergeCount(finished!.worktreePath!)).toBe(1);
+      expect(finished!.baseSha).toBe(await rev(repo, "main"));
+      expect(await setupRuns(finished!.worktreePath!)).toBe(2);
+    });
+
+    it("runs the conflict fix even when review.maxFixRounds is 0", async () => {
+      const run = queue("TASK-S6");
+      const fix = async (input: SessionRunInput) => {
+        await writeFile(join(input.cwd!, "conflict.txt"), "merged\n");
+        await gitIn(input.cwd!, "add", "conflict.txt");
+        await gitIn(input.cwd!, "commit", "-q", "--no-edit");
+        return fixResult();
+      };
+      const finished = await engine(new FakeRunner(conflicting(), undefined, reviews(blocking("A")), fix), { review: { maxFixRounds: 0 } }).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(rolesOf(run.id, 2)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
+    });
+
+    it("starts the fix round again after a restart between the recorded conflict and the round start", async () => {
+      const run = queue("TASK-S7");
+      const runner = new FakeRunner(conflicting(), undefined, undefined, async (input) => {
+        await writeFile(join(input.cwd!, "conflict.txt"), "merged\n");
+        await gitIn(input.cwd!, "add", "conflict.txt");
+        await gitIn(input.cwd!, "commit", "-q", "--no-edit");
+        return fixResult();
+      });
+      let calls = 0;
+      const eng = engine(runner);
+      // Stop the first engine right as the conflict round would start: its fix session never runs.
+      const original = eng.startRound.bind(eng);
+      let stopped: Promise<void> | undefined;
+      eng.startRound = (...args: Parameters<RunEngine["startRound"]>) => {
+        if (calls++ === 0) stopped = eng.stop();
+        return original(...args);
+      };
+      await eng.processNext();
+      await stopped;
+      expect(store.getRun(run.id)).toMatchObject({ round: 1, state: RUN_STATE.sync });
+      const finished = await engine(runner).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(store.listSteps(run.id, 1).filter((s) => s.role === "sync")).toHaveLength(1);
+    });
+
+    const unresolved: Array<[string, (cwd: string) => Promise<void>, string]> = [
+      ["leaves the merge in progress", async () => {}, "the merge is still in progress"],
+      [
+        "commits the conflict markers",
+        async (cwd) => {
+          await gitIn(cwd, "add", "-A");
+          await gitIn(cwd, "commit", "-q", "--no-edit");
+        },
+        "conflict markers remain",
+      ],
+      ["aborts the merge", (cwd) => gitIn(cwd, "merge", "--abort").then(() => undefined), "the merge commit was not made"],
+    ];
+    it.each(unresolved)("blocks the run naming the conflicted files when the fix %s", async (_name, act, detail) => {
+      const run = queue("TASK-S8");
+      const runner = new FakeRunner(conflicting(), undefined, undefined, async (input) => {
+        await act(input.cwd!);
+        return fixResult();
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      const comment = backlog.comments.at(-1)!.text;
+      expect(comment).toContain("blocked: sync");
+      expect(comment).toContain(detail);
+      expect(comment).toContain("conflict.txt");
+      expect(runner.verifyInputs).toHaveLength(0);
+      expect(store.listSteps(run.id, 2).map((s) => [s.role, s.state])).toEqual([
+        ["fix", "done"],
+        ["sync", "failed"],
+      ]);
     });
   });
 });

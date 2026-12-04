@@ -16,9 +16,17 @@ review and flag, and a blocking review starts a fix loop (below). Steps can repe
 evidence; `startRound(runId, "fix", {text, source})` starts at the fix step. The finished-step
 checks, latest verify report, verify baseline, evidence-notes guard and attempt limit use the
 current round, and a restart resumes it. Round 1 keeps its evidence in the run's evidence folder,
-later rounds in `evidence/round-<n>/`. The fix loop calls `startRound`; send-back and merge-time
-rerun will, in later tasks. The evidence folder's `evidence.md` (the file the web app shows) is the
+later rounds in `evidence/round-<n>/`. The fix loop and the sync step's conflict handling call `startRound`; send-back will, in a later task. The evidence folder's `evidence.md` (the file the web app shows) is the
 final round's bundle and links the earlier rounds.
+
+**Sync** (TASK-30): a `sync` step (role and run state `sync`) runs before every verify, in the round's
+stage order implement or fix, sync, verify, review, evidence. `RunEngine.sync` merges the base branch into
+the run branch in the worktree with `git merge --no-ff` (`git/sync.ts`), reruns the setup commands when the
+merge brought changes, and moves `runs.base_sha` to the base tip it merged, so every diff consumer shows
+the run's own changes. It saves a `SyncOutput` (`engine/sync.ts`) on the step row. A conflict starts a fix
+round with source `conflict` (not counted by `review.maxFixRounds`); the next sync blocks the run unless
+the merge was resolved and committed. Because the branch contains the base tip, `mergeRun` sees no moved
+base and runs no merge-time tests; a base that moved after the sync still gets them.
 
 **Approve and merge** (TASK-64): `RunEngine.approveRun(runId, actor)` accepts only an
 `awaiting-human` run with no open question (`ApproveError` codes `not-found`, `stopping`,
