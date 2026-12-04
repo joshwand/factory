@@ -17,7 +17,15 @@ import type { TaskDetail } from "../backlog/index.js";
 
 /** What the merge step saves on its step row; `testLog` is relative to the run's evidence folder. */
 export type MergeStepOutput =
-  | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string }
+  | {
+      status: "merged";
+      mergeSha: string;
+      closeSha: string | null;
+      testsRan: boolean;
+      testLog?: string;
+      /** What went wrong closing the task after the merge; absent when the close-out was complete. */
+      closeOutProblems?: string[];
+    }
   | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
 
 /** The refused variant of MergeStepOutput. */

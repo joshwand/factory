@@ -1482,7 +1482,14 @@ export class RunEngine {
       }
     }
     return {
-      output: { status: "merged", mergeSha, closeSha, testsRan: tests.ran, ...(tests.log ? { testLog: tests.log } : {}) },
+      output: {
+        status: "merged",
+        mergeSha,
+        closeSha,
+        testsRan: tests.ran,
+        ...(tests.log ? { testLog: tests.log } : {}),
+        ...(problems.length > 0 ? { closeOutProblems: problems } : {}),
+      },
       problems,
     };
   }

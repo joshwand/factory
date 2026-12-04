@@ -133,6 +133,16 @@ export function sendError(res: ServerResponse, status: number, code: string, mes
  * when the body is not valid JSON.
  */
 export async function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+  return parseJsonBody(await readBodyBytes(req, maxBytes));
+}
+
+/** Like readJsonBody, but an empty body gives undefined instead of an error. */
+export async function readOptionalJsonBody(req: IncomingMessage, maxBytes: number): Promise<unknown> {
+  const bytes = await readBodyBytes(req, maxBytes);
+  return bytes.length === 0 ? undefined : parseJsonBody(bytes);
+}
+
+async function readBodyBytes(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const declared = Number(req.headers["content-length"]);
   if (Number.isFinite(declared) && declared > maxBytes) throw tooLarge(maxBytes);
   const chunks: Buffer[] = [];
@@ -143,8 +153,12 @@ export async function readJsonBody(req: IncomingMessage, maxBytes: number): Prom
     if (size > maxBytes) throw tooLarge(maxBytes);
     chunks.push(buf);
   }
+  return Buffer.concat(chunks);
+}
+
+function parseJsonBody(bytes: Buffer): unknown {
   try {
-    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return JSON.parse(bytes.toString("utf8"));
   } catch {
     throw new HttpError(400, "bad-request", "body is not valid JSON");
   }

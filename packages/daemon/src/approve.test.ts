@@ -1,7 +1,9 @@
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ApproveCommandError, type MergeOutput, runApproveCommand } from "./approve.js";
+import type { MergeStepOutput } from "@factory/core";
+import { APPROVE_CONNECT_RETRY_WINDOW_MS, ApproveCommandError, DEFAULT_APPROVE_WAIT_TIMEOUT_MS, runApproveCommand } from "./approve.js";
+import { CLI_ACTOR } from "./http/api-routes.js";
 import { writeInstanceAtomic } from "./instance.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
 
@@ -12,13 +14,15 @@ type Answer = { status: number; body: unknown };
 
 let home: string;
 let server: Server | undefined;
-let seen: Array<{ method?: string; url?: string; headers: Record<string, unknown> }>;
+let seen: Array<{ method?: string; url?: string; headers: Record<string, unknown>; body: string }>;
 /** Answers handed out in order; the last one repeats. */
 let answers: Answer[];
 
 async function listen(): Promise<number> {
-  const created = createServer((req, res) => {
-    seen.push({ method: req.method, url: req.url, headers: req.headers });
+  const created = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    seen.push({ method: req.method, url: req.url, headers: req.headers, body: Buffer.concat(chunks).toString("utf8") });
     const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
     res.writeHead(answer.status, { "content-type": "application/json" });
     res.end(JSON.stringify(answer.body));
@@ -32,12 +36,12 @@ async function listen(): Promise<number> {
 
 const live = async () => true;
 const noSleep = async () => {};
-const detail = (state: string, merge: MergeOutput | null = null): Answer => ({
+const detail = (state: string, merge: MergeStepOutput | null = null, outcome: string | null = null): Answer => ({
   status: 200,
-  body: { run: { id: RUN_ID, state }, merge },
+  body: { run: { id: RUN_ID, state, outcome }, merge },
 });
 
-const merged: MergeOutput = { status: "merged", mergeSha: "aaa111", closeSha: "bbb222", testsRan: false };
+const merged: MergeStepOutput = { status: "merged", mergeSha: "aaa111", closeSha: "bbb222", testsRan: false };
 
 function run(extra: Partial<Parameters<typeof runApproveCommand>[0]> = {}) {
   return runApproveCommand({ home, args: [String(RUN_ID)], isLive: live, sleep: noSleep, ...extra });
@@ -73,7 +77,7 @@ describe("runApproveCommand", () => {
   });
 
   it("prints the refusal reason, detail, conflicted files and test log, then fails", async () => {
-    const refused: MergeOutput = {
+    const refused: MergeStepOutput = {
       status: "refused",
       reason: "conflict",
       detail: "CONFLICT (content): merge conflict in a.txt",
@@ -87,9 +91,67 @@ describe("runApproveCommand", () => {
     const message = (err as Error).message;
     expect(message).toContain("not merged: conflict");
     expect(message).toContain("CONFLICT (content): merge conflict in a.txt");
+    expect(message).toContain("files:");
     expect(message).toContain("  a.txt");
     expect(message).toContain("  b.txt");
     expect(message).toContain("test log: merge-tests.log");
+  });
+
+  it("records the approve as made by the cli", async () => {
+    answers = [detail("done", merged)];
+    await listen();
+    await run();
+    expect(JSON.parse(seen[0]!.body)).toEqual({ actor: CLI_ACTOR });
+  });
+
+  it("waits longer by default than a merge can take", () => {
+    expect(DEFAULT_APPROVE_WAIT_TIMEOUT_MS).toBe(2 * 60 * 60 * 1000);
+  });
+
+  it("prints the run outcome when the merge had close-out problems", async () => {
+    const outcome = "merged aaa111; close-out incomplete: final summary: backlog write failed";
+    answers = [detail("merging"), detail("done", { ...merged, closeOutProblems: ["final summary: backlog write failed"] }, outcome)];
+    await listen();
+    const text = await run();
+    expect(text).toContain(outcome);
+  });
+
+  it("does not print the outcome for a clean merge", async () => {
+    answers = [detail("merging"), detail("done", merged, "merged aaa111")];
+    await listen();
+    expect(await run()).not.toContain("outcome");
+  });
+
+  it("keeps polling through a connection error and reports the merge once factoryd answers again", async () => {
+    answers = [detail("merging"), detail("done", merged)];
+    const port = await listen();
+    let calls = 0;
+    const flaky: typeof fetch = async (input, init) => {
+      calls += 1;
+      if (calls === 2) throw new Error("connection refused");
+      return fetch(input, init);
+    };
+    const text = await run({ fetchFn: flaky });
+    expect(text).toContain("merge commit aaa111");
+    expect(calls).toBe(3);
+    expect(port).toBeGreaterThan(0);
+  });
+
+  it("fails after the retry window of connection errors while waiting", async () => {
+    answers = [detail("merging")];
+    await listen();
+    let calls = 0;
+    let clock = 0;
+    const down: typeof fetch = async (input, init) => {
+      calls += 1;
+      if (calls === 1) return fetch(input, init);
+      throw new Error("connection refused");
+    };
+    const err = await run({ fetchFn: down, now: () => clock, sleep: async (ms) => void (clock += ms), pollMs: 10_000 }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApproveCommandError);
+    expect((err as Error).message).toContain("could not reach factoryd");
+    expect(clock).toBeGreaterThanOrEqual(APPROVE_CONNECT_RETRY_WINDOW_MS);
+    expect(clock).toBeLessThan(APPROVE_CONNECT_RETRY_WINDOW_MS + 20_000);
   });
 
   it("gives up when the run stays merging past the timeout", async () => {

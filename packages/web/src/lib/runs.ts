@@ -19,7 +19,7 @@ export const AWAITING_HUMAN_STATE = "awaiting-human";
 export const canApprove = (run: { state: string; openQuestion?: boolean }): boolean =>
   run.state === AWAITING_HUMAN_STATE && run.openQuestion !== true;
 
-export const needsHuman =(state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
+export const needsHuman = (state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
 export const isActive = (state: string): boolean => !TERMINAL_STATES.includes(state);
 
 export interface NeedsYouItem {
