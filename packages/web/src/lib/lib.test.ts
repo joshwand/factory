@@ -49,6 +49,8 @@ describe("needs-human classification", () => {
     expect(needsHuman("blocked")).toBe(true);
     expect(needsHuman("implement")).toBe(false);
     expect(needsHuman("evidence")).toBe(false);
+    expect(needsHuman("fix")).toBe(false);
+    expect(isActive("fix")).toBe(true);
     expect(isActive("evidence")).toBe(true);
     expect(needsHuman("done")).toBe(false);
   });

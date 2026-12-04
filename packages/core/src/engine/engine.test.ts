@@ -62,6 +62,14 @@ function cleanReviewResult(): SessionResult {
   });
 }
 
+/** A fix session's default result: a valid summary. */
+function cleanFixResult(): SessionResult {
+  return okResult({
+    sessionId: "sess-fix",
+    output: { ok: true, value: { changed: "fixed it", verified: "reran checks", left: "", evidence: "fix.log: the rerun" } },
+  });
+}
+
 class FakeRunner implements SessionRunner {
   /** Inputs of implement sessions. */
   inputs: SessionRunInput[] = [];
@@ -69,6 +77,8 @@ class FakeRunner implements SessionRunner {
   verifyInputs: SessionRunInput[] = [];
   /** Inputs of review sessions. */
   reviewInputs: SessionRunInput[] = [];
+  /** Inputs of fix sessions. */
+  fixInputs: SessionRunInput[] = [];
   active = 0;
   maxActive = 0;
   /** Sessions with step "implement" use `behavior`; sessions with step "verify" use `verifyBehavior`. */
@@ -76,14 +86,17 @@ class FakeRunner implements SessionRunner {
     private behavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = () => okResult(),
     private verifyBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = emptyVerifyResult,
     private reviewBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = cleanReviewResult,
+    private fixBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = cleanFixResult,
   ) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    (input.step === "review" ? this.reviewInputs : input.step === "verify" ? this.verifyInputs : this.inputs).push(input as SessionRunInput);
+    const inputsByStep: Record<string, SessionRunInput[]> = { review: this.reviewInputs, verify: this.verifyInputs, fix: this.fixInputs };
+    (inputsByStep[input.step] ?? this.inputs).push(input as SessionRunInput);
     this.active++;
     this.maxActive = Math.max(this.maxActive, this.active);
     try {
       await new Promise((r) => setTimeout(r, 1));
-      const behavior = input.step === "review" ? this.reviewBehavior : input.step === "verify" ? this.verifyBehavior : this.behavior;
+      const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior };
+      const behavior = behaviors[input.step] ?? this.behavior;
       const result = await behavior(input as SessionRunInput);
       if (result.sessionId) store.recordSessionMetrics(input.stepId, { sessionId: result.sessionId });
       return result as SessionResult<T>;
@@ -2551,7 +2564,7 @@ describe("review step", () => {
   it("saves the review on the step row and appends its summary and flag to the task notes", async () => {
     const run = queue("TASK-R2");
     const runner = new FakeRunner(implementWithCommit, undefined, reviewResult(blockingReview));
-    const finished = await engine(runner).processNext();
+    const finished = await engine(runner, { review: { maxFixRounds: 0 } }).processNext();
 
     expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
     const review = stepsOf(run.id, "review")[0]!;
@@ -2579,7 +2592,7 @@ describe("review step", () => {
       env: process.env,
       webPort: () => TEST_WEB_PORT,
       budgets: budgetsSchema.parse({}),
-      models: { implement: "opus", review: " Opus ", fix: "x" },
+      models: { implement: "opus", review: " Opus " },
       resolveProject: async () => ({ path: repo, config: testConfig(), backlogDir: "backlog", backlog }),
     }).processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
@@ -2695,7 +2708,12 @@ describe("rounds", () => {
     const root = evidenceRoot(run.id);
     expect(await readFile(join(root, "check.log"), "utf8")).toBe("one\n");
     expect(await readFile(join(root, "round-2", "check.log"), "utf8")).toBe("two\n");
-    expect(await readFile(join(root, "evidence.md"), "utf8")).toContain("write-up one");
+    // The evidence folder's evidence.md is the final round's bundle; round 1's is kept beside it.
+    expect(await readFile(join(root, "round-1-evidence.md"), "utf8")).toContain("write-up one");
+    const bundle = await readFile(join(root, "evidence.md"), "utf8");
+    expect(bundle).toContain("write-up two");
+    expect(bundle).toContain("[round-2/check.log](round-2/check.log)");
+    expect(bundle).toContain("[Round 1](round-1-evidence.md)");
     const second = await readFile(join(root, "round-2", "evidence.md"), "utf8");
     expect(second).toContain("write-up two");
     expect(second).not.toContain("write-up one");
@@ -2812,5 +2830,354 @@ describe("rounds", () => {
     await eng.stop();
     expect(code(() => eng.startRound(run.id, "verify"))).toBe("stopping");
     expect(store.getRun(run.id)!.round).toBe(1);
+  });
+});
+
+describe("fix loop", () => {
+  const blocking = (label: string) => ({ review: `## Review\nBlocking finding ${label}.`, blocking: true, summary: `Finding ${label} blocks.` });
+  const clean = { review: "## Review\nAll findings addressed.", blocking: false, summary: "Nothing blocks merging." };
+  /** A review behavior that returns the given reviews in order, repeating the last one. */
+  const reviews = (...values: unknown[]) => {
+    let n = 0;
+    return () => okResult({ sessionId: `sess-review-${n}`, output: { ok: true, value: values[Math.min(n++, values.length - 1)] } });
+  };
+  const fixSession = (id: string) => () =>
+    okResult({
+      sessionId: id,
+      output: { ok: true, value: { changed: `changed by ${id}`, verified: "reran checks", left: "", evidence: "fix.log: the rerun" } },
+    });
+  const implementSession = () => okResult({ sessionId: "sess-implement" });
+  const stepsOf = (runId: number, round: number, role: string) => store.listSteps(runId, round).filter((s) => s.role === role);
+  const rolesOf = (runId: number, round: number) => store.listSteps(runId, round).map((s) => s.role);
+  const evidenceNote = () => backlog.notes.find((n) => n.text.startsWith("Evidence for run"))!.text;
+  const roundStarts = (runId: number) =>
+    store
+      .listEvents({ projectId: project.id })
+      .filter((e) => e.kind === "run.roundStarted" && (e.payload as { runId: number }).runId === runId)
+      .map((e) => e.payload as { round: number; from: string; fix: { text: string; source: string } })
+      .sort((a, b) => a.round - b.round);
+
+  it("runs no fix step after a clean first review", async () => {
+    const run = queue("TASK-F1");
+    const runner = new FakeRunner(implementSession, undefined, reviews(clean), fixSession("sess-fix-1"));
+    const finished = await engine(runner).processNext();
+
+    expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 1 });
+    expect(runner.fixInputs).toHaveLength(0);
+    expect(store.listSteps(run.id).some((s) => s.role === "fix")).toBe(false);
+    expect(roundStarts(run.id)).toEqual([]);
+    expect(evidenceNote()).not.toContain("automatic fix round");
+    expect(await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8")).toContain("The review found nothing that blocks merging.");
+  });
+
+  it("resumes the implement session with the review after a blocking review, then verifies and reviews again as round 2", async () => {
+    const run = queue("TASK-F2");
+    const { logger, lines } = recordingLogger();
+    const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), clean), fixSession("sess-fix-1"));
+    const finished = await engine(runner, { models: { implement: "sonnet-x", review: "opus-x" } }, undefined, undefined, { logger }).processNext();
+
+    expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+    expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "verify", "review"]);
+    expect(rolesOf(run.id, 2)).toEqual(["fix", "verify", "review", "evidence"]);
+    expect(runner.fixInputs).toHaveLength(1);
+    const fix = runner.fixInputs[0]!;
+    expect(fix.resumeSessionId).toBe("sess-implement");
+    expect(fix.model).toBe("sonnet-x");
+    expect(fix.cwd).toBe(runner.inputs[0]!.cwd);
+    expect(fix.limits).toMatchObject({ maxTurns: budgetsSchema.parse({}).perStepTurns });
+    expect(fix.prompt).toContain("Blocking finding A.");
+    expect(fix.prompt).toContain("Address each blocking finding");
+    expect(fix.prompt).toContain("Commit");
+    expect(fix.prompt).toContain(evidenceOutputDir(home, run.id, 2));
+    expect(Object.keys(fix.mcpServers ?? {})).toContain(OPERATOR_QUESTION_SERVER);
+    expect(stepsOf(run.id, 2, "fix")[0]).toMatchObject({ state: STEP_STATE.done, model: "sonnet-x", sessionId: "sess-fix-1" });
+    expect(roundStarts(run.id)).toEqual([{ runId: run.id, round: 2, from: "fix", fix: { text: blocking("A").review, source: "review" } }]);
+    expect(lines.filter((l) => l.message === ENGINE_LOG.runState).map((l) => `${l.fields.from}>${l.fields.to}`)).toContain("review>fix");
+    expect(lines.some((l) => l.message === ENGINE_LOG.stepStarted && l.fields.step === "fix")).toBe(true);
+
+    // The second review is told about the first and the first was not.
+    expect(runner.reviewInputs[0]!.prompt).not.toContain("Previous review");
+    expect(runner.reviewInputs[1]!.prompt).toContain("## Previous review (round 1)");
+    expect(runner.reviewInputs[1]!.prompt).toContain("Blocking finding A.");
+    expect(runner.reviewInputs[1]!.prompt).toContain("whether the diff now addresses it");
+    // The fix round's notes are on the task, and a clean final review adds a standing line.
+    expect(backlog.notes.some((n) => n.text.startsWith("Fix round 2 (review), session sess-fix-1:") && n.text.includes("Changed: changed by sess-fix-1"))).toBe(true);
+    expect(evidenceNote()).toContain("The review found nothing that blocks merging after 1 automatic fix round.");
+    expect(evidenceNote()).not.toContain("Final review:");
+  });
+
+  it("keeps every round's evidence, shows the final round in the bundle and links the earlier rounds", async () => {
+    const run = queue("TASK-F3");
+    const verify = async (input: SessionRunInput) => {
+      const step = store.getStep(input.stepId)!;
+      const dir = evidenceOutputDir(home, step.runId, step.round);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "check.log"), `round ${step.round}\n`);
+      return okResult({
+        sessionId: "sess-verify",
+        output: {
+          ok: true,
+          value: {
+            writeUp: `write-up round ${step.round}`,
+            criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: ["check.log"], note: `round ${step.round}` }],
+            checks: [],
+            testRun: undefined,
+          },
+        },
+      });
+    };
+    const runner = new FakeRunner(implementSession, verify, reviews(blocking("A"), blocking("B"), clean), fixSession("sess-fix"));
+    await engine(runner).processNext();
+
+    const root = evidenceOutputDir(home, run.id);
+    expect(store.getRun(run.id)!.round).toBe(3);
+    expect(await readFile(join(root, "check.log"), "utf8")).toBe("round 1\n");
+    expect(await readFile(join(root, "round-2", "check.log"), "utf8")).toBe("round 2\n");
+    expect(await readFile(join(root, "round-3", "check.log"), "utf8")).toBe("round 3\n");
+    const bundle = await readFile(join(root, "evidence.md"), "utf8");
+    expect(bundle).toContain("write-up round 3");
+    expect(bundle).not.toContain("write-up round 2");
+    expect(bundle).toContain("[round-3/check.log](round-3/check.log)");
+    expect(bundle).toContain("(round-2/)");
+    expect(bundle).toContain("Round 1's files are in this evidence folder");
+    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.artifacts).toEqual(["round-3/check.log"]);
+    // The previous review given to round 3's reviewer is round 2's.
+    expect(runner.reviewInputs[2]!.prompt).toContain("## Previous review (round 2)");
+    expect(runner.reviewInputs[2]!.prompt).toContain("Blocking finding B.");
+    expect(runner.reviewInputs[2]!.prompt).not.toContain("Blocking finding A.");
+  });
+
+  it("stops after review.maxFixRounds, goes on to evidence and says the review still blocks, with the final review", async () => {
+    const run = queue("TASK-F4");
+    const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), blocking("B"), blocking("C")), fixSession("sess-fix"));
+    const finished = await engine(runner, { review: { maxFixRounds: 2 } }).processNext();
+
+    expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 3 });
+    expect(runner.fixInputs).toHaveLength(2);
+    expect(runner.fixInputs[0]!.resumeSessionId).toBe("sess-implement");
+    expect(runner.fixInputs[1]!.resumeSessionId).toBe("sess-fix");
+    expect(runner.fixInputs[1]!.prompt).toContain("Blocking finding B.");
+    expect(rolesOf(run.id, 3)).toEqual(["fix", "verify", "review", "evidence"]);
+    expect(roundStarts(run.id).map((r) => r.round)).toEqual([2, 3]);
+    expect(backlog.statuses.at(-1)).toMatchObject({ status: TEST_STATUSES.review });
+    const note = evidenceNote();
+    expect(note).toContain("The review still blocks merging after 2 automatic fix rounds.");
+    expect(note).toContain("Blocking finding C.");
+    expect(note).not.toContain("Blocking finding A.");
+    const bundle = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+    expect(bundle).toContain("The review still blocks merging after 2 automatic fix rounds.");
+    expect(bundle).toContain("Blocking finding C.");
+  });
+
+  it("starts no fix step when review.maxFixRounds is 0 and says so", async () => {
+    const run = queue("TASK-F5");
+    const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A")), fixSession("sess-fix"));
+    const finished = await engine(runner, { review: { maxFixRounds: 0 } }).processNext();
+
+    expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 1 });
+    expect(runner.fixInputs).toHaveLength(0);
+    expect(evidenceNote()).toContain("automatic fix rounds are turned off");
+    expect(evidenceNote()).toContain("Blocking finding A.");
+    expect(store.listSteps(run.id).some((s) => s.role === "fix")).toBe(false);
+  });
+
+  it("does not count a human-sourced round against the automatic rounds", async () => {
+    const run = queue("TASK-F6");
+    const runner = new FakeRunner(implementSession, undefined, reviews(clean, blocking("A"), clean), fixSession("sess-fix"));
+    const eng = engine(runner, { review: { maxFixRounds: 1 } });
+    await eng.processNext();
+    expect(runner.fixInputs).toHaveLength(0);
+
+    expect(eng.startRound(run.id, "fix", { text: "Please rename the helper.", source: "human" })).toBe(2);
+    expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.fix });
+    await eng.processNext();
+    // Round 2 (human) ended with a blocking review: the one automatic round is still available.
+    expect(runner.fixInputs).toHaveLength(2);
+    expect(runner.fixInputs[0]!.prompt).toContain("Please rename the helper.");
+    expect(runner.fixInputs[0]!.prompt).toContain("Comment from the human reviewer");
+    expect(runner.fixInputs[1]!.prompt).toContain("Blocking finding A.");
+    expect(roundStarts(run.id).map((r) => r.fix.source)).toEqual(["human", "review"]);
+    expect(store.getRun(run.id)).toMatchObject({ round: 3, state: RUN_STATE.awaitingHuman });
+  });
+
+  it("refuses a fix round with no text to act on", async () => {
+    const run = queue("TASK-F7");
+    const eng = engine(new FakeRunner());
+    await eng.processNext();
+    for (const fix of [undefined, { text: "  ", source: "human" as const }]) {
+      try {
+        eng.startRound(run.id, "fix", fix);
+        throw new Error("no error");
+      } catch (err) {
+        expect(err).toBeInstanceOf(RoundError);
+        expect((err as RoundError).code).toBe("missing-fix-input");
+      }
+    }
+    expect(store.getRun(run.id)!.round).toBe(1);
+  });
+
+  it("blocks the run when the budget is spent before the fix", async () => {
+    const run = queue("TASK-F8");
+    const spend = (usd: number, inner: () => SessionResult) => (input: SessionRunInput) => {
+      store.updateStep(input.stepId, { costUsd: usd });
+      return inner();
+    };
+    const runner = new FakeRunner(spend(0.6, implementSession), spend(0.5, emptyVerifyResult), spend(0.5, () => okResult({ output: { ok: true, value: blocking("A") } })));
+    const finished = await engine(runner, { budgets: { perRunUsd: 1.5 } }, undefined, undefined, {
+      budgets: budgetsSchema.parse({ perRunUsd: 1.5 }),
+    }).processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(finished!.outcome).toBe("run budget of $1.5 is spent");
+    expect(runner.fixInputs).toHaveLength(0);
+    expect(backlog.comments.at(-1)!.text).toContain("blocked: fix");
+    expect(store.getRun(run.id)!.round).toBe(2);
+    expect(stepsOf(run.id, 2, "fix")).toHaveLength(0);
+  });
+
+  it("counts a fix step's cost and limits like any step", async () => {
+    const run = queue("TASK-F9");
+    const runner = new FakeRunner(
+      implementSession,
+      undefined,
+      reviews(blocking("A"), clean),
+      (input) => {
+        store.updateStep(input.stepId, { costUsd: 0.7 });
+        return fixSession("sess-fix")();
+      },
+    );
+    await engine(runner).processNext();
+    expect(store.getRunCostUsd(run.id)).toBeCloseTo(0.7);
+    const remaining = runner.fixInputs[0]!.limits!.maxBudgetUsd!;
+    expect(remaining).toBeLessThanOrEqual(budgetsSchema.parse({}).perRunUsd);
+    expect(runner.fixInputs[0]!.limits!.wallClockMs).toBeGreaterThan(0);
+  });
+
+  describe("interruptions", () => {
+    /** A fix session during which the engine stops, as a factoryd shutdown does. */
+    const stoppingFix = (getEngine: () => RunEngine, id: string) => async () => {
+      await getEngine().stop();
+      return okResult({ sessionId: id, exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+    };
+
+    it("resumes an interrupted fix with its own session and the interrupted note, without a second round", async () => {
+      const run = queue("TASK-F10");
+      let first: RunEngine | undefined;
+      const interrupted = new FakeRunner(implementSession, undefined, reviews(blocking("A")), stoppingFix(() => first!, "sess-fix-a"));
+      first = engine(interrupted, { review: { maxFixRounds: 1 } });
+      await first.processNext();
+      expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.fix });
+      expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+
+      const after = new FakeRunner(implementSession, undefined, reviews(blocking("B")), fixSession("sess-fix-b"));
+      const finished = await engine(after, { review: { maxFixRounds: 1 } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(after.fixInputs).toHaveLength(1);
+      expect(after.fixInputs[0]!.resumeSessionId).toBe("sess-fix-a");
+      expect(after.fixInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+      expect(after.fixInputs[0]!.prompt).toContain("Blocking finding A.");
+      expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
+      // The count came from the stored round start: the blocking review of round 2 starts no third round.
+      expect(roundStarts(run.id)).toHaveLength(1);
+      expect(store.getRun(run.id)!.round).toBe(2);
+      expect(evidenceNote()).toContain("The review still blocks merging after 1 automatic fix round.");
+    });
+
+    it("resumes in round 2's verify after a restart without starting another fix", async () => {
+      const run = queue("TASK-F11");
+      let first: RunEngine | undefined;
+      let verifyCalls = 0;
+      const stoppingVerify = async () => {
+        if (verifyCalls++ === 0) return emptyVerifyResult();
+        await first!.stop();
+        return okResult({ exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+      };
+      const interrupted = new FakeRunner(implementSession, stoppingVerify, reviews(blocking("A")), fixSession("sess-fix"));
+      first = engine(interrupted, { review: { maxFixRounds: 1 } });
+      await first.processNext();
+      expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.verify });
+      expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.done]);
+      expect(stepsOf(run.id, 2, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+
+      const after = new FakeRunner(implementSession, undefined, reviews(blocking("B")), fixSession("sess-fix-2"));
+      const finished = await engine(after, { review: { maxFixRounds: 1 } }).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(after.fixInputs).toHaveLength(0);
+      expect(after.inputs).toHaveLength(0);
+      expect(after.verifyInputs).toHaveLength(1);
+      expect(after.verifyInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+      expect(after.reviewInputs[0]!.prompt).toContain("## Previous review (round 1)");
+      expect(roundStarts(run.id)).toHaveLength(1);
+      expect(evidenceNote()).toContain("still blocks merging after 1 automatic fix round.");
+    });
+
+    it("repeats the fix decision after a restart between the review and the new round, without repeating a round", async () => {
+      const run = queue("TASK-F12");
+      let first: RunEngine | undefined;
+      let calls = 0;
+      // The engine stops just as the blocking review comes back, so the round is never started.
+      const stoppingReview = async () => {
+        calls++;
+        if (calls === 1) await first!.stop();
+        return okResult({ sessionId: "sess-review", output: { ok: true, value: blocking("A") } });
+      };
+      first = engine(new FakeRunner(implementSession, undefined, stoppingReview, fixSession("sess-fix")), { review: { maxFixRounds: 1 } });
+      await first.processNext();
+      expect(store.getRun(run.id)).toMatchObject({ round: 1, state: RUN_STATE.review });
+      expect(stepsOf(run.id, 1, "review").map((s) => s.state)).toEqual([STEP_STATE.done]);
+      expect(roundStarts(run.id)).toEqual([]);
+
+      const after = new FakeRunner(implementSession, undefined, stoppingReview, fixSession("sess-fix"));
+      const finished = await engine(after, { review: { maxFixRounds: 1 } }).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(after.reviewInputs).toHaveLength(1);
+      expect(after.fixInputs).toHaveLength(1);
+      expect(roundStarts(run.id)).toHaveLength(1);
+    });
+
+    it("blocks a fix that was interrupted too many times", async () => {
+      const run = queue("TASK-F13");
+      const eng = engine(new FakeRunner(implementSession, undefined, reviews(clean)));
+      await eng.processNext();
+      eng.startRound(run.id, "fix", { text: "Rename it.", source: "human" });
+      for (let i = 0; i < MAX_STEP_ATTEMPTS; i++) store.createStep({ runId: run.id, role: "fix", state: STEP_STATE.interrupted });
+      const finished = await eng.processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toBe(`fix was interrupted ${MAX_STEP_ATTEMPTS} times; not rerunning`);
+    });
+  });
+
+  describe("operator questions in a fix", () => {
+    it("asks, waits and resumes the fix session with the reply", async () => {
+      const run = queue("TASK-F14");
+      let asked = false;
+      const asking = async (input: SessionRunInput) => {
+        if (!asked) {
+          asked = true;
+          await askOperator(input, "Rename or delete?");
+          return okResult({ sessionId: "sess-fix-ask", resultText: "waiting" });
+        }
+        return fixSession("sess-fix-ask")();
+      };
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), clean), asking);
+      const eng = engine(runner);
+      const waiting = await eng.processNext();
+
+      expect(waiting).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      const fixStep = stepsOf(run.id, 2, "fix")[0]!;
+      expect(fixStep.state).toBe(STEP_STATE.asked);
+      expect(replyableQuestions(store, store.getRun(run.id)!).map((q) => q.question)).toEqual(["Rename or delete?"]);
+      expect(runner.verifyInputs).toHaveLength(1);
+
+      await eng.reply(run.id, "Rename it.");
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.fix);
+      const finished = await eng.processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.fixInputs).toHaveLength(2);
+      expect(runner.fixInputs[1]!.resumeSessionId).toBe("sess-fix-ask");
+      expect(runner.fixInputs[1]!.prompt).toContain("Rename it.");
+      expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.asked, STEP_STATE.done]);
+      expect(rolesOf(run.id, 2)).toEqual(["fix", "fix", "verify", "review", "evidence"]);
+    });
   });
 });

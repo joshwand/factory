@@ -118,7 +118,8 @@ trigger:
   assignee: "@factory"
   status: ready
 baseBranch: main
-models: { implement: sonnet, review: opus, fix: sonnet }   # verify: model for the verify step, default the implement model
+models: { implement: sonnet, review: opus }   # verify: model for the verify step, default the implement model
+# a fix step runs on the implement model (models.fix was removed, TASK-13)
 runners: { review: codex }       # default claude; see section 7
 budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
 review: { maxFixRounds: 2 }
@@ -275,23 +276,43 @@ stateDiagram-v2
   and the full markdown stays on the step row for the run page. Config that sets
   `models.review` equal to `models.implement` (trimmed, case-insensitive; aliases such as
   `opus` against a full model id are not resolved) is rejected at load, and the engine checks
-  again before the session. Nothing acts on `blocking` until the fix step exists.
-- **fix**: resumes the implement session (`resume: <session-id>`) with the blocking
-  findings, or the human's send-back comment. Capped at `review.maxFixRounds`
-  automatic rounds; human send-backs are not capped.
+  again before the session. The fix step (TASK-13) acts on `blocking`; a reviewer in a later round also
+  gets the previous round's review and says whether each earlier blocking finding was addressed.
+- **fix**: resumes the implement session (`resume: <session-id>`; the latest fix session in
+  later rounds) with the full review markdown, or the human's send-back comment. Implemented
+  in TASK-13 (2026-12-03). It runs on the implement model (`models.fix` was removed; an old
+  config that still has it loads and the key is ignored), has the `fix` run state and step role,
+  can ask the operator like implement does (the reply resumes the fix session), is interrupted and
+  resumed within `MAX_STEP_ATTEMPTS`, and counts against `perRunUsd` and the per-step limits; a
+  spent budget blocks the run before the fix with the usual reason. The step takes the text it
+  acts on and its source (`review` or `human`) as inputs, stored in the round-start event
+  (`RunEngine.startRound(runId, "fix", {text, source})`), so the human send-back (TASK-31) feeds
+  it a comment without changing the step. After a blocking review the engine starts a fix round
+  while the run's automatic rounds (round starts with source `review`, counted from the stored
+  events so a restart does not reset the count) are fewer than `review.maxFixRounds`; `0` means no
+  fix step. Human send-backs are not capped and do not use up automatic rounds. A round that
+  starts from fix runs fix, verify, review and evidence; the fix agent is told to address each
+  blocking finding, commit, and give a summary that factory appends to the task notes as "Fix
+  round N". When rounds run out the run still goes to evidence: evidence.md and the task notes say
+  the review still blocks after N automatic fix rounds and carry the final review (a "turned off"
+  line when `maxFixRounds` is 0). The sync step before each verify belongs to TASK-30.
 - **Rounds** (TASK-62): a run can repeat steps. Each step row carries the run's round (the
   run has a current round, starting at 1; migration 5). The fix loop, a human send-back and a
   merge-time rerun each start a new round through one engine entry point,
   `RunEngine.startRound(runId, fromRole)`, which raises the round and reruns that role and every
-  role after it (today only `verify` is accepted; `fix` joins when TASK-13 adds it). Claim, worktree
+  role after it (`fix`, which also takes the text to act on, or `verify`). Claim, worktree
   and prepare run only in round 1. Finished-step checks, the latest verify and review output, the
   verify worktree baseline, the evidence-notes guard and the attempt limit are per round; run cost
   and the budget stay per run. A restart resumes the run's current round. Round 1 writes
   evidence directly in the run's evidence folder, as before; round N later than 1 writes in
   `evidence/round-N/` (its own `evidence.md`, `factory/` capture and agent files), and earlier
   rounds' files stay. Stored evidence results keep paths relative to the evidence root
-  (`round-2/check.log`). The web app still renders the root `evidence.md` (round 1's) until
-  the task that adds a second round to the UI picks the round to show.
+  (`round-2/check.log`). The evidence folder's own `evidence.md` (the file the web app renders)
+  is the final round's bundle (TASK-13): final round's verify results and review, paths relative
+  to the evidence folder, and an "Earlier rounds" section linking each earlier round's folder. A
+  round 1 `evidence.md` (it exists only when round 1 reached the evidence step) is kept as
+  `round-1-evidence.md` and linked. The round's own folder also keeps its `evidence.md`. Choosing
+  a round to show in the web app is left to TASK-29.
 - **evidence**: assembles the bundle, appends its summary to the task notes, sets
   the task to `review` (Pending Review).
 - **merge**: on Approve, if base moved since the last verify, factory syncs and

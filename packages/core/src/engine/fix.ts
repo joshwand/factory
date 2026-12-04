@@ -1,0 +1,94 @@
+import { z } from "zod";
+import { FIX_SOURCE, type FixSource } from "./constants.js";
+import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
+
+/** The text a fix step acts on and where it came from; a send-back comment from a human uses the same shape. */
+export interface FixInput {
+  text: string;
+  source: FixSource;
+}
+
+/** Structured final output of a fix session: the implement summary without the verification plan. */
+export const fixSummarySchema = implementSummarySchema.omit({ verificationPlan: true });
+export type FixSummary = z.infer<typeof fixSummarySchema>;
+
+export const FIX_SUMMARY_INSTRUCTION =
+  "Finish with a structured summary for this round: `changed` (what you changed in this round), `verified` (what you verified and how), `left` (what is left, or an empty string) and `evidence` (the files you saved in the evidence folder this round, one per line, each with what it shows).";
+
+const SOURCE_HEADING: Readonly<Record<FixSource, string>> = {
+  [FIX_SOURCE.review]: "## Review to address",
+  [FIX_SOURCE.human]: "## Comment from the human reviewer",
+};
+
+const SOURCE_INSTRUCTION: Readonly<Record<FixSource, string>> = {
+  [FIX_SOURCE.review]:
+    "An adversarial reviewer on a different model read your change; its full review is below. Address each blocking finding in it. If you disagree with a finding, fix what you can and say why in your summary instead of ignoring it.",
+  [FIX_SOURCE.human]:
+    "The human who reviewed your change sent it back with the comment below. Address each point in it. If you disagree with a point, say why in your summary instead of ignoring it.",
+};
+
+export interface FixPromptInput {
+  taskId: string;
+  title: string;
+  round: number;
+  fix: FixInput;
+  evidenceDir: string;
+  /** Added when an earlier attempt of the step was interrupted. */
+  resumeNote?: string;
+}
+
+/**
+ * Fix prompt for a session that resumes the implement (or an earlier fix) session: the review or the
+ * human's comment, what to do with it, where to save this round's evidence and the summary to return.
+ */
+export function buildFixPrompt(input: FixPromptInput): string {
+  const { fix } = input;
+  const lines = [
+    `Fix round ${input.round} of ${input.taskId}: ${input.title}`,
+    "",
+    SOURCE_INSTRUCTION[fix.source],
+    "",
+    SOURCE_HEADING[fix.source],
+    fix.text.trim(),
+    "",
+    "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
+    `${IMPLEMENT_COMMIT_INSTRUCTION} Commit the fixes of this round before you finish.`,
+    ASK_OPERATOR_INSTRUCTION,
+    "",
+    evidenceInstruction(input.evidenceDir),
+    "",
+    `When you are done, factory verifies and reviews the change again as round ${input.round}. ${FIX_SUMMARY_INSTRUCTION}`,
+  ];
+  if (input.resumeNote) lines.push("", input.resumeNote);
+  return lines.join("\n");
+}
+
+/** Heading of the notes block for a fix round. */
+export const fixNotesHeading = (round: number, source: FixSource, sessionId: string): string =>
+  `Fix round ${round} (${source === FIX_SOURCE.review ? "review" : "human comment"}), session ${sessionId}:`;
+
+/** Notes block for a finished fix session with a valid structured summary. */
+export function formatFixNotes(round: number, source: FixSource, sessionId: string, summary: FixSummary): string {
+  return [
+    fixNotesHeading(round, source, sessionId),
+    `Changed: ${summary.changed}`,
+    `Verified: ${summary.verified}`,
+    `Left: ${summary.left}`,
+    `Evidence: ${summary.evidence.trim() || "(none saved)"}`,
+  ].join("\n");
+}
+
+/** Notes block when the fix session's structured summary is missing or invalid. */
+export function formatMissingFixNotes(
+  round: number,
+  source: FixSource,
+  sessionId: string,
+  failure: string | undefined,
+  resultText: string | null,
+): string {
+  return [
+    fixNotesHeading(round, source, sessionId),
+    `Structured summary was missing${failure ? ` (${failure})` : ""}.`,
+    `Result: ${resultText && resultText.trim() ? resultText.trim() : "(no result text)"}`,
+  ].join("\n");
+}

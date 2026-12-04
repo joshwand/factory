@@ -5,6 +5,7 @@ export const RUN_STATE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  fix: "fix",
   verify: "verify",
   review: "review",
   evidence: "evidence",
@@ -19,6 +20,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.worktree,
   RUN_STATE.prepare,
   RUN_STATE.implement,
+  RUN_STATE.fix,
   RUN_STATE.verify,
   RUN_STATE.review,
   RUN_STATE.evidence,
@@ -40,6 +42,8 @@ export const STEP_ROLE = {
   worktree: "worktree",
   prepare: "prepare",
   implement: "implement",
+  /** Resumes the implement session with a review's blocking findings or a human's comment. */
+  fix: "fix",
   /** The verify agent's step; it saves its report on the step row for the evidence step to read. */
   verify: "verify",
   /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
@@ -62,7 +66,11 @@ export const ENGINE_EVENT = {
 } as const;
 
 /** Roles a new round can start from (the pipeline steps before the evidence step); more are added as the steps exist. */
-export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.verify];
+export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.fix, STEP_ROLE.verify];
+
+/** Where the text a fix step acts on came from: the reviewer (an automatic round) or a human's send-back comment. */
+export const FIX_SOURCE = { review: "review", human: "human" } as const;
+export type FixSource = (typeof FIX_SOURCE)[keyof typeof FIX_SOURCE];
 
 /** Error codes of RunEngine.startRound. */
 export const ROUND_ERROR_CODE = {
@@ -70,6 +78,7 @@ export const ROUND_ERROR_CODE = {
   stopping: "stopping",
   badRole: "bad-role",
   notStartable: "not-startable",
+  missingFixInput: "missing-fix-input",
 } as const;
 export type RoundErrorCode = (typeof ROUND_ERROR_CODE)[keyof typeof ROUND_ERROR_CODE];
 
@@ -77,11 +86,12 @@ export type RoundErrorCode = (typeof ROUND_ERROR_CODE)[keyof typeof ROUND_ERROR_
 export const COMMENT_AUTHOR = "factory";
 
 /** The agent steps that can stop and ask the operator a question. */
-export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.verify];
+export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.fix, STEP_ROLE.verify];
 
 /** The run state a reply puts the run in, so the asked step resumes: the state named for the step's role. */
 export const RUN_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
   [STEP_ROLE.implement]: RUN_STATE.implement,
+  [STEP_ROLE.fix]: RUN_STATE.fix,
   [STEP_ROLE.verify]: RUN_STATE.verify,
 };
 
@@ -296,3 +306,18 @@ export const REVIEW_BLOCK = {
 /** Notes line giving the review flag. */
 export const reviewNotesHeading = (runId: number, blocking: boolean, model: string): string =>
   `Review of run ${runId} by ${model}: ${blocking ? "blocks merging" : "nothing blocks merging"}`;
+
+/** Name of the preserved first-round bundle once a later round replaces the root evidence.md. */
+export const ROUND_ONE_EVIDENCE_FILE = "round-1-evidence.md";
+
+/** Evidence text for the review's standing at the end of the run. */
+export const REVIEW_STANDING = {
+  blocksAfterRounds: (rounds: number): string =>
+    `The review still blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
+  blocksNoRounds: "The review blocks merging; automatic fix rounds are turned off (review.maxFixRounds is 0).",
+  clean: (rounds: number): string =>
+    rounds === 0 ? "The review found nothing that blocks merging." : `The review found nothing that blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
+} as const;
+
+/** Block reason when a fix step finds no session to resume. */
+export const BLOCK_NO_IMPLEMENT_SESSION = "the fix step has no earlier implement or fix session to resume";

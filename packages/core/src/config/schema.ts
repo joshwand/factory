@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 export const STATUS_ROLES = ["ready", "active", "review", "done"] as const;
-export const MODEL_ROLES = ["implement", "review", "fix"] as const;
+export const MODEL_ROLES = ["implement", "review"] as const;
 
 export const DEFAULT_WEB_PORT = 4747;
 // One run at a time until the user decides concurrency limits (design open question 1).
@@ -25,7 +25,6 @@ export const modelsSchema = z
   .object({
     implement: z.string().min(1).default("sonnet"),
     review: z.string().min(1).default("opus"),
-    fix: z.string().min(1).default("sonnet"),
     /** The verify step's model; the implement model when unset. */
     verify: z.string().min(1).optional(),
   })
