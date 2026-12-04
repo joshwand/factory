@@ -283,6 +283,13 @@ describe("read routes", () => {
     expect((await api("/api/runs?project=gamma")).status).toBe(404);
   });
 
+  it("includes each step's credential source in the run detail", async () => {
+    const { run, impl } = seed();
+    store.recordSessionMetrics(impl.id, { authSource: "ANTHROPIC_API_KEY" });
+    const reply = await api(`/api/runs/${run.id}`);
+    expect(reply.body.steps[1]).toMatchObject({ id: impl.id, authSource: "ANTHROPIC_API_KEY" });
+  });
+
   it("shows a run with steps, session metrics, findings and decisions", async () => {
     const { run, impl } = seed();
     const reply = await api(`/api/runs/${run.id}`);
@@ -290,6 +297,7 @@ describe("read routes", () => {
     expect(reply.body.run).toMatchObject({ id: run.id, projectSlug: "alpha", costUsd: 0.75 });
     expect(reply.body.steps).toHaveLength(2);
     expect(reply.body.steps[1]).toMatchObject({ id: impl.id, sessionId: "sess-1", model: "sonnet", turns: 4, inputTokens: 10, costUsd: 0.5, exitSubtype: "success", error: null });
+    expect(reply.body.steps[0].authSource).toBeNull();
     expect(reply.body.findings).toEqual([expect.objectContaining({ severity: "minor", summary: "naming" })]);
     expect(reply.body.decisions).toEqual([expect.objectContaining({ kind: "send_back", comment: "again" })]);
     expect((await api("/api/runs/9999")).status).toBe(404);
