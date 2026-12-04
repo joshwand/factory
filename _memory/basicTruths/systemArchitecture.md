@@ -10,7 +10,7 @@ project in `config.yml`, queues runs (state `queued`) for triggered tasks, and i
 run engine takes each run through claim, worktree, prepare, implement, verify, review and evidence
 to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
-POST routes for replies, abort and retry) and the web app's board and runs views. The review step stores its
+POST routes for replies, abort, retry and approve) and the web app's board and runs views. The review step stores its
 review and flag, and a blocking review starts a fix loop (below). Steps can repeat in rounds:
 `RunEngine.startRound(runId, "verify")` raises the run's round and reruns verify, review and
 evidence; `startRound(runId, "fix", {text, source})` starts at the fix step. The finished-step
@@ -19,6 +19,31 @@ current round, and a restart resumes it. Round 1 keeps its evidence in the run's
 later rounds in `evidence/round-<n>/`. The fix loop calls `startRound`; send-back and merge-time
 rerun will, in later tasks. The evidence folder's `evidence.md` (the file the web app shows) is the
 final round's bundle and links the earlier rounds.
+
+**Approve and merge** (TASK-64): `RunEngine.approveRun(runId, actor)` accepts only an
+`awaiting-human` run with no open question (`ApproveError` codes `not-found`, `stopping`,
+`not-awaiting-human`, `open-question`). In one transaction it stores an `approve` decision, sets
+the run to `merging` (resumable) and appends `run.approved`, then kicks the engine. The loop takes
+`merging` runs before other runs and runs a `merge` step: `mergeRun` (`git/worktrees.ts`) builds
+the `--no-ff` merge in a temporary worktree; when the branch's merge base is not the base tip it
+releases the main-checkout mutex, runs prepare's file copy and setup plus `verify.tests` in that
+worktree (logs in `evidence/merge/attempt-N-*.log`, each command bounded by `perStepMinutes`),
+retakes the mutex and rebuilds if base moved meanwhile. Base advances by `git merge --ff-only` in
+the main checkout, so only edits to files the merge touches block it (`local-changes`); an
+off-base checkout is `main-not-on-base`. The step ends `done` either way and saves a
+`MergeStepOutput` (`merged` with merge and close shas, or `refused` with reason, detail, files and
+test log); a refusal returns the run to `awaiting-human` with a task comment. After a merge the
+close-out ticks criteria whose stored evidence result is `pass` and whose text still matches
+(`BacklogAdapter.checkItems`), writes a final summary (implement and fix steps now save their
+summary as step output), sets the task done, commits the task file alone (`commitPaths`, message
+`Close TASK-N`), removes the worktree and branch and marks the run `done`. Events `run.merged`,
+`run.closeWritten` and `run.closed`, plus `findMergeCommit` and an ancestor check, keep a restart
+from merging or closing twice. Close-out problems after the merge do not block the run; they go in
+the run outcome. `POST /api/runs/:id/approve` calls it with actor `web`; run detail has `merge`
+(the latest merge step output) and run summaries have `openQuestion`. `factory approve <run-id>`
+posts to that route and waits for the outcome (`--no-wait`, `--wait-timeout`, default 30m); the
+web app's `ApproveActions.tsx` shows Approve with a Confirm step on the task page and board card,
+the merging state and the outcome.
 
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
