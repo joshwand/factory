@@ -72,7 +72,9 @@ export const ENGINE_EVENT = {
   roundStarted: "run.roundStarted",
   /** Base now contains the run branch; the payload has the run, the merge commit and whether the branch was already merged. Written once, so a restart does not merge again. */
   merged: "run.merged",
-  /** The task's close-out writes (checked items, final summary, comment, done status) all succeeded; keeps a restart from repeating them. */
+  /** The merge commit's tests ran and passed; the payload has the run, the merge commit and the test log, so a restart after the fast-forward still knows the tests ran. */
+  mergeTested: "run.mergeTested",
+  /** The task's close-out writes (checked items, final summary, comment, done status) were all attempted, whether or not each succeeded; keeps a restart from repeating them. */
   closeWritten: "run.closeWritten",
   /** The close-out commit step finished; the payload has the commit (null when there was nothing to commit). */
   closed: "run.closed",
@@ -356,6 +358,10 @@ export const MERGE_REFUSAL = {
   testsFailed: "tests-failed",
   mainNotOnBase: "main-not-on-base",
   localChanges: "local-changes",
+  /** The run worktree has staged or unstaged changes to tracked files that no commit holds. */
+  uncommittedChanges: "uncommitted-changes",
+  /** The merge step hit an error (git, copy or setup failure, base moving too long, a missing project); approving again retries. */
+  mergeFailed: "merge-failed",
 } as const;
 export type MergeRefusalReason = (typeof MERGE_REFUSAL)[keyof typeof MERGE_REFUSAL];
 
@@ -388,6 +394,8 @@ export const MERGE_DETAIL = {
   testsTimedOut: (command: string, timeoutMs: number): string =>
     `merge-time tests \`${command}\` timed out after ${timeoutMs} ms`,
   setupFailed: (message: string): string => `merge-time setup failed: ${message}`,
+  uncommittedChanges: (files: readonly string[]): string =>
+    `the run worktree has uncommitted changes to tracked files, which a merge would drop: ${files.join(", ")}`,
 } as const;
 
 /** Comment on the task when the merge step refused. */

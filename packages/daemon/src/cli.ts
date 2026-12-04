@@ -42,7 +42,7 @@ const USAGE = `usage: factory <command>
                                 approve an awaiting-human run and wait for the merge (--${APPROVE_NO_WAIT_FLAG}
                                 returns once merging starts; default timeout ${formatDuration(DEFAULT_APPROVE_WAIT_TIMEOUT_MS)});
                                 exits non-zero when the merge is refused
-  projects add <path>         add a project to config.yml
+  projects add <path>           add a project to config.yml
   projects list                 list configured projects
   projects remove <path>        remove a project from config.yml
   worktrees prune [--max-age <duration>]

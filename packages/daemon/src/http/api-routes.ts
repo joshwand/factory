@@ -1,17 +1,23 @@
 import {
   ABORT_ERROR_CODE,
+  APPROVE_ERROR_CODE,
   AbortError,
+  ApproveError,
   BacklogAdapter,
   ExecTimeoutError,
   type ExecFn,
+  type MergeStepOutput,
   type Project,
   type Run,
   type Store,
   REPLY_ERROR_CODE,
   ReplyError,
+  STEP_ROLE,
+  STEP_STATE,
   TERMINAL_RUN_STATES,
   diffRun,
   gitRaw,
+  hasReplyableQuestion,
   loadProject,
   replyableQuestions,
 } from "@factory/core";
@@ -20,7 +26,7 @@ import { STATUS } from "./auth.js";
 import { type Logger, silentLogger } from "../logger.js";
 import { listEvidence, openEvidenceFile, streamEvidence, trustedEvidenceRoot, warnRefusedOnce } from "./evidence.js";
 import type { SseFilter, SseHub } from "./events.js";
-import { HttpError, type Router, readJsonBody } from "./router.js";
+import { HttpError, type Router, readJsonBody, readOptionalJsonBody } from "./router.js";
 import { type TranscriptFinder, createTranscriptFinder } from "./transcripts.js";
 
 export const API_PREFIX = "/api";
@@ -117,6 +123,10 @@ export type ApproveFn = (runId: number, actor: string) => Promise<void>;
 
 /** Recorded as the actor of an abort, retry or approve made from the web app. */
 export const WEB_ACTOR = "web";
+/** Recorded as the actor of an approve made with `factory approve`. */
+export const CLI_ACTOR = "cli";
+/** The actors a POST /api/runs/:id/approve body may name; without a body the actor is the web app. */
+export const APPROVE_ACTORS: readonly string[] = [WEB_ACTOR, CLI_ACTOR];
 
 /** Largest accepted JSON body for POST routes. */
 export const MAX_REPLY_BODY_BYTES = 64 * 1024;
@@ -135,27 +145,12 @@ const ABORT_STATUS: Record<string, number> = {
   [ABORT_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
-/** Error codes of the engine's approve refusals, matched by code so any error carrying one maps. */
-export const APPROVE_ERROR_CODE = {
-  notFound: "not-found",
-  stopping: "stopping",
-  notAwaitingHuman: "not-awaiting-human",
-  openQuestion: "open-question",
-} as const;
-
 const APPROVE_STATUS: Record<string, number> = {
   [APPROVE_ERROR_CODE.notFound]: STATUS.notFound,
   [APPROVE_ERROR_CODE.notAwaitingHuman]: STATUS.conflict,
   [APPROVE_ERROR_CODE.openQuestion]: STATUS.conflict,
   [APPROVE_ERROR_CODE.stopping]: STATUS.unavailable,
 };
-
-/** The code of an error that carries one of the approve codes, otherwise undefined. */
-function approveErrorCode(err: unknown): string | undefined {
-  if (typeof err !== "object" || err === null) return undefined;
-  const code = (err as { code?: unknown }).code;
-  return typeof code === "string" && code in APPROVE_STATUS ? code : undefined;
-}
 
 export interface ApiDeps {
   store: Store;
@@ -227,6 +222,16 @@ function validTaskId(taskId: string): string {
   return taskId;
 }
 
+/** The actor an approve request names in its optional JSON body; the web app when there is no body. */
+function approveActor(body: unknown): string {
+  if (body === undefined) return WEB_ACTOR;
+  const actor = typeof body === "object" && body !== null ? (body as { actor?: unknown }).actor : undefined;
+  if (typeof actor !== "string" || !APPROVE_ACTORS.includes(actor)) {
+    throw new HttpError(STATUS.badRequest, "bad-request", `body must be JSON {"actor": ${APPROVE_ACTORS.map((a) => `"${a}"`).join(" | ")}} or empty`);
+  }
+  return actor;
+}
+
 function validRunId(raw: string): number {
   if (!RUN_ID_PATTERN.test(raw)) throw new HttpError(STATUS.badRequest, "invalid-run-id", `invalid run id: ${raw}`);
   return Number(raw);
@@ -248,7 +253,7 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     outcome: run.outcome,
     branch: run.branch,
     currentStepRole: steps.at(-1)?.role ?? null,
-    openQuestion: replyableQuestions(store, run).length > 0,
+    openQuestion: hasReplyableQuestion(store, run),
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     elapsedMs: Math.max(0, end - run.createdAt),
@@ -368,7 +373,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       steps: await Promise.all(
         store.listSteps(id).map(async (step) => ({ ...step, transcriptPath: await findTranscript(step.sessionId) })),
       ),
-      merge: (store.latestStepOutput(id, "merge", "done") ?? null) as unknown,
+      merge: (store.latestStepOutput(id, STEP_ROLE.merge, STEP_STATE.done) ?? null) as MergeStepOutput | null,
       findings: store.listFindings(id),
       evidenceResults: store.listEvidenceResults(id),
       decisions: store.listDecisions(id),
@@ -427,15 +432,16 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     return { ...(await runDetail(id)), newRunId: fresh.id };
   });
 
-  router.post(`${API_PREFIX}/runs/:id/approve`, async ({ params }) => {
+  router.post(`${API_PREFIX}/runs/:id/approve`, async ({ req, params }) => {
     const id = validRunId(params.id!);
+    const body = await readOptionalJsonBody(req, MAX_REPLY_BODY_BYTES);
+    const actor = approveActor(body);
     const approve = deps.approve;
     if (!approve) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
     try {
-      await approve(id, WEB_ACTOR);
+      await approve(id, actor);
     } catch (err) {
-      const code = approveErrorCode(err);
-      if (code !== undefined) throw new HttpError(APPROVE_STATUS[code]!, code, (err as Error).message);
+      if (err instanceof ApproveError) throw new HttpError(APPROVE_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
       throw err;
     }
     return runDetail(id);

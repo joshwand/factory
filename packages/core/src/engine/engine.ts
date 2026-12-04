@@ -13,7 +13,9 @@ import {
   commitPaths,
   createRunWorktree,
   findMergeCommit,
+  listUncommittedChanges,
   mergeRun,
+  removeStaleMergeWorktrees,
   removeRunWorktree,
   type CreateRunWorktreeOptions,
   type RunWorktree,
@@ -111,10 +113,17 @@ import {
   type FixInput,
   type FixSummary,
 } from "./fix.js";
-import { replyTarget } from "./open-questions.js";
+import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
-import { buildFinalSummary, passedItemNumbers, runMergeTests, type MergeStepOutput, type WorkSummary } from "./merge.js";
+import {
+  buildFinalSummary,
+  passedItemNumbers,
+  runMergeTests,
+  type MergeRefusal,
+  type MergeStepOutput,
+  type WorkSummary,
+} from "./merge.js";
 import { BlockRun, evidenceOutputDir, prepareWorktree } from "./prepare.js";
 import {
   buildImplementPrompt,
@@ -206,6 +215,8 @@ export class RunEngine {
   private kickPending = false;
   /** Set by stop() and cleared by start(); reply() refuses while it is set. */
   private stopping = false;
+  /** Set by start(); the next drain first removes the merge worktrees an earlier process left behind. */
+  private sweepPending = false;
   private abort: AbortController | undefined;
 
   constructor(private readonly options: RunEngineOptions) {
@@ -216,6 +227,7 @@ export class RunEngine {
   start(): void {
     this.stopped = false;
     this.stopping = false;
+    this.sweepPending = true;
     this.kick();
   }
 
@@ -243,6 +255,10 @@ export class RunEngine {
   /** Drains again for as long as kick() was called during the previous pass; clears the loop handle with no gap after the last check. */
   private async drainUntilQuiet(): Promise<void> {
     try {
+      if (this.sweepPending) {
+        this.sweepPending = false;
+        await this.removeStaleMergeWorktrees();
+      }
       do {
         this.kickPending = false;
         await this.drain();
@@ -250,6 +266,22 @@ export class RunEngine {
     } finally {
       this.kickPending = false;
       this.loop = undefined;
+    }
+  }
+
+  /**
+   * Removes the temporary merge worktrees under the factory home that an interrupted merge left,
+   * for every project that resolves. A merge that was cut off is redone from scratch when its run is resumed.
+   */
+  private async removeStaleMergeWorktrees(): Promise<void> {
+    for (const project of this.options.store.listProjects()) {
+      try {
+        const ctx = await this.options.resolveProject(project);
+        if (!ctx) continue;
+        await removeStaleMergeWorktrees({ mainCheckout: ctx.path, factoryHome: this.options.factoryHome });
+      } catch (err) {
+        this.options.log?.(`could not remove leftover merge worktrees of ${project.mainPath}: ${describe(err)}`);
+      }
     }
   }
 
@@ -371,7 +403,12 @@ export class RunEngine {
       }
     } catch (err) {
       if (this.abort?.signal.aborted) return;
-      await this.block(initial.id, currentStep, err instanceof BlockRun ? err.message : describe(err), project);
+      const message = err instanceof BlockRun ? err.message : describe(err);
+      if (store.getRun(initial.id)?.state === RUN_STATE.merging) {
+        await this.failMergeStep(initial.id, message);
+        return;
+      }
+      await this.block(initial.id, currentStep, message, project);
     }
   }
 
@@ -1230,7 +1267,7 @@ export class RunEngine {
       if (run.state !== RUN_STATE.awaitingHuman) {
         throw new ApproveError(APPROVE_ERROR_CODE.notAwaitingHuman, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
       }
-      if (store.openQuestions(runId).length > 0) {
+      if (hasReplyableQuestion(store, run)) {
         throw new ApproveError(APPROVE_ERROR_CODE.openQuestion, `run ${runId} is waiting for a reply to an agent question`);
       }
       store.addDecision({ runId, kind: "approve", comment: approveDecisionComment(actor) });
@@ -1245,40 +1282,79 @@ export class RunEngine {
     this.kick();
   }
 
-  /** The newest event of this kind written for the run, if any. */
-  private runEvent(run: Run, kind: string): { payload: Record<string, unknown> } | undefined {
-    const found = this.options.store
+  /** Every event of this kind written for the run, oldest first. */
+  private runEvents(run: Run, kind: string): { payload: Record<string, unknown> }[] {
+    return this.options.store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
       .filter((e) => e.kind === kind && (e.payload as { runId?: number }).runId === run.id)
-      .at(-1);
-    return found && { payload: found.payload as Record<string, unknown> };
+      .map((e) => ({ payload: e.payload as Record<string, unknown> }));
+  }
+
+  /** The newest event of this kind written for the run, if any. */
+  private runEvent(run: Run, kind: string): { payload: Record<string, unknown> } | undefined {
+    return this.runEvents(run, kind).at(-1);
   }
 
   /**
    * The merge step of an approved run: merges the run branch into base and closes the task. It ends
-   * in state done either way and saves a MergeStepOutput. A refusal puts the run back to awaiting-human
-   * with a comment on the task; a merge marks the run done.
+   * in state done either way and saves a MergeStepOutput. A refusal, including `merge-failed` for an
+   * error the step hit, puts the run back to awaiting-human with a comment on the task; a merge marks
+   * the run done. Only an engine stop leaves the run in `merging`, with the step interrupted.
    */
   private async merge(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
     const outcome = await this.step(runId, STEP_ROLE.merge, RUN_STATE.merging, async (step) => {
-      const result = await this.mergeAndClose(runId, ctx);
+      let result: { output: MergeStepOutput; problems: string[] };
+      try {
+        result = await this.mergeAndClose(runId, ctx);
+      } catch (err) {
+        if (err instanceof EngineAborted || this.abort?.signal.aborted) throw err;
+        result = { output: mergeFailure(err), problems: [] };
+      }
       store.saveStepOutput(step.id, result.output);
       return result;
     });
-    const run = store.getRun(runId)!;
     if (outcome.output.status === "refused") {
-      this.setRunState(runId, RUN_STATE.awaitingHuman);
-      const { reason, detail, files } = outcome.output;
-      try {
-        await ctx.backlog.addComment(run.taskId, mergeRefusedComment(runId, reason, detail, files), COMMENT_AUTHOR);
-      } catch (err) {
-        this.options.log?.(`could not comment the merge refusal on ${run.taskId} for run ${runId}: ${describe(err)}`);
-      }
+      await this.returnRefusedMerge(runId, ctx, outcome.output);
       return;
     }
     store.updateRun(runId, { outcome: mergedOutcome(outcome.output.mergeSha, outcome.problems) });
     this.setRunState(runId, RUN_STATE.done);
+  }
+
+  /** Puts a run whose merge was refused back to awaiting-human and comments the refusal on the task when the project's backlog is available. */
+  private async returnRefusedMerge(runId: number, ctx: EngineProject | undefined, refusal: MergeRefusal): Promise<void> {
+    const run = this.options.store.getRun(runId)!;
+    this.setRunState(runId, RUN_STATE.awaitingHuman);
+    const { reason, detail, files } = refusal;
+    if (!ctx) {
+      this.options.log?.(`merge of run ${runId} refused (${reason}): ${detail}`);
+      return;
+    }
+    try {
+      await ctx.backlog.addComment(run.taskId, mergeRefusedComment(runId, reason, detail, files), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the merge refusal on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+  }
+
+  /**
+   * Refuses the merge of a run whose merge step could not start (for example its project does not
+   * resolve): a merge step of its own saves a `merge-failed` refusal and the run returns to awaiting-human.
+   * An engine stop ends it quietly and leaves the run in `merging`.
+   */
+  private async failMergeStep(runId: number, message: string, ctx?: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const output = mergeFailure(new Error(message));
+    try {
+      await this.step(runId, STEP_ROLE.merge, RUN_STATE.merging, async (step) => {
+        store.saveStepOutput(step.id, output);
+      });
+    } catch (err) {
+      if (err instanceof EngineAborted || this.abort?.signal.aborted) return;
+      throw err;
+    }
+    await this.returnRefusedMerge(runId, ctx, output);
   }
 
   /**
@@ -1290,7 +1366,7 @@ export class RunEngine {
   private async mergeAndClose(runId: number, ctx: EngineProject): Promise<{ output: MergeStepOutput; problems: string[] }> {
     const { store, factoryHome } = this.options;
     const run = store.getRun(runId)!;
-    if (!run.branch) throw new BlockRun(`run ${runId} has no branch to merge`);
+    if (!run.branch || !run.worktreePath) throw new BlockRun(`run ${runId} has no branch and worktree to merge`);
     const branch = run.branch;
     const baseBranch = ctx.config.baseBranch;
     const problems: string[] = [];
@@ -1304,6 +1380,15 @@ export class RunEngine {
     const tests: { ran: boolean; log: string | undefined } = { ran: false, log: undefined };
     const earlier = this.runEvent(run, ENGINE_EVENT.merged);
     let mergeSha: string;
+    if (!earlier) {
+      const unsaved = await listUncommittedChanges(run.worktreePath!);
+      if (unsaved.length > 0) {
+        return {
+          output: { status: "refused", reason: MERGE_REFUSAL.uncommittedChanges, detail: MERGE_DETAIL.uncommittedChanges(unsaved), files: unsaved },
+          problems,
+        };
+      }
+    }
     if (earlier) {
       mergeSha = earlier.payload.mergeSha as string;
       tests.ran = earlier.payload.testsRan === true;
@@ -1316,7 +1401,7 @@ export class RunEngine {
         branch,
         baseBranch,
         message: mergeCommitMessage(run.taskId, task?.title),
-        checkMerged: async ({ worktreePath }) => {
+        checkMerged: async ({ worktreePath, mergeSha }) => {
           const outcome = await runMergeTests({
             mainCheckout: ctx.path,
             worktreePath,
@@ -1328,9 +1413,18 @@ export class RunEngine {
             env: this.options.env,
             tests: ctx.config.verify.tests,
             timeoutMs: minutesToMs(budgets.perStepMinutes),
+            ...(this.abort ? { signal: this.abort.signal } : {}),
           });
           tests.ran = outcome.ran;
           tests.log = outcome.log;
+          if (outcome.ran && outcome.check.passed) {
+            store.appendEvent({
+              projectId: run.projectId,
+              taskId: run.taskId,
+              kind: ENGINE_EVENT.mergeTested,
+              payload: { runId, mergeSha, ...(outcome.log ? { testLog: outcome.log } : {}) },
+            });
+          }
           return outcome.check;
         },
       });
@@ -1363,7 +1457,11 @@ export class RunEngine {
           break;
         case "up-to-date":
           mergeSha = await findMergeCommit({ mainCheckout: ctx.path, baseBranch, branch, limit: MERGE_COMMIT_SEARCH_LIMIT });
-          tests.ran = false;
+          {
+            const tested = this.runEvents(run, ENGINE_EVENT.mergeTested).filter((e) => e.payload.mergeSha === mergeSha).at(-1);
+            tests.ran = tested !== undefined;
+            tests.log = typeof tested?.payload.testLog === "string" ? tested.payload.testLog : undefined;
+          }
           break;
       }
       if (!tests.ran) tests.log = undefined;
@@ -1384,7 +1482,14 @@ export class RunEngine {
       }
     }
     return {
-      output: { status: "merged", mergeSha, closeSha, testsRan: tests.ran, ...(tests.log ? { testLog: tests.log } : {}) },
+      output: {
+        status: "merged",
+        mergeSha,
+        closeSha,
+        testsRan: tests.ran,
+        ...(tests.log ? { testLog: tests.log } : {}),
+        ...(problems.length > 0 ? { closeOutProblems: problems } : {}),
+      },
       problems,
     };
   }
@@ -1410,7 +1515,6 @@ export class RunEngine {
       return null;
     }
     if (!this.runEvent(run, ENGINE_EVENT.closeWritten)) {
-      const before = problems.length;
       const attempt = async (what: string, write: () => Promise<{ status: string }>): Promise<void> => {
         try {
           const result = await write();
@@ -1441,9 +1545,7 @@ export class RunEngine {
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));
       }
-      if (problems.length === before) {
-        store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closeWritten, payload: { runId: run.id } });
-      }
+      store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closeWritten, payload: { runId: run.id } });
     }
     if (!task.path) {
       problems.push(`${run.taskId} has no file path to commit`);
@@ -1470,16 +1572,16 @@ export class RunEngine {
     return closeSha;
   }
 
-  /** What the run's newest finished implement or fix step reported, when it saved a valid summary. */
-  private workSummary(runId: number): WorkSummary | undefined {
+  /** What every finished implement and fix step of the run reported, oldest first; steps without a valid summary are skipped. */
+  private workSummary(runId: number): WorkSummary[] {
     const { store } = this.options;
-    const last = store
-      .listSteps(runId)
-      .filter((s) => s.state === STEP_STATE.done && (s.role === STEP_ROLE.implement || s.role === STEP_ROLE.fix))
-      .at(-1);
-    if (!last) return undefined;
-    const parsed = fixSummarySchema.safeParse(store.latestStepOutput(runId, last.role, STEP_STATE.done));
-    return parsed.success ? { changed: parsed.data.changed, verified: parsed.data.verified, left: parsed.data.left } : undefined;
+    const summaries: WorkSummary[] = [];
+    for (const step of store.listSteps(runId)) {
+      if (step.state !== STEP_STATE.done || (step.role !== STEP_ROLE.implement && step.role !== STEP_ROLE.fix)) continue;
+      const parsed = fixSummarySchema.safeParse(store.getStepOutput(step.id));
+      if (parsed.success) summaries.push({ round: step.round, changed: parsed.data.changed, verified: parsed.data.verified, left: parsed.data.left });
+    }
+    return summaries;
   }
 
   /** The review of the run's final round, when it has one. */
@@ -1786,6 +1888,11 @@ export class ApproveError extends Error {
     super(message);
     this.name = "ApproveError";
   }
+}
+
+/** The refusal saved when the merge step hit an error instead of reaching a verdict. */
+function mergeFailure(err: unknown): MergeRefusal {
+  return { status: "refused", reason: MERGE_REFUSAL.mergeFailed, detail: describe(err) };
 }
 
 /** Thrown inside a step when the engine was stopped; the step ends interrupted and the run stays resumable. */

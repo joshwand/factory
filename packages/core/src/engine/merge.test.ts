@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import { Store, type Project, type Run } from "../store/index.js";
 import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import { APPROVE_ERROR_CODE, ENGINE_EVENT, RUN_STATE, STEP_ROLE, STEP_STATE } from "./constants.js";
 import { ApproveError, RunEngine, type EngineBacklog } from "./engine.js";
+import { hasReplyableQuestion } from "./open-questions.js";
 import { mergeEvidenceDir, type MergeStepOutput } from "./merge.js";
 
 const VERSION = "v-test";
@@ -41,6 +42,11 @@ class FileBacklog {
   comments: string[] = [];
   statusCalls: string[] = [];
   readable = true;
+  /** Path the task reports for its file; a path outside the checkout makes the close commit impossible. */
+  taskPath = TASK_FILE;
+  /** Makes the final summary write fail. */
+  failFinalSummary = false;
+  finalSummaryCalls = 0;
 
   constructor(private readonly repo: string) {}
 
@@ -61,7 +67,7 @@ class FileBacklog {
       assignees: [],
       labels: [],
       dependencies: [],
-      path: TASK_FILE,
+      path: this.taskPath,
       comments: [],
       acceptanceCriteria: this.acceptanceCriteria,
       definitionOfDone: this.definitionOfDone,
@@ -86,6 +92,8 @@ class FileBacklog {
     return { status: "applied" } as const;
   }
   async setFinalSummary(_taskId: string, text: string) {
+    this.finalSummaryCalls++;
+    if (this.failFinalSummary) throw new Error("backlog write failed");
     this.finalSummary = text;
     await this.persist();
     return { status: "applied" } as const;
@@ -105,6 +113,7 @@ let project: Project;
 let backlog: FileBacklog;
 let projectConfig: Record<string, unknown>;
 let engines: RunEngine[];
+let projectAvailable: boolean;
 
 const runGit = async (cwd: string, ...args: string[]): Promise<string> => (await git(cwd, args)).trim();
 const commitAll = async (cwd: string, message: string): Promise<void> => {
@@ -125,6 +134,7 @@ beforeEach(async () => {
   backlog = new FileBacklog(repo);
   projectConfig = {};
   engines = [];
+  projectAvailable = true;
   await writeFile(join(repo, "README.md"), "one\ntwo\nthree\n");
   await backlog.persist();
   await commitAll(repo, "add readme and task");
@@ -147,12 +157,15 @@ function newEngine(): RunEngine {
     models: modelsSchema.parse({}),
     webPort: () => 1,
     env: process.env,
-    resolveProject: async () => ({
-      path: repo,
-      config: testConfig(projectConfig),
-      backlogDir: "backlog",
-      backlog: backlog as unknown as EngineBacklog,
-    }),
+    resolveProject: async () =>
+      projectAvailable
+        ? {
+            path: repo,
+            config: testConfig(projectConfig),
+            backlogDir: "backlog",
+            backlog: backlog as unknown as EngineBacklog,
+          }
+        : undefined,
   });
   engines.push(engine);
   return engine;
@@ -574,5 +587,271 @@ describe("engine ordering", () => {
     expect(queued.id).not.toBe(run.id);
     await newEngine().approveRun(run.id, ACTOR);
     expect(newEngine().nextRun()?.id).toBe(run.id);
+  });
+});
+
+/** Installs a post-merge hook that commits to main in the main checkout on every merge, as another process would while a merge is built. */
+async function installBaseMovingHook(): Promise<string> {
+  const hook = join(repo, ".git", "hooks", "post-merge");
+  const script = ["#!/bin/sh", "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE", `cd "${repo}"`, 'echo "$(date +%s%N)" >> moved.txt', "git add moved.txt", 'git commit -q -m "moved while building"'];
+  await writeFile(hook, `${script.join("\n")}\n`);
+  await chmod(hook, 0o755);
+  return hook;
+}
+
+const mergeWorktrees = async (): Promise<string> => (await runGit(repo, "worktree", "list", "--porcelain")).split("\n").filter((l) => l.includes("/tmp/merge-")).join("\n");
+
+describe("merge step: errors refuse the merge instead of blocking the run", () => {
+  it("turns a git failure while building into a merge-failed refusal and merges when approved again", async () => {
+    const run = await awaitingRun();
+    const realBranch = run.branch!;
+    store.updateRun(run.id, { branch: "factory/no-such-branch" });
+    const finished = await approveAndWait(run);
+    expect(finished.state).toBe(RUN_STATE.awaitingHuman);
+    const output = refusal(run.id);
+    expect(output.reason).toBe("merge-failed");
+    expect(output.detail).toContain("no-such-branch");
+    expect(backlog.comments.at(-1)).toContain("merge refused: merge-failed");
+    expect(await mergeWorktrees()).toBe("");
+
+    store.updateRun(run.id, { branch: realBranch });
+    expect((await approveAndWait(run, newEngine())).state).toBe(RUN_STATE.done);
+  });
+
+  it("refuses with merge-failed when base keeps moving past the build limit", async () => {
+    const run = await awaitingRun();
+    const hook = await installBaseMovingHook();
+    const finished = await approveAndWait(run);
+    expect(finished.state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id)).toMatchObject({ reason: "merge-failed" });
+    expect(refusal(run.id).detail).toContain("base kept moving");
+    expect(await mergeWorktrees()).toBe("");
+
+    await rm(hook);
+    expect((await approveAndWait(run, newEngine())).state).toBe(RUN_STATE.done);
+  });
+
+  it("refuses with merge-failed when a file error stops the merge tests, and removes the temporary worktree", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(repo, "base.txt"), "base moved\n");
+    await commitAll(repo, "base moves");
+    projectConfig = { verify: { tests: "true" } };
+    await mkdir(join(home, "runs", String(run.id), "evidence"), { recursive: true });
+    await writeFile(mergeEvidenceDir(home, run.id), "a file where the folder should be");
+    const before = await mainTip();
+    const finished = await approveAndWait(run);
+    expect(finished.state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id).reason).toBe("merge-failed");
+    expect(await mainTip()).toBe(before);
+    expect(await mergeWorktrees()).toBe("");
+  });
+
+  it("refuses with merge-failed, not blocked, when the project no longer resolves", async () => {
+    const run = await awaitingRun();
+    await newEngine().approveRun(run.id, ACTOR);
+    projectAvailable = false;
+    const engine = newEngine();
+    engine.start();
+    await engine.idle();
+    await engine.stop();
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id)).toMatchObject({ reason: "merge-failed" });
+    expect(refusal(run.id).detail).toContain("not available");
+
+    projectAvailable = true;
+    expect((await approveAndWait(run, newEngine())).state).toBe(RUN_STATE.done);
+  });
+});
+
+describe("merge step: engine stop", () => {
+  it("kills the running tests, removes the temporary worktree and leaves the run merging with the step interrupted, then redoes the merge on restart", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(repo, "base.txt"), "base moved\n");
+    await commitAll(repo, "base moves");
+    const started = join(home, "tests-started");
+    const pidFile = join(home, "tests-pid");
+    projectConfig = { verify: { tests: `echo $$ > ${pidFile}; touch ${started}; sleep 60` } };
+    const before = await mainTip();
+    const engine = newEngine();
+    await engine.approveRun(run.id, ACTOR);
+    engine.start();
+    for (let waited = 0; !existsSync(started); waited += 50) {
+      if (waited > 20_000) throw new Error("the merge tests did not start");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const stopped = Date.now();
+    await engine.stop();
+    expect(Date.now() - stopped).toBeLessThan(10_000);
+
+    const pid = Number((await readFile(pidFile, "utf8")).trim());
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(await mergeWorktrees()).toBe("");
+    expect(await mainTip()).toBe(before);
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.merging);
+    expect(store.listSteps(run.id).filter((s) => s.role === STEP_ROLE.merge).map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+
+    projectConfig = { verify: { tests: TESTS_PASS_ON_MERGED_TREE } };
+    const finished = await resumeMerging(run);
+    expect(finished.state).toBe(RUN_STATE.done);
+    expect(await runGit(repo, "rev-list", "--count", "--merges", "main")).toBe("1");
+  });
+
+  it("removes merge worktrees an earlier process left under the factory home when the engine starts", async () => {
+    const tempRoot = join(home, "tmp", "merge-leftover");
+    await mkdir(tempRoot, { recursive: true });
+    await runGit(repo, "worktree", "add", "--detach", join(tempRoot, "wt"), "main");
+    expect(await mergeWorktrees()).toContain("merge-leftover");
+    const engine = newEngine();
+    engine.start();
+    await engine.idle();
+    await engine.stop();
+    expect(await mergeWorktrees()).toBe("");
+    expect(existsSync(tempRoot)).toBe(false);
+  });
+});
+
+/** What factoryd does after a restart: a new engine starts and picks up the run left in merging. */
+async function resumeMerging(run: Run): Promise<Run> {
+  const engine = newEngine();
+  engine.start();
+  await engine.idle();
+  await engine.stop();
+  return store.getRun(run.id)!;
+}
+
+describe("merge step: uncommitted changes in the run worktree", () => {
+  it("refuses, lists the files and changes nothing when a tracked file has uncommitted edits", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(run.worktreePath!, "README.md"), "edited by the agent, never committed\n");
+    const before = await mainTip();
+    const finished = await approveAndWait(run);
+    expect(finished.state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id)).toMatchObject({ reason: "uncommitted-changes", files: ["README.md"] });
+    expect(backlog.comments.at(-1)).toContain("merge refused: uncommitted-changes");
+    expect(await mainTip()).toBe(before);
+    expect(existsSync(run.worktreePath!)).toBe(true);
+    expect(await readFile(join(run.worktreePath!, "README.md"), "utf8")).toBe("edited by the agent, never committed\n");
+    expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === ENGINE_EVENT.merged)).toBe(false);
+  });
+
+  it("merges when the worktree has only untracked files", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(run.worktreePath!, "scratch.txt"), "untracked\n");
+    expect((await approveAndWait(run)).state).toBe(RUN_STATE.done);
+  });
+});
+
+describe("merge step: records that the tests passed before base advances", () => {
+  const events = (kind: string) => store.listEvents({ projectId: project.id }).filter((e) => e.kind === kind);
+
+  it("writes run.mergeTested with the merge commit and test log before run.merged", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(repo, "base.txt"), "base moved\n");
+    await commitAll(repo, "base moves");
+    projectConfig = { verify: { tests: TESTS_PASS_ON_MERGED_TREE } };
+    await approveAndWait(run);
+    const output = mergeOutput(run.id);
+    if (output.status !== "merged") throw new Error("expected merged");
+    const [tested] = events(ENGINE_EVENT.mergeTested);
+    expect(tested!.payload).toMatchObject({ runId: run.id, mergeSha: output.mergeSha, testLog: "merge/attempt-1-tests.log" });
+    const [mergedEvent] = events(ENGINE_EVENT.merged);
+    expect(tested!.id).toBeLessThan(mergedEvent!.id);
+  });
+
+  it("writes nothing when the tests fail", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(repo, "base.txt"), "base moved\n");
+    await commitAll(repo, "base moves");
+    projectConfig = { verify: { tests: "exit 1" } };
+    await approveAndWait(run);
+    expect(events(ENGINE_EVENT.mergeTested)).toEqual([]);
+  });
+
+  it("after a crash between the fast-forward and run.merged, the record says the tests ran and passed", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(repo, "base.txt"), "base moved\n");
+    await commitAll(repo, "base moves");
+    projectConfig = { verify: { tests: TESTS_PASS_ON_MERGED_TREE } };
+    await newEngine().approveRun(run.id, ACTOR);
+    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", message: `Merge ${TASK_ID}: ${TASK_TITLE}` });
+    if (merged.status !== "merged") throw new Error("expected merged");
+    store.appendEvent({
+      projectId: project.id,
+      taskId: TASK_ID,
+      kind: ENGINE_EVENT.mergeTested,
+      payload: { runId: run.id, mergeSha: merged.mergeSha, testLog: "merge/attempt-1-tests.log" },
+    });
+    expect((await resumeMerging(run)).state).toBe(RUN_STATE.done);
+    expect(mergeOutput(run.id)).toMatchObject({ status: "merged", mergeSha: merged.mergeSha, testsRan: true, testLog: "merge/attempt-1-tests.log" });
+    expect(backlog.finalSummary).toContain("Merge-time tests passed");
+  });
+
+  it("ignores a test record for a different merge commit", async () => {
+    const run = await awaitingRun();
+    await newEngine().approveRun(run.id, ACTOR);
+    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", message: `Merge ${TASK_ID}` });
+    if (merged.status !== "merged") throw new Error("expected merged");
+    store.appendEvent({ projectId: project.id, taskId: TASK_ID, kind: ENGINE_EVENT.mergeTested, payload: { runId: run.id, mergeSha: "0".repeat(40), testLog: "merge/x.log" } });
+    await resumeMerging(run);
+    expect(mergeOutput(run.id)).toMatchObject({ status: "merged", testsRan: false });
+  });
+});
+
+describe("merge step: close-out writes are recorded once they were attempted", () => {
+  it("records run.closeWritten when a write failed, and a restart does not repeat the writes", async () => {
+    const run = await awaitingRun();
+    backlog.failFinalSummary = true;
+    backlog.taskPath = "../outside-the-checkout.md";
+    const first = await approveAndWait(run);
+    expect(first.state).toBe(RUN_STATE.done);
+    expect(first.outcome).toContain("final summary: backlog write failed");
+    const written = () => store.listEvents({ projectId: project.id }).filter((e) => e.kind === ENGINE_EVENT.closeWritten);
+    expect(written()).toHaveLength(1);
+    expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === ENGINE_EVENT.closed)).toBe(false);
+    const callsBefore = { summary: backlog.finalSummaryCalls, comments: backlog.comments.length, statuses: backlog.statusCalls.length };
+
+    backlog.failFinalSummary = false;
+    store.updateRun(run.id, { state: RUN_STATE.merging });
+    await resumeMerging(run);
+    expect(backlog.finalSummaryCalls).toBe(callsBefore.summary);
+    expect(backlog.comments).toHaveLength(callsBefore.comments);
+    expect(backlog.statusCalls).toHaveLength(callsBefore.statuses);
+    expect(written()).toHaveLength(1);
+    expect(await runGit(repo, "rev-list", "--count", "--grep", `^Close ${TASK_ID}$`, "main")).toBe("0");
+  });
+});
+
+describe("approveRun uses the same open-question rule as the run summary", () => {
+  it("approves a run whose only open question is on a step a reply can no longer answer", async () => {
+    const run = await awaitingRun();
+    const asked = store.createStep({ runId: run.id, role: STEP_ROLE.implement, state: STEP_STATE.asked, startedAt: Date.now() });
+    store.addQuestion({ runId: run.id, stepId: asked.id, question: "Old question?" });
+    store.createStep({ runId: run.id, role: STEP_ROLE.verify, state: STEP_STATE.done, startedAt: Date.now() });
+    expect(hasReplyableQuestion(store, store.getRun(run.id)!)).toBe(false);
+    await newEngine().approveRun(run.id, ACTOR);
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.merging);
+  });
+
+  it("refuses exactly when hasReplyableQuestion is true", async () => {
+    const run = await awaitingRun();
+    const asked = store.createStep({ runId: run.id, role: STEP_ROLE.verify, state: STEP_STATE.asked, startedAt: Date.now() });
+    store.addQuestion({ runId: run.id, stepId: asked.id, question: "Which one?" });
+    expect(hasReplyableQuestion(store, store.getRun(run.id)!)).toBe(true);
+    await expect(newEngine().approveRun(run.id, ACTOR)).rejects.toMatchObject({ code: APPROVE_ERROR_CODE.openQuestion });
+  });
+});
+
+describe("merge step: the final summary covers every round", () => {
+  it("lists each implement and fix summary, oldest first", async () => {
+    const run = await awaitingRun();
+    store.updateRun(run.id, { round: 2 });
+    const fix = store.createStep({ runId: run.id, role: STEP_ROLE.fix, state: STEP_STATE.done, startedAt: Date.now() });
+    store.saveStepOutput(fix.id, { changed: "fixed the review finding", verified: "reran the checks", left: "", evidence: "" });
+    await approveAndWait(run);
+    const summary = backlog.finalSummary!;
+    expect(summary).toContain("Round 1:");
+    expect(summary).toContain("Round 2:");
+    expect(summary.indexOf("Changed: added feature.txt")).toBeGreaterThan(-1);
+    expect(summary.indexOf("Changed: added feature.txt")).toBeLessThan(summary.indexOf("Changed: fixed the review finding"));
   });
 });

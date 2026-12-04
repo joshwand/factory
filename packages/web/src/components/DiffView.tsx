@@ -31,6 +31,8 @@ export interface DiffViewProps {
   runId: number;
   /** Changes when the run's diff may have changed; the diff reloads while the old one stays visible. */
   reloadKey?: string;
+  /** True once the run is merged: its branch is deleted on purpose, so a failed reload keeps the diff already shown without an error. */
+  branchRemoved?: boolean;
 }
 
 function describeError(error: unknown): string {
@@ -98,7 +100,7 @@ export function DiffFileBlock(props: { file: DiffFile; index: number }) {
 }
 
 /** Shows a run's diff against its merge base: a file list, then each file's hunks. */
-export function DiffView({ runId, reloadKey = "" }: DiffViewProps) {
+export function DiffView({ runId, reloadKey = "", branchRemoved = false }: DiffViewProps) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const shownRun = useRef<number | undefined>(undefined);
 
@@ -111,13 +113,17 @@ export function DiffView({ runId, reloadKey = "" }: DiffViewProps) {
         if (!cancelled) setState({ kind: "ready", ...parseDiff(diff.unified, diff.files) });
       },
       (error: unknown) => {
-        if (!cancelled) setState((previous) => (previous.kind === "ready" ? { ...previous, refreshError: describeError(error) } : { kind: "error", message: describeError(error) }));
+        if (cancelled) return;
+        setState((previous) => {
+          if (previous.kind !== "ready") return { kind: "error", message: describeError(error) };
+          return branchRemoved ? previous : { ...previous, refreshError: describeError(error) };
+        });
       },
     );
     return () => {
       cancelled = true;
     };
-  }, [runId, reloadKey]);
+  }, [runId, reloadKey, branchRemoved]);
 
   const files = state.kind === "ready" ? state.files : [];
 

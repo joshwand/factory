@@ -336,14 +336,10 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
   };
 
   for (let attempt = 1; attempt <= MAX_MERGE_BUILDS; attempt++) {
-    const first = await locked(async (): Promise<BuiltMerge | MergeResult> => {
+    const first = await locked(async (): Promise<BuiltMerge | MergeResult | "rebuild"> => {
       const built = await build();
       if (!("tempPath" in built)) return built;
-      if (!(built.baseMoved && checkMerged)) {
-        const advanced = await advance(built, false);
-        if (advanced === "rebuild") throw new Error("base moved while the merge was advanced under the lock");
-        return advanced;
-      }
+      if (!(built.baseMoved && checkMerged)) return advance(built, false);
       // Off base: refuse now instead of running minutes of checks first.
       const status = await readMainCheckoutStatus(mainCheckout, baseBranch);
       if (!status.onBase) {
@@ -352,6 +348,7 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
       }
       return built;
     });
+    if (first === "rebuild") continue;
     if (!("tempPath" in first)) return first;
 
     let check: MergeCheckResult;
@@ -369,6 +366,50 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
     if (final !== "rebuild") return final;
   }
   throw new Error(`base kept moving: the merge was rebuilt ${MAX_MERGE_BUILDS} times without advancing it`);
+}
+
+// ---- merge helpers ----
+
+/** Column where the path starts in a `git status --porcelain` line (two status letters and a space). */
+const PORCELAIN_PATH_OFFSET = 3;
+const WORKTREE_LIST_PREFIX = "worktree ";
+
+/** Tracked files with staged or unstaged changes in a worktree, as listed by `git status --porcelain`; untracked files are not checked. */
+export async function listUncommittedChanges(worktreePath: string): Promise<string[]> {
+  const porcelain = await git(worktreePath, ["status", "--porcelain", "--untracked-files=no"]);
+  return porcelain
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => line.slice(PORCELAIN_PATH_OFFSET));
+}
+
+/**
+ * Removes the temporary merge worktrees an interrupted merge left under the factory home's merge
+ * temp folder, for one project's main checkout, and prunes git's worktree records. Returns the
+ * removed worktree paths.
+ */
+export function removeStaleMergeWorktrees(options: MutexOption & { mainCheckout: string; factoryHome: string }): Promise<string[]> {
+  const { mainCheckout, factoryHome } = options;
+  return withMainCheckout(mainCheckout, options.mutex, async () => {
+    const tempParent = await realpath(path.join(factoryHome, MERGE_TEMP_DIR)).catch(() => undefined);
+    const removed: string[] = [];
+    if (tempParent !== undefined) {
+      const listing = await git(mainCheckout, ["worktree", "list", "--porcelain"]);
+      const registered = listing
+        .split("\n")
+        .filter((line) => line.startsWith(WORKTREE_LIST_PREFIX))
+        .map((line) => line.slice(WORKTREE_LIST_PREFIX.length));
+      for (const tempPath of registered) {
+        const tempRoot = path.dirname(tempPath);
+        if (path.dirname(tempRoot) !== tempParent) continue;
+        await gitRaw(mainCheckout, ["worktree", "remove", "--force", tempPath]);
+        await rm(tempRoot, { recursive: true, force: true });
+        removed.push(tempPath);
+      }
+    }
+    await gitRaw(mainCheckout, ["worktree", "prune"]);
+    return removed;
+  });
 }
 
 // ---- merge commit lookup and path commits ----

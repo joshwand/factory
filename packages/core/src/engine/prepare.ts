@@ -9,6 +9,14 @@ import { EVIDENCE_DIR, FIRST_ROUND, PREPARE_DIR, roundFolderName, RUNS_DIR, SETU
 /** Thrown for a problem that must block the run; the message goes on the task. */
 export class BlockRun extends Error {}
 
+/** Thrown when a setup or test command was stopped because its abort signal fired. */
+export class CommandAborted extends Error {
+  constructor() {
+    super("command aborted");
+    this.name = "CommandAborted";
+  }
+}
+
 export interface PrepareOptions {
   mainCheckout: string;
   worktreePath: string;
@@ -21,6 +29,8 @@ export interface PrepareOptions {
   /** Environment the allowlist is applied to. Defaults to process.env. */
   env?: NodeJS.ProcessEnv;
   commandTimeoutMs?: number;
+  /** Stops the running setup command (its whole process group) and ends the preparation with CommandAborted. */
+  signal?: AbortSignal;
   /** Where the setup logs go; defaults to the run's prepare folder. */
   outputDir?: string;
   /** Name of the log of the setup command at this index; defaults to prepareLogName. */
@@ -85,14 +95,18 @@ async function copyConfiguredFiles(mainCheckout: string, worktreePath: string, e
   return copied;
 }
 
-/** Runs one shell command in cwd, writing header, output and footer to logFile. */
+/**
+ * Runs one shell command in cwd, writing header, output and footer to logFile. When `signal` fires
+ * the command's process group is killed and the result has `aborted` set.
+ */
 export async function runSetupCommand(
   command: string,
   cwd: string,
   env: Record<string, string>,
   logFile: string,
   timeoutMs: number,
-): Promise<{ exitCode: number | null; timedOut: boolean; durationMs: number }> {
+  signal?: AbortSignal,
+): Promise<{ exitCode: number | null; timedOut: boolean; aborted: boolean; durationMs: number }> {
   const log = createWriteStream(logFile);
   log.write(`$ ${command}\n`);
   const started = Date.now();
@@ -112,27 +126,35 @@ export async function runSetupCommand(
     timedOut = true;
     killGroup();
   }, timeoutMs);
+  let aborted = false;
+  const onAbort = () => {
+    aborted = true;
+    killGroup();
+  };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener("abort", onAbort, { once: true });
 
   const exitCode = await new Promise<number | null>((resolve) => {
     child.once("error", () => resolve(null));
     child.once("close", (code) => resolve(code));
     // A killed shell can leave grandchildren holding the pipes open; stop waiting shortly after the kill.
     child.once("exit", (code) => {
-      setTimeout(() => resolve(code), timedOut ? SETUP_KILL_GRACE_MS : 0).unref();
+      setTimeout(() => resolve(code), timedOut || aborted ? SETUP_KILL_GRACE_MS : 0).unref();
     });
   });
   clearTimeout(timer);
+  signal?.removeEventListener("abort", onAbort);
   const durationMs = Date.now() - started;
-  log.write(`\n[exit code: ${exitCode === null ? "none" : exitCode}${timedOut ? " (timed out)" : ""}] [duration: ${durationMs} ms]\n`);
+  log.write(`\n[exit code: ${exitCode === null ? "none" : exitCode}${timedOut ? " (timed out)" : ""}${aborted ? " (aborted)" : ""}] [duration: ${durationMs} ms]\n`);
   log.end();
   await once(log, "finish");
-  return { exitCode, timedOut, durationMs };
+  return { exitCode, timedOut, aborted, durationMs };
 }
 
 /**
  * Copies configured files then runs the setup commands sequentially in the worktree. Output
  * of each command goes under `<home>/runs/<run id>/prepare/`. Throws BlockRun on a missing
- * file, a non-zero exit or a timeout.
+ * file, a non-zero exit or a timeout, and CommandAborted when the signal fires.
  */
 export async function prepareWorktree(options: PrepareOptions): Promise<PrepareResult> {
   const copied = await copyConfiguredFiles(options.mainCheckout, options.worktreePath, options.copyFiles);
@@ -143,7 +165,8 @@ export async function prepareWorktree(options: PrepareOptions): Promise<PrepareR
   const commands: SetupCommandResult[] = [];
   for (const [index, command] of options.setup.entries()) {
     const logFile = path.join(outDir, (options.logName ?? prepareLogName)(index));
-    const result = await runSetupCommand(command, options.worktreePath, env, logFile, timeoutMs);
+    const result = await runSetupCommand(command, options.worktreePath, env, logFile, timeoutMs, options.signal);
+    if (result.aborted) throw new CommandAborted();
     // Block reasons end up in task comments, which never carry absolute or home paths.
     const shownLog = path.relative(options.factoryHome, logFile);
     commands.push({ command, exitCode: result.exitCode, durationMs: result.durationMs, logFile });

@@ -1,20 +1,10 @@
 import path from "node:path";
-import { Store } from "@factory/core";
+import { APPROVE_ERROR_CODE, ApproveError, Store } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeTempHome, removeDir } from "../test-helpers.js";
-import { WEB_ACTOR } from "./api-routes.js";
+import { CLI_ACTOR, WEB_ACTOR } from "./api-routes.js";
 import { generateToken } from "./auth.js";
 import { type FactoryHttpServer, startHttpServer } from "./server.js";
-
-/** An error carrying a code, like the engine's ApproveError. */
-class CodedError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 let home: string;
 let store: Store;
@@ -24,9 +14,13 @@ let runId: number;
 let calls: Array<[number, string]>;
 let refuse: Error | undefined;
 
-async function post(reqPath: string): Promise<{ status: number; json: any }> {
+async function post(reqPath: string, body?: string): Promise<{ status: number; json: any }> {
   const origin = `http://127.0.0.1:${server!.port}`;
-  const res = await fetch(`${origin}${reqPath}`, { method: "POST", headers: { authorization: `Bearer ${token}`, origin } });
+  const res = await fetch(`${origin}${reqPath}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, origin, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    ...(body === undefined ? {} : { body }),
+  });
   return { status: res.status, json: await res.json() };
 }
 
@@ -73,17 +67,37 @@ describe("POST /api/runs/:id/approve", () => {
     expect(res.json.merge).toBeNull();
   });
 
+  it("records the cli actor when the body names it", async () => {
+    const res = await post(`/api/runs/${runId}/approve`, JSON.stringify({ actor: CLI_ACTOR }));
+    expect(res.status).toBe(200);
+    expect(calls).toEqual([[runId, CLI_ACTOR]]);
+  });
+
+  it.each([[JSON.stringify({ actor: "root" })], [JSON.stringify({})], ["not json"], [JSON.stringify({ actor: 5 })]])(
+    "rejects the body %s and approves nothing",
+    async (body) => {
+      const res = await post(`/api/runs/${runId}/approve`, body);
+      expect(res.status).toBe(400);
+      expect(calls).toEqual([]);
+    },
+  );
+
   it.each([
-    ["not-awaiting-human", 409],
-    ["open-question", 409],
-    ["not-found", 404],
-    ["stopping", 503],
+    [APPROVE_ERROR_CODE.notAwaitingHuman, 409],
+    [APPROVE_ERROR_CODE.openQuestion, 409],
+    [APPROVE_ERROR_CODE.notFound, 404],
+    [APPROVE_ERROR_CODE.stopping, 503],
   ])("maps the %s refusal to %i", async (code, status) => {
-    refuse = new CodedError(code, `refused: ${code}`);
+    refuse = new ApproveError(code, `refused: ${code}`);
     const res = await post(`/api/runs/${runId}/approve`);
     expect(res.status).toBe(status);
     expect(res.json).toEqual({ error: { code, message: `refused: ${code}` } });
     expect(store.getRun(runId)!.state).toBe("awaiting-human");
+  });
+
+  it("answers 500 for an error that is not an ApproveError, even one carrying an approve code", async () => {
+    refuse = Object.assign(new Error("boom"), { code: APPROVE_ERROR_CODE.openQuestion });
+    expect((await post(`/api/runs/${runId}/approve`)).status).toBe(500);
   });
 
   it("answers 500 for an error without an approve code", async () => {

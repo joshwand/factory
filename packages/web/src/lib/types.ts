@@ -158,11 +158,17 @@ export interface QuestionRecord {
 }
 
 /** Why the merge step refused to advance base. */
-export type MergeRefusalReason = "conflict" | "tests-failed" | "main-not-on-base" | "local-changes";
+export type MergeRefusalReason =
+  | "conflict"
+  | "tests-failed"
+  | "main-not-on-base"
+  | "local-changes"
+  | "uncommitted-changes"
+  | "merge-failed";
 
 /** What the merge step saved: a merge, or a refusal that leaves the run awaiting the human. */
 export type MergeOutput =
-  | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string }
+  | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string; closeOutProblems?: string[] }
   | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
 
 /** Response of GET /api/runs/:id. */

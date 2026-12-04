@@ -11,12 +11,25 @@ import {
   mergeTestLogName,
   type MergeRefusalReason,
 } from "./constants.js";
-import { BlockRun, evidenceOutputDir, prepareWorktree, runSetupCommand } from "./prepare.js";
+import { BlockRun, CommandAborted, evidenceOutputDir, prepareWorktree, runSetupCommand } from "./prepare.js";
+import { taskItems } from "./task-items.js";
+import type { TaskDetail } from "../backlog/index.js";
 
 /** What the merge step saves on its step row; `testLog` is relative to the run's evidence folder. */
 export type MergeStepOutput =
-  | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string }
+  | {
+      status: "merged";
+      mergeSha: string;
+      closeSha: string | null;
+      testsRan: boolean;
+      testLog?: string;
+      /** What went wrong closing the task after the merge; absent when the close-out was complete. */
+      closeOutProblems?: string[];
+    }
   | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
+
+/** The refused variant of MergeStepOutput. */
+export type MergeRefusal = Extract<MergeStepOutput, { status: "refused" }>;
 
 /** The folder inside the run's evidence folder that holds merge-time logs. */
 export const mergeEvidenceDir = (factoryHome: string, runId: number): string =>
@@ -45,6 +58,8 @@ export interface MergeTestsOptions {
   tests: string | undefined;
   /** Bound for each setup command and for the tests. */
   timeoutMs: number;
+  /** Kills the running command's process group and makes runMergeTests throw CommandAborted. */
+  signal?: AbortSignal;
 }
 
 export interface MergeTestsOutcome {
@@ -57,7 +72,8 @@ export interface MergeTestsOutcome {
 
 /**
  * Copies the configured files, runs the setup commands and then verify.tests in the merge worktree.
- * Output goes to the run's evidence folder under `merge/`, one set of logs per attempt.
+ * Output goes to the run's evidence folder under `merge/`, one set of logs per attempt. Throws
+ * CommandAborted when the signal fires.
  */
 export async function runMergeTests(options: MergeTestsOptions): Promise<MergeTestsOutcome> {
   if (options.tests === undefined) return { ran: false, check: { passed: true } };
@@ -80,6 +96,7 @@ export async function runMergeTests(options: MergeTestsOptions): Promise<MergeTe
       envAllow: options.envAllow,
       env: options.env,
       commandTimeoutMs: options.timeoutMs,
+      ...(options.signal ? { signal: options.signal } : {}),
       outputDir: dir,
       logName: (index) => mergeSetupLogName(attempt, index),
     });
@@ -99,7 +116,9 @@ export async function runMergeTests(options: MergeTestsOptions): Promise<MergeTe
     buildChildEnv(options.env ?? process.env, options.envAllow),
     path.join(dir, logName),
     options.timeoutMs,
+    options.signal,
   );
+  if (result.aborted) throw new CommandAborted();
   if (result.timedOut) {
     return { ran: true, check: { passed: false, detail: MERGE_DETAIL.testsTimedOut(options.tests, options.timeoutMs) }, log: relative(logName) };
   }
@@ -111,6 +130,7 @@ export async function runMergeTests(options: MergeTestsOptions): Promise<MergeTe
 
 /** What the final summary reports about the run's implement or fix work. */
 export interface WorkSummary {
+  round: number;
   changed: string;
   verified: string;
   left: string;
@@ -120,7 +140,8 @@ export interface FinalSummaryInput {
   runId: number;
   branch: string;
   mergeSha: string;
-  work: WorkSummary | undefined;
+  /** One entry per finished implement or fix step, oldest first. */
+  work: readonly WorkSummary[];
   review: { blocking: boolean; summary: string } | undefined;
   tests: { ran: boolean; command: string | undefined; log: string | undefined };
 }
@@ -128,9 +149,11 @@ export interface FinalSummaryInput {
 /** The task's final summary, assembled from what the run stored; no model writes it. */
 export function buildFinalSummary(input: FinalSummaryInput): string {
   const lines = [`Merged by factory run ${input.runId} (branch ${input.branch}) as commit ${input.mergeSha}.`];
-  if (input.work) {
-    lines.push("", `Changed: ${input.work.changed}`, `Verified: ${input.work.verified}`);
-    if (input.work.left.trim()) lines.push(`Left: ${input.work.left}`);
+  for (const work of input.work) {
+    lines.push("");
+    if (input.work.length > 1) lines.push(`Round ${work.round}:`);
+    lines.push(`Changed: ${work.changed}`, `Verified: ${work.verified}`);
+    if (work.left.trim()) lines.push(`Left: ${work.left}`);
   }
   if (input.review) {
     lines.push("", `Review: ${input.review.blocking ? "blocked merging" : "nothing blocked merging"}. ${input.review.summary}`);
@@ -144,15 +167,18 @@ export function buildFinalSummary(input: FinalSummaryInput): string {
 /** The numbers of the criteria and DoD items whose stored evidence result is a pass and that the task still has with the same text. */
 export function passedItemNumbers(
   results: readonly EvidenceResult[],
-  task: { acceptanceCriteria: readonly { index?: number | null; text: string }[]; definitionOfDone: readonly { index?: number | null; text: string }[] },
+  task: Pick<TaskDetail, "acceptanceCriteria" | "definitionOfDone">,
 ): { ac: number[]; dod: number[] } {
-  const stillThere = (kind: "ac" | "dod", number: number, text: string): boolean => {
-    const items = kind === "ac" ? task.acceptanceCriteria : task.definitionOfDone;
-    return items.some((item, position) => (typeof item.index === "number" ? item.index : position + 1) === number && item.text === text);
-  };
+  const current = taskItems(task);
   const pick = (kind: "ac" | "dod"): number[] =>
     results
-      .filter((r) => r.kind === kind && r.result === "pass" && r.number !== null && stillThere(kind, r.number, r.text))
+      .filter(
+        (r) =>
+          r.kind === kind &&
+          r.result === "pass" &&
+          r.number !== null &&
+          current.some((item) => item.kind === kind && item.number === r.number && item.text === r.text),
+      )
       .map((r) => r.number!);
   return { ac: pick("ac"), dod: pick("dod") };
 }

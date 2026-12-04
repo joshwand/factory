@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, postRunAction } from "../lib/api.js";
-import { MERGING_STATE, canApprove } from "../lib/runs.js";
+import {
+  APPROVE_NOT_AWAITING_HUMAN_CODE,
+  APPROVE_OPEN_QUESTION_CODE,
+  AWAITING_HUMAN_STATE,
+  DONE_STATE,
+  MERGE_STEP_ROLE,
+  MERGING_STATE,
+  STEP_DONE_STATE,
+  canApprove,
+} from "../lib/runs.js";
 import { PathLink } from "../lib/useRoute.js";
-import type { MergeOutput, MergeRefusalReason, RunResponse } from "../lib/types.js";
+import type { MergeOutput, MergeRefusalReason, RunResponse, StepRecord } from "../lib/types.js";
 import { WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
 
 export const APPROVE_LABEL = "Approve";
@@ -10,6 +19,7 @@ export const CONFIRM_APPROVE_LABEL = "Confirm approve";
 export const CANCEL_LABEL = "Cancel";
 export const CONFIRM_PROMPT = "Merge this run into the base branch and close the task?";
 export const MERGING_MESSAGE = "Merging into the base branch...";
+export const MERGE_WAITING_MESSAGE = "Waiting for the run the engine is working on to finish before merging.";
 export const NOT_AWAITING_MESSAGE = "The run is no longer awaiting your approval.";
 export const OPEN_QUESTION_MESSAGE = "The run has an open question; answer it before approving.";
 export const MERGED_HEADING = "Merged";
@@ -22,6 +32,8 @@ export const REFUSAL_REASON_LABELS: Record<MergeRefusalReason, string> = {
   "tests-failed": "The tests failed on the merged result",
   "main-not-on-base": "The main checkout is not on the base branch",
   "local-changes": "Local edits in the main checkout conflict with the merge",
+  "uncommitted-changes": "The run worktree has uncommitted changes to tracked files",
+  "merge-failed": "The merge hit an error before it could finish",
 };
 
 export type PostApprove = (runId: number, action: "approve") => Promise<RunResponse>;
@@ -29,8 +41,8 @@ export type PostApprove = (runId: number, action: "approve") => Promise<RunRespo
 /** The text shown for a failed approve; branches on the server's error code. */
 export function approveErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    if (error.code === "not-awaiting-human") return NOT_AWAITING_MESSAGE;
-    if (error.code === "open-question") return OPEN_QUESTION_MESSAGE;
+    if (error.code === APPROVE_NOT_AWAITING_HUMAN_CODE) return NOT_AWAITING_MESSAGE;
+    if (error.code === APPROVE_OPEN_QUESTION_CODE) return OPEN_QUESTION_MESSAGE;
   }
   return actionErrorMessage(error);
 }
@@ -109,22 +121,30 @@ export function ApproveAction(props: {
  * The live merge status of a run: a merging note while the engine merges, the refusal (reason,
  * detail, conflicted files, test log link) while the run awaits the human after a refused merge,
  * and the merge and close commits once the run is done. Renders nothing otherwise.
+ * A merge result shows only while the merge step is the run's latest step, so a later round does not
+ * show an earlier attempt's result. A merging run whose merge step has not started yet says it is
+ * waiting for the engine's current run. `steps` is undefined until the run detail has loaded.
  * `testLogHref` turns a path in the run's evidence folder into a link to the evidence viewer.
  */
 export function MergeStatus(props: {
   state: string;
   merge: MergeOutput | null | undefined;
+  steps: readonly Pick<StepRecord, "role" | "state">[] | undefined;
   testLogHref: (path: string) => string;
 }) {
-  const { state, merge } = props;
+  const { state, merge, steps } = props;
+  const latest = steps?.at(-1);
+  const mergeIsLatest = latest?.role === MERGE_STEP_ROLE;
   if (state === MERGING_STATE) {
+    const started = steps === undefined || (mergeIsLatest && latest.state !== STEP_DONE_STATE);
     return (
       <p className="merge-status" role="status">
-        {MERGING_MESSAGE}
+        {started ? MERGING_MESSAGE : MERGE_WAITING_MESSAGE}
       </p>
     );
   }
-  if (merge?.status === "refused" && state === "awaiting-human") {
+  if (!mergeIsLatest) return null;
+  if (merge?.status === "refused" && state === AWAITING_HUMAN_STATE) {
     return (
       <div className="merge-status merge-refused" role="status">
         <p>
@@ -148,7 +168,7 @@ export function MergeStatus(props: {
       </div>
     );
   }
-  if (merge?.status === "merged" && state === "done") {
+  if (merge?.status === "merged" && state === DONE_STATE) {
     return (
       <div className="merge-status merge-done" role="status">
         <p>
