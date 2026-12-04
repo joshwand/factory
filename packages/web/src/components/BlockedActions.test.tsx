@@ -136,7 +136,7 @@ describe("board card", () => {
   });
 
   it("shows no actions on a run that is not blocked", () => {
-    mount(<TaskCard projectSlug="a" task={task("awaiting-human")} />);
+    mount(<TaskCard projectSlug="a" task={task("implement")} />);
     expect(buttons()).toEqual([]);
   });
 });

@@ -1,0 +1,137 @@
+import { type Server, createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ApproveCommandError, type MergeOutput, runApproveCommand } from "./approve.js";
+import { writeInstanceAtomic } from "./instance.js";
+import { makeTempHome, removeDir } from "./test-helpers.js";
+
+const TOKEN = "tok";
+const RUN_ID = 7;
+
+type Answer = { status: number; body: unknown };
+
+let home: string;
+let server: Server | undefined;
+let seen: Array<{ method?: string; url?: string; headers: Record<string, unknown> }>;
+/** Answers handed out in order; the last one repeats. */
+let answers: Answer[];
+
+async function listen(): Promise<number> {
+  const created = createServer((req, res) => {
+    seen.push({ method: req.method, url: req.url, headers: req.headers });
+    const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
+    res.writeHead(answer.status, { "content-type": "application/json" });
+    res.end(JSON.stringify(answer.body));
+  });
+  server = created;
+  await new Promise<void>((resolve) => created.listen(0, "127.0.0.1", resolve));
+  const port = (created.address() as AddressInfo).port;
+  await writeInstanceAtomic(home, { pid: process.pid, version: "t", startedAt: "now", port, token: TOKEN });
+  return port;
+}
+
+const live = async () => true;
+const noSleep = async () => {};
+const detail = (state: string, merge: MergeOutput | null = null): Answer => ({
+  status: 200,
+  body: { run: { id: RUN_ID, state }, merge },
+});
+
+const merged: MergeOutput = { status: "merged", mergeSha: "aaa111", closeSha: "bbb222", testsRan: false };
+
+function run(extra: Partial<Parameters<typeof runApproveCommand>[0]> = {}) {
+  return runApproveCommand({ home, args: [String(RUN_ID)], isLive: live, sleep: noSleep, ...extra });
+}
+
+beforeEach(async () => {
+  home = await makeTempHome();
+  seen = [];
+  answers = [detail("merging")];
+});
+
+afterEach(async () => {
+  const open = server;
+  server = undefined;
+  if (open) await new Promise<void>((resolve) => open.close(() => resolve()));
+  await removeDir(home);
+});
+
+describe("runApproveCommand", () => {
+  it("posts the approval, polls until the merge ends and prints both commits", async () => {
+    answers = [detail("merging"), detail("merging"), detail("done", merged)];
+    const port = await listen();
+    const text = await run();
+    expect(text).toContain("merge commit aaa111");
+    expect(text).toContain("close commit bbb222");
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+      `POST /api/runs/${RUN_ID}/approve`,
+      `GET /api/runs/${RUN_ID}`,
+      `GET /api/runs/${RUN_ID}`,
+    ]);
+    expect(seen[0]!.headers.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(seen[0]!.headers.origin).toBe(`http://127.0.0.1:${port}`);
+  });
+
+  it("prints the refusal reason, detail, conflicted files and test log, then fails", async () => {
+    const refused: MergeOutput = {
+      status: "refused",
+      reason: "conflict",
+      detail: "CONFLICT (content): merge conflict in a.txt",
+      files: ["a.txt", "b.txt"],
+      testLog: "merge-tests.log",
+    };
+    answers = [detail("merging"), detail("awaiting-human", refused)];
+    await listen();
+    const err = await run().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApproveCommandError);
+    const message = (err as Error).message;
+    expect(message).toContain("not merged: conflict");
+    expect(message).toContain("CONFLICT (content): merge conflict in a.txt");
+    expect(message).toContain("  a.txt");
+    expect(message).toContain("  b.txt");
+    expect(message).toContain("test log: merge-tests.log");
+  });
+
+  it("gives up when the run stays merging past the timeout", async () => {
+    await listen();
+    let clock = 0;
+    const err = await run({ waitTimeoutMs: 5000, now: () => clock, sleep: async (ms) => void (clock += ms), pollMs: 2000 }).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ApproveCommandError);
+    expect((err as Error).message).toMatch(/gave up waiting for run 7/);
+  });
+
+  it("returns right after the approval with --no-wait", async () => {
+    await listen();
+    const text = await run({ noWait: true });
+    expect(text).toBe("approved run 7; it is merging");
+    expect(seen).toHaveLength(1);
+  });
+
+  it("throws the server's message when the approval is refused", async () => {
+    answers = [{ status: 409, body: { error: { code: "not-awaiting-human", message: "run 7 is done, not awaiting-human" } } }];
+    await listen();
+    await expect(run()).rejects.toThrow("run 7 is done, not awaiting-human");
+  });
+
+  it("fails when the run leaves merging without a merge result", async () => {
+    answers = [detail("aborted")];
+    await listen();
+    await expect(run()).rejects.toThrow(/left merging in state aborted/);
+  });
+
+  it("explains when factoryd is not running", async () => {
+    await expect(runApproveCommand({ home, args: ["7"] })).rejects.toThrow(/factoryd is not running/);
+  });
+
+  it("reports an unreachable server", async () => {
+    await writeInstanceAtomic(home, { pid: process.pid, version: "t", startedAt: "now", port: 1, token: TOKEN });
+    await expect(run()).rejects.toThrow(/could not reach factoryd/);
+  });
+
+  it("rejects a missing or malformed run id with usage", async () => {
+    await expect(runApproveCommand({ home, args: [] })).rejects.toThrow(/usage/);
+    await expect(runApproveCommand({ home, args: ["x"] })).rejects.toThrow(/usage/);
+  });
+});
