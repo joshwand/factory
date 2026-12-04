@@ -174,11 +174,11 @@ export function TaskDetailSections(props: { detail: TaskDetail | null; detailErr
   );
 }
 
-/** The warning text for a step billed to something other than the subscription, or null when there is nothing to warn about. */
+/** The warning text for a step whose session did not use the subscription login, or null when there is nothing to warn about. */
 export function authWarning(step: StepRecord): string | null {
   const source = step.authSource ?? null;
   if (source === null || source === SUBSCRIPTION_AUTH_SOURCE) return null;
-  return `Billed to API key (${source}), not the subscription`;
+  return `Not the subscription login (credential source: ${source})`;
 }
 
 function SessionCell(props: { step: StepRecord; onCopy: (path: string) => void }) {
@@ -235,7 +235,7 @@ export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: strin
               <td>
                 {step.role}
                 {warning !== null ? (
-                  <div className="step-auth-warning" role="alert">
+                  <div className="step-auth-warning" role="status">
                     {warning}
                   </div>
                 ) : null}

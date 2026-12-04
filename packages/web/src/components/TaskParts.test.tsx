@@ -96,7 +96,7 @@ describe("StepTimeline", () => {
   it("warns on a step whose credential source is an API key, naming the source", () => {
     const html = renderToString(<StepTimeline steps={[step({ authSource: "ANTHROPIC_API_KEY" })]} />);
     expect(html).toContain("step-auth-warning");
-    expect(html).toContain("Billed to API key (ANTHROPIC_API_KEY), not the subscription");
+    expect(html).toContain("Not the subscription login (credential source: ANTHROPIC_API_KEY)");
   });
 
   it("flags an unknown future credential source", () => {
