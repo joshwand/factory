@@ -6,6 +6,7 @@ import {
   BacklogAdapter,
   ExecTimeoutError,
   type ExecFn,
+  MERGED_BRANCH_PARENT,
   type MergeStepOutput,
   type Project,
   type Run,
@@ -363,6 +364,16 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     };
   });
 
+  /** The run's latest finished merge step output, if it has one. */
+  const latestMergeOutput = (runId: number): MergeStepOutput | undefined =>
+    store.latestStepOutput(runId, STEP_ROLE.merge, STEP_STATE.done) as MergeStepOutput | undefined;
+
+  /** The run's merge output when its latest merge step merged the branch into base. */
+  const mergedOutput = (runId: number): Extract<MergeStepOutput, { status: "merged" }> | undefined => {
+    const output = latestMergeOutput(runId);
+    return output?.status === "merged" ? output : undefined;
+  };
+
   const runDetail = async (id: number) => {
     const run = store.getRun(id);
     if (!run) throw notFound("run", String(id));
@@ -373,7 +384,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       steps: await Promise.all(
         store.listSteps(id).map(async (step) => ({ ...step, transcriptPath: await findTranscript(step.sessionId) })),
       ),
-      merge: (store.latestStepOutput(id, STEP_ROLE.merge, STEP_STATE.done) ?? null) as MergeStepOutput | null,
+      merge: latestMergeOutput(id) ?? null,
       findings: store.listFindings(id),
       evidenceResults: store.listEvidenceResults(id),
       decisions: store.listDecisions(id),
@@ -454,7 +465,9 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!existsSync(project.mainPath)) {
       throw new HttpError(STATUS.conflict, "project-unavailable", `main checkout ${project.mainPath} does not exist`);
     }
-    if (run.branch === null || !(await branchExists(project.mainPath, run.branch))) {
+    const merged = mergedOutput(run.id);
+    const branchPresent = run.branch !== null && (await branchExists(project.mainPath, run.branch));
+    if (!branchPresent && merged === undefined) {
       throw new HttpError(STATUS.conflict, "branch-missing", `run ${run.id} has no branch in ${project.mainPath}`);
     }
     const baseBranch = await resolveBaseBranch(project);
@@ -466,9 +479,10 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     }
     const diff = await diffRun({
       mainCheckout: project.mainPath,
-      branch: run.branch,
+      branch: run.branch ?? "",
       baseBranch,
       ...(run.baseSha ? { baseSha: run.baseSha } : {}),
+      ...(!branchPresent && merged ? { headCommit: `${merged.mergeSha}${MERGED_BRANCH_PARENT}` } : {}),
     });
     return { mergeBase: diff.mergeBase, files: diff.files, unified: diff.unified };
   });

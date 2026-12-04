@@ -90,7 +90,15 @@ export interface DiffRunOptions extends MutexOption {
    * and the branch, so a run already merged into base still shows its own changes.
    */
   baseSha?: string;
+  /**
+   * A commit to diff instead of the branch tip, for a run whose branch was deleted after it
+   * was merged: the merge commit's second parent is the branch tip as it was merged.
+   */
+  headCommit?: string;
 }
+
+/** Revision suffix naming a merge commit's second parent, the merged branch's tip. */
+export const MERGED_BRANCH_PARENT = "^2";
 
 function toStatus(letter: string): FileStatus {
   switch (letter) {
@@ -146,12 +154,12 @@ const DIFF_CONFIG_ARGS = ["-c", "core.quotepath=false"];
 /** Fixed header prefixes, so `diff.noprefix` and `diff.mnemonicPrefix` cannot change them. */
 const DIFF_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"];
 
-/** Diff of a run branch against its merge base with the run's fork point, or else the base branch. */
+/** Diff of a run branch (or `headCommit`) against its merge base with the run's fork point, or else the base branch. */
 export function diffRun(options: DiffRunOptions): Promise<RunDiff> {
-  const { mainCheckout, branch, baseBranch, baseSha } = options;
+  const { mainCheckout, branch, baseBranch, baseSha, headCommit } = options;
   return withMainCheckout(mainCheckout, options.mutex, async () => {
     const base = baseSha ?? `refs/heads/${baseBranch}`;
-    const head = `refs/heads/${branch}`;
+    const head = headCommit ?? `refs/heads/${branch}`;
     const mergeBase = (await git(mainCheckout, ["merge-base", base, head])).trim();
     const range = [mergeBase, head];
     const diffGit = (...args: string[]): Promise<string> =>

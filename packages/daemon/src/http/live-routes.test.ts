@@ -182,6 +182,33 @@ describe("GET /api/runs/:id/diff", () => {
     expect((await sendRaw(server.port, "/api/runs/999/diff", auth)).status).toBe(404);
   });
 
+  it("diffs a merged run whose branch was deleted from its merge commit", async () => {
+    const repo = path.join(home, "repo");
+    await makeRepo(repo);
+    const forkPoint = (await git(repo, ["rev-parse", "main"])).trim();
+    await writeFile(path.join(repo, "c.txt"), "base moved\n");
+    await git(repo, ["add", "."]);
+    await git(repo, [...GIT_IDENTITY, "commit", "-q", "-m", "base moved"]);
+    await git(repo, [...GIT_IDENTITY, "merge", "-q", "--no-ff", "-m", "Merge TASK-1", "factory/TASK-1-r1"]);
+    const mergeSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    await git(repo, ["branch", "-q", "-D", "factory/TASK-1-r1"]);
+    const project = store.upsertProject({ mainPath: repo, slug: "alpha" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "done", factoryVersion: "v" });
+    store.updateRun(run.id, { branch: "factory/TASK-1-r1", baseSha: forkPoint });
+    const step = store.createStep({ runId: run.id, role: "merge", state: "done" });
+    store.saveStepOutput(step.id, { status: "merged", mergeSha, closeSha: null, testsRan: false });
+    await start({ resolveBaseBranch: async () => "main" });
+
+    const reply = await sendRaw(server.port, `/api/runs/${run.id}/diff`, auth);
+    expect(reply.status).toBe(200);
+    const body = JSON.parse(reply.body.toString("utf8"));
+    expect(body.mergeBase).toBe(forkPoint);
+    expect(body.files).toEqual([
+      { path: "a.txt", status: "M", added: 1, deleted: 0 },
+      { path: "b.txt", status: "A", added: 1, deleted: 0 },
+    ]);
+  });
+
   it("answers 409 project-unavailable when the main checkout no longer exists", async () => {
     const project = store.upsertProject({ mainPath: path.join(home, "missing-repo"), slug: "gone" });
     const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "review", factoryVersion: "v" });
