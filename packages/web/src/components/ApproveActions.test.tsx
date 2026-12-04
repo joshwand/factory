@@ -10,6 +10,7 @@ import {
   ApproveAction,
   CANCEL_LABEL,
   CONFIRM_APPROVE_LABEL,
+  MERGE_WAITING_MESSAGE,
   MERGING_MESSAGE,
   MergeStatus,
   NOT_AWAITING_MESSAGE,
@@ -21,6 +22,9 @@ import { TaskCard } from "./TaskCard.js";
 
 const response = { run: { id: 7 }, steps: [], findings: [], decisions: [], questions: [] } as never;
 const testLogHref = (path: string): string => `/viewer/${path}`;
+const mergeLatest = [{ role: "implement", state: "done" }, { role: "merge", state: "done" }];
+const mergeRunning = [{ role: "implement", state: "done" }, { role: "merge", state: "running" }];
+const laterRound = [...mergeLatest, { role: "fix", state: "done" }];
 
 let root: Root | undefined;
 let container: HTMLElement;
@@ -138,12 +142,12 @@ describe("MergeStatus", () => {
   const merged: MergeOutput = { status: "merged", mergeSha: "aaa111", closeSha: "bbb222", testsRan: true, testLog: "merge-tests.log" };
 
   it("shows the merging state live", () => {
-    mount(<MergeStatus state="merging" merge={null} testLogHref={testLogHref} />);
+    mount(<MergeStatus state="merging" merge={null} steps={mergeRunning} testLogHref={testLogHref} />);
     expect(container.textContent).toBe(MERGING_MESSAGE);
   });
 
   it("shows the refusal reason, detail, files and a test log link to the evidence viewer", () => {
-    mount(<MergeStatus state="awaiting-human" merge={refused} testLogHref={testLogHref} />);
+    mount(<MergeStatus state="awaiting-human" steps={mergeLatest} merge={refused} testLogHref={testLogHref} />);
     expect(container.textContent).toContain(REFUSAL_REASON_LABELS["tests-failed"]);
     expect(container.textContent).toContain("2 tests failed");
     expect([...container.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["src/a.ts", "src/b.ts"]);
@@ -151,31 +155,52 @@ describe("MergeStatus", () => {
   });
 
   it("omits the file list and test log when the refusal has none", () => {
-    mount(<MergeStatus state="awaiting-human" merge={{ status: "refused", reason: "main-not-on-base", detail: "on branch dev" }} testLogHref={testLogHref} />);
+    mount(<MergeStatus state="awaiting-human" steps={mergeLatest} merge={{ status: "refused", reason: "main-not-on-base", detail: "on branch dev" }} testLogHref={testLogHref} />);
     expect(container.querySelector("ul")).toBeNull();
     expect(container.querySelector("a")).toBeNull();
   });
 
   it("shows both commits after a merge", () => {
-    mount(<MergeStatus state="done" merge={merged} testLogHref={testLogHref} />);
+    mount(<MergeStatus state="done" steps={mergeLatest} merge={merged} testLogHref={testLogHref} />);
     expect(container.textContent).toContain("aaa111");
     expect(container.textContent).toContain("bbb222");
   });
 
   it("omits the close commit when there is none", () => {
-    mount(<MergeStatus state="done" merge={{ ...merged, closeSha: null }} testLogHref={testLogHref} />);
+    mount(<MergeStatus state="done" steps={mergeLatest} merge={{ ...merged, closeSha: null }} testLogHref={testLogHref} />);
     expect(container.textContent).not.toContain("close commit");
   });
 
   it("ignores a stale refusal once the run is merging again or a merge once it is not done", () => {
-    mount(<MergeStatus state="awaiting-human" merge={merged} testLogHref={testLogHref} />);
+    mount(<MergeStatus state="awaiting-human" steps={mergeLatest} merge={merged} testLogHref={testLogHref} />);
     expect(container.innerHTML).toBe("");
-    act(() => root!.render(<MergeStatus state="done" merge={refused} testLogHref={testLogHref} />));
+    act(() => root!.render(<MergeStatus state="done" steps={mergeLatest} merge={refused} testLogHref={testLogHref} />));
     expect(container.innerHTML).toBe("");
   });
 
+  it("says the merge is waiting while the run is merging and its merge step has not started", () => {
+    mount(<MergeStatus state="merging" merge={refused} steps={mergeLatest} testLogHref={testLogHref} />);
+    expect(container.textContent).toBe(MERGE_WAITING_MESSAGE);
+    act(() => root!.render(<MergeStatus state="merging" merge={null} steps={[{ role: "implement", state: "done" }]} testLogHref={testLogHref} />));
+    expect(container.textContent).toBe(MERGE_WAITING_MESSAGE);
+  });
+
+  it("shows no merge result once a later step follows the merge step", () => {
+    mount(<MergeStatus state="awaiting-human" merge={refused} steps={laterRound} testLogHref={testLogHref} />);
+    expect(container.innerHTML).toBe("");
+    act(() => root!.render(<MergeStatus state="done" merge={merged} steps={laterRound} testLogHref={testLogHref} />));
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("shows the new reasons", () => {
+    mount(<MergeStatus state="awaiting-human" steps={mergeLatest} merge={{ status: "refused", reason: "merge-failed", detail: "git failed" }} testLogHref={testLogHref} />);
+    expect(container.textContent).toContain(REFUSAL_REASON_LABELS["merge-failed"]);
+    act(() => root!.render(<MergeStatus state="awaiting-human" steps={mergeLatest} merge={{ status: "refused", reason: "uncommitted-changes", detail: "x", files: ["a.ts"] }} testLogHref={testLogHref} />));
+    expect(container.textContent).toContain(REFUSAL_REASON_LABELS["uncommitted-changes"]);
+  });
+
   it("shows nothing without a merge result", () => {
-    mount(<MergeStatus state="awaiting-human" merge={null} testLogHref={testLogHref} />);
+    mount(<MergeStatus state="awaiting-human" steps={mergeLatest} merge={null} testLogHref={testLogHref} />);
     expect(container.innerHTML).toBe("");
   });
 });
