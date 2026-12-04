@@ -5,6 +5,7 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import { sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
 import { git } from "../git/exec.js";
+import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
 import { buildChildEnv } from "../runner/env.js";
@@ -33,7 +34,9 @@ import {
 import type { NewEvidenceResult, Project, Run, Step, Store } from "../store/index.js";
 import {
   BLOCK_NO_IMPLEMENT_SESSION,
+  CONFLICT_MARKER_PATTERN,
   COMMENT_AUTHOR,
+  SYNC_SETUP_DIR,
   DEV_SERVER_LOG_FILE,
   ENGINE_EVENT,
   EVIDENCE_FILE,
@@ -125,7 +128,8 @@ import {
   type MergeStepOutput,
   type WorkSummary,
 } from "./merge.js";
-import { BlockRun, evidenceOutputDir, prepareWorktree } from "./prepare.js";
+import { BlockRun, evidenceOutputDir, prepareOutputDir, prepareWorktree } from "./prepare.js";
+import { conflictFixText, conflictUnresolvedReason, syncMergeMessage, syncOutputSchema, type SyncOutput } from "./sync.js";
 import {
   buildImplementPrompt,
   buildVerifyPrompt,
@@ -434,6 +438,7 @@ export class RunEngine {
           : [];
     const stages: { role: string; run: () => Promise<boolean | void> }[] = [
       ...head,
+      { role: STEP_ROLE.sync, run: () => this.sync(runId, ctx) },
       { role: STEP_ROLE.verify, run: () => this.verify(runId, ctx) },
       {
         role: STEP_ROLE.review,
@@ -461,6 +466,119 @@ export class RunEngine {
         return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.round === run.round;
       })
       .at(-1)?.payload as { from?: string; fix?: FixInput } | undefined;
+  }
+
+  /**
+   * The sync step, before each verify: merges the base branch into the run branch in the worktree (see
+   * doSync) and keeps the run's diff base at the base tip merged, so diffs and evidence show the run's own
+   * changes. A finished sync is not repeated. A conflict starts a fix round with the conflicted files; a
+   * restart after the conflict was recorded but before that round started starts it again.
+   */
+  private async sync(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    const finished = store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.sync && s.state === STEP_STATE.done);
+    if (!finished) {
+      await this.step(runId, STEP_ROLE.sync, RUN_STATE.sync, async (step) => {
+        store.saveStepOutput(step.id, await this.doSync(runId, ctx));
+      });
+    }
+    const output = syncOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.sync, STEP_STATE.done, run.round));
+    if (output.success && output.data.status === "conflict") {
+      this.startRound(runId, STEP_ROLE.fix, { text: conflictFixText(ctx.config.baseBranch, output.data.files), source: FIX_SOURCE.conflict });
+    }
+  }
+
+  /**
+   * One sync attempt. In a round started by a conflict fix it first checks the merge is resolved and
+   * committed (blocking the run otherwise). Then it merges the current base tip when the branch lacks it,
+   * moving the run's diff base to that tip, and reruns the setup commands when the merge (now or in an
+   * earlier attempt of this round) brought changes.
+   */
+  private async doSync(runId: number, ctx: EngineProject): Promise<SyncOutput> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    const worktreePath = run.worktreePath!;
+    const from = run.baseSha!;
+    let setup = this.syncMergedInRound(run);
+    const afterConflictFix = this.currentRoundStart(run)?.fix?.source === FIX_SOURCE.conflict;
+    if (afterConflictFix) {
+      await this.checkConflictResolved(run, worktreePath);
+      setup = true;
+    } else if ((await mergeInProgress(worktreePath)) || (await unmergedPaths(worktreePath)).length > 0) {
+      const files = await unmergedPaths(worktreePath);
+      return { status: "conflict", from, to: from, files, setupRan: false };
+    }
+    const merge = await mergeBaseIntoBranch({
+      worktreePath,
+      baseBranch: ctx.config.baseBranch,
+      message: syncMergeMessage(ctx.config.baseBranch, run.branch!),
+    });
+    // An earlier attempt may have made the merge commit and stopped before moving the diff base.
+    const diffBaseBehind = merge.status === "unchanged" && merge.baseTip !== from && (await isAncestor(worktreePath, from, merge.baseTip));
+    if (merge.status !== "unchanged" || diffBaseBehind) {
+      store.transaction(() => {
+        store.updateRun(runId, { baseSha: merge.baseTip });
+        store.appendEvent({
+          projectId: run.projectId,
+          taskId: run.taskId,
+          kind: ENGINE_EVENT.syncMerged,
+          payload: { runId, round: run.round, to: merge.baseTip },
+        });
+      });
+    }
+    if (merge.status === "conflict") return { status: "conflict", from, to: merge.baseTip, files: merge.files, setupRan: false };
+    if (merge.status === "merged" || diffBaseBehind) setup = true;
+    const setupRan = setup && (await this.rerunSetup(run, ctx));
+    return {
+      status: merge.status,
+      from,
+      to: merge.baseTip,
+      ...(merge.status === "merged" ? { mergeSha: merge.mergeSha } : {}),
+      files: [],
+      setupRan,
+    };
+  }
+
+  /** Whether an attempt of this round's sync already merged base (cleanly or into a conflict). */
+  private syncMergedInRound(run: Run): boolean {
+    return this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .some((e) => e.kind === ENGINE_EVENT.syncMerged && isEventOfRound(e.payload, run));
+  }
+
+  /** Blocks the run unless the merge a conflict fix was asked to resolve is resolved: no merge in progress, no unmerged paths, the base tip committed into HEAD and no conflict markers left. */
+  private async checkConflictResolved(run: Run, worktreePath: string): Promise<void> {
+    const previous = syncOutputSchema.safeParse(this.options.store.latestStepOutput(run.id, STEP_ROLE.sync, STEP_STATE.done, run.round - 1));
+    const listed = previous.success ? previous.data.files : [];
+    const unmerged = await unmergedPaths(worktreePath);
+    if ((await mergeInProgress(worktreePath)) || unmerged.length > 0) {
+      throw new BlockRun(conflictUnresolvedReason("the merge is still in progress", unmerged.length > 0 ? unmerged : listed));
+    }
+    if (!(await isAncestorOfHead(worktreePath, run.baseSha!))) {
+      throw new BlockRun(conflictUnresolvedReason("the merge commit was not made", listed));
+    }
+    const marked = await filesWithConflictMarkers(worktreePath, listed, CONFLICT_MARKER_PATTERN);
+    if (marked.length > 0) throw new BlockRun(conflictUnresolvedReason("conflict markers remain", marked));
+  }
+
+  /** Runs the project's setup commands again after a sync brought in changes; logs go under the run's prepare folder. Returns whether any command ran. */
+  private async rerunSetup(run: Run, ctx: EngineProject): Promise<boolean> {
+    const commands = ctx.config.worktree.setup;
+    if (commands.length === 0) return false;
+    await prepareWorktree({
+      mainCheckout: ctx.path,
+      worktreePath: run.worktreePath!,
+      factoryHome: this.options.factoryHome,
+      runId: run.id,
+      copyFiles: [],
+      setup: commands,
+      envAllow: ctx.config.worktree.envAllow,
+      env: this.options.env,
+      commandTimeoutMs: this.options.setupTimeoutMs ?? SETUP_COMMAND_TIMEOUT_MS,
+      outputDir: path.join(prepareOutputDir(this.options.factoryHome, run.id), `${SYNC_SETUP_DIR}-round-${run.round}`),
+    });
+    return true;
   }
 
   /** The role a run's current round starts from: implement in round 1, otherwise what startRound recorded (verify when none is found). */

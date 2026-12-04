@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { RESUMABLE_RUN_STATES, ASKABLE_STEP_ROLES, RUN_STATE, RUN_STATE_FOR_ROLE, STEP_ROLE } from "./constants.js";
 import { buildFixPrompt, fixSummarySchema, formatFixNotes, formatMissingFixNotes } from "./fix.js";
+import { conflictFixText } from "./sync.js";
 import { formatEvidenceNotes, reviewStandingLine } from "./evidence.js";
 
 const input = { taskId: "TASK-9", title: "Do it", round: 2, evidenceDir: "/evidence/round-2" };
@@ -23,6 +24,18 @@ describe("buildFixPrompt", () => {
     expect(prompt).toContain("## Comment from the human reviewer\nRename the helper.");
     expect(prompt).toContain("Address each point");
     expect(prompt).not.toContain("adversarial reviewer");
+  });
+
+  it("lists the conflicted files and tells the agent to resolve them and commit the merge", () => {
+    const prompt = buildFixPrompt({ ...input, fix: { source: "conflict", text: conflictFixText("main", ["a.txt", "dir/b.txt"]) } });
+    expect(prompt).toContain("## Merge conflict to resolve");
+    expect(prompt).toContain("- a.txt\n- dir/b.txt");
+    expect(prompt).toContain("`git commit --no-edit`");
+    expect(prompt).toContain("`main`");
+    expect(prompt).not.toContain("adversarial reviewer");
+    expect(formatFixNotes(2, "conflict", "s", { changed: "a", verified: "b", left: "", evidence: "" }).split("\n")[0]).toBe(
+      "Fix round 2 (merge conflict), session s:",
+    );
   });
 
   it("appends the interrupted note", () => {
@@ -53,6 +66,10 @@ describe("fix state wiring", () => {
     expect(RESUMABLE_RUN_STATES).toContain(RUN_STATE.fix);
     expect(ASKABLE_STEP_ROLES).toContain(STEP_ROLE.fix);
     expect(RUN_STATE_FOR_ROLE[STEP_ROLE.fix]).toBe(RUN_STATE.fix);
+  });
+
+  it("treats sync as a resumable run state", () => {
+    expect(RESUMABLE_RUN_STATES).toContain(RUN_STATE.sync);
   });
 });
 
