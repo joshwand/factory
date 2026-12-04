@@ -1,11 +1,11 @@
 ---
 id: TASK-64
 title: Approve an awaiting-human run from the web app and the CLI
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-04T01:18:16Z'
-updated_date: '2026-12-04T02:08:44Z'
+updated_date: '2026-12-04T02:35:51Z'
 labels:
   - m2
   - engine
@@ -34,23 +34,23 @@ core's mergeRun (packages/core/src/git/worktrees.ts, TASK-6) already builds the 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The task page and the board card of an awaiting-human run have an Approve button, and 'factory approve <run-id>' approves from the CLI; both call an authenticated API route, and approving a run in any other state, or an unknown run, is refused with a clear error and changes nothing
-- [ ] #2 Approve records a decision with its time and actor, and the engine merges the run branch into base with a --no-ff merge commit built in a temporary worktree of the base tip
-- [ ] #3 When base has moved since the run branch was created, the engine copies the configured files, runs the project's setup commands and verify.tests in the temporary merge worktree, saves the output to the run's evidence folder, and advances base only when they pass
-- [ ] #4 The main checkout is fast-forwarded with git's own check: unrelated local edits do not block the merge; local edits to a file the merge changes, or a main checkout that is not on base, leave base unchanged
-- [ ] #5 A conflict, failing merge-time tests or a blocked fast-forward leaves the run awaiting the human, with the reason (conflicted files, the test log, or git's message) shown in the web app and printed by the CLI; approving again retries against the current base
-- [ ] #6 After the merge the engine checks the acceptance criteria and DoD items the evidence shows as passed, writes a final summary (run summary, review result, merge commit, merge-time test result when tests ran), sets the task done, commits the task file alone as 'Close TASK-N', removes the run's worktree and branch, and marks the run done
-- [ ] #7 A factoryd restart during the merge finishes it without a second merge commit or a second close commit
-- [ ] #8 The web app shows the merging state and the outcome live
-- [ ] #9 Tests against temporary repos cover a clean merge, a moved base with passing and with failing tests, a conflict, unrelated local edits, local edits to a merged file, a main checkout off base, and a restart mid-merge; daemon tests cover the route (success, wrong state, unknown run) and the CLI command
-- [ ] #10 Demonstrated end to end on a scratch project with the verify-factory skill, through the web app and the CLI, with screenshots
+- [x] #1 The task page and the board card of an awaiting-human run have an Approve button, and 'factory approve <run-id>' approves from the CLI; both call an authenticated API route, and approving a run in any other state, or an unknown run, is refused with a clear error and changes nothing
+- [x] #2 Approve records a decision with its time and actor, and the engine merges the run branch into base with a --no-ff merge commit built in a temporary worktree of the base tip
+- [x] #3 When base has moved since the run branch was created, the engine copies the configured files, runs the project's setup commands and verify.tests in the temporary merge worktree, saves the output to the run's evidence folder, and advances base only when they pass
+- [x] #4 The main checkout is fast-forwarded with git's own check: unrelated local edits do not block the merge; local edits to a file the merge changes, or a main checkout that is not on base, leave base unchanged
+- [x] #5 A conflict, failing merge-time tests or a blocked fast-forward leaves the run awaiting the human, with the reason (conflicted files, the test log, or git's message) shown in the web app and printed by the CLI; approving again retries against the current base
+- [x] #6 After the merge the engine checks the acceptance criteria and DoD items the evidence shows as passed, writes a final summary (run summary, review result, merge commit, merge-time test result when tests ran), sets the task done, commits the task file alone as 'Close TASK-N', removes the run's worktree and branch, and marks the run done
+- [x] #7 A factoryd restart during the merge finishes it without a second merge commit or a second close commit
+- [x] #8 The web app shows the merging state and the outcome live
+- [x] #9 Tests against temporary repos cover a clean merge, a moved base with passing and with failing tests, a conflict, unrelated local edits, local edits to a merged file, a main checkout off base, and a restart mid-merge; daemon tests cover the route (success, wrong state, unknown run) and the CLI command
+- [x] #10 Demonstrated end to end on a scratch project with the verify-factory skill, through the web app and the CLI, with screenshots
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -176,3 +176,11 @@ The live demo added: CLI approvals recorded as web (fixed) and the Diff section 
 - web: `ApproveActions.tsx` (button, confirm, merging state, outcome), board card and task page wiring, run constants, diff kept after merge.
 - docs: design doc, systemArchitecture.md, repoStructure.md.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Approve now works from the web app (button with a confirm step on the task page and board card) and from 'factory approve <run-id>', which waits and prints the outcome. RunEngine.approveRun moves an awaiting-human run with no open question to a new merging state; the merge step builds a --no-ff merge in a temporary worktree, runs setup and verify.tests on the merged result when base moved since the branch was created, and advances base with git's own fast-forward check so unrelated uncommitted edits do not block. Refusals (conflict, tests-failed, main-not-on-base, local-changes, uncommitted-changes, merge-failed) return the run to awaiting-human with the reason. After a merge the engine ticks criteria the evidence passed, writes a final summary, sets the task done, commits the task file alone as 'Close TASK-N', and removes the worktree and branch; progress events keep a restart from merging or closing twice. Built by two Sonnet agents, reviewed by Opus, fixed by a third agent; two live demos on scratch factoryds (about $1.49 on Haiku). User approved; merged to main as 42ae04e (git merge --no-ff task-64). pnpm -r test on merged main: core 574 passed and 3 skipped, daemon 198, web 221, exit 0.
+
+Accepted judgment calls: approve is refused while an agent question is open; close-out problems after a merge go in the run outcome rather than blocking. Restart mid-merge and the conflict, tests-failed and off-base refusals are covered by tests only. The verify-factory skill's scratch launch is broken (same model for implement and review, 12-turn cap too low for Haiku), filed separately.
+<!-- SECTION:FINAL_SUMMARY:END -->
