@@ -125,7 +125,11 @@ export const ENGINE_LOG = {
   stepEnded: "step ended",
   stepFailed: "step failed",
   runBlocked: "run blocked",
+  nonSubscriptionCredential: "step session did not use the subscription login",
 } as const;
+
+/** The apiKeySource a session reports when it runs on the Claude subscription login; any other value is billed elsewhere. */
+export const SUBSCRIPTION_AUTH_SOURCE = "none";
 
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan">;
@@ -502,13 +506,23 @@ export class RunEngine {
       const run = store.getRun(runId)!;
       logger?.[level](message, this.stepFields(run, store.getStep(step.id)!));
     };
+    const warnCredential = (): void => {
+      const authSource = store.getStep(step.id)?.authSource ?? null;
+      if (authSource === null || authSource === SUBSCRIPTION_AUTH_SOURCE) return;
+      logger?.warn(ENGINE_LOG.nonSubscriptionCredential, {
+        ...this.stepFields(store.getRun(runId)!, store.getStep(step.id)!),
+        authSource,
+      });
+    };
     logStep("info", ENGINE_LOG.stepStarted);
     try {
       const result = await fn(step);
+      warnCredential();
       store.updateStep(step.id, { state: endState(result), endedAt: Date.now() });
       logStep("info", ENGINE_LOG.stepEnded);
       return result;
     } catch (err) {
+      warnCredential();
       if (err instanceof EngineAborted || this.abort?.signal.aborted) {
         store.updateStep(step.id, { state: STEP_STATE.interrupted, endedAt: Date.now() });
         logStep("info", ENGINE_LOG.stepEnded);

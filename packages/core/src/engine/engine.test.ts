@@ -309,6 +309,32 @@ describe("RunEngine", () => {
       expect(end.fields).toMatchObject({ turns: 7, costUsd: 0.25 });
     });
 
+    describe("credential source warning", () => {
+      const sourceRun = async (taskId: string, authSource: string | null) => {
+        const run = queue(taskId);
+        const { logger, lines } = recordingLogger();
+        const runner = new FakeRunner((input) => {
+          if (authSource !== null) store.recordSessionMetrics(input.stepId, { authSource });
+          return okResult();
+        });
+        await engine(runner, {}, undefined, undefined, { logger }).processNext();
+        return { run, warnings: lines.filter((l) => l.message === ENGINE_LOG.nonSubscriptionCredential) };
+      };
+
+      it("warns with run id, step id, role and the source for an API key source", async () => {
+        const { run, warnings } = await sourceRun("TASK-34", "ANTHROPIC_API_KEY");
+        const stepRow = store.listSteps(run.id).find((s) => s.role === "implement")!;
+        expect(warnings.length).toBeGreaterThan(0);
+        expect(warnings[0]!.level).toBe("warn");
+        expect(warnings[0]!.fields).toMatchObject({ runId: run.id, stepId: stepRow.id, step: "implement", authSource: "ANTHROPIC_API_KEY" });
+      });
+
+      it("does not warn for the subscription source none or when no source was recorded", async () => {
+        expect((await sourceRun("TASK-35", "none")).warnings).toEqual([]);
+        expect((await sourceRun("TASK-36", null)).warnings).toEqual([]);
+      });
+    });
+
     it("logs a failed step at error and the blocked run at warn, both with the reason", async () => {
       const run = queue("TASK-32");
       const { logger, lines } = recordingLogger();
