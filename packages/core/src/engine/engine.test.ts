@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mergeRunPlan, runPlanEndMarker, runPlanHeading } from "../backlog/plan.js";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
-import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
+import { FACTORY_ABORTED_SUBTYPE, type SDKMessage, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
 import { gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import {
@@ -313,6 +313,113 @@ describe("RunEngine", () => {
       await engine(runner, {}, undefined, undefined, { logger }).processNext();
       const end = lines.find((l) => l.message === ENGINE_LOG.stepEnded && l.fields.step === "implement")!;
       expect(end.fields).toMatchObject({ turns: 7, costUsd: 0.25 });
+    });
+
+    describe("credential source warning", () => {
+      const initMessage = (apiKeySource: string) =>
+        ({ type: "system", subtype: "init", session_id: "s", apiKeySource }) as unknown as SDKMessage;
+      const credentialWarnings = (lines: LogLine[]) => lines.filter((l) => l.message === ENGINE_LOG.nonSubscriptionCredential);
+
+      const sourceRun = async (taskId: string, authSource: string | null) => {
+        const run = queue(taskId);
+        const { logger, lines } = recordingLogger();
+        const runner = new FakeRunner((input) => {
+          if (authSource !== null) input.onMessage?.(initMessage(authSource));
+          return okResult();
+        });
+        await engine(runner, {}, undefined, undefined, { logger }).processNext();
+        return { run, warnings: credentialWarnings(lines) };
+      };
+
+      it("warns with run id, step id, role and the source for an API key source", async () => {
+        const { run, warnings } = await sourceRun("TASK-34", "ANTHROPIC_API_KEY");
+        const stepRow = store.listSteps(run.id).find((s) => s.role === "implement")!;
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]!.level).toBe("warn");
+        expect(warnings[0]!.fields).toMatchObject({ runId: run.id, stepId: stepRow.id, step: "implement", authSource: "ANTHROPIC_API_KEY" });
+      });
+
+      it("warns when the init message arrives, before the step ends", async () => {
+        queue("TASK-37");
+        const { logger, lines } = recordingLogger();
+        let seenMidStep: number | undefined;
+        const runner = new FakeRunner((input) => {
+          input.onMessage?.(initMessage("ANTHROPIC_API_KEY"));
+          seenMidStep = credentialWarnings(lines).length;
+          return okResult();
+        });
+        await engine(runner, {}, undefined, undefined, { logger }).processNext();
+        expect(seenMidStep).toBe(1);
+      });
+
+      it("warns once when the session sends init twice", async () => {
+        queue("TASK-38");
+        const { logger, lines } = recordingLogger();
+        const runner = new FakeRunner((input) => {
+          input.onMessage?.(initMessage("ANTHROPIC_API_KEY"));
+          input.onMessage?.(initMessage("ANTHROPIC_API_KEY"));
+          return okResult();
+        });
+        await engine(runner, {}, undefined, undefined, { logger }).processNext();
+        expect(credentialWarnings(lines)).toHaveLength(1);
+      });
+
+      it("warns exactly once when the step then throws, and the step still fails with its own error", async () => {
+        const run = queue("TASK-39");
+        const { logger, lines } = recordingLogger();
+        const runner = new FakeRunner((input) => {
+          input.onMessage?.(initMessage("ANTHROPIC_API_KEY"));
+          throw new Error("session exploded");
+        });
+        await engine(runner, {}, undefined, undefined, { logger }).processNext();
+        expect(credentialWarnings(lines)).toHaveLength(1);
+        const stepRow = store.listSteps(run.id).find((s) => s.role === "implement")!;
+        expect(stepRow.state).toBe(STEP_STATE.failed);
+        expect(stepRow.error).toContain("session exploded");
+      });
+
+      it("warns exactly once when the engine is stopped mid-step", async () => {
+        const run = queue("TASK-40");
+        const { logger, lines } = recordingLogger();
+        let markStarted: () => void = () => {};
+        const started = new Promise<void>((resolve) => (markStarted = resolve));
+        const runner = new FakeRunner(async (input) => {
+          input.onMessage?.(initMessage("apiKeyHelper"));
+          markStarted();
+          await new Promise<void>((resolve) => input.signal!.addEventListener("abort", () => resolve()));
+          return okResult({ exitSubtype: "factory_aborted", isError: true, error: "session aborted by factory" });
+        });
+        const eng = engine(runner, {}, undefined, undefined, { logger });
+        eng.start();
+        await started;
+        await eng.stop();
+        expect(credentialWarnings(lines)).toHaveLength(1);
+        expect(credentialWarnings(lines)[0]!.fields).toMatchObject({ authSource: "apiKeyHelper", runId: run.id });
+        expect(store.listSteps(run.id).find((s) => s.role === "implement")!.state).toBe(STEP_STATE.interrupted);
+      });
+
+      it("does not let a failing logger change the step outcome", async () => {
+        const run = queue("TASK-41");
+        const throwing: EngineLogger = {
+          info: () => {},
+          error: () => {},
+          warn: () => {
+            throw new Error("log sink down");
+          },
+        };
+        const runner = new FakeRunner((input) => {
+          input.onMessage?.(initMessage("ANTHROPIC_API_KEY"));
+          return okResult();
+        });
+        await engine(runner, {}, undefined, undefined, { logger: throwing }).processNext();
+        expect(store.listSteps(run.id).find((s) => s.role === "implement")!.state).toBe(STEP_STATE.done);
+      });
+
+      it("does not warn for the subscription sources none and oauth or when no init arrived", async () => {
+        expect((await sourceRun("TASK-35", "none")).warnings).toEqual([]);
+        expect((await sourceRun("TASK-41", "oauth")).warnings).toEqual([]);
+        expect((await sourceRun("TASK-36", null)).warnings).toEqual([]);
+      });
     });
 
     it("logs a failed step at error and the blocked run at warn, both with the reason", async () => {

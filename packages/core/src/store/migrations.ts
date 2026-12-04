@@ -162,4 +162,7 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE steps ADD COLUMN round INTEGER NOT NULL DEFAULT 1;
   ALTER TABLE runs ADD COLUMN round INTEGER NOT NULL DEFAULT 1;
   `,
+  `
+  ALTER TABLE steps ADD COLUMN auth_source TEXT;
+  `,
 ];

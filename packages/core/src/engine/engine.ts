@@ -24,6 +24,7 @@ import { discoverMcpServers, selectMcpServers, unusableMcpServersReason } from "
 import {
   FACTORY_ABORTED_SUBTYPE,
   type McpServerConfig,
+  type SDKMessage,
   type SessionLimits,
   type SessionResult,
   type SessionRunInput,
@@ -155,7 +156,11 @@ export const ENGINE_LOG = {
   stepEnded: "step ended",
   stepFailed: "step failed",
   runBlocked: "run blocked",
+  nonSubscriptionCredential: "step session did not use the subscription login",
 } as const;
+
+/** The apiKeySource values a session reports when it runs on the Claude subscription: the CLI login ("none") or a subscription token ("oauth"). Any other value is billed elsewhere. */
+export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
@@ -594,6 +599,31 @@ export class RunEngine {
     return { project: this.options.store.getProject(run.projectId)?.slug ?? run.projectId, taskId: run.taskId, runId: run.id };
   }
 
+  /**
+   * An onMessage callback for a step's session: on the session's init message, logs a warn when its
+   * apiKeySource is not the subscription login. Fires at most once per step; a logging failure is swallowed
+   * so it cannot change the step's outcome.
+   */
+  private credentialWatcher(step: Step): (message: SDKMessage) => void {
+    let warned = false;
+    return (message) => {
+      if (warned || message.type !== "system" || message.subtype !== "init") return;
+      const authSource = message.apiKeySource;
+      if (typeof authSource !== "string" || SUBSCRIPTION_AUTH_SOURCES.includes(authSource)) return;
+      warned = true;
+      try {
+        const { store } = this.options;
+        const run = store.getRun(step.runId)!;
+        this.options.logger?.warn(ENGINE_LOG.nonSubscriptionCredential, {
+          ...this.stepFields(run, store.getStep(step.id)!),
+          authSource,
+        });
+      } catch {
+        // Logging must never fail the session.
+      }
+    };
+  }
+
   /** The step's fields for a log line; session, model, turns and cost appear once the step row has them. */
   private stepFields(run: Run, step: Step): EngineLogFields {
     const fields: EngineLogFields = { ...this.runFields(run), step: step.role, stepId: step.id, state: step.state };
@@ -945,6 +975,7 @@ export class RunEngine {
       const diff = await git(worktreePath, ["diff", run.baseSha!]);
       const { report: verifyReport } = this.latestVerifyReport(runId, run.round);
       const result = await this.options.runner.run<ReviewReport>({
+        onMessage: this.credentialWatcher(step),
         stepId: step.id,
         taskId: run.taskId,
         step: STEP_ROLE.review,
@@ -1120,6 +1151,7 @@ export class RunEngine {
     const collector = createQuestionCollector();
     const result = await this.options.runner.run<T>({
       ...rest,
+      onMessage: this.credentialWatcher(step),
       stepId: step.id,
       step: role,
       mcpServers: { ...extraMcpServers, ...collector.mcpServers },
