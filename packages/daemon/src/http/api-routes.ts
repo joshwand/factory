@@ -204,6 +204,8 @@ export interface RunSummary {
   outcome: string | null;
   branch: string | null;
   currentStepRole: string | null;
+  /** True while the run waits on an unanswered operator question, so Approve is not offered. */
+  openQuestion: boolean;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -246,7 +248,6 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     outcome: run.outcome,
     branch: run.branch,
     currentStepRole: steps.at(-1)?.role ?? null,
-    /** True while the run waits on an unanswered operator question, so Approve is not offered. */
     openQuestion: replyableQuestions(store, run).length > 0,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
