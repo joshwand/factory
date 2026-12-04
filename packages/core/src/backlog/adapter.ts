@@ -154,6 +154,12 @@ export class BacklogAdapter {
     return this.write({ kind: "set-final-summary", taskId, text });
   }
 
+  /** Checks the given acceptance criteria and Definition of Done items (1-based numbers); does nothing when both lists are empty. */
+  async checkItems(taskId: string, items: { ac: readonly number[]; dod: readonly number[] }): Promise<WriteResult> {
+    if (items.ac.length === 0 && items.dod.length === 0) return { status: "applied" };
+    return this.write({ kind: "check-items", taskId, ac: items.ac, dod: items.dod });
+  }
+
   /**
    * Runs the write, or holds it when the main checkout is off its base branch. Held
    * writes that are still queued run first once the checkout is back on base, so
@@ -338,6 +344,12 @@ function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" }>): string[] {
       return [...head, "--append-notes", op.text];
     case "set-final-summary":
       return [...head, "--final-summary", op.text];
+    case "check-items":
+      return [
+        ...head,
+        ...op.ac.flatMap((n) => ["--check-ac", String(n)]),
+        ...op.dod.flatMap((n) => ["--check-dod", String(n)]),
+      ];
   }
 }
 

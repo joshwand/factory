@@ -21,6 +21,10 @@ export interface PrepareOptions {
   /** Environment the allowlist is applied to. Defaults to process.env. */
   env?: NodeJS.ProcessEnv;
   commandTimeoutMs?: number;
+  /** Where the setup logs go; defaults to the run's prepare folder. */
+  outputDir?: string;
+  /** Name of the log of the setup command at this index; defaults to prepareLogName. */
+  logName?: (index: number) => string;
 }
 
 export interface SetupCommandResult {
@@ -82,7 +86,7 @@ async function copyConfiguredFiles(mainCheckout: string, worktreePath: string, e
 }
 
 /** Runs one shell command in cwd, writing header, output and footer to logFile. */
-async function runSetupCommand(
+export async function runSetupCommand(
   command: string,
   cwd: string,
   env: Record<string, string>,
@@ -132,13 +136,13 @@ async function runSetupCommand(
  */
 export async function prepareWorktree(options: PrepareOptions): Promise<PrepareResult> {
   const copied = await copyConfiguredFiles(options.mainCheckout, options.worktreePath, options.copyFiles);
-  const outDir = prepareOutputDir(options.factoryHome, options.runId);
+  const outDir = options.outputDir ?? prepareOutputDir(options.factoryHome, options.runId);
   await mkdir(outDir, { recursive: true });
   const env = buildChildEnv(options.env ?? process.env, options.envAllow);
   const timeoutMs = options.commandTimeoutMs ?? SETUP_COMMAND_TIMEOUT_MS;
   const commands: SetupCommandResult[] = [];
   for (const [index, command] of options.setup.entries()) {
-    const logFile = path.join(outDir, prepareLogName(index));
+    const logFile = path.join(outDir, (options.logName ?? prepareLogName)(index));
     const result = await runSetupCommand(command, options.worktreePath, env, logFile, timeoutMs);
     // Block reasons end up in task comments, which never carry absolute or home paths.
     const shownLog = path.relative(options.factoryHome, logFile);

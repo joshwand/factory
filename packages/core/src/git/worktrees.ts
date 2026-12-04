@@ -371,6 +371,67 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
   throw new Error(`base kept moving: the merge was rebuilt ${MAX_MERGE_BUILDS} times without advancing it`);
 }
 
+// ---- merge commit lookup and path commits ----
+
+export interface FindMergeCommitOptions extends MutexOption {
+  mainCheckout: string;
+  baseBranch: string;
+  branch: string;
+  /** How many first-parent commits of base to search. */
+  limit: number;
+}
+
+/**
+ * The commit on base's first-parent line that merged the branch (its second parent is the branch tip),
+ * or the branch tip when none does (a fast-forward or a rebase merged it).
+ */
+export function findMergeCommit(options: FindMergeCommitOptions): Promise<string> {
+  const { mainCheckout, baseBranch, branch, limit } = options;
+  return withMainCheckout(mainCheckout, options.mutex, async () => {
+    const tip = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim();
+    const listing = await git(mainCheckout, [
+      "log",
+      "--first-parent",
+      "--merges",
+      "-n",
+      String(limit),
+      "--format=%H %P",
+      `refs/heads/${baseBranch}`,
+    ]);
+    for (const line of listing.split("\n")) {
+      const [sha, , secondParent] = line.trim().split(" ");
+      if (sha && secondParent === tip) return sha;
+    }
+    return tip;
+  });
+}
+
+export interface CommitPathsOptions extends MutexOption {
+  mainCheckout: string;
+  baseBranch: string;
+  /** Paths relative to the main checkout. */
+  paths: readonly string[];
+  message: string;
+}
+
+/**
+ * Commits only the given paths in the main checkout, leaving every other uncommitted edit (staged or
+ * not) as it was. Returns the commit sha, or null when the paths have no changes or the main checkout
+ * is not on base (a commit would land on the wrong branch).
+ */
+export function commitPaths(options: CommitPathsOptions): Promise<string | null> {
+  const { mainCheckout, baseBranch, paths, message } = options;
+  return withMainCheckout(mainCheckout, options.mutex, async () => {
+    const status = await readMainCheckoutStatus(mainCheckout, baseBranch);
+    if (!status.onBase) return null;
+    const changed = await git(mainCheckout, ["status", "--porcelain", "--", ...paths]);
+    if (changed.trim() === "") return null;
+    await git(mainCheckout, ["add", "--", ...paths]);
+    await git(mainCheckout, ["commit", "--only", "-m", message, "--", ...paths]);
+    return (await git(mainCheckout, ["rev-parse", "HEAD"])).trim();
+  });
+}
+
 // ---- remove and prune ----
 
 export interface RemoveRunWorktreeOptions extends MutexOption {

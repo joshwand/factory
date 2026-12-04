@@ -123,7 +123,7 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
     });
 
     it("leaves mid-flight, queued and blocked runs of a done task alone", () => {
-      for (const state of ["queued", "implement", "verify", "evidence", "blocked"]) {
+      for (const state of ["queued", "implement", "verify", "evidence", "merging", "blocked"]) {
         const tid = `TASK-${state}`;
         apply([task(tid, { status: "In Progress" })]);
         const id = openRunIn(tid, state);

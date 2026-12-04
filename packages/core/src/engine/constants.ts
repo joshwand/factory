@@ -9,9 +9,13 @@ export const RUN_STATE = {
   verify: "verify",
   review: "review",
   evidence: "evidence",
+  /** The human approved; the engine is merging the run branch into base and closing the task. */
+  merging: "merging",
   awaitingHuman: "awaiting-human",
   blocked: "blocked",
   aborted: "aborted",
+  /** The run's branch is merged into base and its task is closed. */
+  done: "done",
 } as const;
 
 /** Run states the engine resumes after a restart (the run was mid-flight). */
@@ -24,6 +28,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.verify,
   RUN_STATE.review,
   RUN_STATE.evidence,
+  RUN_STATE.merging,
 ];
 
 /** Step states. A step left `running` or `interrupted` in the store is an interrupted step. */
@@ -49,6 +54,8 @@ export const STEP_ROLE = {
   /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
   review: "review",
   evidence: "evidence",
+  /** Merges the run branch into base after an approve and closes the task; it saves a MergeStepOutput on the step row. */
+  merge: "merge",
 } as const;
 
 /** Event kinds the engine appends. */
@@ -63,6 +70,12 @@ export const ENGINE_EVENT = {
   verifyBaseline: "run.verifyBaseline",
   /** A new round began; the payload names the run, the round and the role it starts from. */
   roundStarted: "run.roundStarted",
+  /** Base now contains the run branch; the payload has the run, the merge commit and whether the branch was already merged. Written once, so a restart does not merge again. */
+  merged: "run.merged",
+  /** The task's close-out writes (checked items, final summary, comment, done status) all succeeded; keeps a restart from repeating them. */
+  closeWritten: "run.closeWritten",
+  /** The close-out commit step finished; the payload has the commit (null when there was nothing to commit). */
+  closed: "run.closed",
 } as const;
 
 /** Roles a new round can start from (the pipeline steps before the evidence step); more are added as the steps exist. */
@@ -321,3 +334,70 @@ export const REVIEW_STANDING = {
 
 /** Block reason when a fix step finds no session to resume. */
 export const BLOCK_NO_IMPLEMENT_SESSION = "the fix step has no earlier implement or fix session to resume";
+
+/** Why RunEngine.approveRun refused. */
+export const APPROVE_ERROR_CODE = {
+  notFound: "not-found",
+  stopping: "stopping",
+  notAwaitingHuman: "not-awaiting-human",
+  openQuestion: "open-question",
+} as const;
+export type ApproveErrorCode = (typeof APPROVE_ERROR_CODE)[keyof typeof APPROVE_ERROR_CODE];
+
+/** Event kind appended when an awaiting-human run is approved. */
+export const RUN_APPROVED_EVENT = "run.approved";
+
+/** Decision comment recording who approved a run. */
+export const approveDecisionComment = (actor: string): string => `approved by ${actor}`;
+
+/** Why a merge step refused to advance base. */
+export const MERGE_REFUSAL = {
+  conflict: "conflict",
+  testsFailed: "tests-failed",
+  mainNotOnBase: "main-not-on-base",
+  localChanges: "local-changes",
+} as const;
+export type MergeRefusalReason = (typeof MERGE_REFUSAL)[keyof typeof MERGE_REFUSAL];
+
+/** Folder inside the run's evidence folder that holds the output of merge-time setup and tests. */
+export const MERGE_EVIDENCE_DIR = "merge";
+/** Log of one merge-time test attempt, named by its attempt number across the run's approvals. */
+export const mergeTestLogName = (attempt: number): string => `attempt-${attempt}-tests.log`;
+/** Log of one merge-time setup command of an attempt. */
+export const mergeSetupLogName = (attempt: number, index: number): string =>
+  `attempt-${attempt}-setup-${String(index + 1).padStart(2, "0")}.log`;
+/** Matches the attempt number at the start of a merge-time log name. */
+export const MERGE_LOG_ATTEMPT_PATTERN = /^attempt-(\d+)-/;
+
+/** Commit message of the merge commit, and of the commit that holds the task file after the task is closed. */
+export const mergeCommitMessage = (taskId: string, title: string | undefined): string =>
+  title ? `Merge ${taskId}: ${title}` : `Merge ${taskId}`;
+export const closeCommitMessage = (taskId: string): string => `Close ${taskId}`;
+
+/** How many first-parent commits of base are searched for the merge commit of an already merged branch. */
+export const MERGE_COMMIT_SEARCH_LIMIT = 500;
+
+/** Details the merge step reports with a refusal. */
+export const MERGE_DETAIL = {
+  conflict: (files: readonly string[]): string => `merge conflict in: ${files.join(", ")}`,
+  mainNotOnBase: (currentBranch: string | null, baseBranch: string): string =>
+    `the main checkout is on ${currentBranch ?? "a detached HEAD"}, not ${baseBranch}`,
+  localChanges: "the main checkout could not be fast-forwarded",
+  testsExited: (command: string, exitCode: number | null): string =>
+    `merge-time tests \`${command}\` exited with code ${exitCode ?? "none"}`,
+  testsTimedOut: (command: string, timeoutMs: number): string =>
+    `merge-time tests \`${command}\` timed out after ${timeoutMs} ms`,
+  setupFailed: (message: string): string => `merge-time setup failed: ${message}`,
+} as const;
+
+/** Comment on the task when the merge step refused. */
+export const mergeRefusedComment = (runId: number, reason: string, detail: string, files: readonly string[] | undefined): string =>
+  `executor: factory\nrun: ${runId}\nmerge refused: ${reason}\ndetail: ${detail}${files && files.length > 0 ? `\nfiles:\n${files.map((f) => `- ${f}`).join("\n")}` : ""}`;
+
+/** Comment on the task when the run branch is merged. */
+export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean): string =>
+  `executor: factory\nrun: ${runId}\nmerged: ${mergeSha}\nmerge-time tests: ${testsRan ? "passed" : "not run"}`;
+
+/** Run outcome text after a merge. */
+export const mergedOutcome = (mergeSha: string, problems: readonly string[]): string =>
+  problems.length === 0 ? `merged ${mergeSha}` : `merged ${mergeSha}; close-out incomplete: ${problems.join("; ")}`;
