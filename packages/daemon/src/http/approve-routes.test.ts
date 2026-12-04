@@ -107,6 +107,16 @@ describe("POST /api/runs/:id/approve", () => {
   });
 });
 
+describe("run summary openQuestion", () => {
+  it("is false for an awaiting-human run without an asked step and true once the verify step asked", async () => {
+    expect((await get(`/api/runs/${runId}`)).json.run.openQuestion).toBe(false);
+    const step = store.createStep({ runId, role: "verify", state: "asked" });
+    store.addQuestion({ runId, stepId: step.id, question: "Which database?" });
+    expect((await get(`/api/runs/${runId}`)).json.run.openQuestion).toBe(true);
+    expect((await get(`/api/runs`)).json.runs[0].openQuestion).toBe(true);
+  });
+});
+
 describe("run detail merge field", () => {
   it("is null before a merge step has finished", async () => {
     expect((await get(`/api/runs/${runId}`)).json.merge).toBeNull();
