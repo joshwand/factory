@@ -1,11 +1,11 @@
 ---
 id: TASK-65
 title: Record and flag the credential each step session uses
-status: Pending Review
+status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-04T02:06:41Z'
-updated_date: '2026-12-04T02:18:52Z'
+updated_date: '2026-12-04T02:40:21Z'
 labels: []
 dependencies: []
 ordinal: 56000
@@ -19,11 +19,11 @@ On 2026-12-03 the user found Claude usage billed to an API key instead of the Cl
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each step row stores the apiKeySource value from the session system init message (null when the session never sent one)
-- [ ] #2 A step whose credential source is anything other than "none" is logged by factoryd at warn level with run id, step id, role and the source
-- [ ] #3 The HTTP API run detail includes each step credential source
-- [ ] #4 The web app shows a visible warning on a step whose credential source is not the subscription login, and nothing for "none"
-- [ ] #5 Tests cover: source recorded from init, null when no init, warning for an API key source, no warning for "none"; existing tests still pass
+- [x] #1 Each step row stores the apiKeySource value from the session system init message (null when the session never sent one)
+- [x] #2 A step whose credential source is not a subscription source ("none" or "oauth") is logged by factoryd at warn level with run id, step id, role and the source
+- [x] #3 The HTTP API run detail includes each step credential source
+- [x] #4 The web app shows a visible warning on a step whose credential source is not a subscription source, and nothing for "none" or "oauth"
+- [x] #5 Tests cover: source recorded from init, null when no init, warning for an API key source, no warning for "none"; existing tests still pass
 <!-- AC:END -->
 
 ## Definition of Done
@@ -117,4 +117,17 @@ Reviewer: Opus subagent reading the diff, after a Sonnet subagent implemented it
 - daemon (`server.test.ts`): API field test.
 - web (`TaskParts.tsx`, `types.ts`, `styles.css`, test): step warning.
 - memory docs: architecture and design notes.
+
+## Response to review
+
+1. Question 1 (allow oauth), answered a: "oauth" now counts as the subscription along with "none" (`SUBSCRIPTION_AUTH_SOURCES` in core engine.ts and web TaskParts.tsx), with engine and web tests for it. Commit 249015c. Acceptance criteria 2 and 4 reworded to match.
+2. Question 2 (keep running), answered a: no change, flag only.
+3. Question 3 (verify-factory skill task), answered b: no task created.
+4. Merge approved: merged to main as ef7cab4 (`git merge --no-ff`). After the merge, `pnpm -r build` passed and `pnpm -r test` on main passed: web 224, core 586 passed and 3 skipped, daemon 199.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Factory records each step session apiKeySource (from the SDK init message) in steps.auth_source, exposes it as authSource in the run detail API, logs a factoryd warn at session start once per step when the source is not a subscription source ("none" or "oauth"), and shows an amber note on that step in the web app. Prompted by API-key billing on 2026-12-03 that came from VS Code environment, not factory. Verified by unit tests for runner, engine, API and web, a scratch factoryd API call and screenshot; the warn log line was not seen live because factory strips ANTHROPIC_API_KEY from steps.
+<!-- SECTION:FINAL_SUMMARY:END -->
