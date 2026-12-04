@@ -32,18 +32,27 @@ retakes the mutex and rebuilds if base moved meanwhile. Base advances by `git me
 the main checkout, so only edits to files the merge touches block it (`local-changes`); an
 off-base checkout is `main-not-on-base`. The step ends `done` either way and saves a
 `MergeStepOutput` (`merged` with merge and close shas, or `refused` with reason, detail, files and
-test log); a refusal returns the run to `awaiting-human` with a task comment. After a merge the
+test log); a refusal returns the run to `awaiting-human` with a task comment. Refusal reasons are
+`conflict`, `tests-failed`, `main-not-on-base`, `local-changes`, `uncommitted-changes` (tracked edits
+left in the run worktree, checked before merging) and `merge-failed` (any other error in the step,
+so an approved run is never blocked). Engine stop kills merge-time commands, removes the temporary
+worktree and leaves the run `merging` with the step interrupted; engine start removes leftover
+temporary merge worktrees. `run.mergeTested` is recorded after merge-time tests pass and before base
+advances, so a crash after the fast-forward still reports the tests. After a merge the
 close-out ticks criteria whose stored evidence result is `pass` and whose text still matches
 (`BacklogAdapter.checkItems`), writes a final summary (implement and fix steps now save their
 summary as step output), sets the task done, commits the task file alone (`commitPaths`, message
 `Close TASK-N`), removes the worktree and branch and marks the run `done`. Events `run.merged`,
 `run.closeWritten` and `run.closed`, plus `findMergeCommit` and an ancestor check, keep a restart
 from merging or closing twice. Close-out problems after the merge do not block the run; they go in
-the run outcome. `POST /api/runs/:id/approve` calls it with actor `web`; run detail has `merge`
+the run outcome. `POST /api/runs/:id/approve` calls it with actor `web`, or `cli` from an optional body `{"actor"}`
+(only `web` and `cli` are accepted); the open-question refusal uses `hasReplyableQuestion`, the same
+rule as the run summary's `openQuestion`; run detail has `merge`
 (the latest merge step output) and run summaries have `openQuestion`. `factory approve <run-id>`
-posts to that route and waits for the outcome (`--no-wait`, `--wait-timeout`, default 30m); the
+posts to that route and waits for the outcome (`--no-wait`, `--wait-timeout`, default 2h; connection errors are retried for 60 s); the
 web app's `ApproveActions.tsx` shows Approve with a Confirm step on the task page and board card,
-the merging state and the outcome.
+the merging state (or that it waits for the current run) and the outcome. The diff route shows a merged
+run whose branch was deleted from its merge commit's second parent.
 
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
