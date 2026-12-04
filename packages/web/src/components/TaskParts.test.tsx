@@ -14,6 +14,7 @@ import {
   RunFacts,
   RunsList,
   StepTimeline,
+  authWarning,
   TaskDetailSections,
   stepDurationMs,
   runTimeFacts,
@@ -90,6 +91,22 @@ describe("StepTimeline", () => {
     expect(html).not.toContain("Copy path");
     expect(html).not.toContain("file://");
     expect(html).toContain("boom");
+  });
+
+  it("warns on a step whose credential source is an API key, naming the source", () => {
+    const html = renderToString(<StepTimeline steps={[step({ authSource: "ANTHROPIC_API_KEY" })]} />);
+    expect(html).toContain("step-auth-warning");
+    expect(html).toContain("Billed to API key (ANTHROPIC_API_KEY), not the subscription");
+  });
+
+  it("flags an unknown future credential source", () => {
+    expect(authWarning(step({ authSource: "some-new-source" }))).toContain("some-new-source");
+  });
+
+  it("shows no credential warning for the subscription login, a null source or a payload without the field", () => {
+    for (const steps of [[step({ authSource: "none" })], [step({ authSource: null })], [step()]]) {
+      expect(renderToString(<StepTimeline steps={steps} />)).not.toContain("step-auth-warning");
+    }
   });
 
   it("prefers the recorded duration", () => {

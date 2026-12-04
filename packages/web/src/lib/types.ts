@@ -131,6 +131,8 @@ export interface StepRecord {
   costUsd: number | null;
   exitSubtype: string | null;
   error: string | null;
+  /** The session's apiKeySource; "none" is the subscription login. Null or absent when unknown. */
+  authSource?: string | null;
   /** Path of the session transcript on the daemon's machine, when one was found. */
   transcriptPath: string | null;
 }

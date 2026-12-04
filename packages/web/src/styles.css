@@ -188,6 +188,16 @@ main.main-wide {
   font-weight: 600;
 }
 
+.step-auth-warning {
+  margin-top: 0.25rem;
+  padding: 0.15rem 0.4rem;
+  border-left: 4px solid var(--warn-border);
+  border-radius: 3px;
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  font-weight: 600;
+}
+
 .alert-info {
   background: var(--info-bg);
   border-color: var(--border);

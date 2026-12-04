@@ -13,6 +13,8 @@ export const NO_DESCRIPTION_MESSAGE = "No description.";
 const FILE_URL_PREFIX = "file://";
 const EMPTY_CELL = "-";
 const STEP_RUNNING_STATE = "running";
+/** The apiKeySource of a session on the subscription login; any other source is billed elsewhere. */
+export const SUBSCRIPTION_AUTH_SOURCE = "none";
 export const WAITING_FOR_REPLY_MESSAGE = "Waiting for your reply";
 export const REPLY_COMMAND_HINT = "Run it, type your answer, then press Ctrl-D.";
 const REPLY_COMMAND_STDIN_ARG = "-";
@@ -172,6 +174,13 @@ export function TaskDetailSections(props: { detail: TaskDetail | null; detailErr
   );
 }
 
+/** The warning text for a step billed to something other than the subscription, or null when there is nothing to warn about. */
+export function authWarning(step: StepRecord): string | null {
+  const source = step.authSource ?? null;
+  if (source === null || source === SUBSCRIPTION_AUTH_SOURCE) return null;
+  return `Billed to API key (${source}), not the subscription`;
+}
+
 function SessionCell(props: { step: StepRecord; onCopy: (path: string) => void }) {
   const { step } = props;
   if (step.sessionId === null) return <span className="muted">{EMPTY_CELL}</span>;
@@ -219,10 +228,18 @@ export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: strin
       <tbody>
         {props.steps.map((step) => {
           const duration = stepDurationMs(step);
+          const warning = authWarning(step);
           return (
             <tr key={step.id}>
               <td className="num">{step.ordinal}</td>
-              <td>{step.role}</td>
+              <td>
+                {step.role}
+                {warning !== null ? (
+                  <div className="step-auth-warning" role="alert">
+                    {warning}
+                  </div>
+                ) : null}
+              </td>
               <td>{step.state}</td>
               <td>{step.model ?? EMPTY_CELL}</td>
               <td>
