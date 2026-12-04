@@ -1,0 +1,5 @@
+$ factory approve 3
+run 3 merged: merge commit 524ade87ce69d6d3be6140df0233eef96662ecc9
+close commit b3a34d7869166cdb882baf403929d7531d96da18
+merge-time tests ran (log: merge/attempt-1-tests.log)
+exit=0

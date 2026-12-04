@@ -1,0 +1,48 @@
+$ git log --graph --oneline -6
+* d2ac1d4 Close TASK-9
+*   34465b8 Merge TASK-9: Add check file
+|\  
+| * 0bde164 Add check file
+|/  
+* 3332b59 seed: two more tasks
+* cb3edbd seed: greeting task
+* 1c32022 verify-factory: seed agent task 'Pick the project slogan'
+
+$ git cat-file -p 34465b8 (merge commit)
+tree 7ec32302b44867edeb4b173e042bc2726dba6f06
+parent 3332b59cd8b45fba1d28cf57e7fc347350a6b85f
+parent 0bde16437ae0c54789bf4865cb2173a9b860205f
+author verify-factory <verify-factory@example.invalid> 1796349317 -0800
+committer verify-factory <verify-factory@example.invalid> 1796349317 -0800
+
+Merge TASK-9: Add check file
+
+$ git show --stat --format=fuller Close commit
+d2ac1d491e7c86d6bcb3647bfd225890624d4623 Close TASK-9
+ parents: 34465b888d0e21e747472b27dbdb453eb448295a
+
+ backlog/tasks/task-9 - Add-check-file.md | 156 ++++++++++++++++++++++++++++++-
+ 1 file changed, 152 insertions(+), 4 deletions(-)
+
+$ git status --short (uncommitted edits left alone)
+ M "backlog/tasks/task-10 - Edit-the-README.md"
+ M "backlog/tasks/task-7 - Pick-the-project-slogan.md"
+ M "backlog/tasks/task-8 - Add-greeting-file.md"
+ M factory.yml
+
+$ worktree list / factory branches
+<scratch>/projects/vf-demo                   d2ac1d4 [main]
+<scratch>/home/worktrees/vf-demo/TASK-10-r1  6a805cb [factory/TASK-10-r1]
+<scratch>/home/worktrees/vf-demo/TASK-10-r2  ac78f67 [factory/TASK-10-r2]
+<scratch>/home/worktrees/vf-demo/TASK-7-r1   1c32022 [factory/TASK-7-r1]
+<scratch>/home/worktrees/vf-demo/TASK-7-r2   1c32022 [factory/TASK-7-r2]
+<scratch>/home/worktrees/vf-demo/TASK-8-r1   d699e1c [factory/TASK-8-r1]
+<scratch>/home/worktrees/vf-demo/TASK-9-r1   d0239f7 [factory/TASK-9-r1]
+<scratch>/home/worktrees/vf-demo/TASK-9-r2   a94f5c4 [factory/TASK-9-r2]
++ factory/TASK-10-r1
++ factory/TASK-10-r2
++ factory/TASK-7-r1
++ factory/TASK-7-r2
++ factory/TASK-8-r1
++ factory/TASK-9-r1
++ factory/TASK-9-r2

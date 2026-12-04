@@ -1,0 +1,4 @@
+f7f092b Close TASK-8
+814be29 Merge TASK-8: Add gamma file
+cb87b9d Close TASK-7
+ab333c9 Merge TASK-7: Add alpha file
