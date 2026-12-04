@@ -1,52 +1,48 @@
 # Task state
 
 ## Current goal
-Build the read-only web slice (TASK-18 board, TASK-19 task page; TASK-17 HTTP API
-done) so dogfood runs can be reviewed in the app, then continue m2 starting with TASK-33.
+m2 engine work toward the Studio pilot (TASK-24). Main line: TASK-30 (keep run
+branches current with base), then TASK-31 (engine approve, send back, abort), then
+TASK-20 (web app buttons for those), then TASK-24.
 
 ## Current mode
-TASK-14 (evidence bundle) and TASK-15 (verify step) done and merged (d558e8d, 5c59802). Next candidates: TASK-12 (review step), TASK-53 (stray files after implement), TASK-39 (factoryd log). The user's factoryd still runs a pre-TASK-14 build and needs a restart (the permission classifier blocked the agent from stopping it).
+Factory builds its own tasks: a task assigned to @factory in "Up Next" starts a run
+(implement on sonnet, review on opus, verify, evidence). The main session scopes
+each task with the user first, then reviews the evidence and merges on the user's
+approval. TASK-30 is being scoped with the user before it goes to "Up Next".
 
 ## Current status
-- m1 complete. The design was reworked on 2026-11-28 (verification plan, human
-  review loop, operator questions, project-specific driver, Codex reviewer runner,
-  human intervention flows, multi-project, mermaid diagrams); see design sections
-  6 to 9 and projectScope.md.
-- Dogfooding works: this repo has factory.yml and is registered in ~/.factory.
-  Run 1 delivered TASK-38 unattended (76 s, $0.29); evidence in
-  ~/.factory/runs/1/evidence/evidence.md; merged as be20d9b. Run 1's store state
-  is still awaiting-human (no approve flow yet); its worktree and branch were
-  removed by hand.
-- TASK-18 merged (main 04a4f5b plus docs 62e043b): factoryd serves the web app
-  (board landing page, runs view, live updates); review record in the task notes,
-  screenshots in _memory/knowledgeBase/evidence/TASK-18/. User decisions
-  2026-11-30: the board lists every task; TASK-19 renders evidence.md with marked
-  plus DOMPurify.
-- factoryd is running from the main checkout at b373a82 (pid in
-  /tmp/factoryd-main.pid). Start it with
-  `node packages/daemon/dist/cli.js start` from the repo (PATH with asdf shims);
-  its log does not record run transitions yet (TASK-39), so watch state.db events.
-- TASK-17 done, merged 52b57e9: JSON API and SSE on 127.0.0.1:4747, token in
-  factoryd.json, `factory open` sets a per-port cookie; `/` returns 404 until TASK-18
-  serves the web app (systemArchitecture.md, HTTP API bullet). Branch
-  factory/TASK-38-r1 was recreated at caba81f so run 1's diff is served.
-- Process rule (user, 2026-11-29): every task ends with a review record in the task
-  notes before reporting in chat; see _memory/basicTruths/workingAgreements.md.
-- Tests on main: core 164 passed + 2 skipped, daemon 76, web 61.
+- main is at 34f6483 (TASK-13 fix loop merged as ddf736b). Tests on merged main:
+  core 508 passed + 3 skipped, daemon 165, web 186.
+- factoryd runs from the main checkout at 34f6483 on port 4747 (restarted
+  2026-12-03 with `factory restart`; version and pid in ~/.factory/factoryd.json).
+- Engine steps: worktree, prepare, implement, verify, review, fix (rounds through
+  startRound, capped by review.maxFixRounds), evidence. No sync step yet (TASK-30)
+  and no approve, send back or abort of awaiting-human runs yet (TASK-31), so the
+  main session merges by hand with `git merge --no-ff` and closes the task.
+- The fix loop has only fake-runner tests; the first real fix round should be
+  watched.
+- Evidence pages show false "fail" rows when the verifier reports a pass without
+  citing an artifact file (TASK-63). Seen on TASK-62 and TASK-13.
+- The daemon test projects-sync "re-syncs when config.yml changes" is intermittent
+  (seen in run 19's verify); not compared against the base commit.
+- The web run page does not show rounds yet (TASK-29).
 - Concurrency stays 1 until after the Studio pilot (projectScope.md).
-- Known gaps: a crash inside createRunWorktree before its path is saved blocks the
-  rerun; global budgets/models are read once at factoryd start; the backlog check
-  runs only after a successful session; a killed step's cost is not recorded.
-- Studio's main checkout was on branch task18-1-entity-field-tools when last checked.
+- Older known gaps: a crash inside createRunWorktree before its path is saved
+  blocks the rerun; global budgets/models are read once at factoryd start; a
+  killed step's cost is not recorded.
 
 ## Next steps
-1. TASK-19 (task page) via subagents in worktrees, verified against run 1; the
-   /p/<slug>/t/<id> route in packages/web is a stub waiting for it; render
-   evidence.md with marked plus DOMPurify (user decision). Playwright for screenshots is installed at /tmp/task18-shots
-   (the chrome-devtools MCP timed out).
-2. Then m2: TASK-33, TASK-34, then TASK-12 and TASK-14, plus TASK-39 and TASK-40.
+1. Scope TASK-30 with the user (sync method, how the approve-time sync fits with
+   TASK-31, whether conflict fixes count against maxFixRounds), record the
+   decisions in the task, then assign it to @factory in "Up Next".
+2. TASK-31, then TASK-20, then the TASK-24 pilot. TASK-63 and TASK-29 are
+   candidates to run alongside.
 
 ## Action log
+- 2026-12-03: TASK-13 fix loop (factory run 19; runs 17 and 18 aborted on "Not logged in") approved and merged ddf736b; closed 34f6483. Worktrees TASK-13-r1..r3 removed. factoryd restarted on 34f6483.
+- 2026-12-02: merged and closed TASK-62 (rounds, 05b213f), TASK-61 (verify-factory skill, f9da266), TASK-12 (review step, a0c86ff), TASK-39 (factoryd transition log, e5c4f85), TASK-48 (diff at bottom of task page, 5d5d954), TASK-58 (abort and retry a blocked run, e5564dd), TASK-49 (turn counting, 2a8f45c).
+- 2026-12-01: merged and closed TASK-54 (e0378e7), TASK-52 and TASK-55 (start --detach and restart, a5496f6), TASK-47 (questions section, 1a39520).
 - 2026-12-01: TASK-15 verify step built (Sonnet, Opus review, one fix round), demonstrated on /tmp/task33-scratch (runs 17, 18), approved and merged 5c59802; closed. TASK-53 filed. TASK-14 merged d558e8d and closed. workingAgreements.md review heading renamed to Significant changes.
 - 2026-12-01: Design corrected with the user: verify is one agent session that proves the task's requirements, checks regressions and working agreements, and packages the evidence; the repo owns how the app is exercised (design 8.3, 6aba9c3). TASK-15 renamed and reworded. TASK-14 built on task-14 (Sonnet, Opus review, one fix round), live-checked on /tmp/task33-scratch with FACTORY_HOME=/tmp/task14-home (port 4848); Pending Review.
 - 2026-12-01: TASK-33 approved and merged (37e730b); closed. ask_operator tool, questions table, POST /api/runs/:id/reply, factory reply CLI, task page callout with reply box. Live demos in /tmp/task33-scratch with FACTORY_HOME=/tmp/task33-home (port 4848). TASK-44 filed (asdf backlog shim). The user's factoryd (pid in /tmp/factoryd-main.pid) still runs pre-TASK-33 code until restarted; migration 3 applies on restart.
