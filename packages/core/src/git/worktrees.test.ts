@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { chmod } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { KeyedMutex } from "../util/keyed-mutex.js";
 import { git } from "./exec.js";
@@ -8,7 +9,10 @@ import {
   createRunWorktree,
   diffRun,
   getMainCheckoutStatus,
+  listUncommittedChanges,
+  MAX_MERGE_BUILDS,
   mergeRun,
+  removeStaleMergeWorktrees,
   pruneRunWorktrees,
   removeRunWorktree,
   type RunWorktree,
@@ -443,5 +447,85 @@ describe("mutex", () => {
     expect(maxActive).toBe(1);
     expect(events).toHaveLength(1 + 3 + 1 + 1);
     expect(new Set(events)).toEqual(new Set([`start:${repo}`]));
+  });
+});
+
+/** Installs a post-merge hook that commits to main in the main checkout, as another process would while a merge is built. */
+async function moveBaseOnEveryMerge(onlyOnce: boolean): Promise<void> {
+  const marker = path.join(sandbox, "hook-ran");
+  const script = [
+    "#!/bin/sh",
+    onlyOnce ? `[ -e "${marker}" ] && exit 0` : "",
+    `touch "${marker}"`,
+    "unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE",
+    `cd "${repo}"`,
+    `echo "$(date +%s%N)" >> moved.txt`,
+    "git add moved.txt",
+    'git commit -q -m "moved while building"',
+  ].join("\n");
+  const hook = path.join(repo, ".git", "hooks", "post-merge");
+  await writeFile(hook, `${script}\n`);
+  await chmod(hook, 0o755);
+}
+
+describe("mergeRun when base moves between build and advance", () => {
+  it("rebuilds on the new base tip when no check runs", async () => {
+    const wt = await create();
+    await commitFile(wt.path, "b.txt", "feature\n", "feature");
+    await moveBaseOnEveryMerge(true);
+    const result = await merge();
+    expect(result.status).toBe("merged");
+    if (result.status !== "merged") return;
+    expect((await git(repo, ["rev-parse", "main"])).trim()).toBe(result.mergeSha);
+    expect(await readFile(path.join(repo, "moved.txt"), "utf8")).not.toBe("");
+    expect(await readFile(path.join(repo, "b.txt"), "utf8")).toBe("feature\n");
+    expect(await git(repo, ["worktree", "list", "--porcelain"])).not.toContain("merge-");
+  });
+
+  it("gives up after MAX_MERGE_BUILDS builds and leaves no temporary worktree", async () => {
+    const wt = await create();
+    await commitFile(wt.path, "b.txt", "feature\n", "feature");
+    await moveBaseOnEveryMerge(false);
+    await expect(merge()).rejects.toThrow(`rebuilt ${MAX_MERGE_BUILDS} times`);
+    expect(await git(repo, ["worktree", "list", "--porcelain"])).not.toContain("merge-");
+  });
+});
+
+describe("listUncommittedChanges", () => {
+  it("lists staged and unstaged tracked changes and ignores untracked files", async () => {
+    const wt = await create();
+    await commitFile(wt.path, "b.txt", "one\n", "add b");
+    await writeFile(path.join(wt.path, "a.txt"), "changed\n");
+    await writeFile(path.join(wt.path, "b.txt"), "changed\n");
+    await git(wt.path, ["add", "b.txt"]);
+    await writeFile(path.join(wt.path, "untracked.txt"), "x\n");
+    expect((await listUncommittedChanges(wt.path)).sort()).toEqual(["a.txt", "b.txt"]);
+  });
+
+  it("is empty for a clean worktree", async () => {
+    const wt = await create();
+    expect(await listUncommittedChanges(wt.path)).toEqual([]);
+  });
+});
+
+describe("removeStaleMergeWorktrees", () => {
+  it("removes registered merge worktrees under the factory home and their folders", async () => {
+    const tempRoot = path.join(factoryHome, "tmp", "merge-abc");
+    await mkdir(tempRoot, { recursive: true });
+    const tempPath = path.join(await realpath(tempRoot), "wt");
+    await git(repo, ["worktree", "add", "--detach", tempPath, "main"]);
+    const other = path.join(sandbox, "other-wt");
+    await git(repo, ["worktree", "add", "--detach", other, "main"]);
+
+    const removed = await removeStaleMergeWorktrees({ mainCheckout: repo, factoryHome });
+    expect(removed).toEqual([tempPath]);
+    expect(await exists(tempRoot)).toBe(false);
+    const listing = await git(repo, ["worktree", "list", "--porcelain"]);
+    expect(listing).not.toContain("merge-abc");
+    expect(listing).toContain(other);
+  });
+
+  it("does nothing when there is no merge temp folder", async () => {
+    expect(await removeStaleMergeWorktrees({ mainCheckout: repo, factoryHome })).toEqual([]);
   });
 });
