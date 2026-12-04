@@ -124,6 +124,12 @@ class FakeBacklog implements EngineBacklog {
     this.notes.push({ taskId, text });
     return { status: "applied" } as const;
   }
+  async setFinalSummary() {
+    return { status: "applied" } as const;
+  }
+  async checkItems() {
+    return { status: "applied" } as const;
+  }
   async getTask(taskId: string) {
     return {
       id: taskId,
