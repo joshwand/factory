@@ -129,8 +129,8 @@ export const ENGINE_LOG = {
   nonSubscriptionCredential: "step session did not use the subscription login",
 } as const;
 
-/** The apiKeySource a session reports when it runs on the Claude subscription login; any other value is billed elsewhere. */
-export const SUBSCRIPTION_AUTH_SOURCE = "none";
+/** The apiKeySource values a session reports when it runs on the Claude subscription: the CLI login ("none") or a subscription token ("oauth"). Any other value is billed elsewhere. */
+export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<BacklogAdapter, "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan">;
@@ -540,7 +540,7 @@ export class RunEngine {
     return (message) => {
       if (warned || message.type !== "system" || message.subtype !== "init") return;
       const authSource = message.apiKeySource;
-      if (typeof authSource !== "string" || authSource === SUBSCRIPTION_AUTH_SOURCE) return;
+      if (typeof authSource !== "string" || SUBSCRIPTION_AUTH_SOURCES.includes(authSource)) return;
       warned = true;
       try {
         const { store } = this.options;

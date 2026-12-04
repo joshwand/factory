@@ -103,8 +103,8 @@ describe("StepTimeline", () => {
     expect(authWarning(step({ authSource: "some-new-source" }))).toContain("some-new-source");
   });
 
-  it("shows no credential warning for the subscription login, a null source or a payload without the field", () => {
-    for (const steps of [[step({ authSource: "none" })], [step({ authSource: null })], [step()]]) {
+  it("shows no credential warning for the subscription sources none and oauth, a null source or a payload without the field", () => {
+    for (const steps of [[step({ authSource: "none" })], [step({ authSource: "oauth" })], [step({ authSource: null })], [step()]]) {
       expect(renderToString(<StepTimeline steps={steps} />)).not.toContain("step-auth-warning");
     }
   });

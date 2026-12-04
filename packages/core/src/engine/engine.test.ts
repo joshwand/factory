@@ -378,7 +378,7 @@ describe("RunEngine", () => {
         let markStarted: () => void = () => {};
         const started = new Promise<void>((resolve) => (markStarted = resolve));
         const runner = new FakeRunner(async (input) => {
-          input.onMessage?.(initMessage("oauth"));
+          input.onMessage?.(initMessage("apiKeyHelper"));
           markStarted();
           await new Promise<void>((resolve) => input.signal!.addEventListener("abort", () => resolve()));
           return okResult({ exitSubtype: "factory_aborted", isError: true, error: "session aborted by factory" });
@@ -388,7 +388,7 @@ describe("RunEngine", () => {
         await started;
         await eng.stop();
         expect(credentialWarnings(lines)).toHaveLength(1);
-        expect(credentialWarnings(lines)[0]!.fields).toMatchObject({ authSource: "oauth", runId: run.id });
+        expect(credentialWarnings(lines)[0]!.fields).toMatchObject({ authSource: "apiKeyHelper", runId: run.id });
         expect(store.listSteps(run.id).find((s) => s.role === "implement")!.state).toBe(STEP_STATE.interrupted);
       });
 
@@ -409,8 +409,9 @@ describe("RunEngine", () => {
         expect(store.listSteps(run.id).find((s) => s.role === "implement")!.state).toBe(STEP_STATE.done);
       });
 
-      it("does not warn for the subscription source none or when no init arrived", async () => {
+      it("does not warn for the subscription sources none and oauth or when no init arrived", async () => {
         expect((await sourceRun("TASK-35", "none")).warnings).toEqual([]);
+        expect((await sourceRun("TASK-41", "oauth")).warnings).toEqual([]);
         expect((await sourceRun("TASK-36", null)).warnings).toEqual([]);
       });
     });

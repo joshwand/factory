@@ -13,8 +13,8 @@ export const NO_DESCRIPTION_MESSAGE = "No description.";
 const FILE_URL_PREFIX = "file://";
 const EMPTY_CELL = "-";
 const STEP_RUNNING_STATE = "running";
-/** The apiKeySource of a session on the subscription login; any other source is billed elsewhere. */
-export const SUBSCRIPTION_AUTH_SOURCE = "none";
+/** The apiKeySource values of a session on the subscription (CLI login or subscription token); any other source is billed elsewhere. */
+export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 export const WAITING_FOR_REPLY_MESSAGE = "Waiting for your reply";
 export const REPLY_COMMAND_HINT = "Run it, type your answer, then press Ctrl-D.";
 const REPLY_COMMAND_STDIN_ARG = "-";
@@ -177,7 +177,7 @@ export function TaskDetailSections(props: { detail: TaskDetail | null; detailErr
 /** The warning text for a step whose session did not use the subscription login, or null when there is nothing to warn about. */
 export function authWarning(step: StepRecord): string | null {
   const source = step.authSource ?? null;
-  if (source === null || source === SUBSCRIPTION_AUTH_SOURCE) return null;
+  if (source === null || SUBSCRIPTION_AUTH_SOURCES.includes(source)) return null;
   return `Not the subscription login (credential source: ${source})`;
 }
 

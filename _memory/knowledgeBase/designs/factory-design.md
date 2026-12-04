@@ -399,7 +399,7 @@ stateDiagram-v2
   Each step records the setting sources it used so runs with different sources can
   be told apart.
 - The child environment is built from an allowlist (`worktree.envAllow` plus what
-  Claude Code needs); `ANTHROPIC_API_KEY` is removed so CLI authentication is used. The init message's `apiKeySource` is stored on the step (`steps.auth_source`); `none` is the subscription login, anything else is logged at warn and flagged in the web app.
+  Claude Code needs); `ANTHROPIC_API_KEY` is removed so CLI authentication is used. The init message's `apiKeySource` is stored on the step (`steps.auth_source`); `none` (CLI login) and `oauth` (subscription token) are the subscription, anything else is logged at warn and flagged in the web app.
 - MCP servers are passed explicitly per step with strict MCP config, so the user
   source's MCP servers (chrome-devtools, screenpipe) and claude.ai connectors do not
   load into every step; the `tools` option does not remove MCP tools (spike Q4/Q5).
