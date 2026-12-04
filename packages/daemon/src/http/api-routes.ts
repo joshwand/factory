@@ -112,7 +112,10 @@ export type AbortFn = (runId: number, actor: string) => Promise<void>;
 /** Aborts a blocked run and queues a fresh run for its task (RunEngine.retryRun); resolves with the fresh run. */
 export type RetryFn = (runId: number, actor: string) => Promise<Run>;
 
-/** Recorded as the actor of an abort or retry made from the web app. */
+/** Approves an awaiting-human run (RunEngine.approveRun); resolves once the run is merging. */
+export type ApproveFn = (runId: number, actor: string) => Promise<void>;
+
+/** Recorded as the actor of an abort, retry or approve made from the web app. */
 export const WEB_ACTOR = "web";
 
 /** Largest accepted JSON body for POST routes. */
@@ -131,6 +134,28 @@ const ABORT_STATUS: Record<string, number> = {
   [ABORT_ERROR_CODE.notBlocked]: STATUS.conflict,
   [ABORT_ERROR_CODE.stopping]: STATUS.unavailable,
 };
+
+/** Error codes of the engine's approve refusals, matched by code so any error carrying one maps. */
+export const APPROVE_ERROR_CODE = {
+  notFound: "not-found",
+  stopping: "stopping",
+  notAwaitingHuman: "not-awaiting-human",
+  openQuestion: "open-question",
+} as const;
+
+const APPROVE_STATUS: Record<string, number> = {
+  [APPROVE_ERROR_CODE.notFound]: STATUS.notFound,
+  [APPROVE_ERROR_CODE.notAwaitingHuman]: STATUS.conflict,
+  [APPROVE_ERROR_CODE.openQuestion]: STATUS.conflict,
+  [APPROVE_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
+/** The code of an error that carries one of the approve codes, otherwise undefined. */
+function approveErrorCode(err: unknown): string | undefined {
+  if (typeof err !== "object" || err === null) return undefined;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === "string" && code in APPROVE_STATUS ? code : undefined;
+}
 
 export interface ApiDeps {
   store: Store;
@@ -154,6 +179,8 @@ export interface ApiDeps {
   abort?: AbortFn;
   /** Answers POST /api/runs/:id/retry; without it that route answers 503. */
   retry?: RetryFn;
+  /** Answers POST /api/runs/:id/approve; without it that route answers 503. */
+  approve?: ApproveFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -338,6 +365,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       steps: await Promise.all(
         store.listSteps(id).map(async (step) => ({ ...step, transcriptPath: await findTranscript(step.sessionId) })),
       ),
+      merge: (store.latestStepOutput(id, "merge", "done") ?? null) as unknown,
       findings: store.listFindings(id),
       evidenceResults: store.listEvidenceResults(id),
       decisions: store.listDecisions(id),
@@ -394,6 +422,20 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!retry) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
     const fresh = await refusable(() => retry(id, WEB_ACTOR));
     return { ...(await runDetail(id)), newRunId: fresh.id };
+  });
+
+  router.post(`${API_PREFIX}/runs/:id/approve`, async ({ params }) => {
+    const id = validRunId(params.id!);
+    const approve = deps.approve;
+    if (!approve) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    try {
+      await approve(id, WEB_ACTOR);
+    } catch (err) {
+      const code = approveErrorCode(err);
+      if (code !== undefined) throw new HttpError(APPROVE_STATUS[code]!, code, (err as Error).message);
+      throw err;
+    }
+    return runDetail(id);
   });
 
   router.get(`${API_PREFIX}/runs/:id/diff`, async ({ params }) => {
