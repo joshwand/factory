@@ -195,10 +195,26 @@ export function getMainCheckoutStatus(
 
 // ---- merge ----
 
-export type WaitingReason = "main-not-on-base" | "main-dirty" | "untracked-overwrite";
+/** Why a merge commit could not advance base: the main checkout is not on base, or git refused the fast-forward. */
+export type WaitingReason = "main-not-on-base" | "local-changes";
+
+/** What a merge-time check of the merged tree reports. */
+export type MergeCheckResult = { passed: true } | { passed: false; detail: string };
+
+/** Where a merge-time check runs: the temporary worktree holding the merge commit. */
+export interface MergeCheckContext {
+  worktreePath: string;
+  mergeSha: string;
+}
 
 export type MergeResult =
-  | { status: "merged"; mergeSha: string; previousBaseSha: string }
+  | {
+      status: "merged";
+      mergeSha: string;
+      previousBaseSha: string;
+      /** True when the merge-time check ran (base had moved since the run branch's fork point) and passed. */
+      checked: boolean;
+    }
   | { status: "up-to-date" }
   | {
       status: "waiting";
@@ -207,8 +223,10 @@ export type MergeResult =
       /** Ref keeping the otherwise unreferenced merge commit alive while it waits. */
       ref: string;
       currentBranch: string | null;
+      /** Git's own message when it refused the fast-forward. */
       detail?: string;
     }
+  | { status: "checks-failed"; mergeSha: string; detail: string }
   | { status: "conflict"; files: string[] };
 
 export interface MergeRunOptions extends MutexOption {
@@ -217,7 +235,15 @@ export interface MergeRunOptions extends MutexOption {
   branch: string;
   baseBranch: string;
   message: string;
+  /**
+   * Runs in the temporary merge worktree, outside the main-checkout mutex, when base has moved since
+   * the run branch's fork point (the merge base differs from the base tip). Base advances only when it passes.
+   */
+  checkMerged?: (context: MergeCheckContext) => Promise<MergeCheckResult>;
 }
+
+/** The merge is rebuilt when base moves while the check runs; it gives up after this many builds. */
+export const MAX_MERGE_BUILDS = 5;
 
 async function removeTempWorktree(mainCheckout: string, tempPath: string, tempRoot: string): Promise<void> {
   await gitRaw(mainCheckout, ["worktree", "remove", "--force", tempPath]);
@@ -225,15 +251,36 @@ async function removeTempWorktree(mainCheckout: string, tempPath: string, tempRo
   await gitRaw(mainCheckout, ["worktree", "prune"]);
 }
 
+interface BuiltMerge {
+  baseTip: string;
+  mergeSha: string;
+  baseMoved: boolean;
+  tempPath: string;
+  tempRoot: string;
+}
+
 /**
- * Merges a run branch into base with a merge commit built in a temporary detached worktree
- * of the base tip, then fast-forwards the main checkout when it is on base and clean.
- * The main checkout's branch and working tree are untouched except by that fast-forward.
+ * Merges a run branch into base with a merge commit built in a temporary detached worktree of the
+ * base tip, then fast-forwards the main checkout with `git merge --ff-only` and lets git decide:
+ * local edits block it only when the merge changes a file that has them (or an untracked file is in
+ * the way); a main checkout off base blocks it too. The main checkout's branch and working tree are
+ * untouched except by that fast-forward. When base moved since the branch forked and `checkMerged`
+ * is given, it runs on the merge commit with the mutex released; if base moves again meanwhile the
+ * merge is rebuilt and checked again.
  */
-export function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
-  const { mainCheckout, factoryHome, branch, baseBranch, message } = options;
-  return withMainCheckout(mainCheckout, options.mutex, async () => {
-    const baseTip = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${baseBranch}^{commit}`])).trim();
+export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
+  const { mainCheckout, factoryHome, branch, baseBranch, message, checkMerged } = options;
+  const locked = <T>(fn: () => Promise<T>): Promise<T> => withMainCheckout(mainCheckout, options.mutex, fn);
+  const ref = `${PENDING_MERGE_REF_PREFIX}${branch}`;
+  const readBaseTip = async (): Promise<string> =>
+    (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${baseBranch}^{commit}`])).trim();
+  const cleanup = (built: BuiltMerge): Promise<void> => removeTempWorktree(mainCheckout, built.tempPath, built.tempRoot);
+
+  /** Builds the merge commit; the caller holds the mutex. The temporary worktree stays only when this returns a BuiltMerge. */
+  const build = async (): Promise<BuiltMerge | MergeResult> => {
+    await gitRaw(mainCheckout, ["update-ref", "-d", ref]);
+    const baseTip = await readBaseTip();
+    const mergeBase = (await git(mainCheckout, ["merge-base", `refs/heads/${branch}`, baseTip])).trim();
     const tempParent = path.join(factoryHome, MERGE_TEMP_DIR);
     await mkdir(tempParent, { recursive: true });
     const tempRoot = await realpath(await mkdtemp(path.join(tempParent, "merge-")));
@@ -247,34 +294,81 @@ export function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
         const files = unmerged.stdout.split("\n").filter((line) => line !== "");
         await gitRaw(tempPath, ["merge", "--abort"]);
         if (files.length === 0) throw new Error(`git merge failed: ${merged.stderr.trim() || merged.stdout.trim()}`);
+        await removeTempWorktree(mainCheckout, tempPath, tempRoot);
         return { status: "conflict", files };
       }
       mergeSha = (await git(tempPath, ["rev-parse", "HEAD"])).trim();
-    } finally {
+    } catch (err) {
       await removeTempWorktree(mainCheckout, tempPath, tempRoot);
+      throw err;
     }
-    if (mergeSha === baseTip) return { status: "up-to-date" };
+    if (mergeSha === baseTip) {
+      await removeTempWorktree(mainCheckout, tempPath, tempRoot);
+      return { status: "up-to-date" };
+    }
+    return { baseTip, mergeSha, baseMoved: mergeBase !== baseTip, tempPath, tempRoot };
+  };
 
+  /** Keeps the merge commit reachable and reports why base did not advance. */
+  const waiting = async (
+    mergeSha: string,
+    reason: WaitingReason,
+    currentBranch: string | null,
+    detail?: string,
+  ): Promise<MergeResult> => {
+    await git(mainCheckout, ["update-ref", ref, mergeSha]);
+    return { status: "waiting", reason, mergeSha, ref, currentBranch, ...(detail ? { detail } : {}) };
+  };
+
+  /** Fast-forwards the main checkout to the merge commit; the caller holds the mutex. Returns "rebuild" when base is no longer the tip the merge was built on. */
+  const advance = async (built: BuiltMerge, checked: boolean): Promise<MergeResult | "rebuild"> => {
+    const stillBuiltOnTip = (await readBaseTip()) === built.baseTip;
+    await cleanup(built);
+    if (!stillBuiltOnTip) return "rebuild";
+    const { mergeSha, baseTip } = built;
     const status = await readMainCheckoutStatus(mainCheckout, baseBranch);
-    const ref = `${PENDING_MERGE_REF_PREFIX}${branch}`;
-    const waiting = async (reason: WaitingReason, detail?: string): Promise<MergeResult> => {
-      await git(mainCheckout, ["update-ref", ref, mergeSha]);
-      return {
-        status: "waiting",
-        reason,
-        mergeSha,
-        ref,
-        currentBranch: status.currentBranch,
-        ...(detail ? { detail } : {}),
-      };
-    };
-    if (!status.onBase) return waiting("main-not-on-base");
-    if (status.dirty) return waiting("main-dirty");
+    if (!status.onBase) return waiting(mergeSha, "main-not-on-base", status.currentBranch);
     const advanced = await gitRaw(mainCheckout, ["merge", "--ff-only", mergeSha]);
-    if (advanced.code !== 0) return waiting("untracked-overwrite", advanced.stderr.trim());
-    await gitRaw(mainCheckout, ["update-ref", "-d", ref]);
-    return { status: "merged", mergeSha, previousBaseSha: baseTip };
-  });
+    if (advanced.code !== 0) {
+      return waiting(mergeSha, "local-changes", status.currentBranch, advanced.stderr.trim() || advanced.stdout.trim());
+    }
+    return { status: "merged", mergeSha, previousBaseSha: baseTip, checked };
+  };
+
+  for (let attempt = 1; attempt <= MAX_MERGE_BUILDS; attempt++) {
+    const first = await locked(async (): Promise<BuiltMerge | MergeResult> => {
+      const built = await build();
+      if (!("tempPath" in built)) return built;
+      if (!(built.baseMoved && checkMerged)) {
+        const advanced = await advance(built, false);
+        if (advanced === "rebuild") throw new Error("base moved while the merge was advanced under the lock");
+        return advanced;
+      }
+      // Off base: refuse now instead of running minutes of checks first.
+      const status = await readMainCheckoutStatus(mainCheckout, baseBranch);
+      if (!status.onBase) {
+        await cleanup(built);
+        return waiting(built.mergeSha, "main-not-on-base", status.currentBranch);
+      }
+      return built;
+    });
+    if (!("tempPath" in first)) return first;
+
+    let check: MergeCheckResult;
+    try {
+      check = await checkMerged!({ worktreePath: first.tempPath, mergeSha: first.mergeSha });
+    } catch (err) {
+      await locked(() => cleanup(first));
+      throw err;
+    }
+    if (!check.passed) {
+      await locked(() => cleanup(first));
+      return { status: "checks-failed", mergeSha: first.mergeSha, detail: check.detail };
+    }
+    const final = await locked(() => advance(first, true));
+    if (final !== "rebuild") return final;
+  }
+  throw new Error(`base kept moving: the merge was rebuilt ${MAX_MERGE_BUILDS} times without advancing it`);
 }
 
 // ---- remove and prune ----
