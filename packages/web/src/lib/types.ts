@@ -43,6 +43,8 @@ export interface RunSummary {
   outcome: string | null;
   branch: string | null;
   currentStepRole: string | null;
+  /** True while the run waits on an unanswered operator question; absent when the daemon predates the field. */
+  openQuestion?: boolean;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -155,9 +157,19 @@ export interface QuestionRecord {
   open: boolean;
 }
 
+/** Why the merge step refused to advance base. */
+export type MergeRefusalReason = "conflict" | "tests-failed" | "main-not-on-base" | "local-changes";
+
+/** What the merge step saved: a merge, or a refusal that leaves the run awaiting the human. */
+export type MergeOutput =
+  | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string }
+  | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
+
 /** Response of GET /api/runs/:id. */
 export interface RunResponse {
   run: RunSummary;
+  /** The latest merge step output; null before any merge attempt, absent when the daemon predates the field. */
+  merge?: MergeOutput | null;
   steps: StepRecord[];
   findings: unknown[];
   decisions: DecisionRecord[];

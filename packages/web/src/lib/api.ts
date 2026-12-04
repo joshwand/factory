@@ -76,11 +76,11 @@ export async function postReply(runId: number, text: string, fetcher: Fetcher = 
   throw new ApiError(message, response.status, code);
 }
 
-/** The actions on a blocked run, each a POST to `/api/runs/:id/<action>`. */
-export type RunAction = "abort" | "retry";
+/** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort and retry for a blocked run, approve for an awaiting-human one. */
+export type RunAction = "abort" | "retry" | "approve";
 
 /**
- * Aborts or retries a blocked run. Resolves with the old run's response (and, for a retry, the new
+ * Aborts or retries a blocked run, or approves an awaiting-human one. Resolves with the old run's response (and, for a retry, the new
  * run's id); on an error response throws an ApiError whose `code` is the server's error code.
  */
 export async function postRunAction(runId: number, action: RunAction, fetcher: Fetcher = fetch): Promise<RunResponse & { newRunId?: number }> {

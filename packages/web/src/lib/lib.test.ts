@@ -3,7 +3,7 @@ import { ApiError, getJson, withProject } from "./api.js";
 import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
-import { filterRuns, isActive, needsHuman, needsYou, sortRuns } from "./runs.js";
+import { canApprove, filterRuns, isActive, needsHuman, needsYou, sortRuns } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
@@ -216,6 +216,46 @@ describe("step messages", () => {
     const s2 = applyStepMessage(s1, step(3, "claim"));
     expect(s2.runs?.[0]?.currentStepRole).toBe("implement");
     expect(applyStepMessage(s2, step(6, "review")).runs?.[0]?.currentStepRole).toBe("review");
+  });
+});
+
+describe("open question flag", () => {
+  const step = (id: number, state: string) => ({
+    kind: "step" as const, id, runId: 1, role: "implement", state, model: null, costUsd: null, endedAt: null,
+  });
+  const base = { ...emptyState, runs: [run({ id: 1, state: "awaiting-human" })], tasks: {} };
+
+  it("is set while the latest step is asked and cleared when a later step is not", () => {
+    const asked = applyStepMessage(base, step(5, "asked"));
+    expect(asked.runs?.[0]?.openQuestion).toBe(true);
+    expect(applyStepMessage(asked, step(6, "running")).runs?.[0]?.openQuestion).toBe(false);
+  });
+
+  it("ignores a message about an earlier step", () => {
+    const asked = applyStepMessage(base, step(5, "asked"));
+    expect(applyStepMessage(asked, step(3, "done")).runs?.[0]?.openQuestion).toBe(true);
+  });
+});
+
+describe("approve and run classification", () => {
+  it("offers approve only to an awaiting-human run with no open question", () => {
+    expect(canApprove({ state: "awaiting-human" })).toBe(true);
+    expect(canApprove({ state: "awaiting-human", openQuestion: false })).toBe(true);
+    expect(canApprove({ state: "awaiting-human", openQuestion: true })).toBe(false);
+    for (const state of ["blocked", "queued", "implement", "merging", "done", "aborted"]) {
+      expect(canApprove({ state })).toBe(false);
+    }
+  });
+
+  it("treats merging as active and not waiting on the human", () => {
+    expect(isActive("merging")).toBe(true);
+    expect(needsHuman("merging")).toBe(false);
+    expect(needsHuman("awaiting-human")).toBe(true);
+  });
+
+  it("keeps a merging run out of Needs you and active on the board", () => {
+    const merging = task({ openRun: run({ state: "merging" }) });
+    expect(needsYou({ alpha: [merging] })).toEqual([]);
   });
 });
 

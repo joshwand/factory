@@ -10,7 +10,16 @@ export const NEEDS_HUMAN_STATES: readonly string[] = ["awaiting-human", "blocked
 /** Run states after which a run is finished (packages/core/src/store/store.ts, TERMINAL_RUN_STATES). */
 export const TERMINAL_STATES: readonly string[] = ["done", "aborted"];
 
-export const needsHuman = (state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
+/** Run state while the engine merges an approved run: active, and not waiting on the human. */
+export const MERGING_STATE = "merging";
+/** Run state in which the human can approve. */
+export const AWAITING_HUMAN_STATE = "awaiting-human";
+
+/** True when Approve is offered: the run awaits the human and no operator question is open. */
+export const canApprove = (run: { state: string; openQuestion?: boolean }): boolean =>
+  run.state === AWAITING_HUMAN_STATE && run.openQuestion !== true;
+
+export const needsHuman =(state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
 export const isActive = (state: string): boolean => !TERMINAL_STATES.includes(state);
 
 export interface NeedsYouItem {

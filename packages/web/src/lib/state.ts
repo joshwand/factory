@@ -9,6 +9,9 @@ export interface DataState {
   highestStepId: Record<number, number>;
 }
 
+/** Step state of a step that ended by asking the operator a question (core STEP_STATE.asked). */
+export const ASKED_STEP_STATE = "asked";
+
 export const emptyState: DataState = { projects: null, tasks: {}, runs: null, highestStepId: {} };
 
 function mapTaskRuns(state: DataState, runId: number, change: (run: RunSummary) => RunSummary | null): DataState {
@@ -49,11 +52,12 @@ export function applyRunMessage(state: DataState, msg: RunMessage): { state: Dat
 /**
  * Applies a `step` message: the run's current step role follows the highest step id seen for
  * the run (the server summarizes a run by its last step), so an update to an earlier step
- * leaves the label alone.
+ * leaves the label alone. The run's open-question flag follows the same last step: it is set
+ * while that step is asked and cleared otherwise.
  */
 export function applyStepMessage(state: DataState, msg: StepMessage): DataState {
   if (msg.id < (state.highestStepId[msg.runId] ?? 0)) return state;
-  const update = (run: RunSummary): RunSummary => ({ ...run, currentStepRole: msg.role });
+  const update = (run: RunSummary): RunSummary => ({ ...run, currentStepRole: msg.role, openQuestion: msg.state === ASKED_STEP_STATE });
   const next = mapTaskRuns(mapRuns(state, msg.runId, update), msg.runId, update);
   return { ...next, highestStepId: { ...next.highestStepId, [msg.runId]: msg.id } };
 }

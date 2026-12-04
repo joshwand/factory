@@ -711,3 +711,35 @@ table.runs {
 .blocked-actions .error {
   margin: 0.4rem 0 0;
 }
+
+.approve-actions {
+  margin: 0.5rem 0;
+}
+.approve-prompt {
+  margin: 0 0 0.4rem;
+}
+.approve-actions .error {
+  margin: 0.4rem 0 0;
+}
+.merge-status {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border-left: 3px solid #5f6368;
+  background: rgba(95, 99, 104, 0.06);
+}
+.merge-status p {
+  margin: 0 0 0.3rem;
+}
+.merge-refused {
+  border-left-color: #b3261e;
+  background: rgba(179, 38, 30, 0.06);
+}
+.merge-done {
+  border-left-color: #1e7b34;
+  background: rgba(30, 123, 52, 0.06);
+}
+.merge-detail {
+  margin: 0 0 0.3rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
