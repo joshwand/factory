@@ -14,6 +14,7 @@ import {
   GIT_STATUS_FILE,
   NO_RESULT_NOTE,
   RESERVED_ARTIFACT_NOTE,
+  REVIEW_STANDING,
   RUNS_DIR,
   UNMATCHED_ITEM_NOTE,
   UNMATCHED_ITEM_TEXT,
@@ -175,6 +176,21 @@ export function resultLabel(r: Pick<NewEvidenceResult, "kind" | "number" | "name
   return r.kind === "check" ? `check "${r.name}"` : `${KIND_LABEL[r.kind]} ${r.number}`;
 }
 
+/** The final review of a run and how many automatic fix rounds it took to get there. */
+export interface ReviewStanding {
+  blocking: boolean;
+  /** The reviewer's full markdown. */
+  markdown: string;
+  /** Automatic fix rounds used (rounds started from a review, not human send-backs). */
+  fixRounds: number;
+}
+
+/** One sentence on where the review stands: clean, or still blocking (and whether fix rounds were available). */
+export function reviewStandingLine(standing: Pick<ReviewStanding, "blocking" | "fixRounds">): string {
+  if (!standing.blocking) return REVIEW_STANDING.clean(standing.fixRounds);
+  return standing.fixRounds === 0 ? REVIEW_STANDING.blocksNoRounds : REVIEW_STANDING.blocksAfterRounds(standing.fixRounds);
+}
+
 export interface EvidenceNotesInput {
   results: readonly Pick<NewEvidenceResult, "kind" | "number" | "name" | "result">[];
   verify: VerifyStatus;
@@ -182,6 +198,8 @@ export interface EvidenceNotesInput {
   projectSlug: string;
   taskId: string;
   runId: number;
+  /** The final review; a blocking one is quoted in full so the notes carry what still blocks. */
+  review?: ReviewStanding;
 }
 
 const VERIFY_NOTES_LINE: Readonly<Record<VerifyStatus, string | undefined>> = {
@@ -205,6 +223,8 @@ export function formatEvidenceNotes(input: EvidenceNotesInput): string {
     `Evidence for run ${input.runId}: ${input.results.length - failed} pass, ${failed} fail`,
     ...(verifyLine ? [verifyLine] : []),
     ...(failing.length ? [`Failing: ${failing.join(", ")}`] : []),
+    ...(input.review && (input.review.blocking || input.review.fixRounds > 0) ? [reviewStandingLine(input.review)] : []),
+    ...(input.review?.blocking ? ["Final review:", input.review.markdown.trim()] : []),
     `Run page: ${runPageUrl(input.webPort, input.projectSlug, input.taskId, input.runId)}`,
   ].join("\n");
 }
@@ -279,6 +299,12 @@ export interface EvidenceMarkdownInput {
   verify: VerifyStatus;
   results: readonly Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note">[];
   capturedFiles: readonly string[];
+  /** The round's review, with where it stands; shown as its own section. */
+  review?: ReviewStanding;
+  /** Prefix for the links this function builds from the report and the captured files (results carry their own paths); empty for the round's own folder. */
+  linkPrefix?: string;
+  /** Links to the earlier rounds' evidence, as paths relative to the folder evidence.md is in. */
+  earlierRounds?: readonly { round: number; link: string }[];
 }
 
 const stepDuration = (s: EvidenceMarkdownInput["steps"][number]): string => {
@@ -295,6 +321,7 @@ const WRITE_UP_FALLBACK: Readonly<Record<VerifyStatus, string>> = {
 /** The evidence.md the web app renders: factory facts, the verify write-up, a results table with artifact links, then the captured files. Links are relative to the evidence folder. */
 export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
   const commits = input.gitLog.split("\n").filter((l) => l.trim() !== "");
+  const prefix = input.linkPrefix ?? "";
   const lines = [
     `# Evidence for ${input.task.id}: ${input.task.title}`,
     "",
@@ -319,9 +346,12 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
           "",
           `- Command: \`${input.report.testRun.command.replace(LINE_BREAKS, " ").replace(BACKTICKS, "'")}\``,
           `- Exit code: ${input.report.testRun.exitCode}`,
-          `- Transcript: [${cell(input.report.testRun.transcript)}](${linkTarget(input.report.testRun.transcript)})`,
+          `- Transcript: [${cell(prefix + input.report.testRun.transcript)}](${linkTarget(prefix + input.report.testRun.transcript)})`,
           "",
         ]
+      : []),
+    ...(input.review
+      ? ["## Review", "", reviewStandingLine(input.review), "", input.review.markdown.trim() || "(the review is empty)", ""]
       : []),
     "## Results",
     "",
@@ -335,8 +365,18 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
     "",
     "## Captured by factory",
     "",
-    ...input.capturedFiles.map((f) => `- [${cell(f)}](${linkTarget(f)})`),
+    ...input.capturedFiles.map((f) => `- [${cell(prefix + f)}](${linkTarget(prefix + f)})`),
     "",
+    ...(input.earlierRounds
+      ? [
+          "## Earlier rounds",
+          "",
+          "Round 1's files are in this evidence folder; each later round's files are in its own round-N folder.",
+          "",
+          ...input.earlierRounds.map((r) => `- [Round ${r.round}](${linkTarget(r.link)})`),
+          "",
+        ]
+      : []),
   ];
   return lines.join("\n");
 }

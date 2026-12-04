@@ -36,9 +36,14 @@ export interface ReviewPromptInput {
   diff: string;
   /** The saved verify report, when there is a valid one. */
   verifyReport?: VerifyReport;
+  /** The review of the round before, when this is a later round: the reviewer says whether each blocking finding was addressed. */
+  previousReview?: { round: number; markdown: string };
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
 }
+
+export const PREVIOUS_REVIEW_INSTRUCTION =
+  "This change was sent back after the review above and has been fixed since. Add a heading \"Earlier blocking findings\" to your review: list each blocking finding of the previous review and say whether the diff now addresses it (addressed, partly addressed or not addressed, with the evidence). Findings that are still open keep the review blocking.";
 
 /** The verify results as prompt text. */
 export function formatVerifyResults(report: VerifyReport | undefined): string {
@@ -73,6 +78,15 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
       : "The task has no implementation plan field. Judge the plan from what the verify results say.",
     ...(plan ? ["", plan] : []),
     "",
+    ...(input.previousReview
+      ? [
+          `## Previous review (round ${input.previousReview.round})`,
+          input.previousReview.markdown.trim(),
+          "",
+          PREVIOUS_REVIEW_INSTRUCTION,
+          "",
+        ]
+      : []),
     "## Verify results",
     formatVerifyResults(input.verifyReport),
     "",

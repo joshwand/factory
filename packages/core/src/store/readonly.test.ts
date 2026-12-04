@@ -60,6 +60,7 @@ describe("listActiveWork", () => {
     store.createStep({ runId: running.id, role: "implement", state: "running", startedAt: 1 });
     const between = store.createRun({ projectId: project.id, taskId: "TASK-2", state: "worktree", factoryVersion: "t" });
     store.createStep({ runId: between.id, role: "claim", state: "done", startedAt: 1 });
+    const fixing = store.createRun({ projectId: project.id, taskId: "TASK-6", state: "fix", factoryVersion: "t" });
     store.createRun({ projectId: project.id, taskId: "TASK-3", state: "queued", factoryVersion: "t" });
     store.createRun({ projectId: project.id, taskId: "TASK-4", state: "awaiting-human", factoryVersion: "t" });
     store.createRun({ projectId: project.id, taskId: "TASK-5", state: "done", factoryVersion: "t" });
@@ -70,6 +71,7 @@ describe("listActiveWork", () => {
       expect(listActiveWork(db)).toEqual([
         { runId: running.id, taskId: "TASK-1", activity: "implement" },
         { runId: between.id, taskId: "TASK-2", activity: "run state worktree" },
+        { runId: fixing.id, taskId: "TASK-6", activity: "run state fix" },
       ]);
     } finally {
       db.close();

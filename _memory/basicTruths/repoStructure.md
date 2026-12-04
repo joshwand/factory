@@ -36,7 +36,8 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     `engine/constants.ts`), and `evidenceOutputDir(home, runId, round)` gives a round's evidence folder;
     the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
     `engine/prompt.ts` (`buildVerifyPrompt`) and `engine/open-questions.ts` finding the asked
-    step (implement or verify) a reply answers.
+    step (implement, fix or verify) a reply answers; `engine/fix.ts` holds the fix step's prompt, summary
+    schema and notes text (the step is `RunEngine.fix`, started by `RunEngine.startRound(runId, "fix", input)`).
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager

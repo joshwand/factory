@@ -8,7 +8,7 @@ trigger:
   assignee: "@factory"
   status: ready
 baseBranch: main
-models: { implement: sonnet, review: opus, fix: sonnet }
+models: { implement: sonnet, review: opus }
 budgets: { perRunUsd: 5, perStepTurns: 80, perStepMinutes: 30 }
 worktree:
   setup:

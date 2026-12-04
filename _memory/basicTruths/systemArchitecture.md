@@ -11,13 +11,24 @@ run engine takes each run through claim, worktree, prepare, implement, verify, r
 to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 POST routes for replies, abort and retry) and the web app's board and runs views. The review step stores its
-review and flag but nothing acts on the flag yet (no fix loop). Steps can repeat in rounds:
+review and flag, and a blocking review starts a fix loop (below). Steps can repeat in rounds:
 `RunEngine.startRound(runId, "verify")` raises the run's round and reruns verify, review and
-evidence; the finished-step checks, latest verify report, verify baseline, evidence-notes guard and
-attempt limit use the current round, and a restart resumes it. Round 1 keeps its evidence in
-the run's evidence folder, later rounds in `evidence/round-<n>/`. Nothing calls `startRound` yet
-(the fix loop, send-back and merge-time rerun do, in later tasks), and the web app shows only the
-root `evidence.md`.
+evidence; `startRound(runId, "fix", {text, source})` starts at the fix step. The finished-step
+checks, latest verify report, verify baseline, evidence-notes guard and attempt limit use the
+current round, and a restart resumes it. Round 1 keeps its evidence in the run's evidence folder,
+later rounds in `evidence/round-<n>/`. The fix loop calls `startRound`; send-back and merge-time
+rerun will, in later tasks. The evidence folder's `evidence.md` (the file the web app shows) is the
+final round's bundle and links the earlier rounds.
+
+**Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
+than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
+source is `review`, so a restart keeps the count; 0 means no fix step), the engine calls
+`startRound(runId, "fix", {text: <review markdown>, source: "review"})`. The fix step (`RunEngine.fix`,
+run state `fix`, role `fix`, `engine/fix.ts`) resumes the latest implement or fix session on the
+implement model (`models.fix` no longer exists), can ask the operator, and its summary is appended
+to the task notes as "Fix round N". The round then runs verify, review (which also gets the previous
+round's review) and evidence. When rounds run out the run still goes to evidence, whose bundle and
+notes say the review still blocks and quote it.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
@@ -131,7 +142,7 @@ root `evidence.md`.
   `openDatabaseReadOnly` (never creates the file, never migrates, so a newer build on disk
   does not migrate the database under the running daemon) and polls every 2 s with
   `listActiveWork` until no step is in state `running` and no run is in a mid-flight state
-  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, verify, review, evidence), so a
+  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, fix, verify, review, evidence), so a
   run between two steps is not interrupted. It prints the work it waits for (run id, task,
   and step role or `run state <state>`) once and a "still waiting" line each minute; after
   the timeout (default 30m) it fails naming them and mentioning `--now`, leaving factoryd

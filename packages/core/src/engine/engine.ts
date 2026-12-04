@@ -1,4 +1,4 @@
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
@@ -19,13 +19,16 @@ import {
   type SessionRunInput,
   type SessionRunner,
 } from "../runner/types.js";
-import type { Project, Run, Step, Store } from "../store/index.js";
+import type { NewEvidenceResult, Project, Run, Step, Store } from "../store/index.js";
 import {
+  BLOCK_NO_IMPLEMENT_SESSION,
   COMMENT_AUTHOR,
   DEV_SERVER_LOG_FILE,
   ENGINE_EVENT,
+  EVIDENCE_FILE,
   FACTORY_LIMIT_REASONS,
   FIRST_ROUND,
+  FIX_SOURCE,
   INTERRUPTED_NOTE,
   LIMIT_SUBTYPES,
   MAX_REPORTED_CHANGED_PATHS,
@@ -34,6 +37,7 @@ import {
   ABORT_ERROR_CODE,
   REPLY_ERROR_CODE,
   REVIEW_BLOCK,
+  ROUND_ONE_EVIDENCE_FILE,
   ROUND_ERROR_CODE,
   ROUND_START_ROLES,
   REVIEW_TOOLS,
@@ -64,6 +68,7 @@ import {
   roundFolderName,
   replyPrompt,
   type AbortErrorCode,
+  type FixSource,
   type ReplyErrorCode,
   type RoundErrorCode,
   type VerifyStatus,
@@ -74,9 +79,18 @@ import {
   captureFactoryFiles,
   formatEvidenceNotes,
   renderEvidenceMarkdown,
+  type ReviewStanding,
   trustedEvidenceFolder,
   writeEvidenceFile,
 } from "./evidence.js";
+import {
+  buildFixPrompt,
+  fixSummarySchema,
+  formatFixNotes,
+  formatMissingFixNotes,
+  type FixInput,
+  type FixSummary,
+} from "./fix.js";
 import { replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
@@ -337,14 +351,26 @@ export class RunEngine {
    */
   private async runRound(runId: number, ctx: EngineProject, round: number, setCurrent: (role: string) => void): Promise<boolean> {
     const { store } = this.options;
+    const startRole = this.roundStartRole(store.getRun(runId)!);
+    const head: { role: string; run: () => Promise<boolean | void> }[] =
+      startRole === STEP_ROLE.implement
+        ? [{ role: STEP_ROLE.implement, run: () => this.implement(runId, ctx) }]
+        : startRole === STEP_ROLE.fix
+          ? [{ role: STEP_ROLE.fix, run: () => this.fix(runId, ctx) }]
+          : [];
     const stages: { role: string; run: () => Promise<boolean | void> }[] = [
-      { role: STEP_ROLE.implement, run: () => this.implement(runId, ctx) },
+      ...head,
       { role: STEP_ROLE.verify, run: () => this.verify(runId, ctx) },
-      { role: STEP_ROLE.review, run: () => this.review(runId, ctx) },
+      {
+        role: STEP_ROLE.review,
+        run: async () => {
+          await this.review(runId, ctx);
+          this.startAutomaticFixRound(runId, ctx);
+        },
+      },
       { role: STEP_ROLE.evidence, run: () => this.runEvidence(runId, ctx) },
     ];
-    const first = stages.findIndex((s) => s.role === this.roundStartRole(store.getRun(runId)!));
-    for (const stage of stages.slice(first)) {
+    for (const stage of stages) {
       setCurrent(stage.role);
       if ((await stage.run()) === false) return false;
       if (store.getRun(runId)!.round !== round) return true;
@@ -352,17 +378,53 @@ export class RunEngine {
     return true;
   }
 
-  /** The role a run's current round starts from: implement in round 1, otherwise what startRound recorded (verify when none is found). */
-  private roundStartRole(run: Run): string {
-    if (run.round === FIRST_ROUND) return STEP_ROLE.implement;
-    const started = this.options.store
+  /** The roundStarted event of the run's current round, if it has one. */
+  private currentRoundStart(run: Run): { from?: string; fix?: FixInput } | undefined {
+    return this.options.store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
       .filter((e) => {
         const p = e.payload as { runId?: number; round?: number };
         return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.round === run.round;
       })
-      .at(-1);
-    return (started?.payload as { from?: string } | undefined)?.from ?? STEP_ROLE.verify;
+      .at(-1)?.payload as { from?: string; fix?: FixInput } | undefined;
+  }
+
+  /** The role a run's current round starts from: implement in round 1, otherwise what startRound recorded (verify when none is found). */
+  private roundStartRole(run: Run): string {
+    if (run.round === FIRST_ROUND) return STEP_ROLE.implement;
+    return this.currentRoundStart(run)?.from ?? STEP_ROLE.verify;
+  }
+
+  /** Rounds the run started from a review's blocking flag, counted from the stored round-start events so a restart keeps the count. */
+  private automaticFixRounds(run: Run): number {
+    return this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => {
+        const p = e.payload as { runId?: number; from?: string; fix?: FixInput };
+        return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.from === STEP_ROLE.fix && p.fix?.source === FIX_SOURCE.review;
+      }).length;
+  }
+
+  /** The review saved on the newest finished review step of the run's round, when it is there and valid. */
+  private roundReview(runId: number, round: number): ReviewReport | undefined {
+    const parsed = reviewReportSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.review, STEP_STATE.done, round));
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  /**
+   * After a review: when it blocks, the round has no evidence step yet and the project allows more
+   * automatic rounds than the run has used, starts a fix round with the review as the text to act on.
+   * Recomputed from stored state each time, so a restart between the review and the round start repeats
+   * the decision without repeating a round.
+   */
+  private startAutomaticFixRound(runId: number, ctx: EngineProject): void {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    if (store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.evidence)) return;
+    const review = this.roundReview(runId, run.round);
+    if (!review?.blocking) return;
+    if (this.automaticFixRounds(run) >= ctx.config.review.maxFixRounds) return;
+    this.startRound(runId, STEP_ROLE.fix, { text: review.review, source: FIX_SOURCE.review });
   }
 
   /**
@@ -370,13 +432,18 @@ export class RunEngine {
    * goes up by one, the run takes that role's state and the engine is kicked, so the new round runs that
    * step and every step after it. Earlier rounds' steps and evidence are kept. The run must not be
    * queued, blocked, finished, waiting on a question, or have a step running. Used by the fix loop and
-   * by send-back and merge-time reruns. Returns the new round number. Throws RoundError.
+   * by send-back and merge-time reruns. A round that starts from `fix` needs the text the fix step acts
+   * on and its source (`fix`); the step resumes the implement session with it. Returns the new round
+   * number. Throws RoundError.
    */
-  startRound(runId: number, from: string): number {
+  startRound(runId: number, from: string, fix?: FixInput): number {
     const { store } = this.options;
     if (this.stopping) throw new RoundError(ROUND_ERROR_CODE.stopping, "the engine is shutting down");
     if (!ROUND_START_ROLES.includes(from)) {
       throw new RoundError(ROUND_ERROR_CODE.badRole, `a round cannot start from ${from}; use one of: ${ROUND_START_ROLES.join(", ")}`);
+    }
+    if (from === STEP_ROLE.fix && (!fix || fix.text.trim().length === 0)) {
+      throw new RoundError(ROUND_ERROR_CODE.missingFixInput, "a fix round needs the text the fix step acts on and its source");
     }
     const run = store.getRun(runId);
     if (!run) throw new RoundError(ROUND_ERROR_CODE.notFound, `run ${runId} does not exist`);
@@ -397,7 +464,7 @@ export class RunEngine {
         projectId: run.projectId,
         taskId: run.taskId,
         kind: ENGINE_EVENT.roundStarted,
-        payload: { runId, round: next, from },
+        payload: { runId, round: next, from, ...(from === STEP_ROLE.fix ? { fix } : {}) },
       });
       this.setRunState(runId, RUN_STATE_FOR_ROLE[from]!);
       return next;
@@ -522,7 +589,84 @@ export class RunEngine {
   }
 
   /**
-   * Runs or resumes a step whose agent may ask the operator a question (implement or verify). A step
+   * Runs or resumes the fix step: the implement session (or the latest earlier fix session) resumed on the
+   * implement model with the review or human comment the round started with. It can ask the operator like
+   * implement does, and counts against the run budget and the per-step limits.
+   */
+  private async fix(runId: number, ctx: EngineProject): Promise<boolean> {
+    const { store } = this.options;
+    return this.runAskableStep<FixSummary>(runId, ctx, {
+      role: STEP_ROLE.fix,
+      runState: RUN_STATE.fix,
+      session: async (step, s) => {
+        const run = store.getRun(runId)!;
+        const fix = this.currentRoundStart(run)?.fix;
+        if (!fix) throw new BlockRun(`round ${run.round} has no text for the fix step to act on`);
+        const resumeSessionId = s.resumeSessionId ?? this.latestWorkSessionId(runId, step.id);
+        if (!resumeSessionId) throw new BlockRun(BLOCK_NO_IMPLEMENT_SESSION);
+        const model = (ctx.config.models ?? this.options.models).implement;
+        store.updateStep(step.id, { model });
+        const worktreePath = run.worktreePath!;
+        const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.implement);
+        const result = await this.runAgentStep(step, {
+          taskId: run.taskId,
+          role: STEP_ROLE.fix,
+          title: s.task.title,
+          prompt: s.composePrompt((resumeNote) =>
+            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote }),
+          ),
+          cwd: worktreePath,
+          model,
+          resumeSessionId,
+          extraEnvAllow: ctx.config.worktree.envAllow,
+          outputSchema: fixSummarySchema,
+          preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
+          extraMcpServers,
+          limits: s.limits,
+        });
+        if (result.kind === "result") {
+          await this.recordFixOutcome(runId, run.round, fix.source, store.getStep(step.id)?.sessionId ?? undefined, result.result, ctx);
+        }
+        return result;
+      },
+    });
+  }
+
+  /** The session of the newest finished implement or fix step other than the given one: the session a fix resumes. */
+  private latestWorkSessionId(runId: number, exceptStepId: number): string | undefined {
+    return this.options.store
+      .listSteps(runId)
+      .filter((st) => st.id !== exceptStepId && st.state === STEP_STATE.done && (st.role === STEP_ROLE.implement || st.role === STEP_ROLE.fix))
+      .filter((st) => st.sessionId !== null)
+      .at(-1)?.sessionId ?? undefined;
+  }
+
+  /** After a fix session: reverts backlog edits and appends the round's summary to the task notes. */
+  private async recordFixOutcome(
+    runId: number,
+    round: number,
+    source: FixSource,
+    stepSessionId: string | undefined,
+    result: SessionResult<FixSummary>,
+    ctx: EngineProject,
+  ): Promise<void> {
+    const run = this.options.store.getRun(runId)!;
+    await this.revertBacklogEdits(runId, ctx);
+    const sessionId = result.sessionId ?? stepSessionId ?? UNKNOWN_SESSION_ID;
+    const output = result.output;
+    const notes =
+      output?.ok === true
+        ? formatFixNotes(round, source, sessionId, output.value)
+        : formatMissingFixNotes(round, source, sessionId, output && !output.ok ? output.message : undefined, result.resultText);
+    try {
+      await ctx.backlog.appendNotes(run.taskId, notes);
+    } catch (err) {
+      this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+  }
+
+  /**
+   * Runs or resumes a step whose agent may ask the operator a question (implement, fix or verify). A step
    * that already finished is not rerun. A step that asked waits for the reply and then resumes the
    * asking session with it; an interrupted step resumes its session with a note, at most
    * MAX_STEP_ATTEMPTS times since the last question. Returns true when the step has finished and the
@@ -739,6 +883,7 @@ export class RunEngine {
           baseSha: run.baseSha!,
           diff,
           verifyReport,
+          previousReview: this.previousReview(runId, run.round),
           resumeNote: previous.length > 0 ? INTERRUPTED_NOTE : undefined,
         }),
         cwd: worktreePath,
@@ -764,6 +909,17 @@ export class RunEngine {
         this.options.log?.(`could not append the review summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
       }
     });
+  }
+
+  /** The review of the nearest earlier round that has one, so the reviewer can say whether its blocking findings were addressed. */
+  private previousReview(runId: number, round: number): { round: number; markdown: string } | undefined {
+    const earlier = this.options.store
+      .listSteps(runId)
+      .filter((st) => st.role === STEP_ROLE.review && st.state === STEP_STATE.done && st.round < round)
+      .at(-1);
+    if (!earlier) return undefined;
+    const parsed = reviewReportSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.review, STEP_STATE.done, earlier.round));
+    return parsed.success ? { round: earlier.round, markdown: parsed.data.review } : undefined;
   }
 
   /** Starts the project's dev server for the verify session; a failure to start blocks the run, an engine stop interrupts the step. */
@@ -924,7 +1080,7 @@ export class RunEngine {
   }
 
   /**
-   * Records the operator's reply to the open questions of a run's asked step (implement or verify), puts
+   * Records the operator's reply to the open questions of a run's asked step (implement, fix or verify), puts
    * the run back in that step's state and starts the engine; the next attempt resumes the asking session.
    * Throws ReplyError when the run cannot take a reply.
    */
@@ -1119,21 +1275,29 @@ export class RunEngine {
       const prefix = evidencePrefix(run.round);
       const results = await buildEvidenceResults(root, taskItems(task), report, prefix);
       store.replaceEvidenceResults(runId, results);
+      const fixRounds = this.automaticFixRounds(run);
+      const finalReview = this.roundReview(runId, run.round);
+      const review: ReviewStanding | undefined = finalReview && { blocking: finalReview.blocking, markdown: finalReview.review, fixRounds };
+      const markdownInput = {
+        task,
+        branch: run.branch,
+        baseSha: run.baseSha,
+        gitLog: captured.gitLog,
+        steps: store.listSteps(runId).filter((s) => s.id !== step.id),
+        report,
+        verify,
+        capturedFiles: captured.files,
+        review,
+      };
+      // The round's own evidence.md sits in the round's folder, so its links are relative to that folder.
       await writeEvidenceFile(
         root,
         renderEvidenceMarkdown({
-          task,
-          branch: run.branch,
-          baseSha: run.baseSha,
-          gitLog: captured.gitLog,
-          steps: store.listSteps(runId).filter((s) => s.id !== step.id),
-          report,
-          verify,
-          // evidence.md sits in the round's folder, so its links are relative to that folder.
+          ...markdownInput,
           results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
-          capturedFiles: captured.files,
         }),
       );
+      if (run.round !== FIRST_ROUND) await this.writeBundleEvidence(runId, run, markdownInput, results, prefix);
       if (!this.evidenceNotesWritten(run)) {
         try {
           await ctx.backlog.appendNotes(
@@ -1145,6 +1309,7 @@ export class RunEngine {
               projectSlug: project.slug,
               taskId: run.taskId,
               runId,
+              review,
             }),
           );
           store.appendEvent({
@@ -1160,6 +1325,38 @@ export class RunEngine {
       await ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.review);
     });
     this.setRunState(runId, RUN_STATE.awaitingHuman);
+  }
+
+  /**
+   * For a round after the first, writes the evidence folder's own evidence.md (the file the run page
+   * shows) as the final round's bundle: its results and files with paths relative to the evidence folder,
+   * and links to the earlier rounds. Round 1's evidence.md, when it has one, is kept as round-1-evidence.md.
+   */
+  private async writeBundleEvidence(
+    runId: number,
+    run: Run,
+    input: Omit<Parameters<typeof renderEvidenceMarkdown>[0], "results" | "linkPrefix" | "earlierRounds">,
+    results: readonly NewEvidenceResult[],
+    prefix: string,
+  ): Promise<void> {
+    const { store } = this.options;
+    const bundleRoot = await trustedEvidenceFolder(this.options.factoryHome, runId);
+    const rootFile = path.join(bundleRoot, EVIDENCE_FILE);
+    const keptFile = path.join(bundleRoot, ROUND_ONE_EVIDENCE_FILE);
+    const firstRoundHadEvidence = store
+      .listSteps(runId, FIRST_ROUND)
+      .some((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done);
+    if (firstRoundHadEvidence && (await pathExists(rootFile)) && !(await pathExists(keptFile))) await rename(rootFile, keptFile);
+    const earlierRounds: { round: number; link: string }[] = [];
+    for (let round = FIRST_ROUND; round < run.round; round++) {
+      if (round === FIRST_ROUND) {
+        if (await pathExists(keptFile)) earlierRounds.push({ round, link: ROUND_ONE_EVIDENCE_FILE });
+        continue;
+      }
+      const folder = roundFolderName(round);
+      earlierRounds.push({ round, link: (await pathExists(path.join(bundleRoot, folder, EVIDENCE_FILE))) ? `${folder}/${EVIDENCE_FILE}` : `${folder}/` });
+    }
+    await writeEvidenceFile(bundleRoot, renderEvidenceMarkdown({ ...input, results, linkPrefix: prefix, earlierRounds }));
   }
 
   /** Whether an earlier attempt of the evidence step already appended this round's summary to the task notes. */
@@ -1287,6 +1484,13 @@ export function failureReason(result: SessionResult): string | undefined {
   if (sdkLimit) return sdkLimit;
   if (result.isError) return result.error ?? `session ended with ${result.exitSubtype}`;
   return undefined;
+}
+
+async function pathExists(file: string): Promise<boolean> {
+  return stat(file).then(
+    () => true,
+    () => false,
+  );
 }
 
 function describe(err: unknown): string {

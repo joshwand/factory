@@ -242,10 +242,13 @@ describe("loadProject", () => {
     expect(r.enabled && r.config.models).toBeUndefined();
   });
 
-  it("keeps a models block with only implement, review and fix valid; models.verify is optional", () => {
+  it("keeps a models block with only implement and review valid; models.verify is optional", () => {
     const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
-    const withoutVerify = projectConfigSchema.parse({ statusMap, models: { implement: "x", review: "y", fix: "z" } });
+    const withoutVerify = projectConfigSchema.parse({ statusMap, models: { implement: "x", review: "y" } });
     expect(withoutVerify.models?.verify).toBeUndefined();
+    // models.fix was removed: the fix step runs on the implement model. An old config that still has it loads, and the key is dropped.
+    const oldConfig = projectConfigSchema.parse({ statusMap, models: { implement: "x", review: "y", fix: "z" } });
+    expect(oldConfig.models).not.toHaveProperty("fix");
     const withVerify = projectConfigSchema.parse({ statusMap, models: { verify: "v" } });
     expect(withVerify.models).toMatchObject({ verify: "v", implement: "sonnet" });
   });
