@@ -22,6 +22,11 @@ export function replyTarget(store: Pick<Store, "listSteps" | "openQuestions">, r
   return { step: last, questions: store.openQuestions(run.id).filter((q) => q.stepId === last.id) };
 }
 
+/** True when a reply can answer a question right now; RunEngine.approveRun and the run summary's `openQuestion` flag use this one rule. */
+export function hasReplyableQuestion(store: Pick<Store, "listSteps" | "openQuestions">, run: Pick<Run, "id" | "state">): boolean {
+  return replyableQuestions(store, run).length > 0;
+}
+
 /**
  * The questions a reply can answer right now (see replyTarget). RunEngine.reply and the run detail API
  * both use this rule.

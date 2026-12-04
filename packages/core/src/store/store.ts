@@ -752,6 +752,12 @@ export class Store {
     this.emitStepChange(stepId);
   }
 
+  /** The saved report of one step, or undefined when it has none. */
+  getStepOutput(stepId: number): unknown {
+    const r = this.get("SELECT output FROM steps WHERE id = ? AND output IS NOT NULL", stepId);
+    return r === undefined ? undefined : JSON.parse(r.output as string);
+  }
+
   /** The newest saved report of the run's steps with this role and state (in this round when given), or undefined when none has one. */
   latestStepOutput(runId: number, role: string, state: string, round?: number): unknown {
     const r =
