@@ -2,24 +2,29 @@
 
 ## Current goal
 m2 engine work toward the Studio pilot (TASK-24). Main line: TASK-30 (keep run
-branches current with base), then TASK-31 (engine approve, send back, abort), then
-TASK-20 (web app buttons for those), then TASK-24.
+branches current with base), then TASK-31 (send back and abort of a live session),
+then TASK-20 (web buttons for those), then TASK-24. Approve is done (TASK-64).
 
 ## Current mode
 Factory builds its own tasks: a task assigned to @factory in "Up Next" starts a run
 (implement on sonnet, review on opus, verify, evidence). The main session scopes
 each task with the user first, then reviews the evidence and merges on the user's
-approval. TASK-30 is being scoped with the user before it goes to "Up Next".
+approval; the user now approves runs with the web app's Approve button or
+`factory approve <run-id>`, which merge and close the task (TASK-64). TASK-30 still
+needs scoping with the user before it goes to "Up Next".
 
 ## Current status
-- main is at 34f6483 (TASK-13 fix loop merged as ddf736b). Tests on merged main:
-  core 508 passed + 3 skipped, daemon 165, web 186.
-- factoryd runs from the main checkout at 34f6483 on port 4747 (restarted
+- main is at 6ad8eb8 (TASK-64 approve merged as 42ae04e). Tests on merged main:
+  core 574 passed + 3 skipped, daemon 198, web 221.
+- factoryd runs from the main checkout at 6ad8eb8 on port 4747 (restarted
   2026-12-03 with `factory restart`; version and pid in ~/.factory/factoryd.json).
 - Engine steps: worktree, prepare, implement, verify, review, fix (rounds through
-  startRound, capped by review.maxFixRounds), evidence. No sync step yet (TASK-30)
-  and no approve, send back or abort of awaiting-human runs yet (TASK-31), so the
-  main session merges by hand with `git merge --no-ff` and closes the task.
+  startRound, capped by review.maxFixRounds), evidence, and merge on approve
+  (TASK-64). No sync step before verify yet (TASK-30); no send back or abort of a
+  live session yet (TASK-31). Work the main session builds itself on a task branch
+  is still merged by hand.
+- The verify-factory skill's scratch launch is broken (TASK-66); the TASK-64 demos
+  worked around it in a copy.
 - The fix loop has only fake-runner tests; the first real fix round should be
   watched.
 - Evidence pages show false "fail" rows when the verifier reports a pass without
@@ -40,6 +45,7 @@ approval. TASK-30 is being scoped with the user before it goes to "Up Next".
    candidates to run alongside.
 
 ## Action log
+- 2026-12-03: TASK-64 (approve from web and CLI, carved out of TASK-31 and TASK-20) built by Sonnet agents, Opus review, one fix round, two live demos (about $1.49 Haiku); approved and merged 42ae04e; closed 6ad8eb8. TASK-66 filed. factoryd restarted on 6ad8eb8.
 - 2026-12-03: TASK-13 fix loop (factory run 19; runs 17 and 18 aborted on "Not logged in") approved and merged ddf736b; closed 34f6483. Worktrees TASK-13-r1..r3 removed. factoryd restarted on 34f6483.
 - 2026-12-02: merged and closed TASK-62 (rounds, 05b213f), TASK-61 (verify-factory skill, f9da266), TASK-12 (review step, a0c86ff), TASK-39 (factoryd transition log, e5c4f85), TASK-48 (diff at bottom of task page, 5d5d954), TASK-58 (abort and retry a blocked run, e5564dd), TASK-49 (turn counting, 2a8f45c).
 - 2026-12-01: merged and closed TASK-54 (e0378e7), TASK-52 and TASK-55 (start --detach and restart, a5496f6), TASK-47 (questions section, 1a39520).
