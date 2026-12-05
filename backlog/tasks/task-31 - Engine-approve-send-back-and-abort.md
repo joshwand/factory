@@ -4,12 +4,13 @@ title: 'Engine: approve, send back and abort'
 status: To Do
 assignee: []
 created_date: '2026-11-28T06:41:37Z'
-updated_date: '2026-12-04T01:18:22Z'
+updated_date: '2026-12-05T20:45:26Z'
 labels:
   - m3
   - engine
 dependencies:
   - TASK-64
+  - TASK-71.2
 references:
   - _memory/knowledgeBase/designs/factory-design.md
 ordinal: 31000
@@ -28,6 +29,7 @@ The engine side of the human decision: merge and finish, rerun with the human's 
 - [ ] #3 Every decision is recorded with its time so human wait time is measurable
 - [ ] #4 Demonstrated end to end on a scratch repo
 - [ ] #5 A reply to an agent question resumes the asking session through the same path as the TASK-33 CLI command
+- [ ] #6 Send back on a run in awaiting-plan records the comment as a decision and reruns the plan step with it; the revised plan parks in awaiting-plan again, a plan revision does not count against review.maxFixRounds, and the task page can tell each plan version apart
 <!-- AC:END -->
 
 ## Definition of Done
@@ -41,6 +43,8 @@ The engine side of the human decision: merge and finish, rerun with the human's 
 
 <!-- SECTION:NOTES:BEGIN -->
 2026-12-03: Approve (old criteria 1 and 6: merge, task done, final summary, worktree removal, checking passed criteria) moved to TASK-64 so it does not wait for TASK-30. This task keeps send back, abort of a live session, decision timing and replies. TASK-30 still adds the sync and rerun at approve time on top of TASK-64's merge.
+
+2026-12-03: plan revision added per decision-1 (plan step and plan approval, TASK-71 and its subtasks). Needs TASK-71.2 for the plan-approval state.
 <!-- SECTION:NOTES:END -->
 
 ## Comments

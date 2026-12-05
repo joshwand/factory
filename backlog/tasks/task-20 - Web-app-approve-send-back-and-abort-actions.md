@@ -5,13 +5,14 @@ status: To Do
 assignee:
   - '@factory'
 created_date: '2026-11-28T06:37:54Z'
-updated_date: '2026-12-04T01:18:23Z'
+updated_date: '2026-12-05T20:45:26Z'
 labels:
   - m3
   - web
   - engine
 dependencies:
   - TASK-64
+  - TASK-71.3
 references:
   - _memory/knowledgeBase/designs/factory-design.md
 ordinal: 12500
@@ -28,6 +29,7 @@ The review page needs the buttons that drive the engine's decision handling, wit
 - [ ] #1 Demonstrated end to end on a scratch repo through the web app
 - [ ] #2 An agent question can be answered inline from the board and from the task page, which resumes the run
 - [ ] #3 Send back (with a comment box) and Abort buttons call the API and show the outcome; Abort here covers runs with a live session (the blocked-run Abort and Retry buttons are TASK-58, and Approve is TASK-64)
+- [ ] #4 Send back with a comment is also offered on a run waiting for plan approval (decision-1) and shows the revised plan when it arrives
 <!-- AC:END -->
 
 ## Definition of Done
@@ -81,3 +83,9 @@ The review page needs the buttons that drive the engine's decision handling, wit
 - A run that waits on a question shows the reply box and no review actions; a review-ready run shows no reply box.
 - factoryd shutting down (503 `stopping`), signed out (401), factoryd unreachable: same messages as `BlockedActions`.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-03: plan revision UI added per decision-1; builds on TASK-71.3 (plan view on the task page).
+<!-- SECTION:NOTES:END -->

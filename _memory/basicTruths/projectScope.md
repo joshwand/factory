@@ -41,6 +41,10 @@ architecture and workflow. Backlog is the execution and status source of truth.
 - Per-run budgets are enforced; cost and time tracking are first-class.
 - `auto_commit: true` in a managed project is allowed with a warning. While a main
   checkout is off main, factory pauses new runs and holds backlog writes for it.
+- Every run starts with a plan step; the operator approves the plan before claim
+  moves the task to In Progress, and moving the task to In Progress by hand while
+  the plan waits counts as approval. Implement starts fresh from the approved
+  plan's context list (decision-1, user, 2026-12-03; TASK-71 and its subtasks).
 - Concurrency limits: 1 run at a time; decide after the Studio pilot (TASK-24)
   (user, 2026-11-28).
 
@@ -59,4 +63,5 @@ architecture and workflow. Backlog is the execution and status source of truth.
   user's approval.
 
 **Out of scope for the proof of concept:** multi-user access, remote hosting,
-GitHub PRs, Codex sessions, automatic planning or task creation.
+GitHub PRs, Codex sessions, automatic task creation. Planning a handed-over
+task is in scope since decision-1 (2026-12-03).

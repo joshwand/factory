@@ -21,7 +21,9 @@ tokens and cost, stamped with the factory build that ran it, so changes to promp
 models or workflow shape can be compared across runs (section 10).
 
 Non-goals for the proof of concept: multi-user access, remote hosting, GitHub PR
-integration, Codex sessions, automatic task creation or planning.
+integration, Codex sessions, automatic task creation. Planning a handed-over task
+is in scope since decision-1 (2026-12-03): every run starts with a plan step whose
+plan the operator approves before implementation (section 6, plan).
 
 ## 2. Terms
 
@@ -119,6 +121,7 @@ trigger:
   status: ready
 baseBranch: main
 models: { implement: sonnet, review: opus }   # verify: model for the verify step, default the implement model
+# plan: model for the plan step (planned, decision-1), default the implement model
 # a fix step runs on the implement model (models.fix was removed, TASK-13)
 runners: { review: codex }       # default claude; see section 7
 budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
@@ -184,6 +187,9 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
     newly enters `ready` with the trigger assignee. Abort of a blocked run and Retry (abort plus a
     fresh queued run for the same task, task status untouched) are built (TASK-58); the abort is a
     `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31.
+  - Planned (decision-1): while a run waits for plan approval the task stays in
+    `ready`. Moving it to `active` by hand at that point counts as approving the
+    plan (actor `backlog`), an exception to flow 5 in section 6.
 - **Provenance**: on claim factory sets status `active` and adds a comment in the
   vsagent format (`executor: factory <version>`, `run: <run-id>`, `starting: ...`).
   Step results are appended to Implementation Notes prefixed `[<session-id>]`.
@@ -203,10 +209,12 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
 ```mermaid
 stateDiagram-v2
   [*] --> queued
-  queued --> claimed
-  claimed --> worktree
+  queued --> worktree
   worktree --> prepare
-  prepare --> implement
+  prepare --> plan
+  plan --> awaiting_plan_approval
+  awaiting_plan_approval --> claimed: approve plan
+  claimed --> implement
   implement --> sync
   sync --> verify
   verify --> review
@@ -228,7 +236,11 @@ stateDiagram-v2
   end note
 ```
 
-- **claimed**: task set to `active`, provenance comment added.
+The plan step and plan approval are planned (decision-1, 2026-12-03); until they are
+built, a run goes queued, claimed, worktree, prepare, implement.
+
+- **claimed**: task set to `active`, provenance comment added. Planned (decision-1):
+  claim runs after plan approval, so the task stays in `ready` while factory plans.
 - **worktree**: `git worktree add` of a new branch `factory/<task-id>-r<run>` from
   the base branch, under `~/.factory/worktrees/<project-slug>/<task-id>-r<run>`.
   A real linked worktree is required for vsagent to group the sessions under the
@@ -238,6 +250,29 @@ stateDiagram-v2
 - **prepare**: a fresh worktree has no installed dependencies or untracked config.
   Factory copies the configured files from the main checkout and runs the setup
   commands in the worktree; a failing setup blocks the run.
+- **plan** (planned, decision-1): an agent session in the run worktree, on
+  `models.plan` (default the implement model). It reads the task, its Implementation
+  Plan field (factory's earlier run sections labelled as previous runs) and the repo,
+  and decides whether the existing plan is enough for this run. Either way it returns
+  the plan for this run: the implementation plan, the verification plan (section 8.1)
+  and a structured list of context the implementer must load first (`path`, `why`:
+  source, tests, memory docs, design sections). When it judges the existing plan
+  sufficient it says so and why. It can ask the operator a question like implement.
+  Factory checks that each context path exists in the worktree and lists missing ones
+  on the approval page.
+- **awaiting plan approval** (planned, decision-1; run state `awaiting-plan`, parked like
+  `awaiting-human`): the run waits for the operator,
+  who reads the plan on the task page as evidence and approves it from the web app or
+  `factory approve`, or moves the task to `active` by hand (section 5), or aborts it
+  (the task stays in `ready`). Like any waiting run it frees the engine's
+  one-at-a-time slot. Missing context paths are reported but never refuse approval,
+  since a hand move cannot be refused. A task moved to done while its run waits
+  closes the run. Approval always comes from
+  the operator, even when the agent found the existing plan sufficient. On approval
+  factory writes the plan into the task's Implementation Plan field in its own marked
+  section and runs claim, then syncs the run branch with base before implement,
+  because the worktree was cut at plan time. Revising a plan with comments joins send back (TASK-31,
+  TASK-20); until then the choices are approve or abort.
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
@@ -264,6 +299,10 @@ stateDiagram-v2
   saves their output to the run's evidence folder, commits at checkpoints and
   ends with a structured summary (what changed, what was verified, what is left,
   the plan).
+  Planned (decision-1): implement starts a fresh session (it does not resume the plan
+  session) whose prompt carries the approved plan, with its context list first; it no
+  longer writes its own verification plan, and factory checks the context paths again
+  before the session starts.
   Until verify and review exist (m1), a finished implement step moves the task to
   `review`; afterwards the evidence step owns that transition.
 - **verify**: an agent session that reads the task's requirements and the repo,
@@ -380,9 +419,12 @@ stateDiagram-v2
      backlog CLI. If a task changes while its run is open, the review page says
      so and the next fix step gets the new version. Factory writes the
      Implementation Plan field only at the end of implement, so later user edits
-     are kept.
+     are kept. Planned (decision-1): factory writes it at plan approval instead,
+     still only inside its own marked section.
   5. *Change a task's status by hand while its run is open*: treated as Abort;
-     factory stops, comments, and leaves the worktree for pruning.
+     factory stops, comments, and leaves the worktree for pruning. Exception
+     (decision-1): moving the task to `active` while its plan awaits approval
+     approves the plan.
 - **Concurrency**: the engine runs one run at a time until the run queue task adds
   configurable limits.
 - **Restart**: steps are recorded before they start, with the claude child pid of
@@ -542,6 +584,12 @@ commit on the run branch (information only, it never blocks the run). The agent
 saves check output to the run's evidence folder from the shell. The verify step
 works through it; the reviewer judges the result against it, checks the
 standing rules (4) against the diff, and says what the plan missed.
+
+Planned (decision-1): the plan step writes the verification plan as part of the
+plan the operator approves, and implement works from it instead of writing its
+own. The `## Run <id>` section in the Implementation Plan field then holds the
+approved plan, written at approval. `verification-plan.md` and the `Plan file:`
+notes line change with the implement prompt (TASK-71.4).
 
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and
@@ -703,6 +751,10 @@ checked, so other pages open in the browser cannot trigger a merge.
   box, sits at the top. Task description, step timeline (session ids, model,
   duration, cost) and decision history follow below. Actions: Approve (merge),
   Send back (comment, starts a fix round), Abort.
+  Planned (decision-1): a run waiting for plan approval shows the plan as
+  evidence (the plan, the agent's verdict on any existing plan and why, the context
+  list with missing paths flagged) with Approve plan and Abort. The board marks it
+  as waiting for plan approval, apart from runs ready for merge review.
 - No notifications outside the app for now (decisions in this section: user,
   2026-11-28).
 - **Metrics**: per-step and per-run time and cost, grouped by factory version and
