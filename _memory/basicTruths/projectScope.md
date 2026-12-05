@@ -45,8 +45,9 @@ architecture and workflow. Backlog is the execution and status source of truth.
   moves the task to In Progress, and moving the task to In Progress by hand while
   the plan waits counts as approval. Implement starts fresh from the approved
   plan's context list (decision-1, user, 2026-12-03; TASK-71 and its subtasks).
-- Concurrency limits: 1 run at a time; decide after the Studio pilot (TASK-24)
-  (user, 2026-11-28).
+- Concurrency limits: configurable globally (default 3 runs in flight) and per project
+  (default 1); built in TASK-23 (user, 2026-12-05). Until then factoryd runs one run at a
+  time across all projects.
 
 **Hard constraints:**
 

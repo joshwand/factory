@@ -782,7 +782,9 @@ pnpm workspace, TypeScript, vitest.
 
 ## 12. Open questions
 
-1. Concurrency limits: global and per project (user: to be decided).
+1. Resolved 2026-12-05 (user): concurrency limits are configurable globally (`concurrencyLimit`
+   in config.yml, default 3) and per project (`concurrencyLimit` in factory.yml, default 1).
+   Until TASK-23 is built, factoryd runs one run at a time across all projects.
 2. Resolved 2026-11-28: `auto_commit: true` is allowed with a warning.
 3. Resolved 2026-11-30: vsagent registers no URI handler, so the task page shows
    the transcript file path; an in-app transcript viewer is TASK-42 (user decision).
