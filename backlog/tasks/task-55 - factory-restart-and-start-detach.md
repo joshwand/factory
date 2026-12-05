@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@claude'
 created_date: '2026-12-02T05:40:07Z'
-updated_date: '2026-12-02T06:19:05Z'
+updated_date: '2026-12-02T08:08:58Z'
 labels:
   - daemon
 dependencies: []
@@ -142,6 +142,19 @@ Sonnet reviewed the branch (the implementer was Opus). Findings and what was don
 - `packages/core/src/store/readonly.ts` and its test, plus the `store/index.ts` export: read-only database access for the idle check.
 - `_memory` docs.
 <!-- SECTION:NOTES:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-02T08:08:58Z
+
+---
+
+Seen 2026-12-02: `factory restart` restarts on whatever is in dist and does not build first. After a merge it brings back the old code, while the logged version (from git) says it is current. Follow-up is noted on TASK-56 (self-reload); either restart should build first or warn when dist is older than HEAD.
+
+---
+<!-- COMMENTS:END -->
 
 ## Final Summary
 

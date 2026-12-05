@@ -14,3 +14,4 @@ coverage/
 *.sqlite-journal
 *.db
 .taskwright/
+nohup.out

@@ -4,8 +4,9 @@ title: monitor project factory.yml for changes
 status: To Do
 assignee: []
 created_date: '2026-12-01 22:02'
-updated_date: '2026-12-01 22:02'
-labels: []
+updated_date: '2026-12-02 07:51'
+labels:
+  - needs-fleshingout
 dependencies: []
 ---
 

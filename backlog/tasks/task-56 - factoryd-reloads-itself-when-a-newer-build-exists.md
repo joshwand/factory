@@ -4,6 +4,7 @@ title: factoryd reloads itself when a newer build exists
 status: To Do
 assignee: []
 created_date: '2026-12-02T05:40:07Z'
+updated_date: '2026-12-02T08:08:58Z'
 labels:
   - daemon
 dependencies:
@@ -35,3 +36,16 @@ Follow-up to the restart command: factoryd notices when the built code on disk i
 - [ ] #5 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #6 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: @claude
+created: 2026-12-02T08:08:58Z
+
+---
+
+Seen 2026-12-02 while checking TASK-54: after the TASK-54 merge, `factory restart` brought factoryd back up on the old code. Nobody had rerun `pnpm -r build`, so packages/*/dist was still from 22:18 local the night before. The version factoryd logs comes from git (`2a8f45c-dirty`), so it looked current. Detecting a newer build only helps once something actually builds after a merge. Either this task or the merge step should run the build, or factoryd should compare the dist build time with HEAD and warn when dist is older.
+
+---
+<!-- COMMENTS:END -->
