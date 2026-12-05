@@ -1,14 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
+import { DEFAULT_CONCURRENCY_LIMIT, DEFAULT_PROJECT_CONCURRENCY_LIMIT, sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
 import { git } from "../git/exec.js";
 import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
 import { buildChildEnv } from "../runner/env.js";
+import { orderRuns, selectRunsToStart, type ConcurrencyLimits } from "./scheduling.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import {
   commitPaths,
@@ -205,6 +207,8 @@ export interface RunEngineOptions {
   devServerReadyTimeoutMs?: number;
   /** Home folder that holds `.claude.json`, where MCP servers are discovered; defaults to the process's home. */
   homeDir?: string;
+  /** The global cap on runs in flight; read at every scheduling pass so a config change applies at once. Defaults to DEFAULT_CONCURRENCY_LIMIT. */
+  concurrencyLimit?: () => number;
   /** Called for engine diagnostics that have no other home (such as a failed comment write). */
   log?: (message: string) => void;
   /** Receives one structured line per run state change, step start and step end, and for blocked runs and step errors. */
@@ -212,9 +216,10 @@ export interface RunEngineOptions {
 }
 
 /**
- * Moves queued runs through claimed, worktree, prepare and implement to awaiting-human, one run at
- * a time, oldest first. Every state change and every step row is written to the store
- * before the work it describes starts.
+ * Moves queued runs through claimed, worktree, prepare and implement to awaiting-human. Runs are
+ * processed concurrently up to the global and per-project concurrency limits; each run in flight has its
+ * own abort signal. Every state change and every step row is written to the store before the work it
+ * describes starts.
  */
 export class RunEngine {
   private readonly createWorktree: CreateWorktreeFn;
@@ -226,10 +231,22 @@ export class RunEngine {
   private stopping = false;
   /** Set by start(); the next drain first removes the merge worktrees an earlier process left behind. */
   private sweepPending = false;
-  private abort: AbortController | undefined;
+  /** The runs being processed now, with the work that processes each. */
+  private readonly active = new Map<number, { abort: AbortController; done: Promise<void> }>();
+  /** Holds the abort controller of the run whose work is executing, so step code finds its own run's signal. */
+  private readonly runScope = new AsyncLocalStorage<AbortController>();
+  /** Resolves the drain's wait for a change (a run finished or kick() was called). */
+  private wake: (() => void) | undefined;
+  /** Set when something that can start a run happened since the drain last looked. */
+  private changed = false;
 
   constructor(private readonly options: RunEngineOptions) {
     this.createWorktree = options.createWorktree ?? createRunWorktree;
+  }
+
+  /** The abort controller of the run the calling code is processing; undefined outside a run. */
+  private get abort(): AbortController | undefined {
+    return this.runScope.getStore();
   }
 
   /** Allows kick() to process runs. */
@@ -241,13 +258,14 @@ export class RunEngine {
   }
 
   /**
-   * Aborts the running session, if any, and resolves once the loop has ended. The aborted step is left
-   * interrupted and the run is not blocked, so the next start resumes it.
+   * Aborts every run in flight and resolves once the loop has ended. Each aborted step is left
+   * interrupted and its run is not blocked, so the next start resumes it.
    */
   async stop(): Promise<void> {
     this.stopped = true;
     this.stopping = true;
-    this.abort?.abort();
+    for (const { abort } of this.active.values()) abort.abort();
+    this.notify();
     await this.loop;
   }
 
@@ -256,9 +274,15 @@ export class RunEngine {
     if (this.stopped) return;
     if (this.loop) {
       this.kickPending = true;
+      this.notify();
       return;
     }
     this.loop = this.drainUntilQuiet();
+  }
+
+  private notify(): void {
+    this.changed = true;
+    this.wake?.();
   }
 
   /** Drains again for as long as kick() was called during the previous pass; clears the loop handle with no gap after the last check. */
@@ -299,33 +323,86 @@ export class RunEngine {
     return this.loop ?? Promise.resolve();
   }
 
-  /** Processes runs until none are left. Never runs two runs at once. */
+  /**
+   * Starts runs as the limits allow and waits for the ones in flight, until none is in flight and none
+   * can start. A run that finishes or a kick() makes it look again for runs to start.
+   */
   async drain(): Promise<void> {
-    while (!this.stopped && (await this.processNext())) {
-      // keep going
+    for (;;) {
+      this.changed = false;
+      if (!this.stopped) {
+        for (const run of await this.startableRuns()) {
+          if (this.stopped) break;
+          this.launch(run);
+        }
+      }
+      if (this.active.size === 0) return;
+      if (!this.changed) await new Promise<void>((resolve) => (this.wake = resolve));
+      this.wake = undefined;
     }
   }
 
-  /** The run to work on next: an approved run being merged, then a mid-flight run to resume, otherwise the oldest queued one. */
-  nextRun(): Run | undefined {
-    const open = this.options.store.listOpenRuns();
-    return (
-      open.find((r) => r.state === RUN_STATE.merging) ??
-      open.find((r) => RESUMABLE_RUN_STATES.includes(r.state)) ??
-      open.find((r) => r.state === RUN_STATE.queued)
-    );
+  /** Starts processing a run in its own abort scope; its completion wakes the drain. */
+  private launch(run: Run): void {
+    const abort = new AbortController();
+    const done = this.runScope
+      .run(abort, () => this.process(run))
+      .catch((err: unknown) => this.options.log?.(`run ${run.id} ended with an unexpected error: ${describe(err)}`))
+      .finally(() => {
+        this.active.delete(run.id);
+        this.notify();
+      });
+    this.active.set(run.id, { abort, done });
   }
 
-  /** Processes one run to awaiting-human or blocked. Returns it, or null when nothing is runnable. */
+  /** The limits a scheduling pass applies, with each project's limit read from its factory.yml. */
+  private async concurrencyLimits(open: readonly Run[]): Promise<ConcurrencyLimits> {
+    const perProject = new Map<number, number>();
+    for (const projectId of new Set(open.map((r) => r.projectId))) {
+      const project = this.options.store.getProject(projectId);
+      try {
+        const ctx = project ? await this.options.resolveProject(project) : undefined;
+        perProject.set(projectId, ctx?.config.concurrencyLimit ?? DEFAULT_PROJECT_CONCURRENCY_LIMIT);
+      } catch {
+        perProject.set(projectId, DEFAULT_PROJECT_CONCURRENCY_LIMIT);
+      }
+    }
+    return {
+      global: this.options.concurrencyLimit?.() ?? DEFAULT_CONCURRENCY_LIMIT,
+      forProject: (projectId) => perProject.get(projectId) ?? DEFAULT_PROJECT_CONCURRENCY_LIMIT,
+    };
+  }
+
+  private orderedRuns(open: readonly Run[]): Run[] {
+    return orderRuns(open, (run) => this.options.store.getTaskSnapshot(run.projectId, run.taskId));
+  }
+
+  /** The runs that may start now under the concurrency limits. */
+  private async startableRuns(): Promise<Run[]> {
+    const open = this.options.store.listOpenRuns();
+    if (open.length === 0) return [];
+    const active = new Set(this.active.keys());
+    const ordered = this.orderedRuns(open).filter((run) => !active.has(run.id));
+    if (ordered.length === 0) return [];
+    return selectRunsToStart(ordered, open, active, await this.concurrencyLimits(open));
+  }
+
+  /** The run to work on first, ignoring the concurrency limits: see orderRuns for the order. */
+  nextRun(): Run | undefined {
+    return this.orderedRuns(this.options.store.listOpenRuns()).find((run) => !this.active.has(run.id));
+  }
+
+  /** Processes one run to awaiting-human or blocked, ignoring the concurrency limits. Returns it, or null when nothing is runnable. */
   async processNext(): Promise<Run | null> {
-    if (this.abort) throw new Error("engine is already processing a run");
     const run = this.nextRun();
     if (!run) return null;
-    this.abort = new AbortController();
+    const abort = new AbortController();
+    const done = this.runScope.run(abort, () => this.process(run));
+    this.active.set(run.id, { abort, done });
     try {
-      await this.process(run);
+      await done;
     } finally {
-      this.abort = undefined;
+      this.active.delete(run.id);
     }
     return this.options.store.getRun(run.id)!;
   }

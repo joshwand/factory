@@ -242,6 +242,17 @@ describe("loadProject", () => {
     expect(r.enabled && r.config.models).toBeUndefined();
   });
 
+  it("defaults the concurrency limits to 3 overall and 1 per project and rejects values that are not positive integers", () => {
+    const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
+    expect(globalConfigSchema.parse({}).concurrencyLimit).toBe(3);
+    expect(projectConfigSchema.parse({ statusMap }).concurrencyLimit).toBe(1);
+    expect(projectConfigSchema.parse({ statusMap, concurrencyLimit: 2 }).concurrencyLimit).toBe(2);
+    for (const bad of [0, -1, 1.5, "2"]) {
+      expect(globalConfigSchema.safeParse({ concurrencyLimit: bad }).success).toBe(false);
+      expect(projectConfigSchema.safeParse({ statusMap, concurrencyLimit: bad }).success).toBe(false);
+    }
+  });
+
   it("keeps a models block with only implement and review valid; models.verify is optional", () => {
     const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
     const withoutVerify = projectConfigSchema.parse({ statusMap, models: { implement: "x", review: "y" } });

@@ -15,7 +15,9 @@ import {
   ReplyError,
   STEP_ROLE,
   STEP_STATE,
+  RUN_STATE,
   TERMINAL_RUN_STATES,
+  queuePositions,
   diffRun,
   gitRaw,
   hasReplyableQuestion,
@@ -202,6 +204,8 @@ export interface RunSummary {
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question, so Approve is not offered. */
   openQuestion: boolean;
+  /** 1-based place in the queue (1 starts next once limits allow) for a queued run, otherwise null. */
+  queuePosition: number | null;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -242,6 +246,11 @@ function isTerminal(run: Run): boolean {
   return TERMINAL_RUN_STATES.includes(run.state);
 }
 
+function queuePositionOf(store: Store, run: Run): number | null {
+  const positions = queuePositions(store.listOpenRuns(), (r) => store.getTaskSnapshot(r.projectId, r.taskId));
+  return positions.get(run.id) ?? null;
+}
+
 function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSummary {
   const steps = store.listSteps(run.id);
   const end = isTerminal(run) ? run.updatedAt : now;
@@ -255,6 +264,7 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     branch: run.branch,
     currentStepRole: steps.at(-1)?.role ?? null,
     openQuestion: hasReplyableQuestion(store, run),
+    queuePosition: run.state === RUN_STATE.queued ? queuePositionOf(store, run) : null,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     elapsedMs: Math.max(0, end - run.createdAt),
