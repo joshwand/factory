@@ -121,7 +121,7 @@ trigger:
   status: ready
 baseBranch: main
 models: { implement: sonnet, review: opus }   # verify: model for the verify step, default the implement model
-# plan: model for the plan step (planned, decision-1), default the implement model
+# plan: model for the plan step (built, TASK-71.1), default the implement model
 # a fix step runs on the implement model (models.fix was removed, TASK-13)
 runners: { review: codex }       # default claude; see section 7
 budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
@@ -236,11 +236,12 @@ stateDiagram-v2
   end note
 ```
 
-The plan step and plan approval are planned (decision-1, 2026-12-03); until they are
-built, a run goes queued, claimed, worktree, prepare, implement.
+The plan step is built (TASK-71.1): a run goes queued, worktree, prepare, plan, then parks in
+`awaiting-plan`. Plan approval is planned (decision-1, 2026-12-03, a later task); until it is built nothing
+moves a parked run on, and runs claimed before the plan step existed continue without one.
 
-- **claimed**: task set to `active`, provenance comment added. Planned (decision-1):
-  claim runs after plan approval, so the task stays in `ready` while factory plans.
+- **claimed**: task set to `active`, provenance comment added. Built in TASK-71.1: claim
+  runs after the plan step (and, once approval exists, after plan approval), so the task stays in `ready` while factory plans.
 - **worktree**: `git worktree add` of a new branch `factory/<task-id>-r<run>` from
   the base branch, under `~/.factory/worktrees/<project-slug>/<task-id>-r<run>`.
   A real linked worktree is required for vsagent to group the sessions under the
@@ -250,7 +251,7 @@ built, a run goes queued, claimed, worktree, prepare, implement.
 - **prepare**: a fresh worktree has no installed dependencies or untracked config.
   Factory copies the configured files from the main checkout and runs the setup
   commands in the worktree; a failing setup blocks the run.
-- **plan** (planned, decision-1): an agent session in the run worktree, on
+- **plan** (built, TASK-71.1): an agent session in the run worktree, on
   `models.plan` (default the implement model). It reads the task, its Implementation
   Plan field (factory's earlier run sections labelled as previous runs) and the repo,
   and decides whether the existing plan is enough for this run. Either way it returns
@@ -259,8 +260,12 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   source, tests, memory docs, design sections). When it judges the existing plan
   sufficient it says so and why. It can ask the operator a question like implement.
   Factory checks that each context path exists in the worktree and lists missing ones
-  on the approval page.
-- **awaiting plan approval** (planned, decision-1; run state `awaiting-plan`, parked like
+  on the approval page. Context paths must be relative to the worktree and inside it, and an empty list
+  needs the agent's reason (the schema rejects anything else). The session has read-only tools (Read, Grep,
+  Glob). A path that resolves outside the worktree through a symlink is reported as missing. The stored
+  output is the plan step's row output with a `missingContext` list. When the step ends factory comments
+  `plan: waiting for approval` with the run id on the task.
+- **awaiting plan approval** (the park is built, TASK-71.1; approval is planned, decision-1; run state `awaiting-plan`, parked like
   `awaiting-human`): the run waits for the operator,
   who reads the plan on the task page as evidence and approves it from the web app or
   `factory approve`, or moves the task to `active` by hand (section 5), or aborts it
