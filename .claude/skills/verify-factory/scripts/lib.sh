@@ -12,6 +12,7 @@ VF_STOP_TIMEOUT_S=20                                       # how long cleanup wa
 VF_PROJECT_NAME="vf-demo"                                  # slug of the scratch project (its directory name)
 VF_STATUSES='["To Do", "Up Next", "In Progress", "Pending Review", "Done"]'
 VF_AGENT_MODEL="claude-haiku-4-5"                          # model for every role in the scratch project
+VF_REVIEW_MODEL="claude-sonnet-4-5"                         # review model; must differ from the implement model
 VF_PER_RUN_USD=0.5                                         # scratch project budget caps; keep agent spend small
 VF_PER_STEP_TURNS=12
 VF_PER_STEP_MINUTES=5

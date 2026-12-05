@@ -425,8 +425,15 @@ built, a run goes queued, claimed, worktree, prepare, implement.
      factory stops, comments, and leaves the worktree for pruning. Exception
      (decision-1): moving the task to `active` while its plan awaits approval
      approves the plan.
-- **Concurrency**: the engine runs one run at a time until the run queue task adds
-  configurable limits.
+- **Concurrency** (TASK-23): the engine processes runs concurrently. A run is in flight
+  while its state is in `RESUMABLE_RUN_STATES`; queued, awaiting-human and blocked runs do
+  not count. The global `concurrencyLimit` (config.yml, default 3) caps runs in flight
+  overall and the project's `concurrencyLimit` (factory.yml, default 1) caps each project.
+  Within a project a merging run goes first, then a mid-flight run to resume, then queued runs by
+  task priority and ordinal (from the watcher's task snapshot), then run id. Mid-flight runs
+  always resume after a restart, even above the limits. Each run has its own abort signal;
+  git and backlog writes stay serialised per main checkout by `mainCheckoutMutex`. Run
+  summaries carry `queuePosition` and the web app shows it as "queued (#N)".
 - **Restart**: steps are recorded before they start, with the claude child pid of
   agent steps. On SIGTERM/SIGINT factoryd aborts running queries, marks their steps
   interrupted, stops dev servers and watch children, then exits. On startup it stops
@@ -784,7 +791,7 @@ pnpm workspace, TypeScript, vitest.
 
 1. Resolved 2026-12-05 (user): concurrency limits are configurable globally (`concurrencyLimit`
    in config.yml, default 3) and per project (`concurrencyLimit` in factory.yml, default 1).
-   Until TASK-23 is built, factoryd runs one run at a time across all projects.
+   Built in TASK-23.
 2. Resolved 2026-11-28: `auto_commit: true` is allowed with a warning.
 3. Resolved 2026-11-30: vsagent registers no URI handler, so the task page shows
    the transcript file path; an in-app transcript viewer is TASK-42 (user decision).
