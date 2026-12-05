@@ -4,6 +4,10 @@ export const RUN_STATE = {
   claimed: "claimed",
   worktree: "worktree",
   prepare: "prepare",
+  /** The plan agent is working in the run worktree; the task is not claimed yet. */
+  plan: "plan",
+  /** The plan is done and waits for the operator's approval; the engine does not pick the run up. */
+  awaitingPlan: "awaiting-plan",
   implement: "implement",
   fix: "fix",
   /** Merging the base branch into the run branch before verify. */
@@ -25,6 +29,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.claimed,
   RUN_STATE.worktree,
   RUN_STATE.prepare,
+  RUN_STATE.plan,
   RUN_STATE.implement,
   RUN_STATE.fix,
   RUN_STATE.sync,
@@ -49,6 +54,8 @@ export const STEP_ROLE = {
   claim: "claim",
   worktree: "worktree",
   prepare: "prepare",
+  /** The plan agent's step; it saves a PlanStepOutput on the step row. */
+  plan: "plan",
   implement: "implement",
   /** Resumes the implement session with a review's blocking findings or a human's comment. */
   fix: "fix",
@@ -108,10 +115,11 @@ export type RoundErrorCode = (typeof ROUND_ERROR_CODE)[keyof typeof ROUND_ERROR_
 export const COMMENT_AUTHOR = "factory";
 
 /** The agent steps that can stop and ask the operator a question. */
-export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.fix, STEP_ROLE.verify];
+export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.plan, STEP_ROLE.implement, STEP_ROLE.fix, STEP_ROLE.verify];
 
 /** The run state a reply puts the run in, so the asked step resumes: the state named for the step's role. */
 export const RUN_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
+  [STEP_ROLE.plan]: RUN_STATE.plan,
   [STEP_ROLE.implement]: RUN_STATE.implement,
   [STEP_ROLE.fix]: RUN_STATE.fix,
   [STEP_ROLE.verify]: RUN_STATE.verify,
@@ -137,6 +145,22 @@ export const minutesToMs = (minutes: number): number => Math.round(minutes * MS_
 /** Comment templates. */
 export const claimComment = (version: string, runId: number, startingStep: string): string =>
   `executor: factory ${version}\nrun: ${runId}\nstarting: ${startingStep}`;
+
+/** The plan agent's verdict on the task's existing implementation plan. */
+export const PLAN_VERDICT = { none: "none", sufficient: "sufficient", insufficient: "insufficient" } as const;
+export type PlanVerdict = (typeof PLAN_VERDICT)[keyof typeof PLAN_VERDICT];
+
+/** Built-in tools the plan session gets: read-only, so it cannot change the worktree. */
+export const PLAN_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];
+
+/** Why the plan step blocked the run. */
+export const PLAN_BLOCK = {
+  noPlan: (detail?: string): string => `the plan session did not return a valid plan${detail ? ` (${detail})` : ""}`,
+} as const;
+
+/** Comment on the task when a run's plan is ready and waits for the operator's approval. */
+export const planAwaitingComment = (runId: number): string =>
+  `executor: factory\nrun: ${runId}\nplan: waiting for approval`;
 
 export const blockedComment = (runId: number, step: string, reason: string): string =>
   `executor: factory\nrun: ${runId}\nblocked: ${step}\nreason: ${reason}`;

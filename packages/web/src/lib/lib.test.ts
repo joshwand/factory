@@ -47,6 +47,8 @@ describe("needs-human classification", () => {
   it("covers awaiting-human and blocked only", () => {
     expect(needsHuman("awaiting-human")).toBe(true);
     expect(needsHuman("blocked")).toBe(true);
+    expect(needsHuman("awaiting-plan")).toBe(true);
+    expect(needsHuman("plan")).toBe(false);
     expect(needsHuman("implement")).toBe(false);
     expect(needsHuman("evidence")).toBe(false);
     expect(needsHuman("fix")).toBe(false);

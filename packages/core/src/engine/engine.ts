@@ -49,6 +49,9 @@ import {
   MAX_STEP_ATTEMPTS,
   NOT_A_TRANSCRIPT,
   ABORT_ERROR_CODE,
+  PLAN_BLOCK,
+  PLAN_TOOLS,
+  planAwaitingComment,
   APPROVE_ERROR_CODE,
   MERGE_COMMIT_SEARCH_LIMIT,
   MERGE_DETAIL,
@@ -120,6 +123,7 @@ import {
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, type PlanOutput, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -332,7 +336,7 @@ export class RunEngine {
 
   private async process(initial: Run): Promise<void> {
     const { store } = this.options;
-    let currentStep = "claim";
+    let currentStep: string = STEP_ROLE.worktree;
     const project = store.getProject(initial.projectId);
     try {
       if (!project) throw new BlockRun(`project ${initial.projectId} is not in the store`);
@@ -350,18 +354,6 @@ export class RunEngine {
       const setup = store.getRun(initial.id)!.round === FIRST_ROUND;
       const done = (role: string) => store.listSteps(initial.id).some((s) => s.role === role && s.state === STEP_STATE.done);
 
-      if (setup && !done(STEP_ROLE.claim)) {
-        currentStep = STEP_ROLE.claim;
-        await this.step(initial.id, STEP_ROLE.claim, RUN_STATE.claimed, async () => {
-          const { statusMap } = ctx.config;
-          await ctx.backlog.setStatus(initial.taskId, statusMap.active);
-          await ctx.backlog.addComment(
-            initial.taskId,
-            claimComment(this.options.factoryVersion, initial.id, STEP_ROLE.worktree),
-            COMMENT_AUTHOR,
-          );
-        });
-      }
       if (setup && !done(STEP_ROLE.worktree)) {
         currentStep = STEP_ROLE.worktree;
         await this.step(initial.id, STEP_ROLE.worktree, RUN_STATE.worktree, async () => {
@@ -402,6 +394,28 @@ export class RunEngine {
               commands: result.commands.map((c) => ({ ...c })),
             },
           });
+        });
+      }
+      // A run that was claimed before the plan step existed has no plan step; every other run plans first and then
+      // waits for approval (awaiting-plan). The engine only sees such a run again once something outside it has moved the run on.
+      if (setup && !done(STEP_ROLE.claim)) {
+        currentStep = STEP_ROLE.plan;
+        if (!(await this.plan(initial.id, ctx))) return;
+        if (store.getRun(initial.id)!.state === RUN_STATE.plan) {
+          await this.parkForPlanApproval(initial.id, ctx);
+          return;
+        }
+      }
+      if (setup && !done(STEP_ROLE.claim)) {
+        currentStep = STEP_ROLE.claim;
+        await this.step(initial.id, STEP_ROLE.claim, RUN_STATE.claimed, async () => {
+          const { statusMap } = ctx.config;
+          await ctx.backlog.setStatus(initial.taskId, statusMap.active);
+          await ctx.backlog.addComment(
+            initial.taskId,
+            claimComment(this.options.factoryVersion, initial.id, STEP_ROLE.worktree),
+            COMMENT_AUTHOR,
+          );
         });
       }
       // A stage can start a new round (startRound); the loop then runs the new round's stages.
@@ -769,6 +783,63 @@ export class RunEngine {
         payload: { runId, from: run.state, to: state },
       });
     });
+  }
+
+  /**
+   * Runs or resumes the plan step: a read-only session in the run worktree on the plan model that returns the
+   * implementation plan, the verification plan, the context list and its verdict on the task's existing plan.
+   * Factory stores that output with the context paths that are missing from the worktree. The session can ask
+   * the operator a question. Returns true when the step has finished, false when the run waits for a reply.
+   */
+  private async plan(runId: number, ctx: EngineProject): Promise<boolean> {
+    const { store } = this.options;
+    return this.runAskableStep<PlanOutput>(runId, ctx, {
+      role: STEP_ROLE.plan,
+      runState: RUN_STATE.plan,
+      session: async (step, s) => {
+        const run = store.getRun(runId)!;
+        const models = ctx.config.models ?? this.options.models;
+        const model = models.plan ?? models.implement;
+        store.updateStep(step.id, { model });
+        const worktreePath = run.worktreePath!;
+        const result = await this.runAgentStep(step, {
+          taskId: run.taskId,
+          role: STEP_ROLE.plan,
+          title: s.task.title,
+          prompt: s.composePrompt((resumeNote) => buildPlanPrompt(s.task, resumeNote)),
+          cwd: worktreePath,
+          model,
+          resumeSessionId: s.resumeSessionId,
+          extraEnvAllow: ctx.config.worktree.envAllow,
+          outputSchema: planOutputSchema,
+          preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
+          tools: [...PLAN_TOOLS],
+          limits: s.limits,
+        });
+        if (result.kind === "result") {
+          const output = result.result.output;
+          if (output?.ok !== true) throw new BlockRun(PLAN_BLOCK.noPlan(output && !output.ok ? output.message : undefined));
+          const missingContext = await missingContextPaths(
+            worktreePath,
+            output.value.context.map((c) => c.path),
+          );
+          const stored: PlanStepOutput = { ...output.value, missingContext };
+          store.saveStepOutput(step.id, stored);
+        }
+        return result;
+      },
+    });
+  }
+
+  /** Puts a planned run in awaiting-plan and comments on the task that the plan waits for approval. A failed comment is logged. */
+  private async parkForPlanApproval(runId: number, ctx: EngineProject): Promise<void> {
+    this.setRunState(runId, RUN_STATE.awaitingPlan);
+    const run = this.options.store.getRun(runId)!;
+    try {
+      await ctx.backlog.addComment(run.taskId, planAwaitingComment(runId), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the waiting plan on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
   }
 
   /** Runs or resumes the implement step. Returns true when it has finished and the next step is due, false when the run waits for the operator. */
@@ -1311,6 +1382,9 @@ export class RunEngine {
     const run = store.getRun(runId);
     if (!run) throw new ReplyError(REPLY_ERROR_CODE.notFound, `run ${runId} does not exist`);
     if (text.trim().length === 0) throw new ReplyError(REPLY_ERROR_CODE.emptyReply, "the reply is empty");
+    if (run.state === RUN_STATE.awaitingPlan) {
+      throw new ReplyError(REPLY_ERROR_CODE.notWaiting, `run ${runId} is waiting for plan approval, not for a reply to a question`);
+    }
     if (run.state !== RUN_STATE.awaitingHuman) {
       throw new ReplyError(REPLY_ERROR_CODE.notWaiting, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingHuman}`);
     }
