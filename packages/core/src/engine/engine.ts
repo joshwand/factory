@@ -237,6 +237,8 @@ export class RunEngine {
   private readonly runScope = new AsyncLocalStorage<AbortController>();
   /** Resolves the drain's wait for a change (a run finished or kick() was called). */
   private wake: (() => void) | undefined;
+  /** Set by start(); the first scheduling pass resumes every mid-flight run whatever the limits. */
+  private resumeAllPending = false;
   /** Set when something that can start a run happened since the drain last looked. */
   private changed = false;
 
@@ -254,6 +256,7 @@ export class RunEngine {
     this.stopped = false;
     this.stopping = false;
     this.sweepPending = true;
+    this.resumeAllPending = true;
     this.kick();
   }
 
@@ -331,7 +334,10 @@ export class RunEngine {
     for (;;) {
       this.changed = false;
       if (!this.stopped) {
-        for (const run of await this.startableRuns()) {
+        for (const run of await this.startableRuns().catch((err: unknown) => {
+          this.options.log?.(`could not schedule runs: ${describe(err)}`);
+          return [] as Run[];
+        })) {
           if (this.stopped) break;
           this.launch(run);
         }
@@ -381,10 +387,17 @@ export class RunEngine {
   private async startableRuns(): Promise<Run[]> {
     const open = this.options.store.listOpenRuns();
     if (open.length === 0) return [];
-    const active = new Set(this.active.keys());
-    const ordered = this.orderedRuns(open).filter((run) => !active.has(run.id));
+    const ordered = this.orderedRuns(open).filter((run) => !this.active.has(run.id));
     if (ordered.length === 0) return [];
-    return selectRunsToStart(ordered, open, active, await this.concurrencyLimits(open));
+    const limits = await this.concurrencyLimits(open);
+    const resumeAll = this.resumeAllPending;
+    this.resumeAllPending = false;
+    const perProject = new Map<number, number>();
+    for (const id of this.active.keys()) {
+      const projectId = this.options.store.getRun(id)?.projectId;
+      if (projectId !== undefined) perProject.set(projectId, (perProject.get(projectId) ?? 0) + 1);
+    }
+    return selectRunsToStart(ordered, perProject, limits, resumeAll);
   }
 
   /** The run to work on first, ignoring the concurrency limits: see orderRuns for the order. */

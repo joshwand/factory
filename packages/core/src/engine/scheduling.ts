@@ -50,31 +50,25 @@ export interface ConcurrencyLimits {
 }
 
 /**
- * The runs to start now. Runs already mid-flight (but not being processed, as after a restart) always
- * start, since they are in flight already. A queued run starts only while both its project and the whole
- * factory are under their limits. `active` holds the ids of runs the engine is processing right now.
+ * The runs to start now. Only runs the engine is processing (`active`) occupy slots. With `resumeAll`
+ * (the first pass after start, when mid-flight runs were interrupted) every mid-flight run starts whatever
+ * the limits. Otherwise a mid-flight run that is not being processed (one a reply, approval or send-back
+ * just moved out of awaiting-human) and a queued run both need a free slot in their project and overall,
+ * and `ordered` gives the mid-flight ones the first free slots.
  */
 export function selectRunsToStart(
   ordered: readonly Run[],
-  open: readonly Run[],
-  active: ReadonlySet<number>,
+  active: ReadonlyMap<number, number>,
   limits: ConcurrencyLimits,
+  resumeAll: boolean,
 ): Run[] {
-  const inFlight = new Set(open.filter((run) => isInFlight(run) || active.has(run.id)).map((run) => run.id));
-  const perProject = new Map<number, number>();
-  for (const run of open) {
-    if (inFlight.has(run.id)) perProject.set(run.projectId, (perProject.get(run.projectId) ?? 0) + 1);
-  }
-  let total = inFlight.size;
+  const perProject = new Map(active);
+  let total = [...active.values()].reduce((sum, n) => sum + n, 0);
   const started: Run[] = [];
   for (const run of ordered) {
-    if (active.has(run.id)) continue;
-    if (isInFlight(run)) {
-      started.push(run);
-      continue;
-    }
     const used = perProject.get(run.projectId) ?? 0;
-    if (total >= limits.global || used >= limits.forProject(run.projectId)) continue;
+    const forced = resumeAll && isInFlight(run);
+    if (!forced && (total >= limits.global || used >= limits.forProject(run.projectId))) continue;
     perProject.set(run.projectId, used + 1);
     total += 1;
     started.push(run);

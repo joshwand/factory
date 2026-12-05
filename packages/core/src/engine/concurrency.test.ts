@@ -225,6 +225,23 @@ describe("RunEngine concurrency", () => {
     await engine.stop();
   });
 
+  it("gives a run resumed by a reply the next free slot instead of running it next to a full project", async () => {
+    const a1 = queue(0, "TASK-1");
+    const a2 = queue(0, "TASK-2");
+    store.updateRun(a2.id, { state: RUN_STATE.awaitingHuman });
+    const engine = newEngine();
+    engine.start();
+    await until(() => runner.open.has(a1.id), "the first run");
+    store.updateRun(a2.id, { state: RUN_STATE.implement });
+    engine.kick();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(runner.open.has(a2.id)).toBe(false);
+    runner.release(a1.id);
+    await until(() => runner.open.has(a2.id), "the resumed run after the slot freed");
+    runner.release(a2.id);
+    await engine.stop();
+  });
+
   it("does not count awaiting-human or blocked runs against the limits", async () => {
     const waiting = queue(0, "TASK-1");
     const blocked = queue(0, "TASK-2");

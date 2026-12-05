@@ -64,8 +64,8 @@ run whose branch was deleted from its merge commit's second parent.
 
 **Concurrency** (TASK-23): `RunEngine.drain` starts runs while limits allow: global `concurrencyLimit` (config.yml,
 default 3, applied live through a config subscription) and per-project `concurrencyLimit` (factory.yml, default 1).
-In flight means a state in `RESUMABLE_RUN_STATES` (or a run the engine is processing right now); mid-flight runs not being
-processed always start, queued runs only under the limits. Order is in `engine/scheduling.ts`: merging, mid-flight, then
+Only runs the engine is processing occupy slots. The first pass after `start()` resumes every mid-flight run whatever the
+limits; afterwards a run moved back into flight (reply, approve, send-back) and queued runs need a free slot, mid-flight first. Order is in `engine/scheduling.ts`: merging, mid-flight, then
 queued by task priority, ordinal and run id. Each run runs inside an `AsyncLocalStorage` scope holding its own
 `AbortController`; `stop()` aborts all of them. `processNext()` still processes one run ignoring limits (tests). Run
 summaries have `queuePosition`; the web app shows "queued (#N)".

@@ -84,7 +84,7 @@ fail_launch() {
 cat >"$FACTORY_HOME/config.yml" <<YML
 projects: [ $PROJECT ]
 webPort: $PORT
-concurrencyLimit: 1
+concurrencyLimit: 3
 models: { implement: $VF_AGENT_MODEL, review: $VF_REVIEW_MODEL }
 budgets: { perRunUsd: $VF_PER_RUN_USD, perStepTurns: $VF_PER_STEP_TURNS, perStepMinutes: $VF_PER_STEP_MINUTES }
 YML

@@ -430,8 +430,9 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   not count. The global `concurrencyLimit` (config.yml, default 3) caps runs in flight
   overall and the project's `concurrencyLimit` (factory.yml, default 1) caps each project.
   Within a project a merging run goes first, then a mid-flight run to resume, then queued runs by
-  task priority and ordinal (from the watcher's task snapshot), then run id. Mid-flight runs
-  always resume after a restart, even above the limits. Each run has its own abort signal;
+  task priority and ordinal (from the watcher's task snapshot), then run id. After a start, every
+  mid-flight run resumes in the first pass even above the limits; later, a run a reply, approval or
+  send-back moves back into flight waits for a free slot and takes the next one before queued runs. Each run has its own abort signal;
   git and backlog writes stay serialised per main checkout by `mainCheckoutMutex`. Run
   summaries carry `queuePosition` and the web app shows it as "queued (#N)".
 - **Restart**: steps are recorded before they start, with the claude child pid of
