@@ -61,7 +61,7 @@ export function runTimeFacts(run: RunSummary, steps: StepRecord[] | undefined, n
   return { label: "Run time", ms: lastEnd === null ? null : Math.max(0, lastEnd - run.createdAt) };
 }
 
-/** Facts about the shown run: number, state, outcome, branch, elapsed time and cost. */
+/** Facts about the shown run: number, state, outcome, branch, target branch, elapsed time and cost. */
 export function RunFacts(props: { run: RunSummary; now: number; steps?: StepRecord[] }) {
   const { run, now, steps } = props;
   const time = runTimeFacts(run, steps, now);
@@ -77,6 +77,8 @@ export function RunFacts(props: { run: RunSummary; now: number; steps?: StepReco
       <dd>{run.outcome ?? EMPTY_CELL}</dd>
       <dt>Branch</dt>
       <dd>{run.branch ?? EMPTY_CELL}</dd>
+      <dt>Target</dt>
+      <dd>{run.targetBranch ?? EMPTY_CELL}</dd>
       <dt>{time.label}</dt>
       <dd>{time.ms === null ? EMPTY_CELL : formatDuration(time.ms)}</dd>
       <dt>Cost</dt>

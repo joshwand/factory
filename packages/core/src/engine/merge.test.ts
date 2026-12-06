@@ -172,7 +172,7 @@ function newEngine(): RunEngine {
 }
 
 /** An awaiting-human run whose branch has one commit adding feature.txt, with stored step results and evidence. */
-async function awaitingRun(branchFiles: Record<string, string> = { "feature.txt": "feature\n" }): Promise<Run> {
+async function awaitingRun(branchFiles: Record<string, string> = { "feature.txt": "feature\n" }, targetBranch?: string): Promise<Run> {
   const wt = await createRunWorktree({
     mainCheckout: repo,
     factoryHome: home,
@@ -180,12 +180,12 @@ async function awaitingRun(branchFiles: Record<string, string> = { "feature.txt"
     taskId: TASK_ID,
     runNumber: 1,
     baseBranch: "main",
-    targetBranch: "main",
+    targetBranch: targetBranch ?? "main",
   });
   for (const [file, content] of Object.entries(branchFiles)) await writeFile(join(wt.path, file), content);
   await commitAll(wt.path, "feature work");
   const run = store.createRun({ projectId: project.id, taskId: TASK_ID, state: RUN_STATE.awaitingHuman, factoryVersion: VERSION });
-  store.updateRun(run.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha });
+  store.updateRun(run.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha, ...(targetBranch ? { targetBranch } : {}) });
   const implement = store.createStep({ runId: run.id, role: STEP_ROLE.implement, state: STEP_STATE.done, startedAt: Date.now() });
   store.saveStepOutput(implement.id, { changed: "added feature.txt", verified: "ran the checks", left: "", verificationPlan: "plan", evidence: "" });
   const review = store.createStep({ runId: run.id, role: STEP_ROLE.review, state: STEP_STATE.done, startedAt: Date.now() });
@@ -504,6 +504,64 @@ describe("merge step: refusals leave the run awaiting the human (TASK-64 AC4 and
     expect(again.state).toBe(RUN_STATE.done);
     expect(await runGit(repo, "for-each-ref", "refs/factory/pending-merge")).toBe("");
     expect(await runGit(repo, "rev-list", "--count", "--merges", "main")).toBe("1");
+  });
+});
+
+const FEATURE = "feature/TASK-0";
+
+describe("merge step: a subtask run merges into its feature branch", () => {
+  it("moves the feature branch, leaves main and its dirty checkout alone, and closes the task on main", async () => {
+    const run = await awaitingRun({ "feature.txt": "feature\n" }, FEATURE);
+    await writeFile(join(repo, "README.md"), "local edit\n");
+    const before = await mainTip();
+    const finished = await approveAndWait(run);
+
+    expect(finished.state).toBe(RUN_STATE.done);
+    const output = mergeOutput(run.id);
+    if (output.status !== "merged") throw new Error(JSON.stringify(output));
+    expect(output.targetBranch).toBe(FEATURE);
+    expect(await runGit(repo, "rev-parse", FEATURE)).toBe(output.mergeSha);
+    expect(await runGit(repo, "show", `${FEATURE}:feature.txt`)).toBe("feature");
+    expect(await runGit(repo, "rev-list", "--count", "--merges", FEATURE)).toBe("1");
+    // The code is not on main; only the close commit is.
+    expect(await runGit(repo, "rev-parse", "main~1")).toBe(before);
+    expect(existsSync(join(repo, "feature.txt"))).toBe(false);
+    expect(await runGit(repo, "log", "-1", "--format=%s", "main")).toBe(`Close ${TASK_ID}`);
+    expect(await runGit(repo, "diff", "--name-only", "main~1", "main")).toBe(TASK_FILE);
+    expect(await readFile(join(repo, "README.md"), "utf8")).toBe("local edit\n");
+    expect(backlog.status).toBe(TEST_STATUSES.done);
+    expect(backlog.finalSummary).toContain(FEATURE);
+    expect(backlog.comments.at(-1)).toContain(`branch: ${FEATURE}`);
+    expect(existsSync(run.worktreePath!)).toBe(false);
+  });
+
+  it("refuses with target-checked-out, naming the worktree, and returns to awaiting-human; merges after the branch is released", async () => {
+    const run = await awaitingRun({ "feature.txt": "feature\n" }, FEATURE);
+    await runGit(repo, "checkout", "-q", FEATURE);
+    const tip = await runGit(repo, "rev-parse", FEATURE);
+    const finished = await approveAndWait(run);
+
+    expect(finished.state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id)).toMatchObject({ reason: "target-checked-out" });
+    expect(refusal(run.id).detail).toContain(repo);
+    expect(refusal(run.id).detail).toContain(FEATURE);
+    expect(await runGit(repo, "rev-parse", FEATURE)).toBe(tip);
+
+    await runGit(repo, "checkout", "-q", "main");
+    const again = await approveAndWait(run, newEngine());
+    expect(again.state).toBe(RUN_STATE.done);
+    expect(await runGit(repo, "rev-list", "--count", "--merges", FEATURE)).toBe("1");
+    expect(await runGit(repo, "for-each-ref", "refs/factory/pending-merge")).toBe("");
+  });
+
+  it("treats a run with no stored target as targeting base", async () => {
+    const run = await awaitingRun();
+    expect(run.targetBranch).toBeNull();
+    const finished = await approveAndWait(run);
+    expect(finished.state).toBe(RUN_STATE.done);
+    const output = mergeOutput(run.id);
+    expect(output).toMatchObject({ status: "merged", targetBranch: "main" });
+    expect(existsSync(join(repo, "feature.txt"))).toBe(true);
   });
 });
 

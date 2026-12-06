@@ -60,6 +60,14 @@ afterEach(async () => {
   await removeDir(home);
 });
 
+describe("runApproveCommand: target branch", () => {
+  it("names the branch the code went to", async () => {
+    answers = [detail("done", { ...merged, targetBranch: "feature/TASK-9" })];
+    await listen();
+    expect(await run()).toContain("merged into feature/TASK-9: merge commit aaa111");
+  });
+});
+
 describe("runApproveCommand", () => {
   it("posts the approval, polls until the merge ends and prints both commits", async () => {
     answers = [detail("merging"), detail("merging"), detail("done", merged)];

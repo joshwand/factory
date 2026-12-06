@@ -17,8 +17,8 @@ import { WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
 export const APPROVE_LABEL = "Approve";
 export const CONFIRM_APPROVE_LABEL = "Confirm approve";
 export const CANCEL_LABEL = "Cancel";
-export const CONFIRM_PROMPT = "Merge this run into the base branch and close the task?";
-export const MERGING_MESSAGE = "Merging into the base branch...";
+export const CONFIRM_PROMPT = "Merge this run into its target branch and close the task?";
+export const MERGING_MESSAGE = "Merging into the target branch...";
 export const MERGE_WAITING_MESSAGE = "Waiting for the run the engine is working on to finish before merging.";
 export const NOT_AWAITING_MESSAGE = "The run is no longer awaiting your approval.";
 export const OPEN_QUESTION_MESSAGE = "The run has an open question; answer it before approving.";
@@ -28,11 +28,12 @@ export const TEST_LOG_LABEL = "Test log";
 
 /** What each refusal reason means for the human. */
 export const REFUSAL_REASON_LABELS: Record<MergeRefusalReason, string> = {
-  conflict: "The merge conflicts with the base branch",
+  conflict: "The merge conflicts with the target branch",
   "tests-failed": "The tests failed on the merged result",
   "main-not-on-base": "The main checkout is not on the base branch",
   "local-changes": "Local edits in the main checkout conflict with the merge",
   "uncommitted-changes": "The run worktree has uncommitted changes to tracked files",
+  "target-checked-out": "The feature branch is checked out in a worktree",
   "merge-failed": "The merge hit an error before it could finish",
 };
 
