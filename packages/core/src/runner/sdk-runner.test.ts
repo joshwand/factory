@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -452,15 +452,19 @@ describe("structured output without a final result", () => {
       await iterator.next();
       await iterator.next();
       if (spawned) {
+        // Like the CLI's background shell tasks, the grandchild leads a process group of its own.
+        const script = `const c = require("child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+          require("fs").writeFileSync(${JSON.stringify(spawned.bgPidFile)}, String(c.pid)); setInterval(() => {}, 1000);`;
         const child = params.options!.spawnClaudeCodeProcess!({
-          command: "sh",
-          args: ["-c", `sleep 60 & echo $! > ${spawned.bgPidFile}; wait`],
+          command: process.execPath,
+          args: ["-e", script],
           cwd: dir,
           env: process.env,
           signal: params.options!.abortController!.signal,
         });
         child.on("error", () => {});
         spawned.pid = child.pid;
+        while (!existsSync(spawned.bgPidFile)) await new Promise((r) => setTimeout(r, 10));
       }
       yield init;
       yield renameResult();
@@ -469,7 +473,7 @@ describe("structured output without a final result", () => {
     };
   }
 
-  it("ends the session after the grace period, keeps the output and kills the child's process group", async () => {
+  it("ends the session after the grace period, keeps the output and kills the child and its background tasks", async () => {
     const spawned = { bgPidFile: join(dir, "bg.pid") } as { pid?: number; bgPidFile: string };
     const value = { verdict: "pass", notes: "ok" };
     const started = Date.now();
@@ -486,7 +490,7 @@ describe("structured output without a final result", () => {
     });
     expect(store.listStepsInState("running")[0]!.exitSubtype).toBe("factory_ended_after_output");
     const bgPid = Number(readFileSync(spawned.bgPidFile, "utf8").trim());
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 200));
     expect(() => process.kill(bgPid, 0)).toThrow();
     expect(() => process.kill(spawned.pid!, 0)).toThrow();
   });

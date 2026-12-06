@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { FIX_SOURCE, type FixSource } from "./constants.js";
-import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
+import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
 
 /** The text a fix step acts on and where it came from; a send-back comment from a human uses the same shape. */
 export interface FixInput {
@@ -63,6 +63,7 @@ export function buildFixPrompt(input: FixPromptInput): string {
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     `${IMPLEMENT_COMMIT_INSTRUCTION} Commit the fixes of this round before you finish.`,
     ASK_OPERATOR_INSTRUCTION,
+    NO_BACKGROUND_INSTRUCTION,
     "",
     evidenceInstruction(input.evidenceDir),
     "",

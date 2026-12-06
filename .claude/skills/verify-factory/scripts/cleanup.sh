@@ -9,7 +9,7 @@ usage: cleanup.sh
 
 Reads $VF_STATE_FILE (override with VERIFY_FACTORY_STATE). If the recorded pid is alive and is the factoryd of
 the scratch FACTORY_HOME, runs 'factory stop' with that FACTORY_HOME and, only if that fails, sends SIGTERM to
-that one pid. A factoryd with a different pid is never signalled. Then removes the scratch root (home,
+that one pid. Any 'factory restart' process started for the scratch home is stopped first. A factoryd with a different pid is never signalled. Then removes the scratch root (home,
 project, worktrees) and the state file. The evidence folder is left intact. Safe to run twice.
 USAGE
   exit 0
@@ -30,6 +30,12 @@ is_ours() {
   json_pid="$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pid))}catch{}' "$FACTORY_HOME/factoryd.json" 2>/dev/null)"
   [ "$json_pid" = "$PID" ]
 }
+
+# A 'factory restart' still waiting for work would otherwise outlive the scratch run and start a factoryd in a deleted home.
+for rpid in $(vf_restart_pids); do
+  echo "stopping pending 'factory restart' pid $rpid"
+  kill -TERM "$rpid" 2>/dev/null || true
+done
 
 if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
   if is_ours; then

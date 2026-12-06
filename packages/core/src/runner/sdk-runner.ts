@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { Options, SDKMessage, SDKResultMessage, SDKUserMessage, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
@@ -24,7 +24,7 @@ export const STRUCTURED_OUTPUT_TOOL_NAME = "StructuredOutput";
  * How long a session may go without a final result after returning its structured output before factory
  * ends it. Background shell tasks keep the CLI from sending the result until they finish.
  */
-export const STRUCTURED_OUTPUT_GRACE_MS = 60_000;
+export const STRUCTURED_OUTPUT_GRACE_MS = 30_000;
 
 /** Prefix of the first prompt line. */
 export const PROMPT_HEADER_PREFIX = "[factory]";
@@ -54,13 +54,48 @@ export interface SdkSessionRunnerDeps {
   killProcessGroup?: (pid: number) => void;
 }
 
-/** SIGKILLs the process group the session child leads (it is spawned detached), background tasks included. */
-export function killChildProcessGroup(pid: number): void {
+/** Pids of every descendant of the pid, found through the process table. */
+function descendantPids(pid: number): number[] {
+  let table: string;
   try {
-    process.kill(-pid, "SIGKILL");
+    table = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
   } catch {
-    // The group is already gone.
+    return [];
   }
+  const children = new Map<number, number[]>();
+  for (const line of table.split("\n")) {
+    const [child, parent] = line.trim().split(/\s+/).map(Number);
+    if (child === undefined || parent === undefined || Number.isNaN(child) || Number.isNaN(parent)) continue;
+    children.set(parent, [...(children.get(parent) ?? []), child]);
+  }
+  const found: number[] = [];
+  const queue = [pid];
+  while (queue.length > 0) {
+    for (const child of children.get(queue.shift()!) ?? []) {
+      found.push(child);
+      queue.push(child);
+    }
+  }
+  return found;
+}
+
+function killTarget(target: number): void {
+  try {
+    process.kill(target, "SIGKILL");
+  } catch {
+    // Already gone.
+  }
+}
+
+/**
+ * SIGKILLs the session child, its process group and every descendant. The CLI starts background shell
+ * tasks in process groups of their own, so the tree is read from the process table before anything dies.
+ */
+export function killChildProcessGroup(pid: number): void {
+  const descendants = descendantPids(pid);
+  killTarget(-pid);
+  for (const descendant of descendants.reverse()) killTarget(descendant);
+  killTarget(pid);
 }
 
 /** The structured output a StructuredOutput tool call carries, or undefined when the message has none. */
@@ -285,9 +320,10 @@ export class SdkSessionRunner implements SessionRunner {
             earlyOutput = { value: parsed.data };
             graceTimer = setTimeout(() => {
               endedAfterOutput = true;
+              // Kill before aborting: the abort signal ends the child, and its tasks would then be reparented out of reach.
+              if (childPid !== null) this.killProcessGroup(childPid);
               signalGraceExpired();
               abort.abort();
-              if (childPid !== null) this.killProcessGroup(childPid);
             }, this.outputGraceMs);
           }
         }

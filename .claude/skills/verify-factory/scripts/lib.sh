@@ -9,11 +9,13 @@ VF_PORT_MAX=4999
 VF_USER_PORT=4747                                          # the user's own factoryd; never used
 VF_READY_TIMEOUT_S=60                                      # how long launch waits for the API to be ready
 VF_STOP_TIMEOUT_S=20                                       # how long cleanup waits for factoryd to exit
+VF_RESTART_WAIT_TIMEOUT="30s"                              # wait limit added to 'factory restart' when neither --now nor --wait-timeout is given
 VF_PROJECT_NAME="vf-demo"                                  # slug of the scratch project (its directory name)
 VF_STATUSES='["To Do", "Up Next", "In Progress", "Pending Review", "Done"]'
 VF_AGENT_MODEL="claude-haiku-4-5"                          # model for every role in the scratch project
-VF_PER_RUN_USD=0.5                                         # scratch project budget caps; keep agent spend small
-VF_PER_STEP_TURNS=12
+VF_REVIEW_MODEL="sonnet"                                  # the review model must differ from the implement model
+VF_PER_RUN_USD=1.5                                         # scratch project budget caps; keep agent spend small
+VF_PER_STEP_TURNS=40
 VF_PER_STEP_MINUTES=5
 
 # --- Environment -----------------------------------------------------------
@@ -73,7 +75,23 @@ vf_load_state() {
 vf_token() { node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).token||""))' "$FACTORY_HOME/factoryd.json" 2>/dev/null; }
 
 # The factory CLI bound to the scratch home.
-vf_factory() { FACTORY_HOME="$FACTORY_HOME" node "$VF_CLI" "$@"; }
+# A bare 'restart' gets a short --wait-timeout: the default is 30 minutes, long enough for a background shell to outlive the demo.
+vf_factory() {
+  local extra=()
+  if [ "${1:-}" = "restart" ]; then
+    case " $* " in *" --now "*|*" --wait-timeout"*) ;; *) extra=(--wait-timeout "$VF_RESTART_WAIT_TIMEOUT") ;; esac
+  fi
+  FACTORY_HOME="$FACTORY_HOME" node "$VF_CLI" "$@" ${extra[@]+"${extra[@]}"}
+}
+
+# Pids of 'factory restart' processes started for this scratch home (a restart waiting for work stays alive for up to 30 minutes).
+vf_restart_pids() {
+  local pid
+  for pid in $(pgrep -f "$VF_CLI restart" 2>/dev/null); do
+    [ "$pid" != "$$" ] || continue
+    ps eww -p "$pid" 2>/dev/null | grep -qF "FACTORY_HOME=$FACTORY_HOME " && echo "$pid"
+  done
+}
 
 # GET http://127.0.0.1:$PORT$1 with the bearer token; prints the body, returns non-zero on non-200.
 vf_api() { curl -fsS -H "Authorization: Bearer $(vf_token)" "http://127.0.0.1:$PORT$1"; }
