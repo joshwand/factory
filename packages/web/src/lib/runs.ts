@@ -2,10 +2,10 @@ import type { RunSummary, TaskItem } from "./types.js";
 
 /**
  * Run states that wait on the human. These are the engine's `awaiting-human` (ready for
- * review) and `blocked` states (packages/core/src/engine/constants.ts, RUN_STATE).
- * The engine has no separate agent-question state yet.
+ * review, or an agent's question), `awaiting-plan` (a plan waits for approval) and `blocked`
+ * states (packages/core/src/engine/constants.ts, RUN_STATE).
  */
-export const NEEDS_HUMAN_STATES: readonly string[] = ["awaiting-human", "blocked"];
+export const NEEDS_HUMAN_STATES: readonly string[] = ["awaiting-human", "awaiting-plan", "blocked"];
 
 /** Run state after the branch is merged and the task closed. */
 export const DONE_STATE = "done";

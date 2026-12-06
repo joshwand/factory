@@ -37,7 +37,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     `engine/constants.ts`), and `evidenceOutputDir(home, runId, round)` gives a round's evidence folder;
     the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
     `engine/prompt.ts` (`buildVerifyPrompt`) and `engine/open-questions.ts` finding the asked
-    step (implement, fix or verify) a reply answers; `engine/sync.ts` holds the sync step's output schema and the conflict fix text (the step is `RunEngine.sync`); `engine/fix.ts` holds the fix step's prompt, summary
+    step (implement, fix or verify) a reply answers; `engine/plan.ts` holds the plan step's prompt, output schema and context path check (the step is `RunEngine.plan`, tested in `engine/plan.test.ts` and the plan step block of `engine/engine.test.ts`); `backlog/plan.ts` also relabels earlier run sections for that prompt; `engine/sync.ts` holds the sync step's output schema and the conflict fix text (the step is `RunEngine.sync`); `engine/fix.ts` holds the fix step's prompt, summary
     schema and notes text (the step is `RunEngine.fix`, started by `RunEngine.startRound(runId, "fix", input)`); the merge step and close-out are `RunEngine.approveRun` and the `merge` step in `engine/engine.ts`, with helpers in `engine/merge.ts`, tested in `engine/merge.test.ts`.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,

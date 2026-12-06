@@ -131,6 +131,21 @@ describe("run summary openQuestion", () => {
   });
 });
 
+describe("run summary for a plan waiting for approval", () => {
+  it("has state awaiting-plan and no open question, apart from a question asked during the plan step", async () => {
+    const step = store.createStep({ runId, role: "plan", state: "done" });
+    store.updateRun(runId, { state: "awaiting-plan" });
+    const parked = (await get(`/api/runs/${runId}`)).json.run;
+    expect(parked).toMatchObject({ state: "awaiting-plan", openQuestion: false, currentStepRole: "plan" });
+
+    store.updateStep(step.id, { state: "asked" });
+    store.addQuestion({ runId, stepId: step.id, question: "Which database?" });
+    store.updateRun(runId, { state: "awaiting-human" });
+    const asked = (await get(`/api/runs/${runId}`)).json.run;
+    expect(asked).toMatchObject({ state: "awaiting-human", openQuestion: true });
+  });
+});
+
 describe("run detail merge field", () => {
   it("is null before a merge step has finished", async () => {
     expect((await get(`/api/runs/${runId}`)).json.merge).toBeNull();

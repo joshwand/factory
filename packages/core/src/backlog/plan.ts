@@ -66,3 +66,25 @@ export function mergeRunPlan(existing: string | null | undefined, runId: number,
   }
   return `${current.slice(0, start)}${section}`;
 }
+
+const RUN_HEADING_CAPTURE = /^## Run (\d+) verification plan$/;
+const RUN_END_MARKER = /^<!-- factory:end run \d+ plan -->$/;
+
+/** Heading a factory run section gets when a plan prompt shows it as an earlier run's plan. */
+export const previousRunPlanHeading = (runId: number): string => `## Previous run ${runId}: plan written by an earlier factory run`;
+
+/**
+ * The task's Implementation Plan as a later run's plan prompt shows it: each factory run section's
+ * heading says it came from an earlier run and its end marker line is dropped. Text outside factory's
+ * run sections and fenced code blocks is kept as it is.
+ */
+export function labelPreviousRunPlans(plan: string): string {
+  return scanLines(plan)
+    .flatMap((line) => {
+      if (line.fenced) return [line.text];
+      const heading = RUN_HEADING_CAPTURE.exec(line.text);
+      if (heading) return [previousRunPlanHeading(Number(heading[1]))];
+      return RUN_END_MARKER.test(line.text) ? [] : [line.text];
+    })
+    .join("\n");
+}

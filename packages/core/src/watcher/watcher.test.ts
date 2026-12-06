@@ -115,6 +115,13 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
       expect(result.events.map((e) => e.kind)).toContain("run.closedTaskDone");
     });
 
+    it("closes an awaiting-plan run when its task moves to Done", () => {
+      apply([task("TASK-1", { status: "Next Up" })]);
+      const id = openRunIn("TASK-1", "awaiting-plan");
+      apply([task("TASK-1", { status: "Done" })]);
+      expect(stateOf(id)).toBe("done");
+    });
+
     it("closes a stale awaiting-human run of a task already stored as Done", () => {
       apply([task("TASK-1", { status: "Done" })]);
       const id = openRunIn("TASK-1", "awaiting-human");

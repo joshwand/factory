@@ -7,7 +7,7 @@ This file records implemented behavior; keep approved plans in the design doc.
 Implemented so far: library modules in `packages/core` and the `factoryd` process
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
-run engine takes each run through claim, worktree, prepare, implement, verify, review and evidence
+run engine takes each run through worktree, prepare and plan to awaiting-plan, then (once something moves the run on) claim, implement, verify, review and evidence
 to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 POST routes for replies, abort, retry and approve) and the web app's board and runs views. The review step stores its
@@ -62,6 +62,32 @@ web app's `ApproveActions.tsx` shows Approve with a Confirm step on the task pag
 the merging state (or that it waits for the current run) and the outcome. The diff route shows a merged
 run whose branch was deleted from its merge commit's second parent.
 
+**Plan step** (TASK-71.1, decision-1): a run from the trigger starts as `queued` with no claim step. The
+engine runs `worktree`, `prepare`, then `plan`, and parks the run in `awaiting-plan`; claim no longer runs
+first, so the task keeps its ready status while factory plans. `RunEngine.plan` is an askable step (run state
+and role `plan`, `RUN_STATE_FOR_ROLE`): a read-only session (`PLAN_TOOLS`: Read, Grep, Glob; the guard hook
+still applies) in the run worktree on `models.plan` (project block, else global, else the implement model),
+limited by `perRunUsd` and the per-step limits like every agent step, rerun after a restart up to
+`MAX_STEP_ATTEMPTS`. Its prompt (`engine/plan.ts`, `buildPlanPrompt`) carries the task and its Implementation
+Plan with factory run sections relabelled "Previous run N" (`labelPreviousRunPlans` in `backlog/plan.ts`) and
+asks for a verdict on the existing plan. The structured output (`planOutputSchema`) is the implementation
+plan, the verification plan, `context` ({path, why}; each path relative to the worktree and inside it, an
+empty list needs `contextEmptyReason`) and `existingPlan` ({verdict: none|sufficient|insufficient, reason}).
+After the session factory saves it on the step row as a `PlanStepOutput` with `missingContext`: the context
+paths absent from the worktree or resolving outside it through a symlink (`missingContextPaths`). A session
+without a valid plan blocks the run. When the step finishes the engine sets `awaiting-plan` and comments
+`executor: factory / run: <id> / plan: waiting for approval` on the task, even when the agent judged the
+existing plan sufficient. `awaiting-plan` is not in `RESUMABLE_RUN_STATES` and `nextRun` ignores it, so the
+engine never picks the run up on its own; the watcher still closes it when its task moves to done. A run whose
+claim step is already done (claimed before this build) skips the plan step. After something moves a planned
+run on (plan approval, a later task) the next pass finds the plan step done and the claim step missing, and
+claims then implements. A question asked during plan puts the run in `awaiting-human` with an open question
+(`replyTarget` accepts the plan role), so the run summary shows `awaiting-human` with `openQuestion: true`,
+while a plan waiting for approval shows `awaiting-plan` with `openQuestion: false`; `RunEngine.reply` on an
+`awaiting-plan` run refuses with `not-waiting` and a message naming plan approval. The web app counts
+`awaiting-plan` as needing the human. A blocked run's comment (`blockedComment`) already names the executor
+and run, which covers blocks before the claim. Approval (and the web view of the plan) are separate tasks.
+
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review`, so a restart keeps the count; 0 means no fix step), the engine calls
@@ -81,7 +107,7 @@ notes say the review still blocks and quote it.
   `.backlog/config.yml` (honouring `backlog_directory`). Every `statusMap` value must
   be one of the project's statuses. An invalid project comes back disabled with typed
   errors naming file and field; other projects still load. Per-project `models` and
-  `budgets` are not merged with the global ones by the loader. `models.verify` is
+  `budgets` are not merged with the global ones by the loader. `models.verify` and `models.plan` are
   optional and the engine falls back to the same block's `implement` model. A `models`
   block whose `review` equals its `implement` (compared trimmed and case-insensitive,
   defaults included) is rejected with `REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE`, in
@@ -184,7 +210,7 @@ notes say the review still blocks and quote it.
   `openDatabaseReadOnly` (never creates the file, never migrates, so a newer build on disk
   does not migrate the database under the running daemon) and polls every 2 s with
   `listActiveWork` until no step is in state `running` and no run is in a mid-flight state
-  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, fix, verify, review, evidence), so a
+  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, plan, implement, fix, verify, review, evidence), so a
   run between two steps is not interrupted. It prints the work it waits for (run id, task,
   and step role or `run state <state>`) once and a "still waiting" line each minute; after
   the timeout (default 30m) it fails naming them and mentioning `--now`, leaving factoryd
@@ -648,7 +674,7 @@ notes say the review still blocks and quote it.
   `asked` with no reply is not rerun; the run stays `awaiting-human`.
   `RunEngine.reply(runId, text)` throws `ReplyError` with a code: `not-found`,
   `empty-reply` (blank text), `not-waiting` (run not `awaiting-human`),
-  `no-open-question` (the latest implement or verify step is not `asked`, or has no unanswered
+  `no-open-question` (the latest plan, implement, fix or verify step is not `asked`, or has no unanswered
   question) and `stopping` (the engine is shutting down). Otherwise, in one
   transaction, it stores the same reply on every open question of that latest asked
   step (`replyTarget`), sets the run state to that step's (`implement` or `verify`) and appends a `run.replied`

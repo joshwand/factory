@@ -45,6 +45,21 @@ const reviewResult: SessionResult = {
   output: { ok: true, value: { review: "Looks fine.", blocking: false, summary: "Nothing blocks merging." } },
 };
 
+/** What a plan session returns: a valid plan with no context. */
+const planResult: SessionResult = {
+  ...okResult,
+  output: {
+    ok: true,
+    value: {
+      implementationPlan: "1. do it",
+      verificationPlan: "### AC1\nwill check",
+      context: [],
+      contextEmptyReason: "nothing to load first",
+      existingPlan: { verdict: "none", reason: "no plan" },
+    },
+  },
+};
+
 class FakeRunner implements SessionRunner {
   /** Inputs of implement sessions; verify and review sessions answer with canned results and are not recorded. */
   inputs: SessionRunInput[] = [];
@@ -52,6 +67,7 @@ class FakeRunner implements SessionRunner {
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
     if (input.step === "verify") return verifyResult as SessionResult<T>;
     if (input.step === "review") return reviewResult as SessionResult<T>;
+    if (input.step === "plan") return planResult as SessionResult<T>;
     this.inputs.push(input as SessionRunInput);
     return (await this.behavior(input as SessionRunInput)) as SessionResult<T>;
   }
@@ -63,6 +79,14 @@ async function waitFor(check: () => boolean, timeoutMs = WAIT_MS): Promise<void>
     if (Date.now() - start > timeoutMs) throw new Error("condition not met in time");
     await new Promise((r) => setTimeout(r, 50));
   }
+}
+
+/** Waits for the run to park in awaiting-plan, then moves it on the way plan approval will: out of the parked state, so the engine claims it. */
+async function approvePlan(daemon: Awaited<ReturnType<typeof startFactoryd>>): Promise<void> {
+  await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
+  const run = daemon.store.listRuns({}).find((r) => r.state === "awaiting-plan")!;
+  daemon.store.updateRun(run.id, { state: "claimed" });
+  daemon.engine.kick();
 }
 
 const git = (cwd: string, ...args: string[]) =>
@@ -104,6 +128,7 @@ describe("factoryd run engine", () => {
     const runner = new FakeRunner();
     const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
     try {
+      await approvePlan(daemon);
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
       const finished = daemon.store.listRuns({})[0]!;
       expect(finished.taskId).toBe("TASK-1");
@@ -125,6 +150,7 @@ describe("factoryd run engine", () => {
     const log: Logger = { debug: record("debug"), info: record("info"), warn: record("warn"), error: record("error") };
     const daemon = await startFactoryd({ home, webPort: 0, version: "test", log, runner: new FakeRunner() });
     try {
+      await approvePlan(daemon);
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
       const runId = daemon.store.listRuns({})[0]!.id;
       const logged = (text: string) => lines.some((l) => l.includes(text) && l.includes(`"taskId":"TASK-1"`) && l.includes(`"runId":${runId}`));
@@ -153,6 +179,7 @@ describe("factoryd run engine", () => {
         }),
     );
     const daemon1 = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner: first });
+    await approvePlan(daemon1);
     await started;
     await daemon1.shutdown();
 
@@ -176,6 +203,7 @@ describe("factoryd run engine", () => {
     const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
     let shutdown: Promise<void> | undefined;
     try {
+      await approvePlan(daemon);
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
       const runId = daemon.store.listRuns({})[0]!.id;
       const implement = daemon.store.listSteps(runId).find((s) => s.role === "implement")!;
