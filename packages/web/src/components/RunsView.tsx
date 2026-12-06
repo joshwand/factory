@@ -1,5 +1,5 @@
 import { formatCost, formatDuration, runElapsedMs } from "../lib/format.js";
-import { filterRuns, isActive, needsHuman, sortRuns } from "../lib/runs.js";
+import { filterRuns, isActive, needsHuman, sortRuns, stateLabel } from "../lib/runs.js";
 import type { RunSummary } from "../lib/types.js";
 import { Link } from "../lib/useRoute.js";
 
@@ -17,7 +17,7 @@ function RunRow(props: { run: RunSummary; now: number }) {
       </td>
       <td>
         <span className={`chip ${waiting ? "chip-needs-you" : isActive(run.state) ? "chip-run" : "chip-done"}`}>
-          {run.state}
+          {stateLabel(run)}
         </span>
       </td>
       <td>{run.currentStepRole ?? ""}</td>

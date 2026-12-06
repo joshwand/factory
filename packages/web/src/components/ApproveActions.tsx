@@ -19,7 +19,7 @@ export const CONFIRM_APPROVE_LABEL = "Confirm approve";
 export const CANCEL_LABEL = "Cancel";
 export const CONFIRM_PROMPT = "Merge this run into the base branch and close the task?";
 export const MERGING_MESSAGE = "Merging into the base branch...";
-export const MERGE_WAITING_MESSAGE = "Waiting for the run the engine is working on to finish before merging.";
+export const MERGE_WAITING_MESSAGE = "Waiting for a free run slot before merging.";
 export const NOT_AWAITING_MESSAGE = "The run is no longer awaiting your approval.";
 export const OPEN_QUESTION_MESSAGE = "The run has an open question; answer it before approving.";
 export const MERGED_HEADING = "Merged";
@@ -123,7 +123,7 @@ export function ApproveAction(props: {
  * and the merge and close commits once the run is done. Renders nothing otherwise.
  * A merge result shows only while the merge step is the run's latest step, so a later round does not
  * show an earlier attempt's result. A merging run whose merge step has not started yet says it is
- * waiting for the engine's current run. `steps` is undefined until the run detail has loaded.
+ * waiting for a free run slot. `steps` is undefined until the run detail has loaded.
  * `testLogHref` turns a path in the run's evidence folder into a link to the evidence viewer.
  */
 export function MergeStatus(props: {

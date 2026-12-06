@@ -23,6 +23,8 @@ export interface EngineHostOptions {
   webPort: () => number;
   budgets?: Budgets;
   models?: Models;
+  /** The global cap on runs in flight, read at every scheduling pass; defaults to the config default. */
+  concurrencyLimit?: () => number;
   /** Replaces the SDK session runner (tests). */
   runner?: SessionRunner;
 }
@@ -55,6 +57,7 @@ export function createEngine(options: EngineHostOptions): RunEngine {
     factoryHome: options.home,
     factoryVersion: options.version,
     webPort: options.webPort,
+    ...(options.concurrencyLimit ? { concurrencyLimit: options.concurrencyLimit } : {}),
     budgets: options.budgets ?? budgetsSchema.parse({}),
     models: options.models ?? modelsSchema.parse({}),
     log: (message) => log.warn(message),
