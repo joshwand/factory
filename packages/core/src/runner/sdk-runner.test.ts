@@ -514,6 +514,28 @@ describe("structured output without a final result", () => {
     expect(out.output).toBeUndefined();
   });
 
+  it("keeps the grace-period end when the session sends a result after factory ended it", async () => {
+    const value = { verdict: "pass", notes: "ok" };
+    const query: QueryFn = async function* (params) {
+      const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      yield init;
+      yield renameResult();
+      yield outputCall(value);
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+      yield resultMsg({ structured_output: value });
+    };
+    const out = await new SdkSessionRunner({ store, query, env: {}, outputGraceMs: GRACE_MS }).run(input({ outputSchema }));
+    expect(out).toMatchObject({
+      exitSubtype: "factory_ended_after_output",
+      limitHit: null,
+      isError: false,
+      error: null,
+      output: { ok: true, value },
+    });
+  });
+
   it("uses the normal result when it arrives inside the grace period", async () => {
     const value = { verdict: "pass", notes: "ok" };
     const query: QueryFn = async function* (params) {
