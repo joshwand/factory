@@ -421,3 +421,11 @@ export const mergedOutcome = (mergeSha: string, problems: readonly string[]): st
 export const SYNC_SETUP_DIR = "sync";
 /** Lines a merge conflict leaves at the start and end of a conflicted block. */
 export const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>)( |$)";
+
+/** Line added to the task notes of a step whose session factory ended after it had returned its structured output. */
+export const ENDED_AFTER_OUTPUT_NOTE =
+  "The session was ended by factory after it returned its output: no final result arrived within the grace period (a background command was probably still running), so the session and its background tasks were stopped.";
+
+/** Log line for the same event. */
+export const endedAfterOutputLog = (stepRole: string, runId: number): string =>
+  `run ${runId}: ${stepRole} session ended by factory after it returned its output (no final result in the grace period)`;

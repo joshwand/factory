@@ -791,6 +791,23 @@ describe("RunEngine", () => {
       ]);
     });
 
+    it("logs a session factory ended after its output and says so in the notes", async () => {
+      queue("TASK-38");
+      const logged: string[] = [];
+      const runner = new FakeRunner(() =>
+        okResult({
+          sessionId: "sess-cut",
+          exitSubtype: "factory_ended_after_output",
+          resultText: null,
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "plan", evidence: "tests.log: tests" } },
+        }),
+      );
+      const finished = await engine(runner, {}, undefined, (m) => logged.push(m)).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(logged.some((l) => l.includes("implement session ended by factory after it returned its output"))).toBe(true);
+      expect(backlog.notes[0]!.text).toContain("The session was ended by factory after it returned its output");
+    });
+
     it("hands off with a fallback note when the structured output is missing", async () => {
       queue("TASK-32");
       const runner = new FakeRunner(() =>

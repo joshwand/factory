@@ -6,7 +6,7 @@ import type { SessionMetrics, Store } from "../store/index.js";
 import { FACTORY_TASK_OWNERSHIP_NOTICE } from "../guard/notice.js";
 import { buildChildEnv } from "./env.js";
 import { validateFinalOutput } from "./structured-output.js";
-import { FACTORY_ABORTED_SUBTYPE, type FactoryLimit, SessionResult, SessionRunInput, SessionRunner, StructuredOutput } from "./types.js";
+import { FACTORY_ABORTED_SUBTYPE, FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE, type FactoryLimit, SessionResult, SessionRunInput, SessionRunner, StructuredOutput } from "./types.js";
 
 /** Setting sources every factory session loads (design section 7, decision 2026-11-28). */
 export const SETTING_SOURCES: readonly ("project" | "user")[] = ["project", "user"];
@@ -16,6 +16,15 @@ export const SETTING_SOURCES: readonly ("project" | "user")[] = ["project", "use
  * so factory's own turn abort fires one model response later than that.
  */
 export const TURN_ABORT_SLACK = 1;
+
+/** Name of the SDK's synthetic tool whose input is the session's structured output. */
+export const STRUCTURED_OUTPUT_TOOL_NAME = "StructuredOutput";
+
+/**
+ * How long a session may go without a final result after returning its structured output before factory
+ * ends it. Background shell tasks keep the CLI from sending the result until they finish.
+ */
+export const STRUCTURED_OUTPUT_GRACE_MS = 60_000;
 
 /** Prefix of the first prompt line. */
 export const PROMPT_HEADER_PREFIX = "[factory]";
@@ -39,6 +48,30 @@ export interface SdkSessionRunnerDeps {
   /** Environment the child allowlist is taken from; defaults to process.env. */
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  /** Grace period after the structured output; defaults to STRUCTURED_OUTPUT_GRACE_MS. */
+  outputGraceMs?: number;
+  /** Kills a session child's whole process group; replaceable for tests. */
+  killProcessGroup?: (pid: number) => void;
+}
+
+/** SIGKILLs the process group the session child leads (it is spawned detached), background tasks included. */
+export function killChildProcessGroup(pid: number): void {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    // The group is already gone.
+  }
+}
+
+/** The structured output a StructuredOutput tool call carries, or undefined when the message has none. */
+function structuredOutputInput(message: SDKMessage): unknown {
+  if (message.type !== "assistant" || message.parent_tool_use_id !== null) return undefined;
+  const content = message.message?.content;
+  if (!Array.isArray(content)) return undefined;
+  for (const block of content) {
+    if (block.type === "tool_use" && block.name === STRUCTURED_OUTPUT_TOOL_NAME) return block.input;
+  }
+  return undefined;
 }
 
 export function buildPromptHeader(input: Pick<SessionRunInput, "taskId" | "step" | "title">): string {
@@ -78,6 +111,8 @@ function spawnWithPid(onPid: (pid: number) => void, onStderr: (data: string) => 
       cwd: options.cwd,
       env: options.env as NodeJS.ProcessEnv,
       stdio: ["pipe", "pipe", "pipe"],
+      // Its own process group, so one kill reaches the shell tasks the session started.
+      detached: true,
       signal: options.signal,
     });
     child.stderr.on("data", (chunk: Buffer) => onStderr(chunk.toString()));
@@ -106,12 +141,16 @@ export class SdkSessionRunner implements SessionRunner {
   private readonly query: QueryFn;
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => number;
+  private readonly outputGraceMs: number;
+  private readonly killProcessGroup: (pid: number) => void;
 
   constructor(deps: SdkSessionRunnerDeps) {
     this.store = deps.store;
     this.query = deps.query ?? (sdkQuery as unknown as QueryFn);
     this.env = deps.env ?? process.env;
     this.now = deps.now ?? Date.now;
+    this.outputGraceMs = deps.outputGraceMs ?? STRUCTURED_OUTPUT_GRACE_MS;
+    this.killProcessGroup = deps.killProcessGroup ?? killChildProcessGroup;
   }
 
   /** The SDK options for one step. Exposed for tests. */
@@ -172,10 +211,22 @@ export class SdkSessionRunner implements SessionRunner {
     let result: SDKResultMessage | null = null;
     let thrown: string | null = null;
     let stderrTail = "";
+    let childPid: number | null = null;
+    // Set once the session returned valid structured output; the grace timer ends the session if no result follows.
+    let earlyOutput: { value: T } | null = null;
+    let graceTimer: NodeJS.Timeout | undefined;
+    let endedAfterOutput = false;
+    let signalGraceExpired: () => void = () => {};
+    const graceExpired = new Promise<"grace">((resolve) => {
+      signalGraceExpired = () => resolve("grace");
+    });
 
     const options = this.buildOptions(input, abort, {
       spawnClaudeCodeProcess: spawnWithPid(
-        (pid) => store.recordSessionMetrics(stepId, { childPid: pid }),
+        (pid) => {
+          childPid = pid;
+          store.recordSessionMetrics(stepId, { childPid: pid });
+        },
         (data) => {
           stderrTail = (stderrTail + data).slice(-STDERR_TAIL_CHARS);
         },
@@ -191,7 +242,15 @@ export class SdkSessionRunner implements SessionRunner {
     let lastResponseId: string | null = null;
 
     try {
-      for await (const message of this.query({ prompt: stream, options })) {
+      const iterator = this.query({ prompt: stream, options })[Symbol.asyncIterator]();
+      for (;;) {
+        const next = await Promise.race([iterator.next(), graceExpired]);
+        if (next === "grace") {
+          void iterator.return?.().catch(() => {});
+          break;
+        }
+        if (next.done) break;
+        const message = next.value;
         if ("session_id" in message && typeof message.session_id === "string" && message.session_id !== sessionId) {
           sessionId = message.session_id;
           store.recordSessionMetrics(stepId, { sessionId });
@@ -219,30 +278,50 @@ export class SdkSessionRunner implements SessionRunner {
           // The first result answers /rename and is not the step's outcome.
           if (resultsSeen >= TITLED_RESULT_COUNT) result = messageResult;
         }
+        if (input.outputSchema && resultsSeen >= 1 && result === null && !earlyOutput) {
+          const candidate = structuredOutputInput(message);
+          const parsed = candidate === undefined ? undefined : input.outputSchema.safeParse(candidate);
+          if (parsed?.success) {
+            earlyOutput = { value: parsed.data };
+            graceTimer = setTimeout(() => {
+              endedAfterOutput = true;
+              signalGraceExpired();
+              abort.abort();
+              if (childPid !== null) this.killProcessGroup(childPid);
+            }, this.outputGraceMs);
+          }
+        }
       }
     } catch (e) {
       thrown = e instanceof Error ? e.message : String(e);
     } finally {
       finish();
       clearTimeout(timer);
+      clearTimeout(graceTimer);
       input.signal?.removeEventListener("abort", onCallerAbort);
     }
 
     const endedAt = this.now();
     const limit = limitHit as FactoryLimit | null;
     const aborted = callerAborted && !limit && result === null;
+    const keptOutput = endedAfterOutput && !limit && !aborted && result === null ? (earlyOutput as { value: T } | null) : null;
     const exitSubtype = limit
       ? `factory_${limit === "turns" ? "max_turns" : "wall_clock"}`
       : aborted
         ? FACTORY_ABORTED_SUBTYPE
-        : (result?.subtype ?? "error_no_result");
+        : keptOutput
+          ? FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE
+          : (result?.subtype ?? "error_no_result");
     const resultText = result && result.subtype === "success" ? result.result : null;
-    const isError = limit !== null || aborted || result === null || result.subtype !== "success" || result.is_error;
+    const isError =
+      limit !== null || aborted || (keptOutput === null && (result === null || result.subtype !== "success" || result.is_error));
     const error = limit
       ? `factory limit hit: ${limit}`
       : aborted
         ? "session aborted by factory"
-        : result === null
+        : keptOutput
+          ? null
+          : result === null
         ? (thrown ?? "query ended without a result message") + (stderrTail ? `\n${stderrTail}` : "")
         : result.subtype !== "success"
           ? (result.errors?.join("\n") || result.subtype)
@@ -267,7 +346,7 @@ export class SdkSessionRunner implements SessionRunner {
     store.recordSessionMetrics(stepId, metrics);
     store.updateStep(stepId, { endedAt, error });
 
-    let output: StructuredOutput<T> | undefined;
+    let output: StructuredOutput<T> | undefined = keptOutput ? { ok: true, value: keptOutput.value } : undefined;
     if (input.outputSchema && result && !limit) {
       output =
         result.subtype === "error_max_structured_output_retries"
