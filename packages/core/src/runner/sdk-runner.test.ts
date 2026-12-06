@@ -463,7 +463,7 @@ describe("structured output without a final result", () => {
           signal: params.options!.abortController!.signal,
         });
         child.on("error", () => {});
-        spawned.pid = child.pid;
+        spawned.pid = (child as unknown as { pid?: number }).pid;
         while (!existsSync(spawned.bgPidFile)) await new Promise((r) => setTimeout(r, 10));
       }
       yield init;
