@@ -3356,7 +3356,7 @@ describe("sync step", () => {
     // Own changes only: the verify prompt, the run diff and the evidence diffstat leave out what base brought in.
     expect(runner.verifyInputs[0]!.prompt).toContain("own.txt");
     expect(runner.verifyInputs[0]!.prompt).not.toContain("base.txt");
-    const diff = await diffRun({ mainCheckout: repo, branch: finished!.branch!, baseBranch: "main", baseSha: finished!.baseSha! });
+    const diff = await diffRun({ mainCheckout: repo, branch: finished!.branch!, targetBranch: "main", baseSha: finished!.baseSha! });
     expect(diff.files.map((f) => f.path)).toEqual(["own.txt"]);
     const diffstat = await readFile(join(evidenceOutputDir(home, run.id), "factory", "diffstat.txt"), "utf8");
     expect(diffstat).toContain("own.txt");

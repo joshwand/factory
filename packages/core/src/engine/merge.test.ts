@@ -180,6 +180,7 @@ async function awaitingRun(branchFiles: Record<string, string> = { "feature.txt"
     taskId: TASK_ID,
     runNumber: 1,
     baseBranch: "main",
+    targetBranch: "main",
   });
   for (const [file, content] of Object.entries(branchFiles)) await writeFile(join(wt.path, file), content);
   await commitAll(wt.path, "feature work");
@@ -512,7 +513,7 @@ describe("merge step: a restart during the merge finishes it once (TASK-64 AC7)"
   it("after the merge commit was made but before anything was recorded: no second merge commit, one close commit", async () => {
     const run = await awaitingRun();
     await approveRunState(run);
-    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", message: `Merge ${TASK_ID}: ${TASK_TITLE}` });
+    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", targetBranch: "main", message: `Merge ${TASK_ID}: ${TASK_TITLE}` });
     if (merged.status !== "merged") throw new Error("expected merged");
 
     const finished = await resume(run);
@@ -526,7 +527,7 @@ describe("merge step: a restart during the merge finishes it once (TASK-64 AC7)"
   it("after the merge and the close-out writes but before the close commit: one close commit, writes not repeated", async () => {
     const run = await awaitingRun();
     await approveRunState(run);
-    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", message: `Merge ${TASK_ID}` });
+    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", targetBranch: "main", message: `Merge ${TASK_ID}` });
     if (merged.status !== "merged") throw new Error("expected merged");
     store.appendEvent({ projectId: project.id, taskId: TASK_ID, kind: ENGINE_EVENT.merged, payload: { runId: run.id, mergeSha: merged.mergeSha, testsRan: false } });
     await backlog.setStatus(TASK_ID, TEST_STATUSES.done);
@@ -624,7 +625,7 @@ describe("merge step: errors refuse the merge instead of blocking the run", () =
     const finished = await approveAndWait(run);
     expect(finished.state).toBe(RUN_STATE.awaitingHuman);
     expect(refusal(run.id)).toMatchObject({ reason: "merge-failed" });
-    expect(refusal(run.id).detail).toContain("base kept moving");
+    expect(refusal(run.id).detail).toContain("main kept moving");
     expect(await mergeWorktrees()).toBe("");
 
     await rm(hook);
@@ -773,7 +774,7 @@ describe("merge step: records that the tests passed before base advances", () =>
     await commitAll(repo, "base moves");
     projectConfig = { verify: { tests: TESTS_PASS_ON_MERGED_TREE } };
     await newEngine().approveRun(run.id, ACTOR);
-    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", message: `Merge ${TASK_ID}: ${TASK_TITLE}` });
+    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", targetBranch: "main", message: `Merge ${TASK_ID}: ${TASK_TITLE}` });
     if (merged.status !== "merged") throw new Error("expected merged");
     store.appendEvent({
       projectId: project.id,
@@ -789,7 +790,7 @@ describe("merge step: records that the tests passed before base advances", () =>
   it("ignores a test record for a different merge commit", async () => {
     const run = await awaitingRun();
     await newEngine().approveRun(run.id, ACTOR);
-    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", message: `Merge ${TASK_ID}` });
+    const merged = await mergeRun({ mainCheckout: repo, factoryHome: home, branch: run.branch!, baseBranch: "main", targetBranch: "main", message: `Merge ${TASK_ID}` });
     if (merged.status !== "merged") throw new Error("expected merged");
     store.appendEvent({ projectId: project.id, taskId: TASK_ID, kind: ENGINE_EVENT.mergeTested, payload: { runId: run.id, mergeSha: "0".repeat(40), testLog: "merge/x.log" } });
     await resumeMerging(run);

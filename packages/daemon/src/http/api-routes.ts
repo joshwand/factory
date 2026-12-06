@@ -199,6 +199,8 @@ export interface RunSummary {
   state: string;
   outcome: string | null;
   branch: string | null;
+  /** The branch the run merges into; null until the worktree step stores it (the base branch then). */
+  targetBranch: string | null;
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question, so Approve is not offered. */
   openQuestion: boolean;
@@ -253,6 +255,7 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     state: run.state,
     outcome: run.outcome,
     branch: run.branch,
+    targetBranch: run.targetBranch,
     currentStepRole: steps.at(-1)?.role ?? null,
     openQuestion: hasReplyableQuestion(store, run),
     createdAt: run.createdAt,
@@ -474,13 +477,15 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (baseBranch === undefined) {
       throw new HttpError(STATUS.conflict, "project-unavailable", `project ${project.slug} could not be loaded`);
     }
-    if (!(await branchExists(project.mainPath, baseBranch))) {
-      throw new HttpError(STATUS.conflict, "base-branch-missing", `base branch ${baseBranch} not found`);
+    const targetBranch = run.targetBranch ?? baseBranch;
+    // A run with a fork point diffs from it, so the target branch itself is not read (a merged feature branch may be deleted).
+    if (!run.baseSha && !(await branchExists(project.mainPath, targetBranch))) {
+      throw new HttpError(STATUS.conflict, "base-branch-missing", `target branch ${targetBranch} not found`);
     }
     const diff = await diffRun({
       mainCheckout: project.mainPath,
       branch: run.branch ?? "",
-      baseBranch,
+      targetBranch,
       ...(run.baseSha ? { baseSha: run.baseSha } : {}),
       ...(!branchPresent && merged ? { headCommit: `${merged.mergeSha}${MERGED_BRANCH_PARENT}` } : {}),
     });
