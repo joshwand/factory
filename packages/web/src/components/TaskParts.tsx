@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, QuestionRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
-import { isActive } from "../lib/runs.js";
+import { isActive, stateLabel } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
 
@@ -71,7 +71,7 @@ export function RunFacts(props: { run: RunSummary; now: number; steps?: StepReco
       <dd>{runNumberLabel(run.runNumber, run.id)}</dd>
       <dt>State</dt>
       <dd>
-        <span className="chip chip-run">{run.state}</span>
+        <span className="chip chip-run">{stateLabel(run)}</span>
       </dd>
       <dt>Outcome</dt>
       <dd>{run.outcome ?? EMPTY_CELL}</dd>
@@ -109,7 +109,7 @@ export function RunsList(props: { runs: RunSummary[]; shownId: number | undefine
                 <Link to={runRoute(props.base, run.id)}>Run {run.runNumber}</Link>
                 {current ? <span className="chip chip-run">current</span> : null}
               </td>
-              <td>{run.state}</td>
+              <td>{stateLabel(run)}</td>
               <td>{run.outcome ?? EMPTY_CELL}</td>
               <td className="num">{formatCost(run.costUsd)}</td>
               <td>{formatTime(run.createdAt)}</td>

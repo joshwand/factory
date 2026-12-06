@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  DEFAULT_CONCURRENCY_LIMIT,
   DEFAULT_WEB_PORT,
   type RunEngine,
   type SessionRunner,
@@ -86,7 +87,9 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   try {
     const loaded = await loadGlobalConfig(home);
     if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
+    let concurrencyLimit = loaded.ok ? loaded.value.concurrencyLimit : DEFAULT_CONCURRENCY_LIMIT;
     engine = createEngine({
+      concurrencyLimit: () => concurrencyLimit,
       store,
       home,
       version,
@@ -121,6 +124,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;
+      if (result.value.concurrencyLimit !== concurrencyLimit) {
+        concurrencyLimit = result.value.concurrencyLimit;
+        engine?.kick();
+      }
       syncProjects(result.value, store, watchers, log, statusRegistry).catch((err: unknown) =>
         log.error("project sync failed", { error: (err as Error).message }),
       );
