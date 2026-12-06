@@ -45,7 +45,7 @@ architecture and workflow. Backlog is the execution and status source of truth.
   moves the task to In Progress, and moving the task to In Progress by hand while
   the plan waits counts as approval. Implement starts fresh from the approved
   plan's context list (decision-1, user, 2026-12-03; TASK-71 and its subtasks).
-- Planned: subtasks of a parent run on `feature/<parent-id>`; the parent's own run merges
+- Subtask runs target `feature/<parent-id>` (built in TASK-72.1; the parent's own run that merges the feature is TASK-72.2). Design: subtasks of a parent run on `feature/<parent-id>`; the parent's own run merges
   the feature into main once every subtask is Done. An opt-out label on the parent
   (configurable, default `no-feature-branch`) keeps its subtasks on main (decision-2,
   user, 2026-12-05; TASK-72).

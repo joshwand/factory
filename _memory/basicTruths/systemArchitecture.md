@@ -19,6 +19,19 @@ current round, and a restart resumes it. Round 1 keeps its evidence in the run's
 later rounds in `evidence/round-<n>/`. The fix loop and the sync step's conflict handling call `startRound`; send-back will, in a later task. The evidence folder's `evidence.md` (the file the web app shows) is the
 final round's bundle and links the earlier rounds.
 
+**Target branch** (TASK-72.1, decision-2): the worktree step resolves the run's target with
+`resolveTargetBranch` (`engine/target-branch.ts`): `feature/<parent id>` when the task has a parent
+without the `featureBranch.optOutLabel` label (exact match, default `no-feature-branch`), else base. It
+stores it in `runs.target_branch` (a run with none, from before the migration or before the worktree
+step, targets base). `createRunWorktree` creates the feature branch from base when missing. Sync, the
+conflict fix text, `diffRun`, `mergeRun` and `findMergeCommit` take the target; `baseBranch` is read only by
+the main-checkout guard, held backlog writes and `commitPaths`. For a non-base target `mergeRun` builds the
+merge in the temporary worktree and moves the branch with `git update-ref` expecting the tip it built on
+(rebuild up to `MAX_MERGE_BUILDS`), touches no checkout, and refuses with `target-checked-out` (naming the
+worktree) when any worktree has the branch checked out. Close-out still commits the task file on base. The
+run API returns `targetBranch`; the merge output, final summary, merged comment and `factory approve`
+name the branch. Not yet built: the parent's own run that merges the feature into its target (TASK-72.2).
+
 **Sync** (TASK-30): a `sync` step (role and run state `sync`) runs before every verify, in the round's
 stage order implement or fix, sync, verify, review, evidence. `RunEngine.sync` merges the base branch into
 the run branch in the worktree with `git merge --no-ff` (`git/sync.ts`), reruns the setup commands when the
