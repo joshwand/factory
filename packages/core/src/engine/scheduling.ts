@@ -7,7 +7,10 @@ export const PRIORITY_ORDER: readonly string[] = ["high", "medium", "low"];
 /** Where a run's task sorts when it has no ordinal. */
 const NO_ORDINAL = Number.POSITIVE_INFINITY;
 
-/** True while the run counts against the concurrency limits. */
+/**
+ * True while the run is in a mid-flight state. It decides a run's sort rank and which runs the restart
+ * override resumes; only runs the engine is processing count against the limits (see selectRunsToStart).
+ */
 export function isInFlight(run: Run): boolean {
   return RESUMABLE_RUN_STATES.includes(run.state);
 }

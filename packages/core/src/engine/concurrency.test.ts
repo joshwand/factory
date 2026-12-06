@@ -242,6 +242,28 @@ describe("RunEngine concurrency", () => {
     await engine.stop();
   });
 
+  it("drops the restart override after the first pass even when that pass starts nothing", async () => {
+    const a1 = queue(0, "TASK-1");
+    const a2 = queue(0, "TASK-2");
+    store.updateRun(a1.id, { state: RUN_STATE.awaitingHuman });
+    store.updateRun(a2.id, { state: RUN_STATE.awaitingHuman });
+    const engine = newEngine();
+    engine.start();
+    await engine.idle();
+    store.updateRun(a1.id, { state: RUN_STATE.implement });
+    store.updateRun(a2.id, { state: RUN_STATE.implement });
+    engine.kick();
+    await until(() => runner.open.size > 0, "one resumed run");
+    await new Promise((r) => setTimeout(r, 150));
+    expect(runner.open.size).toBe(1);
+    const first = [...runner.open.keys()][0]!;
+    const second = first === a1.id ? a2.id : a1.id;
+    runner.release(first);
+    await until(() => runner.open.has(second), "the other run after the slot freed");
+    runner.release(second);
+    await engine.stop();
+  });
+
   it("does not count awaiting-human or blocked runs against the limits", async () => {
     const waiting = queue(0, "TASK-1");
     const blocked = queue(0, "TASK-2");

@@ -385,13 +385,14 @@ export class RunEngine {
 
   /** The runs that may start now under the concurrency limits. */
   private async startableRuns(): Promise<Run[]> {
+    // The restart override applies to the first pass after start() only, even when that pass finds nothing to start.
+    const resumeAll = this.resumeAllPending;
+    this.resumeAllPending = false;
     const open = this.options.store.listOpenRuns();
     if (open.length === 0) return [];
     const ordered = this.orderedRuns(open).filter((run) => !this.active.has(run.id));
     if (ordered.length === 0) return [];
     const limits = await this.concurrencyLimits(open);
-    const resumeAll = this.resumeAllPending;
-    this.resumeAllPending = false;
     const perProject = new Map<number, number>();
     for (const id of this.active.keys()) {
       const projectId = this.options.store.getRun(id)?.projectId;
