@@ -81,3 +81,10 @@ The chat reply comes after the review section exists. It summarizes in a few lin
 and points to the task; it is not the record. Leave acceptance criteria unchecked
 for the user unless they say otherwise. Read `backlog instructions
 task-finalization` as soon as the work looks complete.
+
+## 5. Naming runs
+
+When talking to the user about a factory run, name it by task and run number, such as
+"TASK-72.1 run 1" (the same number as the run branch `factory/TASK-72.1-r1`). Never use
+the run's database id alone (`runs.id`, the number in `/api/runs/<id>`): the web app
+does not show it (user, 2026-12-06).
