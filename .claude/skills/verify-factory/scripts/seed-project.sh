@@ -38,7 +38,7 @@ trigger:
   assignee: "@factory"
   status: ready
 baseBranch: main
-models: { implement: $VF_AGENT_MODEL, review: claude-sonnet-4-5, fix: $VF_AGENT_MODEL }
+models: { implement: $VF_AGENT_MODEL, review: $VF_REVIEW_MODEL }
 budgets: { perRunUsd: $VF_PER_RUN_USD, perStepTurns: $VF_PER_STEP_TURNS, perStepMinutes: $VF_PER_STEP_MINUTES }
 YML
 backlog task create "Seed: write the intro" -s "To Do" --priority low >/dev/null

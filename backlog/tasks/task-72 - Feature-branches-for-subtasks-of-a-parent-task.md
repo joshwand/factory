@@ -4,7 +4,7 @@ title: Feature branches for subtasks of a parent task
 status: To Do
 assignee: []
 created_date: '2026-12-06T05:14:48Z'
-updated_date: '2026-12-06T05:18:09Z'
+updated_date: '2026-12-06T05:38:27Z'
 labels:
   - engine
   - web
@@ -42,4 +42,6 @@ Rollout order (2026-12-05):
 2. After TASK-72.1 merges, restart factoryd on the new build (factory restart) before handing over any TASK-71 subtask. A run queued by the old build for a subtask would run on main.
 3. Keep TASK-71 itself out of Up Next until TASK-72.2 is merged and factoryd restarted again; before that the daemon has no wait-for-subtasks rule and would run it as an ordinary task.
 4. Keep the main checkout on main throughout. Do not check out feature/TASK-71 there: factory pauses runs and holds backlog writes while the main checkout is off base, and TASK-72.1 refuses merges into a checked-out feature branch.
+
+2026-12-05 (user): once TASK-72 is done, and before TASK-71.2 is handed to factory, merge main into feature/TASK-71 once by hand in a temporary worktree so the TASK-71 subtasks start from current main.
 <!-- SECTION:NOTES:END -->

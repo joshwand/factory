@@ -47,6 +47,8 @@ export interface RunSummary {
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question; absent when the daemon predates the field. */
   openQuestion?: boolean;
+  /** 1-based place in the queue for a queued run; null or absent otherwise (absent when the daemon predates the field). */
+  queuePosition?: number | null;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;

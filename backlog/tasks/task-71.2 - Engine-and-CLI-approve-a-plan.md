@@ -4,7 +4,7 @@ title: 'Engine and CLI: approve a plan'
 status: To Do
 assignee: []
 created_date: '2026-12-05T20:45:04Z'
-updated_date: '2026-12-06T05:15:08Z'
+updated_date: '2026-12-06T05:38:27Z'
 labels:
   - engine
 dependencies:
@@ -43,3 +43,9 @@ decision-1: the operator approves the plan produced by the plan step (TASK-71.1)
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-05: do not hand over until feature/TASK-71 has had main merged in by hand after TASK-72 is done (see TASK-72 notes).
+<!-- SECTION:NOTES:END -->

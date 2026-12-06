@@ -61,3 +61,8 @@ export function sortRuns(runs: RunSummary[]): RunSummary[] {
     return activeDiff !== 0 ? activeDiff : b.createdAt - a.createdAt;
   });
 }
+
+/** The run's state for display; a queued run shows its place in the queue, such as "queued (#2)". */
+export function stateLabel(run: { state: string; queuePosition?: number | null }): string {
+  return run.state === "queued" && typeof run.queuePosition === "number" ? `${run.state} (#${run.queuePosition})` : run.state;
+}

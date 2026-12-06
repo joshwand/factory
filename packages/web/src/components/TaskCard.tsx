@@ -2,7 +2,7 @@ import { ApproveAction } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
 import { formatCost } from "../lib/format.js";
 import { priorityBadge } from "../lib/kanban.js";
-import { needsHuman } from "../lib/runs.js";
+import { needsHuman, stateLabel } from "../lib/runs.js";
 import type { TaskItem } from "../lib/types.js";
 import { Link } from "../lib/useRoute.js";
 
@@ -25,7 +25,7 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
       <div className="card-title">{task.title}</div>
       {run ? (
         <div className="card-run">
-          <span className={`chip ${waiting ? "chip-needs-you" : "chip-run"}`}>{run.state}</span>
+          <span className={`chip ${waiting ? "chip-needs-you" : "chip-run"}`}>{stateLabel(run)}</span>
           {run.currentStepRole ? <span className="muted">{`step: ${run.currentStepRole}`}</span> : null}
           <span className="muted">run {run.runNumber}</span>
           {run.targetBranch ? <span className="chip chip-target" title="Branch this run merges into">{`into ${run.targetBranch}`}</span> : null}

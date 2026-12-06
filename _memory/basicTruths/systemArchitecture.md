@@ -75,6 +75,14 @@ web app's `ApproveActions.tsx` shows Approve with a Confirm step on the task pag
 the merging state (or that it waits for the current run) and the outcome. The diff route shows a merged
 run whose branch was deleted from its merge commit's second parent.
 
+**Concurrency** (TASK-23): `RunEngine.drain` starts runs while limits allow: global `concurrencyLimit` (config.yml,
+default 3, applied live through a config subscription) and per-project `concurrencyLimit` (factory.yml, default 1).
+Only runs the engine is processing occupy slots. The first pass after `start()` resumes every mid-flight run whatever the
+limits; afterwards a run moved back into flight (reply, approve, send-back) and queued runs need a free slot, mid-flight first. Order is in `engine/scheduling.ts`: merging, mid-flight, then
+queued by task priority, ordinal and run id. Each run runs inside an `AsyncLocalStorage` scope holding its own
+`AbortController`; `stop()` aborts all of them. `processNext()` still processes one run ignoring limits (tests). Run
+summaries have `queuePosition`; the web app shows "queued (#N)".
+
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review`, so a restart keeps the count; 0 means no fix step), the engine calls
@@ -87,7 +95,7 @@ notes say the review still blocks and quote it.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
-  `projects` (paths), `webPort` (4747), `concurrencyLimit` (1), `models`, `budgets`.
+  `projects` (paths), `webPort` (4747), `concurrencyLimit` (3), `models`, `budgets`.
   A project is loaded from its main checkout: `factory.yml` at the root plus the
   Backlog.md config (its `auto_commit` is read into `LoadedProject.autoCommit`)
   found at `backlog.config.yml`, `backlog/config.yml` or

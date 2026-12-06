@@ -21,7 +21,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     `git/sync.ts` merges the run's target branch (base or feature branch) into a run worktree and reads merge state (conflicts, markers).
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
   - `runner/`: Agent SDK session runner.
-  - `engine/`: run state machine (`RunEngine`), one run at a time; `operator-question.ts`
+  - `engine/`: run state machine (`RunEngine`), runs processed concurrently under the global and per-project limits (selection and queue order in `scheduling.ts`, each run in an `AsyncLocalStorage` scope that holds its abort controller); `operator-question.ts`
     builds the in-process `factory` MCP server with the `ask_operator` tool.
   - `watcher/`: backlog `--watch` per project, task diffing, run trigger.
   - `guard/`: agent guardrails (PreToolUse deny hook with a verify mode that limits file tools to the

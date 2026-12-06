@@ -4,8 +4,10 @@ export const STATUS_ROLES = ["ready", "active", "review", "done"] as const;
 export const MODEL_ROLES = ["implement", "review"] as const;
 
 export const DEFAULT_WEB_PORT = 4747;
-// One run at a time until the user decides concurrency limits (design open question 1).
-export const DEFAULT_CONCURRENCY_LIMIT = 1;
+/** Runs in flight across all projects. */
+export const DEFAULT_CONCURRENCY_LIMIT = 3;
+/** Runs in flight in one project. */
+export const DEFAULT_PROJECT_CONCURRENCY_LIMIT = 1;
 export const DEFAULT_BASE_BRANCH = "main";
 export const DEFAULT_TRIGGER_ASSIGNEE = "@factory";
 
@@ -129,6 +131,7 @@ export const projectConfigSchema = z.object({
     .prefault({}),
   baseBranch: z.string().min(1).default(DEFAULT_BASE_BRANCH),
   featureBranch: featureBranchSchema.prefault({}),
+  concurrencyLimit: z.number().int().positive().default(DEFAULT_PROJECT_CONCURRENCY_LIMIT),
   models: modelsSchema.optional(),
   budgets: budgetsSchema.partial().optional(),
   review: z.object({ maxFixRounds: z.number().int().min(0).default(2) }).prefault({}),
