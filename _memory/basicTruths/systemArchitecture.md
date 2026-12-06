@@ -158,14 +158,27 @@ notes say the review still blocks and quote it.
   own wall-clock limit and a turn limit (SDK limit + 1) abort the query. Factory counts a turn as one model response: the SDK sends one assistant message per content block, so consecutive top-level assistant messages sharing a `message.id` count once (a message with no id counts once). Metrics come
   from the result message, tokens summed over `modelUsage`. The runner never sets a
   step's state; the engine owns it. A structured-output step uses extra turns for
-  the output tool call.
+  the output tool call. When the session has made a schema-valid `StructuredOutput` tool
+  call after the rename result and no final result follows within
+  `STRUCTURED_OUTPUT_GRACE_MS` (30 s; background shell tasks keep the CLI from sending the
+  result), the runner SIGKILLs the child, its process group and every descendant (the
+  child is spawned `detached`; descendants come from the process table, read before
+  anything dies), then aborts the query and returns the step as successful with that output,
+  `exitSubtype: factory_ended_after_output` (`FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE`) and no
+  limit. The engine logs it (`endedAfterOutputLog`) and appends `ENDED_AFTER_OUTPUT_NOTE` to
+  the step's task notes. A result that arrives in time, a schema-invalid output, a limit
+  or a caller abort leave the normal paths unchanged. State is per session, so
+  concurrent runs do not affect each other.
 - **factoryd and CLI** (`packages/daemon`): `factory start [--detach]|stop|restart`, `projects
   add|list|remove`, `worktrees prune [--max-age]`, `reply <run-id> <text...>` (a lone `-` as the text
   reads the reply from stdin). State is `FACTORY_HOME/state.db`;
   `factoryd.json` {pid, version, startedAt, port, token} is written atomically and a second start
   is refused while a live factoryd holds it (pid alive and `ps` command line matches
   factoryd). The version is the factory repo's short git sha (+`-dirty`), resolved
-  at start. SIGTERM/SIGINT mark running steps interrupted (keeping their child pid),
+  at start. At start, after the instance file is acquired (so no other live factoryd owns
+  the home) and before orphan cleanup and the engine, every step row still `running` is marked
+  interrupted (keeping its child pid), so `state.db` never shows a running step without a live
+  factoryd; run states are left for the engine to resume. SIGTERM/SIGINT mark running steps interrupted (keeping their child pid),
   run registered shutdown callbacks within 10 s, remove `factoryd.json` and exit. On
   start, interrupted or running steps' child pids are signalled only if alive and the
   command line is the SDK's claude binary (`claude-agent-sdk` and
@@ -187,14 +200,16 @@ notes say the review still blocks and quote it.
   the child exits first, or 60 s pass (`DEFAULT_DETACH_STARTUP_TIMEOUT_MS`; the child is
   then sent SIGTERM), it fails with the last 20 lines of `factoryd.out` and
   `factoryd.log`. `factory restart [--now] [--wait-timeout <duration>]` (`restart.ts`)
-  reads `factoryd.json`: with none, or a stale one (reported), it only starts detached.
+  reads `factoryd.json`: with none, or a stale one (reported), it only starts detached
+  (`listActiveWork` is not consulted for a home with no live factoryd).
   For a live factoryd, unless `--now`, it opens `state.db` read-only through core's
   `openDatabaseReadOnly` (never creates the file, never migrates, so a newer build on disk
   does not migrate the database under the running daemon) and polls every 2 s with
   `listActiveWork` until no step is in state `running` and no run is in a mid-flight state
   (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, fix, verify, review, evidence), so a
   run between two steps is not interrupted. It prints the work it waits for (run id, task,
-  and step role or `run state <state>`) once and a "still waiting" line each minute; after
+  and step role or `run state <state>`) once and a "still waiting" line each minute; if the
+  factoryd it waits on exits meanwhile it says so and goes on to start the new instance; after
   the timeout (default 30m) it fails naming them and mentioning `--now`, leaving factoryd
   running. A missing or unreadable `state.db`, or a schema version outside 1 to this
   build's migration count, fails the restart with a message. A queued run can still start
