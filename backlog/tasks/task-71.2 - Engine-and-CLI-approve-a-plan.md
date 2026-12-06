@@ -4,10 +4,12 @@ title: 'Engine and CLI: approve a plan'
 status: To Do
 assignee: []
 created_date: '2026-12-05T20:45:04Z'
+updated_date: '2026-12-06T05:15:08Z'
 labels:
   - engine
 dependencies:
   - TASK-71.1
+  - TASK-72.1
 references:
   - _memory/knowledgeBase/designs/factory-design.md
 parent_task_id: TASK-71

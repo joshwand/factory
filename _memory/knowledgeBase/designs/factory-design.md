@@ -390,6 +390,24 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   data, sets the task `done`, commits the task file alone as `Close TASK-N` (decision
   2026-12-03), removes the worktree and branch and marks the run `done`. Progress events make
   a restart mid-merge finish without a second merge or close commit.
+- **Feature branches** (planned, decision-2, user, 2026-12-05; TASK-72): a task's target
+  branch is `feature/<parent-id>` when it has a parent without the opt-out label
+  (`featureBranch.optOutLabel` in `factory.yml`, default `no-feature-branch`), otherwise base.
+  A parent's own target follows the same rule from its parent, so a nested feature merges
+  into the feature above it. The worktree step resolves the target, stores it on the run and
+  creates the feature branch from base if it does not exist. A subtask run branches from,
+  syncs with, diffs against and merges into its target. Approve builds the merge in a
+  temporary worktree and moves the feature branch with a compare-and-set ref update
+  (rebuilding if it moved); it refuses when the feature branch is checked out in any
+  worktree. Task files are still written and committed on base in the main checkout, so a
+  subtask shows Done while its code is only on the feature branch. The feature branch takes
+  in base only during the parent's run: a parent handed to factory waits until every subtask
+  is Done or archived, then its run (no implement or plan step) branches from the feature
+  tip, syncs its own target into the run branch, verifies and reviews the combined diff, and
+  waits for Approve, which merges into the target, closes the parent and deletes the feature
+  branch when its tip is in the merge. A conflict or blocking review in that run starts a fix
+  round whose fix session starts fresh, since there is no implement session to resume.
+  Membership comes from the Backlog parent link only; the plan step does not choose a branch.
 - **Operator questions**: any agent step can stop and ask the operator a
   question or raise an issue (user requirement, 2026-11-28), through a small
   factory-provided MCP tool (`ask_operator`) that records the question and tells

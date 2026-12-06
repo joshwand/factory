@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-05T20:45:03Z'
-updated_date: '2026-12-06T05:01:05Z'
+updated_date: '2026-12-06T05:15:09Z'
 labels:
   - engine
 dependencies: []
@@ -154,6 +154,8 @@ Failing: DoD 1, DoD 2, check 4
 Run page: http://127.0.0.1:4747/p/factory/t/TASK-71.1?run=22
 
 Merged by hand into the task-71 feature branch (merge 6c15cbe), not main, at the user request (2026-12-05), so the running factoryd keeps the old flow until plan approval (TASK-71.2) exists. The merged tree is identical to the verified run branch factory/TASK-71.1-r1, whose verify step reran pnpm -r test (exit 0). DoD 1 and 2 were marked fail in the evidence only because the verifier cited no artifact file (TASK-63); the run branch diff changes systemArchitecture.md, repoStructure.md and factory-design.md.
+
+2026-12-05: the task-71 branch was renamed to feature/TASK-71 to match the feature branch naming in decision-2 (TASK-72).
 <!-- SECTION:NOTES:END -->
 
 ## Comments
