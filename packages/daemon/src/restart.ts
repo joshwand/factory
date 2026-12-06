@@ -52,11 +52,17 @@ function describeActiveWork(work: ActiveWork[]): string[] {
 
 /**
  * Polls state.db through a read-only connection (never created, never migrated) until no
- * step is running and no run is in a mid-flight state. Writes what it waits for once, then
+ * step is running and no run is in a mid-flight state, or until the factoryd it waits on is gone
+ * (nothing is left to finish the work, so waiting longer is pointless). Writes what it waits for once, then
  * a progress line every progress interval; throws RestartError when the timeout passes or
  * the database cannot be read.
  */
-async function waitForIdle(options: RestartOptions, write: (line: string) => void): Promise<void> {
+async function waitForIdle(
+  options: RestartOptions,
+  info: InstanceInfo,
+  isLive: (info: InstanceInfo) => Promise<boolean>,
+  write: (line: string) => void,
+): Promise<"idle" | "exited"> {
   const timeoutMs = options.waitTimeoutMs ?? DEFAULT_RESTART_WAIT_TIMEOUT_MS;
   const pollMs = options.pollMs ?? DEFAULT_IDLE_POLL_MS;
   const progressMs = options.progressIntervalMs ?? DEFAULT_PROGRESS_INTERVAL_MS;
@@ -74,16 +80,23 @@ async function waitForIdle(options: RestartOptions, write: (line: string) => voi
   }
   try {
     const started = Date.now();
+    const exited = async (): Promise<boolean> => {
+      if (await isLive(info)) return false;
+      write(`factoryd (pid ${info.pid}) is no longer running; not waiting for its work; starting a new one`);
+      return true;
+    };
+    if (await exited()) return "exited";
     let running = describeActiveWork(listActiveWork(db));
-    if (running.length === 0) return;
+    if (running.length === 0) return "idle";
     write(`waiting for running work to finish before restarting (--${RESTART_NOW_FLAG} skips the wait): ${running.join(", ")}`);
     let nextProgress = started + progressMs;
     for (;;) {
       await new Promise((r) => setTimeout(r, pollMs));
+      if (await exited()) return "exited";
       running = describeActiveWork(listActiveWork(db));
       if (running.length === 0) {
         write(`no work running after ${formatElapsed(Date.now() - started)}; restarting`);
-        return;
+        return "idle";
       }
       const now = Date.now();
       if (now - started >= timeoutMs) {
@@ -109,7 +122,8 @@ function startedLine(result: DetachResult): string {
 /**
  * `factory restart [--now] [--wait-timeout <duration>]`: waits until no work is running
  * (unless now), stops the running factoryd through factoryd.json and starts a detached one
- * from the CLI build on disk. With no factoryd.json, or a stale one, it only starts. Returns
+ * from the CLI build on disk. With no factoryd.json, or a stale one, it only starts; the same
+ * when the factoryd it waits on exits during the wait. Returns
  * the final line; throws RestartError when the wait times out or the old factoryd does not stop.
  */
 export async function runRestart(options: RestartOptions): Promise<string> {
@@ -128,7 +142,7 @@ export async function runRestart(options: RestartOptions): Promise<string> {
     return startedLine(await start(home));
   }
 
-  if (!options.now) await waitForIdle(options, write);
+  if (!options.now && (await waitForIdle(options, info, isLive, write)) === "exited") return startedLine(await start(home));
   const stopped = await stopInstance(home, options.stop);
   if (stopped.status === "timeout") {
     throw new RestartError(

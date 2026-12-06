@@ -152,6 +152,32 @@ describe("factory restart", () => {
     expect((await readInstance(home))!.pid).toBe(old.pid);
   });
 
+  it("stops waiting when the factoryd it waits on exits, says so and starts the new instance", async () => {
+    const old = await startFixture(home, "v1");
+    const { runId } = seedActiveRun();
+    setTimeout(() => process.kill(old.pid, "SIGKILL"), 300);
+    const start = vi.fn(startV2);
+    const started = Date.now();
+    const line = await runRestart({ home, start, write, pollMs: TEST_POLL_MS, waitTimeoutMs: 20_000 });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(lines[0]).toBe(`waiting for running work to finish before restarting (--now skips the wait): run ${runId} (TASK-1, implement)`);
+    expect(lines.at(-1)).toBe(`factoryd (pid ${old.pid}) is no longer running; not waiting for its work; starting a new one`);
+    const info = await readInstance(home);
+    expect(line).toBe(`started factoryd v2 (pid ${info!.pid}), port ${info!.port}`);
+  });
+
+  it("does not look at running work when no live factoryd owns the home", async () => {
+    createStateDb();
+    seedActiveRun();
+    const dead = await spawnIdle("factoryd");
+    dead.kill("SIGKILL");
+    await waitForExit(dead);
+    await writeInstanceAtomic(home, { pid: dead.pid as number, version: "old", startedAt: "2026-01-01T00:00:00Z" });
+    await runRestart({ home, start: startV2, write, waitTimeoutMs: 100 });
+    expect(lines).toEqual([`factoryd.json names pid ${dead.pid}, which is not a running factoryd; starting a new one`]);
+  });
+
   it("waits for a run between steps (mid-flight state, no running step)", async () => {
     const old = await startFixture(home, "v1");
     const { runId, finish } = seedActiveRun({ betweenSteps: true });
