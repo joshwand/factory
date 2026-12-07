@@ -38,6 +38,8 @@ export interface Run {
   branch: string | null;
   worktreePath: string | null;
   baseSha: string | null;
+  /** The branch the run starts from and merges into; null until the worktree step stores it (a run past that step with none targets base). */
+  targetBranch: string | null;
   factoryVersion: string;
   createdAt: EpochMs;
   updatedAt: EpochMs;
@@ -56,7 +58,7 @@ export interface NewRun {
   baseSha?: string;
 }
 
-export type RunPatch = Partial<Pick<Run, "state" | "branch" | "worktreePath" | "baseSha" | "outcome" | "round">>;
+export type RunPatch = Partial<Pick<Run, "state" | "branch" | "worktreePath" | "baseSha" | "targetBranch" | "outcome" | "round">>;
 
 export interface Step {
   id: number;
@@ -265,6 +267,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   branch: "branch",
   worktreePath: "worktree_path",
   baseSha: "base_sha",
+  targetBranch: "target_branch",
   outcome: "outcome",
   round: "round",
 };
@@ -303,6 +306,7 @@ function toRun(r: Row): Run {
     branch: r.branch as string | null,
     worktreePath: r.worktree_path as string | null,
     baseSha: r.base_sha as string | null,
+    targetBranch: r.target_branch as string | null,
     factoryVersion: r.factory_version as string,
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,

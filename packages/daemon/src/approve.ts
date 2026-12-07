@@ -50,12 +50,12 @@ export function describeRefusal(runId: number, merge: Extract<MergeStepOutput, {
   const lines = [`run ${runId} was not merged: ${merge.reason}`, merge.detail];
   if (merge.files && merge.files.length > 0) lines.push(`files:`, ...merge.files.map((f) => `  ${f}`));
   if (merge.testLog) lines.push(`test log: ${merge.testLog} (in the run's evidence folder)`);
-  lines.push(`the run is awaiting you again; approve again to retry against the current base`);
+  lines.push(`the run is awaiting you again; approve again to retry against the current target branch`);
   return lines.join("\n");
 }
 
 function describeMerged(runId: number, merge: Extract<MergeStepOutput, { status: "merged" }>, outcome: string | null | undefined): string {
-  const lines = [`run ${runId} merged: merge commit ${merge.mergeSha}`];
+  const lines = [`run ${runId} merged into ${merge.targetBranch ?? "the base branch"}: merge commit ${merge.mergeSha}`];
   lines.push(merge.closeSha ? `close commit ${merge.closeSha}` : "no close commit was made");
   if (merge.testsRan) lines.push(`merge-time tests ran${merge.testLog ? ` (log: ${merge.testLog})` : ""}`);
   if (merge.closeOutProblems && merge.closeOutProblems.length > 0) lines.push(`close-out had problems; run outcome: ${outcome ?? "none recorded"}`);

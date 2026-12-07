@@ -18,6 +18,7 @@ function run(id: number, state: string, projectId = 1): Run {
     updatedAt: id,
     outcome: null,
     round: 1,
+    targetBranch: null,
   };
 }
 

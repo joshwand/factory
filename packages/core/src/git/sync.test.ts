@@ -32,7 +32,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-const sync = () => mergeBaseIntoBranch({ worktreePath: worktree, baseBranch: "main", message: "Merge main" });
+const sync = () => mergeBaseIntoBranch({ worktreePath: worktree, targetBranch: "main", message: "Merge main" });
 
 describe("mergeBaseIntoBranch", () => {
   it("reports unchanged when base has nothing new, even when the branch has its own commits", async () => {
@@ -75,6 +75,7 @@ describe("approve-time check after a sync (TASK-64 merge step)", () => {
     factoryHome: home,
     branch,
     baseBranch: "main",
+    targetBranch: "main",
     message: "Merge run",
     checkMerged: async (): Promise<MergeCheckResult> => {
       checks.push("ran");

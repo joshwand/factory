@@ -165,4 +165,7 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE steps ADD COLUMN auth_source TEXT;
   `,
+  `
+  ALTER TABLE runs ADD COLUMN target_branch TEXT;
+  `,
 ];
