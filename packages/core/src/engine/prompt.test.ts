@@ -6,7 +6,9 @@ import {
   ASK_OPERATOR_INSTRUCTION,
   buildImplementPrompt,
   buildVerifyPrompt,
+  LEAVE_LIVE_DEMO_INSTRUCTION,
   NO_BACKGROUND_INSTRUCTION,
+  USE_SUBAGENTS_INSTRUCTION,
   capDiff,
   devServerRestartedNote,
   type VerifyPromptInput,
@@ -149,5 +151,23 @@ describe("background command instruction", () => {
     expect(buildImplementPrompt(task, EVIDENCE_DIR)).toContain(NO_BACKGROUND_INSTRUCTION);
     expect(buildVerifyPrompt(input())).toContain(NO_BACKGROUND_INSTRUCTION);
     expect(NO_BACKGROUND_INSTRUCTION).toContain("stop every background command");
+  });
+});
+
+describe("implement turn-saving instructions", () => {
+  it("tells the agent to save check output and leave live demos to the verify step", () => {
+    expect(buildImplementPrompt(task, EVIDENCE_DIR)).toContain(LEAVE_LIVE_DEMO_INSTRUCTION);
+    expect(buildVerifyPrompt(input())).not.toContain(LEAVE_LIVE_DEMO_INSTRUCTION);
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("save their output as evidence");
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("verify-factory");
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("Leave live demonstrations");
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("can only be checked that way");
+  });
+
+  it("tells the agent to delegate side work to subagents", () => {
+    expect(buildImplementPrompt(task, EVIDENCE_DIR)).toContain(USE_SUBAGENTS_INSTRUCTION);
+    expect(buildVerifyPrompt(input())).not.toContain(USE_SUBAGENTS_INSTRUCTION);
+    expect(USE_SUBAGENTS_INSTRUCTION).toContain("subagents");
+    expect(USE_SUBAGENTS_INSTRUCTION).toContain("planning, editing and committing");
   });
 });

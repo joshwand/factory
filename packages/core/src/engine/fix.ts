@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { FIX_SOURCE, type FixSource } from "./constants.js";
-import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
+import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
 
 /** The text a fix step acts on and where it came from; a send-back comment from a human uses the same shape. */
 export interface FixInput {
@@ -64,6 +64,8 @@ export function buildFixPrompt(input: FixPromptInput): string {
     `${IMPLEMENT_COMMIT_INSTRUCTION} Commit the fixes of this round before you finish.`,
     ASK_OPERATOR_INSTRUCTION,
     NO_BACKGROUND_INSTRUCTION,
+    LEAVE_LIVE_DEMO_INSTRUCTION,
+    USE_SUBAGENTS_INSTRUCTION,
     "",
     evidenceInstruction(input.evidenceDir),
     "",
