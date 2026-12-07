@@ -1,10 +1,11 @@
 ---
 id: TASK-59
 title: Retry a blocked run by resuming it in its existing worktree
-status: To Do
-assignee: []
+status: Up Next
+assignee:
+  - '@factory'
 created_date: '2026-12-02T08:14:35Z'
-updated_date: '2026-12-07T08:42:07Z'
+updated_date: '2026-12-07T08:43:55Z'
 labels:
   - engine
   - web

@@ -1,9 +1,11 @@
 ---
 id: TASK-76
 title: 'Implement prompt: leave the live demo to verify, use subagents for side work'
-status: To Do
-assignee: []
+status: Up Next
+assignee:
+  - '@factory'
 created_date: '2026-12-07T08:42:07Z'
+updated_date: '2026-12-07T08:43:55Z'
 labels:
   - engine
 dependencies: []
