@@ -239,7 +239,8 @@ export class SdkSessionRunner implements SessionRunner {
     };
     if (input.signal?.aborted) onCallerAbort();
     input.signal?.addEventListener("abort", onCallerAbort, { once: true });
-    const timer = setTimeout(() => stop("wall_clock"), input.limits.wallClockMs);
+    // When the wall clock fires after valid structured output, factory keeps that output and ends the session the way the grace period would.
+    const timer = setTimeout(() => (earlyOutput && result === null ? endAfterOutput() : stop("wall_clock")), input.limits.wallClockMs);
 
     let sessionId: string | null = input.resumeSessionId ?? null;
     let turns = 0;
@@ -251,6 +252,14 @@ export class SdkSessionRunner implements SessionRunner {
     let earlyOutput: { value: T } | null = null;
     let graceTimer: NodeJS.Timeout | undefined;
     let endedAfterOutput = false;
+    // Ends the session after its output: kill before aborting, because the abort ends the child and its tasks would then be reparented out of reach.
+    const endAfterOutput = (): void => {
+      if (endedAfterOutput) return;
+      endedAfterOutput = true;
+      if (childPid !== null) this.killProcessGroup(childPid);
+      signalGraceExpired();
+      abort.abort();
+    };
     let signalGraceExpired: () => void = () => {};
     const graceExpired = new Promise<"grace">((resolve) => {
       signalGraceExpired = () => resolve("grace");
@@ -313,18 +322,13 @@ export class SdkSessionRunner implements SessionRunner {
           // The first result answers /rename and is not the step's outcome.
           if (resultsSeen >= TITLED_RESULT_COUNT) result = messageResult;
         }
-        if (input.outputSchema && resultsSeen >= 1 && result === null && !earlyOutput) {
+        if (input.outputSchema && resultsSeen >= 1 && result === null) {
           const candidate = structuredOutputInput(message);
           const parsed = candidate === undefined ? undefined : input.outputSchema.safeParse(candidate);
           if (parsed?.success) {
+            // A later valid call replaces an earlier one; the grace period runs from the first.
             earlyOutput = { value: parsed.data };
-            graceTimer = setTimeout(() => {
-              endedAfterOutput = true;
-              // Kill before aborting: the abort signal ends the child, and its tasks would then be reparented out of reach.
-              if (childPid !== null) this.killProcessGroup(childPid);
-              signalGraceExpired();
-              abort.abort();
-            }, this.outputGraceMs);
+            graceTimer ??= setTimeout(endAfterOutput, this.outputGraceMs);
           }
         }
       }

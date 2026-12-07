@@ -20,7 +20,7 @@ export const FACTORY_ABORTED_SUBTYPE = "factory_aborted";
 
 /**
  * exitSubtype of a session that returned its structured output but sent no final result within the grace
- * period, so factory ended it (and its background tasks) and kept the output.
+ * period (or the wall-clock limit fired in that window), so factory ended it (and its background tasks) and kept the output.
  */
 export const FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE = "factory_ended_after_output";
 

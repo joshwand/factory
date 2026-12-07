@@ -495,6 +495,40 @@ describe("structured output without a final result", () => {
     expect(() => process.kill(spawned.pid!, 0)).toThrow();
   });
 
+  it("keeps the output and reports factory_ended_after_output when the wall clock fires during the grace period", async () => {
+    const value = { verdict: "pass", notes: "ok" };
+    const killed: number[] = [];
+    const started = Date.now();
+    const out = await new SdkSessionRunner({
+      store,
+      query: holdingQuery(value),
+      env: {},
+      outputGraceMs: 60_000,
+      killProcessGroup: (pid) => killed.push(pid),
+    }).run(input({ outputSchema, limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 150 } }));
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(out).toMatchObject({ exitSubtype: "factory_ended_after_output", limitHit: null, isError: false, error: null, output: { ok: true, value } });
+    expect(store.listStepsInState("running")[0]!.exitSubtype).toBe("factory_ended_after_output");
+  });
+
+  it("keeps the latest valid structured output when the session returns it more than once", async () => {
+    const first = { verdict: "fail", notes: "first" };
+    const second = { verdict: "pass", notes: "second" };
+    const query: QueryFn = async function* (params) {
+      const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      yield init;
+      yield renameResult();
+      yield outputCall(first);
+      yield outputCall({ verdict: 1 });
+      yield outputCall(second);
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+    };
+    const out = await new SdkSessionRunner({ store, query, env: {}, outputGraceMs: GRACE_MS }).run(input({ outputSchema }));
+    expect(out).toMatchObject({ exitSubtype: "factory_ended_after_output", output: { ok: true, value: second } });
+  });
+
   it("does not end the session when the structured output fails the schema", async () => {
     const out = await new SdkSessionRunner({ store, query: holdingQuery({ verdict: 1 }), env: {}, outputGraceMs: GRACE_MS }).run(
       input({ outputSchema, limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 200 } }),
