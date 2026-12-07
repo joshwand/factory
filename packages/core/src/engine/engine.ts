@@ -81,6 +81,7 @@ import {
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
   ENDED_AFTER_OUTPUT_NOTE,
+  VERIFY_SESSION_NOTE_HEADING,
   endedAfterOutputLog,
   TRANSCRIPT_MTIME_SLACK_MS,
   UNKNOWN_SESSION_ID,
@@ -1137,6 +1138,13 @@ export class RunEngine {
           const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
           let reportError: unknown;
           if (outcome.kind === "result") {
+            if (outcome.result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE) {
+              try {
+                await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(VERIFY_SESSION_NOTE_HEADING, outcome.result));
+              } catch (err) {
+                this.options.log?.(`could not append the verify session note to ${run.taskId} for run ${runId}: ${describe(err)}`);
+              }
+            }
             try {
               await this.recordVerifyOutcome(step, outcome.result, ctx);
             } catch (err) {

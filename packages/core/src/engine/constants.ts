@@ -429,3 +429,6 @@ export const ENDED_AFTER_OUTPUT_NOTE =
 /** Log line for the same event. */
 export const endedAfterOutputLog = (stepRole: string, runId: number): string =>
   `run ${runId}: ${stepRole} session ended by factory after it returned its output (no final result in the grace period)`;
+
+/** First line of the task note a verify session adds when factory ended it after its output. */
+export const VERIFY_SESSION_NOTE_HEADING = "Verify session:";

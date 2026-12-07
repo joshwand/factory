@@ -2034,6 +2034,22 @@ describe("verify step", () => {
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
   });
 
+  it("says in the task notes when factory ended the verify session after its output", async () => {
+    queue("TASK-V1E");
+    const logged: string[] = [];
+    const inner = verifySession();
+    const runner = new FakeRunner(implementWithCommit, async (input) => ({
+      ...(await inner(input)),
+      exitSubtype: "factory_ended_after_output",
+      resultText: null,
+    }));
+    const finished = await engine(runner, {}, undefined, (m) => logged.push(m)).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(logged.some((l) => l.includes("verify session ended by factory after it returned its output"))).toBe(true);
+    const note = backlog.notes.find((n) => n.text.startsWith("Verify session:"));
+    expect(note?.text).toContain("The session was ended by factory after it returned its output");
+  });
+
   it("uses models.verify when set and falls back to the implement model otherwise", async () => {
     const withVerify = new FakeRunner(undefined, verifySession());
     queue("TASK-V2");
