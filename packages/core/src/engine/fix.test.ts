@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { RESUMABLE_RUN_STATES, ASKABLE_STEP_ROLES, RUN_STATE, RUN_STATE_FOR_ROLE, STEP_ROLE } from "./constants.js";
 import { buildFixPrompt, fixSummarySchema, formatFixNotes, formatMissingFixNotes } from "./fix.js";
-import { NO_BACKGROUND_INSTRUCTION } from "./prompt.js";
+import { LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION } from "./prompt.js";
 import { conflictFixText } from "./sync.js";
 import { formatEvidenceNotes, reviewStandingLine } from "./evidence.js";
 
@@ -18,6 +18,8 @@ describe("buildFixPrompt", () => {
     expect(prompt).toContain("`changed`");
     expect(prompt).toContain("ask_operator");
     expect(prompt).toContain(NO_BACKGROUND_INSTRUCTION);
+    expect(prompt).toContain(LEAVE_LIVE_DEMO_INSTRUCTION);
+    expect(prompt).toContain(USE_SUBAGENTS_INSTRUCTION);
     expect(prompt).not.toContain("human reviewer");
   });
 

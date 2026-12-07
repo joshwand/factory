@@ -536,6 +536,7 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   session's process tree, keeps the output and records exit subtype
   `factory_ended_after_output`; the step notes say the session was ended after its output.
   Implement, fix and verify prompts tell the agent not to leave background commands running.
+  Implement and fix prompts also tell the agent to leave live app demonstrations to the verify step unless a criterion can only be checked that way while coding, and to delegate broad searches and side work to subagents (TASK-76); only top-level responses count against the step turn limit.
 - Recorded per session: session id, model, start/end, `num_turns`, `duration_ms`,
   `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
   (the top-level `usage` can be all zeros, as on a budget stop). With CLI
