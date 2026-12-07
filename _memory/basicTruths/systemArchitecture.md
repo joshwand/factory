@@ -166,7 +166,7 @@ notes say the review still blocks and quote it.
   anything dies), then aborts the query and returns the step as successful with that output,
   `exitSubtype: factory_ended_after_output` (`FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE`) and no
   limit. The engine logs it (`endedAfterOutputLog`) and appends `ENDED_AFTER_OUTPUT_NOTE` to
-  the step's task notes. A result that arrives in time, a schema-invalid output, a limit
+  the step's task notes. A wall-clock limit that fires after valid output ends the session the same way (output kept, same subtype, no limit hit); a later valid output call replaces an earlier one. A result that arrives in time, a schema-invalid output, a turn limit
   or a caller abort leave the normal paths unchanged. State is per session, so
   concurrent runs do not affect each other.
 - **factoryd and CLI** (`packages/daemon`): `factory start [--detach]|stop|restart`, `projects
