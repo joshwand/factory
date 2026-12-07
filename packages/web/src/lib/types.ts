@@ -42,6 +42,8 @@ export interface RunSummary {
   state: string;
   outcome: string | null;
   branch: string | null;
+  /** The branch the run merges into (a feature branch for a subtask); null before the worktree step stores it, and absent when the daemon predates the field. */
+  targetBranch?: string | null;
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question; absent when the daemon predates the field. */
   openQuestion?: boolean;
@@ -168,11 +170,12 @@ export type MergeRefusalReason =
   | "main-not-on-base"
   | "local-changes"
   | "uncommitted-changes"
+  | "target-checked-out"
   | "merge-failed";
 
 /** What the merge step saved: a merge, or a refusal that leaves the run awaiting the human. */
 export type MergeOutput =
-  | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string; closeOutProblems?: string[] }
+  | { status: "merged"; mergeSha: string; targetBranch?: string; closeSha: string | null; testsRan: boolean; testLog?: string; closeOutProblems?: string[] }
   | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
 
 /** Response of GET /api/runs/:id. */

@@ -73,6 +73,26 @@ describe("migrations", () => {
     expect(store.createRun({ projectId: 1, taskId: "TASK-2", state: "queued", factoryVersion: "abc" }).round).toBe(1);
   });
 
+  it("migrates a database without target_branch: old runs have no target, new ones store it", () => {
+    store.close();
+    const old = join(dir, "pre-target.db");
+    const db = new DatabaseSync(old);
+    migrate(db, MIGRATIONS.slice(0, MIGRATIONS.length - 1));
+    db.exec("INSERT INTO projects (id, main_path, slug, enabled) VALUES (1, '/p/a', 'a', 1)");
+    db.exec(
+      `INSERT INTO runs (id, project_id, task_id, run_number, state, factory_version, created_at, updated_at)
+       VALUES (7, 1, 'TASK-1', 1, 'awaiting-human', 'abc', 1, 1)`,
+    );
+    db.close();
+
+    store = Store.open(old);
+    expect(store.getRun(7)!.targetBranch).toBeNull();
+    const run = store.createRun({ projectId: 1, taskId: "TASK-2", state: "queued", factoryVersion: "abc" });
+    expect(run.targetBranch).toBeNull();
+    store.updateRun(run.id, { targetBranch: "feature/TASK-1" });
+    expect(store.getRun(run.id)!.targetBranch).toBe("feature/TASK-1");
+  });
+
   it("stamps new steps with the run's round and filters steps and outputs by round", () => {
     const { run } = seedRun();
     const first = store.createStep({ runId: run.id, role: "verify", state: "done" });

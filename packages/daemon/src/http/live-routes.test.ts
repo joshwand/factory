@@ -209,6 +209,49 @@ describe("GET /api/runs/:id/diff", () => {
     ]);
   });
 
+  it("diffs a run against its feature branch, returns targetBranch, and still renders after the merged feature branch is deleted", async () => {
+    const repo = path.join(home, "repo");
+    await makeRepo(repo);
+    const feature = "feature/TASK-9";
+    // The feature branch holds a sibling's change; the run forks from it.
+    await git(repo, ["checkout", "-q", "-b", feature, "main"]);
+    await writeFile(path.join(repo, "sibling.txt"), "sibling\n");
+    await git(repo, ["add", "."]);
+    await git(repo, [...GIT_IDENTITY, "commit", "-q", "-m", "sibling"]);
+    const forkPoint = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    await git(repo, ["checkout", "-q", "-b", "factory/TASK-9.1-r1"]);
+    await writeFile(path.join(repo, "own.txt"), "own\n");
+    await git(repo, ["add", "."]);
+    await git(repo, [...GIT_IDENTITY, "commit", "-q", "-m", "own"]);
+    await git(repo, ["checkout", "-q", feature]);
+    const project = store.upsertProject({ mainPath: repo, slug: "alpha" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-9.1", state: "review", factoryVersion: "v" });
+    store.updateRun(run.id, { branch: "factory/TASK-9.1-r1", targetBranch: feature });
+    await git(repo, ["checkout", "-q", "main"]);
+    await start({ resolveBaseBranch: async () => "main" });
+
+    const live = JSON.parse((await sendRaw(server.port, `/api/runs/${run.id}`, auth)).body.toString("utf8"));
+    expect(live.run.targetBranch).toBe(feature);
+    const open = JSON.parse((await sendRaw(server.port, `/api/runs/${run.id}/diff`, auth)).body.toString("utf8"));
+    expect(open.mergeBase).toBe(forkPoint);
+    expect(open.files.map((f: { path: string }) => f.path)).toEqual(["own.txt"]);
+
+    // Merge into the feature branch, then delete both branches.
+    await git(repo, ["update-ref", `refs/heads/${feature}`, forkPoint]);
+    await git(repo, ["checkout", "-q", "--detach", forkPoint]);
+    await git(repo, [...GIT_IDENTITY, "merge", "-q", "--no-ff", "-m", "Merge TASK-9.1", "factory/TASK-9.1-r1"]);
+    const mergeSha = (await git(repo, ["rev-parse", "HEAD"])).trim();
+    await git(repo, ["checkout", "-q", "main"]);
+    await git(repo, ["branch", "-q", "-D", "factory/TASK-9.1-r1", feature]);
+    store.updateRun(run.id, { baseSha: forkPoint, state: "done" });
+    const step = store.createStep({ runId: run.id, role: "merge", state: "done" });
+    store.saveStepOutput(step.id, { status: "merged", mergeSha, targetBranch: feature, closeSha: null, testsRan: false });
+
+    const merged = await sendRaw(server.port, `/api/runs/${run.id}/diff`, auth);
+    expect(merged.status).toBe(200);
+    expect(JSON.parse(merged.body.toString("utf8")).files.map((f: { path: string }) => f.path)).toEqual(["own.txt"]);
+  });
+
   it("answers 409 project-unavailable when the main checkout no longer exists", async () => {
     const project = store.upsertProject({ mainPath: path.join(home, "missing-repo"), slug: "gone" });
     const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "review", factoryVersion: "v" });

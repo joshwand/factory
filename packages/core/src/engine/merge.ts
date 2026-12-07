@@ -20,6 +20,8 @@ export type MergeStepOutput =
   | {
       status: "merged";
       mergeSha: string;
+      /** The branch the code went to; absent in outputs saved before runs had a target. */
+      targetBranch?: string;
       closeSha: string | null;
       testsRan: boolean;
       testLog?: string;
@@ -140,6 +142,8 @@ export interface FinalSummaryInput {
   runId: number;
   branch: string;
   mergeSha: string;
+  /** The branch the merge commit went to. */
+  targetBranch: string;
   /** One entry per finished implement or fix step, oldest first. */
   work: readonly WorkSummary[];
   review: { blocking: boolean; summary: string } | undefined;
@@ -148,7 +152,7 @@ export interface FinalSummaryInput {
 
 /** The task's final summary, assembled from what the run stored; no model writes it. */
 export function buildFinalSummary(input: FinalSummaryInput): string {
-  const lines = [`Merged by factory run ${input.runId} (branch ${input.branch}) as commit ${input.mergeSha}.`];
+  const lines = [`Merged by factory run ${input.runId} (branch ${input.branch}) into ${input.targetBranch} as commit ${input.mergeSha}.`];
   for (const work of input.work) {
     lines.push("");
     if (input.work.length > 1) lines.push(`Round ${work.round}:`);

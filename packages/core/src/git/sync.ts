@@ -8,7 +8,8 @@ export type SyncMergeResult =
 
 export interface SyncMergeOptions {
   worktreePath: string;
-  baseBranch: string;
+  /** The branch to merge in: the base branch or the run's feature branch. */
+  targetBranch: string;
   /** Subject of the merge commit. */
   message: string;
 }
@@ -52,20 +53,20 @@ export async function filesWithConflictMarkers(worktreePath: string, files: read
 }
 
 /**
- * Merges the current tip of the base branch into the worktree's branch with a merge commit (no
+ * Merges the current tip of the target branch into the worktree's branch with a merge commit (no
  * fast-forward, no rebase). Does nothing when the tip is already in the branch. A conflict leaves the
  * merge in progress with its markers in the worktree and lists the unmerged files; a merge that fails
  * for another reason (for example local edits it would overwrite) throws.
  */
 export async function mergeBaseIntoBranch(options: SyncMergeOptions): Promise<SyncMergeResult> {
-  const { worktreePath, baseBranch, message } = options;
-  const baseTip = await resolveBranchTip(worktreePath, baseBranch);
+  const { worktreePath, targetBranch, message } = options;
+  const baseTip = await resolveBranchTip(worktreePath, targetBranch);
   if (await isAncestorOfHead(worktreePath, baseTip)) return { status: "unchanged", baseTip };
   const merged = await gitRaw(worktreePath, ["merge", "--no-ff", "-m", message, baseTip]);
   if (merged.code === 0) {
     return { status: "merged", baseTip, mergeSha: (await git(worktreePath, ["rev-parse", "HEAD"])).trim() };
   }
   const files = await unmergedPaths(worktreePath);
-  if (files.length === 0) throw new Error(`git merge of ${baseBranch} failed: ${merged.stderr.trim() || merged.stdout.trim()}`);
+  if (files.length === 0) throw new Error(`git merge of ${targetBranch} failed: ${merged.stderr.trim() || merged.stdout.trim()}`);
   return { status: "conflict", baseTip, files };
 }

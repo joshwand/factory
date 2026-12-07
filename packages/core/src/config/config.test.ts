@@ -208,6 +208,7 @@ describe("loadProject", () => {
     ["steps: { verify: { mpc: { allow: [a] } } }\n", "steps.verify", "mpc"],
     ["steps: { verify: { mcp: { deni: [a] } } }\n", "steps.verify.mcp", "deni"],
     ["verify: { test: 'x' }\n", "verify", "test"],
+    ["featureBranch: { optoutLabel: x }\n", "featureBranch", "optoutLabel"],
     ["verify: { app: { url: 'http://x', start_cmd: 'y' } }\n", "verify.app", "start_cmd"],
   ])("rejects an unknown key, naming it: %s", async (yaml, field, key) => {
     const r = await withYaml(`strict-${key}`, yaml);
@@ -216,6 +217,13 @@ describe("loadProject", () => {
       expect(r.errors[0]).toMatchObject({ code: "invalid-schema", field });
       expect(r.errors[0]!.message).toContain(key);
     }
+  });
+
+  it("reads featureBranch.optOutLabel, defaulting to no-feature-branch", async () => {
+    const unset = await withYaml("fb-unset", "");
+    const custom = await withYaml("fb-custom", "featureBranch:\n  optOutLabel: solo\n");
+    expect(unset.enabled && unset.config.featureBranch).toEqual({ optOutLabel: "no-feature-branch" });
+    expect(custom.enabled && custom.config.featureBranch).toEqual({ optOutLabel: "solo" });
   });
 
   it("points verify.app.mcp at steps.verify.mcp", async () => {

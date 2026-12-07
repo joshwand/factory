@@ -6,6 +6,7 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import { DEFAULT_CONCURRENCY_LIMIT, DEFAULT_PROJECT_CONCURRENCY_LIMIT, sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
 import { git } from "../git/exec.js";
+import { resolveTargetBranch } from "./target-branch.js";
 import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
@@ -461,15 +462,23 @@ export class RunEngine {
         currentStep = STEP_ROLE.worktree;
         await this.step(initial.id, STEP_ROLE.worktree, RUN_STATE.worktree, async () => {
           if (store.getRun(initial.id)!.worktreePath) return;
+          const baseBranch = ctx.config.baseBranch;
+          const targetBranch = await resolveTargetBranch({
+            taskId: initial.taskId,
+            baseBranch,
+            optOutLabel: ctx.config.featureBranch.optOutLabel,
+            getTask: (id) => ctx.backlog.getTask(id),
+          });
           const wt = await this.createWorktree({
             mainCheckout: ctx.path,
             factoryHome: this.options.factoryHome,
             projectSlug: project.slug,
             taskId: initial.taskId,
             runNumber: initial.runNumber,
-            baseBranch: ctx.config.baseBranch,
+            baseBranch,
+            targetBranch,
           });
-          store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha });
+          store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha, targetBranch });
         });
       }
       if (setup && !done(STEP_ROLE.prepare)) {
@@ -563,6 +572,11 @@ export class RunEngine {
       .at(-1)?.payload as { from?: string; fix?: FixInput } | undefined;
   }
 
+  /** The branch the run starts from and merges into; a run that passed the worktree step with none stored targets base. */
+  private targetOf(run: Run, ctx: EngineProject): string {
+    return run.targetBranch ?? ctx.config.baseBranch;
+  }
+
   /**
    * The sync step, before each verify: merges the base branch into the run branch in the worktree (see
    * doSync) and keeps the run's diff base at the base tip merged, so diffs and evidence show the run's own
@@ -580,7 +594,7 @@ export class RunEngine {
     }
     const output = syncOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.sync, STEP_STATE.done, run.round));
     if (output.success && output.data.status === "conflict") {
-      this.startRound(runId, STEP_ROLE.fix, { text: conflictFixText(ctx.config.baseBranch, output.data.files), source: FIX_SOURCE.conflict });
+      this.startRound(runId, STEP_ROLE.fix, { text: conflictFixText(this.targetOf(run, ctx), output.data.files, this.targetOf(run, ctx) !== ctx.config.baseBranch), source: FIX_SOURCE.conflict });
     }
   }
 
@@ -606,8 +620,8 @@ export class RunEngine {
     }
     const merge = await mergeBaseIntoBranch({
       worktreePath,
-      baseBranch: ctx.config.baseBranch,
-      message: syncMergeMessage(ctx.config.baseBranch, run.branch!),
+      targetBranch: this.targetOf(run, ctx),
+      message: syncMergeMessage(this.targetOf(run, ctx), run.branch!),
     });
     // An earlier attempt may have made the merge commit and stopped before moving the diff base.
     const diffBaseBehind = merge.status === "unchanged" && merge.baseTip !== from && (await isAncestor(worktreePath, from, merge.baseTip));
@@ -1628,6 +1642,7 @@ export class RunEngine {
     if (!run.branch || !run.worktreePath) throw new BlockRun(`run ${runId} has no branch and worktree to merge`);
     const branch = run.branch;
     const baseBranch = ctx.config.baseBranch;
+    const targetBranch = this.targetOf(run, ctx);
     const problems: string[] = [];
     let task: TaskDetail | undefined;
     try {
@@ -1658,6 +1673,7 @@ export class RunEngine {
         mainCheckout: ctx.path,
         factoryHome,
         branch,
+        targetBranch,
         baseBranch,
         message: mergeCommitMessage(run.taskId, task?.title),
         checkMerged: async ({ worktreePath, mergeSha }) => {
@@ -1702,6 +1718,13 @@ export class RunEngine {
             ...(tests.log ? { testLog: tests.log } : {}),
           });
         case "waiting":
+          if (result.reason === "target-checked-out") {
+            return refused({
+              status: "refused",
+              reason: MERGE_REFUSAL.targetCheckedOut,
+              detail: MERGE_DETAIL.targetCheckedOut(targetBranch, result.worktree),
+            });
+          }
           return refused({
             status: "refused",
             reason: result.reason === "main-not-on-base" ? MERGE_REFUSAL.mainNotOnBase : MERGE_REFUSAL.localChanges,
@@ -1715,7 +1738,7 @@ export class RunEngine {
           if (!result.checked) tests.ran = false;
           break;
         case "up-to-date":
-          mergeSha = await findMergeCommit({ mainCheckout: ctx.path, baseBranch, branch, limit: MERGE_COMMIT_SEARCH_LIMIT });
+          mergeSha = await findMergeCommit({ mainCheckout: ctx.path, targetBranch, branch, limit: MERGE_COMMIT_SEARCH_LIMIT });
           {
             const tested = this.runEvents(run, ENGINE_EVENT.mergeTested).filter((e) => e.payload.mergeSha === mergeSha).at(-1);
             tests.ran = tested !== undefined;
@@ -1732,7 +1755,7 @@ export class RunEngine {
       });
     }
 
-    const closeSha = await this.closeTask(run, ctx, task, { mergeSha, testsRan: tests.ran, testLog: tests.log }, problems);
+    const closeSha = await this.closeTask(run, ctx, task, { mergeSha, targetBranch, testsRan: tests.ran, testLog: tests.log }, problems);
     if (run.worktreePath) {
       try {
         await removeRunWorktree({ mainCheckout: ctx.path, worktreePath: run.worktreePath, branch });
@@ -1744,6 +1767,7 @@ export class RunEngine {
       output: {
         status: "merged",
         mergeSha,
+        targetBranch,
         closeSha,
         testsRan: tests.ran,
         ...(tests.log ? { testLog: tests.log } : {}),
@@ -1763,7 +1787,7 @@ export class RunEngine {
     run: Run,
     ctx: EngineProject,
     task: TaskDetail | undefined,
-    merged: { mergeSha: string; testsRan: boolean; testLog: string | undefined },
+    merged: { mergeSha: string; targetBranch: string; testsRan: boolean; testLog: string | undefined },
     problems: string[],
   ): Promise<string | null> {
     const { store } = this.options;
@@ -1792,6 +1816,7 @@ export class RunEngine {
             runId: run.id,
             branch: run.branch!,
             mergeSha: merged.mergeSha,
+            targetBranch: merged.targetBranch,
             work: this.workSummary(run.id),
             review: this.finalReview(run),
             tests: { ran: merged.testsRan, command: ctx.config.verify.tests, log: merged.testLog },
@@ -1799,7 +1824,7 @@ export class RunEngine {
         ),
       );
       await attempt("comment", () =>
-        ctx.backlog.addComment(run.taskId, mergedComment(run.id, merged.mergeSha, merged.testsRan), COMMENT_AUTHOR),
+        ctx.backlog.addComment(run.taskId, mergedComment(run.id, merged.mergeSha, merged.testsRan, merged.targetBranch), COMMENT_AUTHOR),
       );
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));

@@ -364,6 +364,8 @@ export const MERGE_REFUSAL = {
   conflict: "conflict",
   testsFailed: "tests-failed",
   mainNotOnBase: "main-not-on-base",
+  /** The feature branch the merge would move is checked out in a worktree (the main checkout included). */
+  targetCheckedOut: "target-checked-out",
   localChanges: "local-changes",
   /** The run worktree has staged or unstaged changes to tracked files that no commit holds. */
   uncommittedChanges: "uncommitted-changes",
@@ -393,6 +395,8 @@ export const MERGE_COMMIT_SEARCH_LIMIT = 500;
 /** Details the merge step reports with a refusal. */
 export const MERGE_DETAIL = {
   conflict: (files: readonly string[]): string => `merge conflict in: ${files.join(", ")}`,
+  targetCheckedOut: (targetBranch: string, worktree: string | undefined): string =>
+    `the feature branch ${targetBranch} is checked out in ${worktree ?? "a worktree"}; check out another branch there, then approve again`,
   mainNotOnBase: (currentBranch: string | null, baseBranch: string): string =>
     `the main checkout is on ${currentBranch ?? "a detached HEAD"}, not ${baseBranch}`,
   localChanges: "the main checkout could not be fast-forwarded",
@@ -410,8 +414,8 @@ export const mergeRefusedComment = (runId: number, reason: string, detail: strin
   `executor: factory\nrun: ${runId}\nmerge refused: ${reason}\ndetail: ${detail}${files && files.length > 0 ? `\nfiles:\n${files.map((f) => `- ${f}`).join("\n")}` : ""}`;
 
 /** Comment on the task when the run branch is merged. */
-export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean): string =>
-  `executor: factory\nrun: ${runId}\nmerged: ${mergeSha}\nmerge-time tests: ${testsRan ? "passed" : "not run"}`;
+export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean, targetBranch: string): string =>
+  `executor: factory\nrun: ${runId}\nmerged: ${mergeSha}\nbranch: ${targetBranch}\nmerge-time tests: ${testsRan ? "passed" : "not run"}`;
 
 /** Run outcome text after a merge. */
 export const mergedOutcome = (mergeSha: string, problems: readonly string[]): string =>

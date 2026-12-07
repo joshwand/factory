@@ -12,4 +12,5 @@ export * from "./task-items.js";
 export * from "./verify-report.js";
 export * from "./merge.js";
 export * from "./sync.js";
+export * from "./target-branch.js";
 export * from "./scheduling.js";

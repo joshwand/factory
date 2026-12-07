@@ -16,17 +16,17 @@ export const syncOutputSchema = z.object({
 export type SyncOutput = z.infer<typeof syncOutputSchema>;
 
 /** Subject of the merge commit the sync step makes. */
-export const syncMergeMessage = (baseBranch: string, branch: string): string => `Merge ${baseBranch} into ${branch}`;
+export const syncMergeMessage = (targetBranch: string, branch: string): string => `Merge ${targetBranch} into ${branch}`;
 
 /** Text of the fix step's input when a sync left conflicts: the files and what to do about them. */
-export function conflictFixText(baseBranch: string, files: readonly string[]): string {
+export function conflictFixText(targetBranch: string, files: readonly string[], isFeatureBranch = false): string {
   return [
-    `Factory merged the base branch \`${baseBranch}\` into your branch to keep it current, and the merge stopped on conflicts. The merge is in progress in your worktree and the conflicted files contain conflict markers (<<<<<<<, =======, >>>>>>>).`,
+    `Factory merged the ${isFeatureBranch ? "feature" : "base"} branch \`${targetBranch}\` into your branch to keep it current, and the merge stopped on conflicts. The merge is in progress in your worktree and the conflicted files contain conflict markers (<<<<<<<, =======, >>>>>>>).`,
     "",
     "Conflicted files:",
     ...files.map((f) => `- ${f}`),
     "",
-    "Resolve every conflict so the result keeps your change together with what base changed, remove all conflict markers, stage the files and commit the merge (`git commit --no-edit`). Do not abort the merge, rebase or reset the branch. Check that the merged code still works.",
+    "Resolve every conflict so the result keeps your change together with what the merged branch changed, remove all conflict markers, stage the files and commit the merge (`git commit --no-edit`). Do not abort the merge, rebase or reset the branch. Check that the merged code still works.",
   ].join("\n");
 }
 
