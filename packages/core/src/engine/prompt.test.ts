@@ -4,7 +4,9 @@ import { VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS } from "./constants.js";
 import { taskItems } from "./task-items.js";
 import {
   ASK_OPERATOR_INSTRUCTION,
+  buildImplementPrompt,
   buildVerifyPrompt,
+  NO_BACKGROUND_INSTRUCTION,
   capDiff,
   devServerRestartedNote,
   type VerifyPromptInput,
@@ -139,5 +141,13 @@ describe("verify report schema with testRun", () => {
   it("rejects a testRun with an absolute transcript path or a non-integer exit code", () => {
     expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0, transcript: "/tmp/t.log" } }).success).toBe(false);
     expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0.5, transcript: "t.log" } }).success).toBe(false);
+  });
+});
+
+describe("background command instruction", () => {
+  it("is in the implement and verify prompts", () => {
+    expect(buildImplementPrompt(task, EVIDENCE_DIR)).toContain(NO_BACKGROUND_INSTRUCTION);
+    expect(buildVerifyPrompt(input())).toContain(NO_BACKGROUND_INSTRUCTION);
+    expect(NO_BACKGROUND_INSTRUCTION).toContain("stop every background command");
   });
 });

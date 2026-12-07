@@ -794,6 +794,23 @@ describe("RunEngine", () => {
       ]);
     });
 
+    it("logs a session factory ended after its output and says so in the notes", async () => {
+      queue("TASK-38");
+      const logged: string[] = [];
+      const runner = new FakeRunner(() =>
+        okResult({
+          sessionId: "sess-cut",
+          exitSubtype: "factory_ended_after_output",
+          resultText: null,
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "plan", evidence: "tests.log: tests" } },
+        }),
+      );
+      const finished = await engine(runner, {}, undefined, (m) => logged.push(m)).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(logged.some((l) => l.includes("implement session ended by factory after it returned its output"))).toBe(true);
+      expect(backlog.notes[0]!.text).toContain("The session was ended by factory after it returned its output");
+    });
+
     it("hands off with a fallback note when the structured output is missing", async () => {
       queue("TASK-32");
       const runner = new FakeRunner(() =>
@@ -2018,6 +2035,22 @@ describe("verify step", () => {
       ["dod", "pass", [PROOF]],
     ]);
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
+  });
+
+  it("says in the task notes when factory ended the verify session after its output", async () => {
+    queue("TASK-V1E");
+    const logged: string[] = [];
+    const inner = verifySession();
+    const runner = new FakeRunner(implementWithCommit, async (input) => ({
+      ...(await inner(input)),
+      exitSubtype: "factory_ended_after_output",
+      resultText: null,
+    }));
+    const finished = await engine(runner, {}, undefined, (m) => logged.push(m)).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(logged.some((l) => l.includes("verify session ended by factory after it returned its output"))).toBe(true);
+    const note = backlog.notes.find((n) => n.text.startsWith("Verify session:"));
+    expect(note?.text).toContain("The session was ended by factory after it returned its output");
   });
 
   it("uses models.verify when set and falls back to the implement model otherwise", async () => {

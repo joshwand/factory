@@ -49,6 +49,10 @@ export function evidenceInstruction(evidenceDir: string): string {
   ].join("\n");
 }
 
+/** Tells the agent not to leave background commands running, since they hold its session open after it has finished. */
+export const NO_BACKGROUND_INSTRUCTION =
+  "Do not leave commands running in the background when you finish: stop every background command, server or watcher you started (check with `jobs` and `ps`) before you return your final answer.";
+
 export const ASK_OPERATOR_INSTRUCTION =
   "When you hit a material decision, an unexpected scope change or a missing precondition, call the `ask_operator` tool and end your turn instead of guessing, narrowing the task or substituting an easier one.";
 
@@ -68,6 +72,7 @@ export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, resu
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     IMPLEMENT_COMMIT_INSTRUCTION,
     ASK_OPERATOR_INSTRUCTION,
+    NO_BACKGROUND_INSTRUCTION,
     "",
     VERIFICATION_PLAN_INSTRUCTION,
     VERIFICATION_PLAN_DECISION_INSTRUCTION,
@@ -203,6 +208,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     verifyWriteInstruction(input.evidenceDir),
     "",
     ASK_OPERATOR_INSTRUCTION,
+    NO_BACKGROUND_INSTRUCTION,
     "",
     `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
   );

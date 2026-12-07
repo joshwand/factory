@@ -65,6 +65,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   if (recoveredStale) log.warn("recovered stale factoryd.json", { ...recoveredStale });
 
   const store = Store.open(path.join(home, STATE_DB_FILENAME));
+  // No other factoryd owns the home, so a step still running was left by one that died without shutting down.
+  // Orphan cleanup below still handles its recorded child pid; the engine resumes the run.
+  const repaired = markRunningStepsInterrupted(store, log);
+  if (repaired > 0) log.warn("steps left running by a dead factoryd marked interrupted", { count: repaired });
   const registry = new ShutdownRegistry();
   const config = new ConfigWatcher(home, log);
   const statusRegistry = new ProjectStatusRegistry();

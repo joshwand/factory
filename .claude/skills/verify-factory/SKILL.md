@@ -121,6 +121,10 @@ Run it after every verification, and after every failed attempt. It reads the st
 
 Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the root `/tmp/verify-factory/runs/<id>` is gone, and `ls <evidence dir>` still lists your files. The user's factoryd must be unchanged: check it with `lsof -nP -iTCP:4747 -sTCP:LISTEN -t` (same pid as before). Do not print `~/.factory/factoryd.json`; it holds the user's API token.
 
+## Restart demos
+
+`factory restart` waits for running work for up to 30 minutes by default. In a demo use `factory restart --now`, or give an explicit short `--wait-timeout` (for example `--wait-timeout 30s`); `lib.sh` adds `--wait-timeout 30s` to a bare `restart` it runs. A restart that outlives the 2 minute Bash timeout is moved to the background by Claude Code and can hold the session open after you have finished. Do not leave anything running in the background when you return your final answer. `cleanup.sh` stops every `factory restart` process started for the scratch home as well as the scratch factoryd.
+
 ## Helpers
 
 | Script | Invocation | Purpose |
@@ -129,7 +133,7 @@ Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the roo
 | `doctor.sh` | `$S/doctor.sh` | Read-only health check, exit 1 on any failure |
 | `drive.py` | `$S/drive.py journey NAME`, `snap PATH NAME`, `api PATH` | Headless Playwright journeys, snapshots, API calls |
 | `seed-agent-task.sh` | `$S/seed-agent-task.sh question\|blocked` | Create a task that starts an agent run (`question` spends about $0.2, `blocked` is free) |
-| `cleanup.sh` | `$S/cleanup.sh` | Stop our factoryd, remove scratch state, keep evidence |
+| `cleanup.sh` | `$S/cleanup.sh` | Stop our factoryd and any pending `factory restart`, remove scratch state, keep evidence |
 | `seed-project.sh` | `$S/seed-project.sh <new dir>` | Called by launch; creates the scratch Backlog project |
 | `lib.sh` | sourced by the others | Constants (ports, timeouts, models, caps) and guards |
 

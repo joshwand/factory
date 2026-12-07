@@ -6,7 +6,8 @@ import { startFactoryd } from "./factoryd.js";
 import { instanceFilePath } from "./instance.js";
 import { silentLogger } from "./logger.js";
 import { ShutdownRegistry, markRunningStepsInterrupted } from "./shutdown.js";
-import { makeTempHome, removeDir } from "./test-helpers.js";
+import { InstanceAlreadyRunningError } from "./instance.js";
+import { killDetached, makeTempHome, removeDir, startFixture } from "./test-helpers.js";
 
 let home: string;
 beforeEach(async () => {
@@ -73,4 +74,44 @@ describe("factoryd shutdown", () => {
     expect(store.getStep(stepId)?.state).toBe("interrupted");
     store.close();
   });
+});
+
+describe("factoryd startup repair", () => {
+  const stateDb = () => path.join(home, "state.db");
+
+  /** Creates state.db with a finished run whose step is still marked running, as a killed factoryd leaves it. */
+  function seedDeadDaemonStep(): number {
+    const store = Store.open(stateDb());
+    const project = store.upsertProject({ mainPath: "/tmp/p", slug: "p" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "awaiting-human", factoryVersion: "t" });
+    const id = store.createStep({ runId: run.id, role: "implement", state: "running", startedAt: 1 }).id;
+    store.close();
+    return id;
+  }
+
+  it("marks a step left running by a dead factoryd as interrupted before the engine starts", async () => {
+    const stepId = seedDeadDaemonStep();
+    const runner = { run: vi.fn() };
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    try {
+      expect(daemon.store.getStep(stepId)?.state).toBe("interrupted");
+      expect(daemon.store.listStepsInState("running")).toEqual([]);
+      expect(daemon.store.listRuns().find((r) => r.taskId === "TASK-1")?.state).toBe("awaiting-human");
+    } finally {
+      await daemon.shutdown();
+    }
+  });
+
+  it("leaves running steps alone when another live factoryd owns the home", async () => {
+    await startFixture(home, "v1");
+    const stepId = seedDeadDaemonStep();
+    await expect(startFactoryd({ home, webPort: 0, version: "test", log: silentLogger })).rejects.toBeInstanceOf(InstanceAlreadyRunningError);
+    const store = Store.open(stateDb());
+    expect(store.getStep(stepId)?.state).toBe("running");
+    store.close();
+  });
+});
+
+afterEach(() => {
+  killDetached();
 });

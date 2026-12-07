@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -7,7 +7,7 @@ import { z } from "zod";
 import { Store } from "../store/index.js";
 import { extractFencedJson } from "./structured-output.js";
 import { FACTORY_TASK_OWNERSHIP_NOTICE } from "../guard/notice.js";
-import { buildPromptHeader, buildSessionTitle, SdkSessionRunner, type QueryFn } from "./sdk-runner.js";
+import { buildPromptHeader, buildSessionTitle, SdkSessionRunner, STRUCTURED_OUTPUT_TOOL_NAME, type QueryFn } from "./sdk-runner.js";
 import type { SessionRunInput } from "./types.js";
 
 let dir: string;
@@ -431,5 +431,158 @@ describe("structured output", () => {
 
   it("takes the last fenced block", () => {
     expect(extractFencedJson('```json\n{"a":1}\n```\ntext\n```json\n{"a":2}\n```')).toBe('{"a":2}\n');
+  });
+});
+
+describe("structured output without a final result", () => {
+  const outputSchema = z.object({ verdict: z.string(), notes: z.string() });
+  const outputCall = (value: unknown) =>
+    msg({
+      type: "assistant",
+      session_id: "sess-1",
+      parent_tool_use_id: null,
+      message: { id: "m1", content: [{ type: "tool_use", id: "t1", name: STRUCTURED_OUTPUT_TOOL_NAME, input: value }] },
+    });
+  const GRACE_MS = 40;
+
+  /** A query that returns its output, then keeps the session open (like a pending background task) until aborted. */
+  function holdingQuery(value: unknown, spawned?: { pid?: number; bgPidFile: string }): QueryFn {
+    return async function* (params) {
+      const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      if (spawned) {
+        // Like the CLI's background shell tasks, the grandchild leads a process group of its own.
+        const script = `const c = require("child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+          require("fs").writeFileSync(${JSON.stringify(spawned.bgPidFile)}, String(c.pid)); setInterval(() => {}, 1000);`;
+        const child = params.options!.spawnClaudeCodeProcess!({
+          command: process.execPath,
+          args: ["-e", script],
+          cwd: dir,
+          env: process.env,
+          signal: params.options!.abortController!.signal,
+        });
+        child.on("error", () => {});
+        spawned.pid = (child as unknown as { pid?: number }).pid;
+        while (!existsSync(spawned.bgPidFile)) await new Promise((r) => setTimeout(r, 10));
+      }
+      yield init;
+      yield renameResult();
+      yield outputCall(value);
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+    };
+  }
+
+  it("ends the session after the grace period, keeps the output and kills the child and its background tasks", async () => {
+    const spawned = { bgPidFile: join(dir, "bg.pid") } as { pid?: number; bgPidFile: string };
+    const value = { verdict: "pass", notes: "ok" };
+    const started = Date.now();
+    const out = await new SdkSessionRunner({ store, query: holdingQuery(value, spawned), env: {}, outputGraceMs: GRACE_MS }).run(
+      input({ outputSchema }),
+    );
+    expect(Date.now() - started).toBeGreaterThanOrEqual(GRACE_MS);
+    expect(out).toMatchObject({
+      exitSubtype: "factory_ended_after_output",
+      limitHit: null,
+      isError: false,
+      error: null,
+      output: { ok: true, value },
+    });
+    expect(store.listStepsInState("running")[0]!.exitSubtype).toBe("factory_ended_after_output");
+    const bgPid = Number(readFileSync(spawned.bgPidFile, "utf8").trim());
+    await new Promise((r) => setTimeout(r, 200));
+    expect(() => process.kill(bgPid, 0)).toThrow();
+    expect(() => process.kill(spawned.pid!, 0)).toThrow();
+  });
+
+  it("keeps the output and reports factory_ended_after_output when the wall clock fires during the grace period", async () => {
+    const value = { verdict: "pass", notes: "ok" };
+    const killed: number[] = [];
+    const started = Date.now();
+    const out = await new SdkSessionRunner({
+      store,
+      query: holdingQuery(value),
+      env: {},
+      outputGraceMs: 60_000,
+      killProcessGroup: (pid) => killed.push(pid),
+    }).run(input({ outputSchema, limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 150 } }));
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(out).toMatchObject({ exitSubtype: "factory_ended_after_output", limitHit: null, isError: false, error: null, output: { ok: true, value } });
+    expect(store.listStepsInState("running")[0]!.exitSubtype).toBe("factory_ended_after_output");
+  });
+
+  it("keeps the latest valid structured output when the session returns it more than once", async () => {
+    const first = { verdict: "fail", notes: "first" };
+    const second = { verdict: "pass", notes: "second" };
+    const query: QueryFn = async function* (params) {
+      const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      yield init;
+      yield renameResult();
+      yield outputCall(first);
+      yield outputCall({ verdict: 1 });
+      yield outputCall(second);
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+    };
+    const out = await new SdkSessionRunner({ store, query, env: {}, outputGraceMs: GRACE_MS }).run(input({ outputSchema }));
+    expect(out).toMatchObject({ exitSubtype: "factory_ended_after_output", output: { ok: true, value: second } });
+  });
+
+  it("does not end the session when the structured output fails the schema", async () => {
+    const out = await new SdkSessionRunner({ store, query: holdingQuery({ verdict: 1 }), env: {}, outputGraceMs: GRACE_MS }).run(
+      input({ outputSchema, limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 200 } }),
+    );
+    expect(out).toMatchObject({ limitHit: "wall_clock", exitSubtype: "factory_wall_clock", isError: true });
+  });
+
+  it("still ends on the wall-clock limit when no structured output was returned", async () => {
+    const query: QueryFn = async function* (params) {
+      yield init;
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+    };
+    const out = await new SdkSessionRunner({ store, query, env: {}, outputGraceMs: GRACE_MS }).run(
+      input({ outputSchema, limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 150 } }),
+    );
+    expect(out).toMatchObject({ limitHit: "wall_clock", isError: true });
+    expect(out.output).toBeUndefined();
+  });
+
+  it("keeps the grace-period end when the session sends a result after factory ended it", async () => {
+    const value = { verdict: "pass", notes: "ok" };
+    const query: QueryFn = async function* (params) {
+      const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      yield init;
+      yield renameResult();
+      yield outputCall(value);
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+      yield resultMsg({ structured_output: value });
+    };
+    const out = await new SdkSessionRunner({ store, query, env: {}, outputGraceMs: GRACE_MS }).run(input({ outputSchema }));
+    expect(out).toMatchObject({
+      exitSubtype: "factory_ended_after_output",
+      limitHit: null,
+      isError: false,
+      error: null,
+      output: { ok: true, value },
+    });
+  });
+
+  it("uses the normal result when it arrives inside the grace period", async () => {
+    const value = { verdict: "pass", notes: "ok" };
+    const query: QueryFn = async function* (params) {
+      const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      yield init;
+      yield renameResult();
+      yield outputCall(value);
+      yield resultMsg({ structured_output: value });
+      await new Promise((r) => setTimeout(r, GRACE_MS * 3));
+    };
+    const out = await new SdkSessionRunner({ store, query, env: {}, outputGraceMs: GRACE_MS }).run(input({ outputSchema }));
+    expect(out).toMatchObject({ exitSubtype: "success", isError: false, output: { ok: true, value } });
   });
 });

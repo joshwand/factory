@@ -27,6 +27,7 @@ import {
 import { discoverMcpServers, selectMcpServers, unusableMcpServersReason } from "../mcp/discovery.js";
 import {
   FACTORY_ABORTED_SUBTYPE,
+  FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE,
   type McpServerConfig,
   type SDKMessage,
   type SessionLimits,
@@ -80,6 +81,9 @@ import {
   STEP_ROLE,
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
+  ENDED_AFTER_OUTPUT_NOTE,
+  VERIFY_SESSION_NOTE_HEADING,
+  endedAfterOutputLog,
   TRANSCRIPT_MTIME_SLACK_MS,
   UNKNOWN_SESSION_ID,
   VERIFY_BLOCK,
@@ -983,7 +987,7 @@ export class RunEngine {
         ? formatFixNotes(round, source, sessionId, output.value)
         : formatMissingFixNotes(round, source, sessionId, output && !output.ok ? output.message : undefined, result.resultText);
     try {
-      await ctx.backlog.appendNotes(run.taskId, notes);
+      await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(notes, result));
     } catch (err) {
       this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
@@ -1148,6 +1152,13 @@ export class RunEngine {
           const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
           let reportError: unknown;
           if (outcome.kind === "result") {
+            if (outcome.result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE) {
+              try {
+                await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(VERIFY_SESSION_NOTE_HEADING, outcome.result));
+              } catch (err) {
+                this.options.log?.(`could not append the verify session note to ${run.taskId} for run ${runId}: ${describe(err)}`);
+              }
+            }
             try {
               await this.recordVerifyOutcome(step, outcome.result, ctx);
             } catch (err) {
@@ -1221,6 +1232,7 @@ export class RunEngine {
         signal: this.abort?.signal,
       });
       if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+      this.logEndedAfterOutput(step, result);
       const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
       const reason = failureReason(result);
       if (reason) throw new BlockRun(problem ? `${reason}; ${problem}` : reason);
@@ -1229,7 +1241,7 @@ export class RunEngine {
       if (output?.ok !== true) throw new BlockRun(REVIEW_BLOCK.noReview(output && !output.ok ? output.message : undefined));
       store.saveStepOutput(step.id, output.value);
       try {
-        await ctx.backlog.appendNotes(run.taskId, formatReviewNotes(runId, models.review, output.value));
+        await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(formatReviewNotes(runId, models.review, output.value), result));
       } catch (err) {
         this.options.log?.(`could not append the review summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
       }
@@ -1384,6 +1396,7 @@ export class RunEngine {
       this.options.store.addQuestion({ runId: step.runId, stepId: step.id, question });
     }
     if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+    this.logEndedAfterOutput(step, result);
     const asked = collector.questions.length > 0;
     const reason = failureReason(result);
     // A session that asked and then could not produce its structured summary still counts as asked.
@@ -1393,6 +1406,11 @@ export class RunEngine {
     }
     if (asked) return { kind: "asked", questions: [...collector.questions] };
     return { kind: "result", result };
+  }
+
+  /** Logs a session factory ended after its output; the task notes of the step say so too. */
+  private logEndedAfterOutput(step: Step, result: SessionResult): void {
+    if (result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE) this.options.log?.(endedAfterOutputLog(step.role, step.runId));
   }
 
   /** Comments the questions on the task; a failed comment write is logged. */
@@ -1909,7 +1927,7 @@ export class RunEngine {
         ? formatSummaryNotes(sessionId, output.value, planFileLine)
         : formatMissingSummaryNotes(sessionId, output && !output.ok ? output.message : undefined, result.resultText, planFileLine);
     try {
-      await ctx.backlog.appendNotes(run.taskId, notes);
+      await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(notes, result));
     } catch (err) {
       this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
@@ -2166,6 +2184,11 @@ class EngineAborted extends Error {
   constructor() {
     super("engine stopped");
   }
+}
+
+/** The notes with the ended-after-output line added when factory ended the session after its output. */
+function withSessionEndNote(notes: string, result: SessionResult): string {
+  return result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE ? `${notes}\n\n${ENDED_AFTER_OUTPUT_NOTE}` : notes;
 }
 
 /** Why a finished session counts as a failure, or undefined when it succeeded. */

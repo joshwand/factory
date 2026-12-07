@@ -458,7 +458,11 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   interrupted, stops dev servers and watch children, then exits. On startup it stops
   any recorded child pid still alive (after confirming its command line), then
   reruns interrupted steps; an agent step resumes its session id with a note that
-  the previous turn was interrupted and to check `git status` for partial edits.
+  the previous turn was interrupted and to check `git status` for partial edits. Startup
+  also marks every step row still `running` as interrupted before the engine starts, so the
+  database never claims work is running without a live factoryd. `factory restart` stops
+  waiting for running work as soon as the factoryd it waits on is no longer alive, says so,
+  and starts the new instance.
 
 ## 7. Session runner
 
@@ -527,6 +531,11 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   exists.
 - Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
   Factory aborts the query when a limit is crossed and moves the run to `blocked`.
+- A session that has returned its structured output but sends no final result (the CLI
+  waits for background shell tasks) is ended after a grace period (30 s): factory kills the
+  session's process tree, keeps the output and records exit subtype
+  `factory_ended_after_output`; the step notes say the session was ended after its output.
+  Implement, fix and verify prompts tell the agent not to leave background commands running.
 - Recorded per session: session id, model, start/end, `num_turns`, `duration_ms`,
   `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
   (the top-level `usage` can be all zeros, as on a budget stop). With CLI
@@ -707,7 +716,9 @@ features to re-check. Its proof standards apply to factory's evidence: exercise
 the real user path, capture the action and the resulting state, verify side
 effects, and keep evidence after cleanup.
 Factory's own repo has one at `.claude/skills/verify-factory/` (TASK-61); `verify.app` and the
-verify step prompt do not point at it yet.
+verify step prompt do not point at it yet. Its demos use `factory restart --now` or a short
+`--wait-timeout` (its `lib.sh` adds one to a bare `restart`), and its `cleanup.sh` also stops
+any `factory restart` still pending for the scratch home.
 
 The evidence for a run lives at `~/.factory/runs/<run-id>/evidence/`: the
 verify agent's markdown write-up, the artifacts it cites (including the transcript of
