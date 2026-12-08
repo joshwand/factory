@@ -22,6 +22,7 @@ import {
   runTimeFacts,
   transcriptUrl,
 } from "./TaskParts.js";
+import { formatDuration } from "../lib/format.js";
 import { emptyState } from "../lib/state.js";
 
 const base = { page: "task" as const, project: "alpha", taskId: "TASK-1" };
@@ -94,6 +95,27 @@ describe("resumed steps", () => {
     expect(html).toContain("Resumed by web from the verify step with 200 turns, 90 minutes, +$3.00 run budget. The run is now implement.");
     expect(renderToString(<ResumeNotice resumes={[]} state="blocked" />)).toBe("");
     expect(renderToString(<ResumeNotice resumes={undefined} state="blocked" />)).toBe("");
+  });
+});
+
+describe("StepTimeline live elapsed time", () => {
+  const running = step({ state: "running", startedAt: 1_000_000, endedAt: null, durationMs: null });
+
+  it("counts a running step from its start to now and moves as now moves", () => {
+    expect(stepDurationMs(running, 1_065_000)).toBe(65_000);
+    const a = renderToString(<StepTimeline steps={[running]} now={1_065_000} />);
+    const b = renderToString(<StepTimeline steps={[running]} now={1_125_000} />);
+    expect(a).not.toBe(b);
+    expect(a).toContain(formatDuration(65_000));
+    expect(b).toContain(formatDuration(125_000));
+  });
+
+  it("clamps clock skew to zero, ignores now for finished steps and shows a dash without a start or a clock", () => {
+    expect(stepDurationMs(running, 900_000)).toBe(0);
+    expect(stepDurationMs(step({ durationMs: 5000 }), 9_000_000)).toBe(5000);
+    expect(stepDurationMs(step(), 9_000_000)).toBe(65_000);
+    expect(stepDurationMs({ ...running, startedAt: null }, 1_065_000)).toBeNull();
+    expect(stepDurationMs(running)).toBeNull();
   });
 });
 
