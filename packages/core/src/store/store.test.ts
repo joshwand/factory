@@ -77,7 +77,7 @@ describe("migrations", () => {
     store.close();
     const old = join(dir, "pre-target.db");
     const db = new DatabaseSync(old);
-    migrate(db, MIGRATIONS.slice(0, MIGRATIONS.length - 1));
+    migrate(db, MIGRATIONS.slice(0, MIGRATIONS.length - 2));
     db.exec("INSERT INTO projects (id, main_path, slug, enabled) VALUES (1, '/p/a', 'a', 1)");
     db.exec(
       `INSERT INTO runs (id, project_id, task_id, run_number, state, factory_version, created_at, updated_at)
@@ -91,6 +91,42 @@ describe("migrations", () => {
     expect(run.targetBranch).toBeNull();
     store.updateRun(run.id, { targetBranch: "feature/TASK-1" });
     expect(store.getRun(run.id)!.targetBranch).toBe("feature/TASK-1");
+  });
+
+  it("migrates a database without resumes: old runs have no extra budget and old steps no resume", () => {
+    store.close();
+    const old = join(dir, "pre-resume.db");
+    const db = new DatabaseSync(old);
+    migrate(db, MIGRATIONS.slice(0, MIGRATIONS.length - 1));
+    db.exec("INSERT INTO projects (id, main_path, slug, enabled) VALUES (1, '/p/a', 'a', 1)");
+    db.exec(
+      `INSERT INTO runs (id, project_id, task_id, run_number, state, factory_version, created_at, updated_at)
+       VALUES (7, 1, 'TASK-1', 1, 'blocked', 'abc', 1, 1)`,
+    );
+    db.exec("INSERT INTO steps (id, run_id, ordinal, role, state) VALUES (1, 7, 1, 'implement', 'failed')");
+    db.close();
+
+    store = Store.open(old);
+    expect(store.getRun(7)!.budgetExtraUsd).toBe(0);
+    expect(store.listSteps(7).map((s) => s.resumeId)).toEqual([null]);
+    expect(store.listResumes(7)).toEqual([]);
+  });
+
+  it("records resumes, finds the newest one no step has started, and links the step that started it", () => {
+    const { run } = seedRun();
+    const failed = store.createStep({ runId: run.id, role: "implement", state: "failed" });
+    const first = store.addResume({ runId: run.id, role: "implement", round: 1, actor: "web", turns: 200, minutes: null, budgetUsd: null, lastStepId: failed.id });
+    expect(first).toMatchObject({ actor: "web", turns: 200, minutes: null, budgetUsd: null, lastStepId: failed.id });
+    expect(store.pendingResume(run.id)?.id).toBe(first.id);
+    const resumed = store.createStep({ runId: run.id, role: "implement", state: "done" });
+    store.updateStep(resumed.id, { resumeId: first.id });
+    expect(store.getStep(resumed.id)!.resumeId).toBe(first.id);
+    expect(store.pendingResume(run.id)).toBeUndefined();
+    const second = store.addResume({ runId: run.id, role: "verify", round: 1, actor: "cli", turns: null, minutes: 30, budgetUsd: 2, lastStepId: resumed.id });
+    expect(store.pendingResume(run.id)?.id).toBe(second.id);
+    expect(store.listResumes(run.id).map((r) => r.id)).toEqual([first.id, second.id]);
+    store.updateRun(run.id, { budgetExtraUsd: 2 });
+    expect(store.getRun(run.id)!.budgetExtraUsd).toBe(2);
   });
 
   it("stamps new steps with the run's round and filters steps and outputs by round", () => {

@@ -201,6 +201,44 @@ describe("createRunWorktree", () => {
   });
 });
 
+describe("createRunWorktree when the run branch already exists", () => {
+  it("reuses a branch left without a worktree, linking it at the run's path with the original fork point", async () => {
+    const base = (await git(repo, ["rev-parse", "main"])).trim();
+    await git(repo, ["branch", "factory/TASK-8-r1", "main"]);
+    await commitFile(repo, "later.txt", "base moved\n", "base moves on");
+    const wt = await create(1, "TASK-8");
+    expect(wt.branch).toBe("factory/TASK-8-r1");
+    expect(wt.baseSha).toBe(base);
+    expect((await git(wt.path, ["rev-parse", "--abbrev-ref", "HEAD"])).trim()).toBe("factory/TASK-8-r1");
+  });
+
+  it("returns the existing worktree when the branch is already linked at the run's path, keeping its commits", async () => {
+    const first = await create(1, "TASK-9");
+    await commitFile(first.path, "work.txt", "partial work\n", "partial work");
+    const tip = (await git(first.path, ["rev-parse", "HEAD"])).trim();
+    const again = await create(1, "TASK-9");
+    expect(again).toEqual(first);
+    expect((await git(again.path, ["rev-parse", "HEAD"])).trim()).toBe(tip);
+  });
+
+  it("relinks the branch when its worktree folder was deleted, keeping its commits", async () => {
+    const first = await create(1, "TASK-10");
+    await commitFile(first.path, "work.txt", "partial work\n", "partial work");
+    const tip = (await git(first.path, ["rev-parse", "HEAD"])).trim();
+    await rm(first.path, { recursive: true, force: true });
+    const again = await create(1, "TASK-10");
+    expect(again.path).toBe(first.path);
+    expect(again.baseSha).toBe(first.baseSha);
+    expect((await git(again.path, ["rev-parse", "HEAD"])).trim()).toBe(tip);
+  });
+
+  it("refuses a branch checked out in a different worktree", async () => {
+    const other = path.join(sandbox, "elsewhere");
+    await git(repo, ["worktree", "add", "-b", "factory/TASK-11-r1", other, "main"]);
+    await expect(create(1, "TASK-11")).rejects.toThrow(/already checked out in/);
+  });
+});
+
 describe("diffRun", () => {
   it("returns unified text and per-file stats against the merge base", async () => {
     const wt = await create();
