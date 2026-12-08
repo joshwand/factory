@@ -122,6 +122,26 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
       expect(stateOf(id)).toBe("done");
     });
 
+    it("reports an awaiting-plan run whose task is in the active status, whether the move came before or after the run parked", () => {
+      apply([task("TASK-1", { status: "Next Up" })]);
+      const id = openRunIn("TASK-1", "awaiting-plan");
+      expect(apply([task("TASK-1", { status: "Next Up" })]).planApprovals).toEqual([]);
+      expect(apply([task("TASK-1", { status: "In Progress" })]).planApprovals.map((r) => r.id)).toEqual([id]);
+      // Moved before the run parked: the first evaluation after it parked, with no task change, still reports it.
+      apply([task("TASK-2", { status: "In Progress" })]);
+      const later = openRunIn("TASK-2", "awaiting-plan");
+      expect(apply([task("TASK-1", { status: "In Progress" }), task("TASK-2", { status: "In Progress" })]).planApprovals.map((r) => r.id)).toEqual([id, later]);
+    });
+
+    it("does not report runs past awaiting-plan, such as the claimed run factory's own claim write moves to the active status", () => {
+      apply([task("TASK-1", { status: "In Progress" })]);
+      openRunIn("TASK-1", "claimed");
+      expect(apply([task("TASK-1", { status: "In Progress" })]).planApprovals).toEqual([]);
+      apply([task("TASK-2", { status: "In Progress" })]);
+      openRunIn("TASK-2", "awaiting-human");
+      expect(apply([task("TASK-2", { status: "In Progress" })]).planApprovals).toEqual([]);
+    });
+
     it("closes a stale awaiting-human run of a task already stored as Done", () => {
       apply([task("TASK-1", { status: "Done" })]);
       const id = openRunIn("TASK-1", "awaiting-human");
@@ -374,5 +394,17 @@ describe("ProjectWatcher base-branch recheck", () => {
     await watcher.updateConfig(config);
     expect(store.listRunsForTask(project.id, "TASK-1")).toHaveLength(1);
     expect(store.listProjectWarnings(project.id)).toEqual([]);
+  });
+
+  it("hands each awaiting-plan run of a task moved to the active status to onPlanApprovedByHand", async () => {
+    const project = store.upsertProject({ mainPath: repo, slug: "r2" });
+    const seen: number[] = [];
+    const watcher = new ProjectWatcher({ store, project, config, factoryVersion: "v1", onPlanApprovedByHand: (run) => seen.push(run.id) });
+    await watcher.applyEmission([task("TASK-1", { status: TEST_STATUSES.ready })]);
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "awaiting-plan", factoryVersion: "v1" });
+    await watcher.applyEmission([task("TASK-1", { status: TEST_STATUSES.ready })]);
+    expect(seen).toEqual([]);
+    await watcher.applyEmission([task("TASK-1", { status: TEST_STATUSES.active })]);
+    expect(seen).toEqual([run.id]);
   });
 });

@@ -53,6 +53,16 @@ import {
   PLAN_TOOLS,
   planAwaitingComment,
   APPROVE_ERROR_CODE,
+  APPROVE_PLAN_DECISION_KIND,
+  APPROVE_PLAN_ERROR_CODE,
+  BACKLOG_ACTOR,
+  RUN_PLAN_APPROVED_EVENT,
+  approvePlanDecisionComment,
+  approvedPlanText,
+  baseSyncConflictReason,
+  planAbortedComment,
+  planApprovedComment,
+  type ApprovePlanErrorCode,
   MERGE_COMMIT_SEARCH_LIMIT,
   MERGE_DETAIL,
   MERGE_REFUSAL,
@@ -123,7 +133,7 @@ import {
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, type PlanOutput, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, type PlanOutput, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -409,14 +419,21 @@ export class RunEngine {
       if (setup && !done(STEP_ROLE.claim)) {
         currentStep = STEP_ROLE.claim;
         await this.step(initial.id, STEP_ROLE.claim, RUN_STATE.claimed, async () => {
-          const { statusMap } = ctx.config;
-          await ctx.backlog.setStatus(initial.taskId, statusMap.active);
+          await this.writeApprovedPlan(initial.id, ctx);
+          // A task the operator moved to the active status by hand to approve the plan is already claimed.
+          if (!(await this.taskIsActive(initial.taskId, ctx))) await ctx.backlog.setStatus(initial.taskId, ctx.config.statusMap.active);
           await ctx.backlog.addComment(
             initial.taskId,
-            claimComment(this.options.factoryVersion, initial.id, STEP_ROLE.worktree),
+            claimComment(this.options.factoryVersion, initial.id, STEP_ROLE.implement),
             COMMENT_AUTHOR,
           );
         });
+      }
+      // A plan can be approved long after it was made: bring the branch up to the current base before the first implement session.
+      // A run claimed before the plan step existed has no plan and is not synced here.
+      if (setup && done(STEP_ROLE.plan) && !store.listSteps(initial.id).some((s) => s.role === STEP_ROLE.implement)) {
+        currentStep = STEP_ROLE.baseSync;
+        await this.baseSync(initial.id, ctx);
       }
       // A stage can start a new round (startRound); the loop then runs the new round's stages.
       for (;;) {
@@ -840,6 +857,54 @@ export class RunEngine {
     } catch (err) {
       this.options.log?.(`could not comment the waiting plan on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
+    // The operator may have moved the task to the active status while the plan was being made; that move approves the plan.
+    if (await this.taskIsActive(run.taskId, ctx)) {
+      try {
+        await this.approvePlan(runId, BACKLOG_ACTOR);
+      } catch (err) {
+        this.options.log?.(`could not approve the plan of run ${runId} for the task moved by hand: ${describe(err)}`);
+      }
+    }
+  }
+
+  /** Whether the task is in the active status; false when it cannot be read. */
+  private async taskIsActive(taskId: string, ctx: EngineProject): Promise<boolean> {
+    try {
+      return (await ctx.backlog.getTask(taskId)).status === ctx.config.statusMap.active;
+    } catch (err) {
+      this.options.log?.(`could not read the status of ${taskId}: ${describe(err)}`);
+      return false;
+    }
+  }
+
+  /**
+   * Writes the approved plan into the task's Implementation Plan in the run's own marked section. Rewriting it after
+   * a crash replaces that section. A write the backlog adapter holds (main checkout off base) is replayed with its other held writes.
+   */
+  private async writeApprovedPlan(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
+    if (!plan.success) return;
+    const run = store.getRun(runId)!;
+    try {
+      await ctx.backlog.mergePlan(run.taskId, runId, approvedPlanText(plan.data.implementationPlan, plan.data.verificationPlan));
+    } catch (err) {
+      this.options.log?.(`could not write the approved plan to ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+  }
+
+  /**
+   * The sync step before the first implement: merges the base branch into the run branch the way the sync before
+   * verify does. The branch has no changes of its own yet, so a conflict is unexpected and blocks the run.
+   */
+  private async baseSync(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    if (store.listSteps(runId).some((s) => s.role === STEP_ROLE.baseSync && s.state === STEP_STATE.done)) return;
+    await this.step(runId, STEP_ROLE.baseSync, RUN_STATE.sync, async (step) => {
+      const output = await this.doSync(runId, ctx);
+      store.saveStepOutput(step.id, output);
+      if (output.status === "conflict") throw new BlockRun(baseSyncConflictReason(output.files));
+    });
   }
 
   /** Runs or resumes the implement step. Returns true when it has finished and the next step is due, false when the run waits for the operator. */
@@ -1435,12 +1500,16 @@ export class RunEngine {
   private async abortBlocked(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
     const { store } = this.options;
     if (this.stopping) throw new AbortError(ABORT_ERROR_CODE.stopping, "the engine is shutting down");
+    let planWasWaiting = false;
     const fresh = store.transaction(() => {
       const run = store.getRun(runId);
       if (!run) throw new AbortError(ABORT_ERROR_CODE.notFound, `run ${runId} does not exist`);
-      if (run.state !== RUN_STATE.blocked) {
+      // A run whose plan waits for approval can be aborted but not retried: nothing was claimed, so the task stays ready.
+      const abortable = run.state === RUN_STATE.blocked || (!retry && run.state === RUN_STATE.awaitingPlan);
+      if (!abortable) {
         throw new AbortError(ABORT_ERROR_CODE.notBlocked, `run ${runId} is ${run.state}, not ${RUN_STATE.blocked}`);
       }
+      planWasWaiting = run.state === RUN_STATE.awaitingPlan;
       this.setRunState(runId, RUN_STATE.aborted);
       store.addDecision({ runId, kind: "abort", comment: abortDecisionComment(actor) });
       store.appendEvent({
@@ -1468,7 +1537,7 @@ export class RunEngine {
     try {
       const project = store.getProject(run.projectId);
       const ctx = project && (await this.options.resolveProject(project));
-      const text = fresh ? retriedComment(runId, actor, fresh.runNumber) : abortedComment(runId, actor);
+      const text = fresh ? retriedComment(runId, actor, fresh.runNumber) : planWasWaiting ? planAbortedComment(runId, actor) : abortedComment(runId, actor);
       await ctx?.backlog.addComment(run.taskId, text, COMMENT_AUTHOR);
     } catch (err) {
       this.options.log?.(`could not comment the abort on ${run.taskId} for run ${runId}: ${describe(err)}`);
@@ -1503,6 +1572,42 @@ export class RunEngine {
         payload: { runId, actor },
       });
     });
+    this.kick();
+  }
+
+  /**
+   * Approves the plan of a run in awaiting-plan: records the decision (time and actor), puts the run in
+   * `claimed` and starts the engine, whose loop claims the task and goes on to implement. The task gets a
+   * comment that lists the plan's context paths missing from the worktree; they do not refuse the approval.
+   * Refuses a run in any other state and changes nothing then. Throws ApprovePlanError.
+   */
+  async approvePlan(runId: number, actor: string): Promise<void> {
+    const { store } = this.options;
+    if (this.stopping) throw new ApprovePlanError(APPROVE_PLAN_ERROR_CODE.stopping, "the engine is shutting down");
+    store.transaction(() => {
+      const run = store.getRun(runId);
+      if (!run) throw new ApprovePlanError(APPROVE_PLAN_ERROR_CODE.notFound, `run ${runId} does not exist`);
+      if (run.state !== RUN_STATE.awaitingPlan) {
+        throw new ApprovePlanError(APPROVE_PLAN_ERROR_CODE.notAwaitingPlan, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingPlan}`);
+      }
+      store.addDecision({ runId, kind: APPROVE_PLAN_DECISION_KIND, comment: approvePlanDecisionComment(actor) });
+      this.setRunState(runId, RUN_STATE.claimed);
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_PLAN_APPROVED_EVENT,
+        payload: { runId, actor },
+      });
+    });
+    const run = store.getRun(runId)!;
+    try {
+      const project = store.getProject(run.projectId);
+      const ctx = project && (await this.options.resolveProject(project));
+      const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
+      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : []), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the plan approval on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
     this.kick();
   }
 
@@ -2100,6 +2205,17 @@ export class AbortError extends Error {
   ) {
     super(message);
     this.name = "AbortError";
+  }
+}
+
+/** Thrown by RunEngine.approvePlan when the run's plan cannot be approved. */
+export class ApprovePlanError extends Error {
+  constructor(
+    readonly code: ApprovePlanErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApprovePlanError";
   }
 }
 

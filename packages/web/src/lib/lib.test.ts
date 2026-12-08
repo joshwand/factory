@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError, getJson, withProject } from "./api.js";
 import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
+import { RUN_STATES, type RunSummary } from "./types.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
 import { canApprove, filterRuns, isActive, needsHuman, needsYou, sortRuns } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
@@ -40,6 +41,16 @@ describe("route", () => {
   it("switches the project filter and drops a task page to the board", () => {
     expect(withRouteProject({ page: "runs", project: "a" }, undefined)).toEqual({ page: "runs" });
     expect(withRouteProject({ page: "task", project: "a", taskId: "T-1" }, "b")).toEqual({ page: "board", project: "b" });
+  });
+});
+
+describe("run state awaiting-plan", () => {
+  it("is a known run state and a run summary can carry it", () => {
+    expect(RUN_STATES).toContain("awaiting-plan");
+    const parked: RunSummary = { ...run(), state: "awaiting-plan" };
+    expect(needsHuman(parked.state)).toBe(true);
+    expect(isActive(parked.state)).toBe(true);
+    expect(canApprove(parked)).toBe(false);
   });
 });
 

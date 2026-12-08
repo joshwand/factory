@@ -47,6 +47,8 @@ export interface ApplyTaskListResult {
   changes: TaskChange[];
   events: StoredEvent[];
   queuedRuns: Run[];
+  /** Open runs in awaiting-plan whose task is in the active status: the operator approved the plan by moving the task by hand. */
+  planApprovals: Run[];
 }
 
 /**
@@ -89,8 +91,24 @@ export function applyTaskList(input: ApplyTaskListInput): ApplyTaskListResult {
     for (const run of queuedRuns) {
       events.push(store.appendEvent({ projectId, kind: RUN_QUEUED_EVENT, taskId: run.taskId, payload: { runId: run.id } }));
     }
-    return { changes, events, queuedRuns };
+    return { changes, events, queuedRuns, planApprovals: runsApprovedByHand(store, projectId, config, tasks) };
   });
+}
+
+/**
+ * The open runs whose plan waits for approval (awaiting-plan) while their task is in the active status.
+ * Moving a task to the active status by hand counts as approving its plan. The check looks at the
+ * current state, so it finds the move whether it came before or after the run reached awaiting-plan.
+ * Factory's own claim write cannot match: claim runs after approval, when the run is no longer awaiting-plan.
+ */
+function runsApprovedByHand(store: Store, projectId: number, config: ProjectConfig, tasks: readonly TaskSummary[]): Run[] {
+  const runs: Run[] = [];
+  for (const task of tasks) {
+    if (task.status !== config.statusMap.active) continue;
+    const run = store.getOpenRun(projectId, task.id);
+    if (run?.state === AWAITING_PLAN_RUN_STATE) runs.push(run);
+  }
+  return runs;
 }
 
 /**

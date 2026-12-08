@@ -13,7 +13,7 @@ export interface WatchedProject {
 
 export type WatcherManagerOptions = Pick<
   ProjectWatcherOptions,
-  "backlogExecutable" | "mutex" | "restartBaseMs" | "restartMaxMs" | "baseCheckIntervalMs" | "onApplied" | "onError"
+  "backlogExecutable" | "mutex" | "restartBaseMs" | "restartMaxMs" | "baseCheckIntervalMs" | "onApplied" | "onPlanApprovedByHand" | "onError"
 > & {
   store: Store;
   factoryVersion: string;

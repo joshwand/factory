@@ -1,7 +1,9 @@
 import {
   ABORT_ERROR_CODE,
   APPROVE_ERROR_CODE,
+  APPROVE_PLAN_ERROR_CODE,
   AbortError,
+  ApprovePlanError,
   ApproveError,
   BacklogAdapter,
   ExecTimeoutError,
@@ -122,6 +124,9 @@ export type RetryFn = (runId: number, actor: string) => Promise<Run>;
 /** Approves an awaiting-human run (RunEngine.approveRun); resolves once the run is merging. */
 export type ApproveFn = (runId: number, actor: string) => Promise<void>;
 
+/** Approves the plan of an awaiting-plan run (RunEngine.approvePlan); resolves once the run is claimed. */
+export type ApprovePlanFn = (runId: number, actor: string) => Promise<void>;
+
 /** Recorded as the actor of an abort, retry or approve made from the web app. */
 export const WEB_ACTOR = "web";
 /** Recorded as the actor of an approve made with `factory approve`. */
@@ -153,6 +158,12 @@ const APPROVE_STATUS: Record<string, number> = {
   [APPROVE_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
+const APPROVE_PLAN_STATUS: Record<string, number> = {
+  [APPROVE_PLAN_ERROR_CODE.notFound]: STATUS.notFound,
+  [APPROVE_PLAN_ERROR_CODE.notAwaitingPlan]: STATUS.conflict,
+  [APPROVE_PLAN_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
 export interface ApiDeps {
   store: Store;
   /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
@@ -177,6 +188,8 @@ export interface ApiDeps {
   retry?: RetryFn;
   /** Answers POST /api/runs/:id/approve; without it that route answers 503. */
   approve?: ApproveFn;
+  /** Answers POST /api/runs/:id/approve-plan; without it that route answers 503. */
+  approvePlan?: ApprovePlanFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -453,6 +466,21 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       await approve(id, actor);
     } catch (err) {
       if (err instanceof ApproveError) throw new HttpError(APPROVE_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
+    return runDetail(id);
+  });
+
+  router.post(`${API_PREFIX}/runs/:id/approve-plan`, async ({ req, params }) => {
+    const id = validRunId(params.id!);
+    const body = await readOptionalJsonBody(req, MAX_REPLY_BODY_BYTES);
+    const actor = approveActor(body);
+    const approvePlan = deps.approvePlan;
+    if (!approvePlan) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    try {
+      await approvePlan(id, actor);
+    } catch (err) {
+      if (err instanceof ApprovePlanError) throw new HttpError(APPROVE_PLAN_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
       throw err;
     }
     return runDetail(id);

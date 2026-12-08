@@ -165,4 +165,17 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE steps ADD COLUMN auth_source TEXT;
   `,
+  `
+  CREATE TABLE decisions_new (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('approve', 'approve-plan', 'send_back', 'abort')),
+    comment TEXT,
+    at INTEGER NOT NULL
+  );
+  INSERT INTO decisions_new (id, run_id, kind, comment, at) SELECT id, run_id, kind, comment, at FROM decisions;
+  DROP TABLE decisions;
+  ALTER TABLE decisions_new RENAME TO decisions;
+  CREATE INDEX decisions_run ON decisions(run_id, at);
+  `,
 ];
