@@ -133,7 +133,7 @@ import {
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { checkPlanFile } from "./plan-file.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, type PlanOutput, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -840,7 +840,7 @@ export class RunEngine {
             worktreePath,
             output.value.context.map((c) => c.path),
           );
-          const stored: PlanStepOutput = { ...output.value, missingContext };
+          const stored: PlanStepOutput = { ...output.value, missingContext, taskDigest: taskPlanDigest(s.task) };
           store.saveStepOutput(step.id, stored);
         }
         return result;
