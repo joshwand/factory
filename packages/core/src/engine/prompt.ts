@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { RESERVED_NAMES_DESCRIPTION, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { numberItems } from "./task-items.js";
 
 /** Structured final output requested from the implement session. */
@@ -8,9 +8,6 @@ export const implementSummarySchema = z.object({
   changed: z.string().describe("What changed"),
   verified: z.string().describe("What was verified, and how"),
   left: z.string().describe("What is left to do, or an empty string when nothing"),
-  verificationPlan: z
-    .string()
-    .describe("This run's final verification plan as markdown: the one saved before coding, with any later change marked as a change. Only this run's plan: do not repeat the task's existing plan. Use headings of level 3 or deeper inside it"),
   evidence: z
     .string()
     .describe("The files saved in the run's evidence folder, one per line, each with what it shows"),
@@ -20,26 +17,56 @@ export type ImplementSummary = z.infer<typeof implementSummarySchema>;
 export const IMPLEMENT_COMMIT_INSTRUCTION =
   "Commit your work on the current branch at checkpoints (do not push, do not switch branches).";
 export const IMPLEMENT_SUMMARY_INSTRUCTION =
-  "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how), `left` (what is left), `verificationPlan` (the final version of your own run's verification plan: the plan you saved before coding, with any later change marked as a change, written as a plan and not as a report of results; do not restate the task's existing plan, and use headings of level 3 or deeper inside it) and `evidence` (the files you saved in the evidence folder, one per line, each with what it shows).";
+  "Finish with a structured summary: `changed` (what changed), `verified` (what you verified and how), `left` (what is left) and `evidence` (the files you saved in the evidence folder, one per line, each with what it shows).";
 
-/** File in the run's evidence folder that holds the plan as it was before coding. */
+/** Heading of the approved plan block in the implement prompt. */
+export const APPROVED_PLAN_HEADING = "## Approved plan";
+export const APPROVED_CONTEXT_HEADING = "### Read these first";
+export const APPROVED_CONTEXT_INSTRUCTION =
+  "Before anything else, read each of these files and folders (paths are relative to the worktree root). The operator approved the plan below on the assumption that you have read them.";
+export const APPROVED_IMPLEMENTATION_HEADING = "### Implementation plan";
+export const APPROVED_VERIFICATION_HEADING = "### Verification plan";
+export const MISSING_CONTEXT_MARK = "(missing from the worktree)";
+export const APPROVED_PLAN_DEPARTURE_INSTRUCTION =
+  "Follow the approved plan. If the work needs to depart from it materially (a different design, a changed scope, a skipped acceptance criterion or a decision the plan did not make), call the `ask_operator` tool before you go ahead and end your turn. Put the departure, the reason and your recommended option in the question text: the operator sees only the question.";
+/** Verify and review prompt text for a run with no approved plan. */
+export const NO_VERIFICATION_PLAN_NOTE = "No approved verification plan is stored for this run. Work out the checks from the task and the diff.";
+export const NO_APPROVED_PLAN_NOTE = "No approved plan is stored for this run: work from the task alone and call the `ask_operator` tool when a decision is unclear.";
 
-export const VERIFICATION_PLAN_INSTRUCTION = [
-  "Before you write any code, write a verification plan. It covers:",
-  "- how each acceptance criterion and each definition of done item will be shown;",
-  "- the edge cases you expect (empty or invalid input, error paths, other entry points to the same feature);",
-  "- nearby features to re-check for regressions, including ones the test suite does not cover;",
-  "- the evidence each check should produce (test output, a log, a screenshot, a transcript).",
-  `Write it in the future tense, as a plan with no results in it. Save it as ${VERIFICATION_PLAN_FILE} in the evidence folder (named below) before you edit any file in the worktree. Do not rewrite or edit that saved file afterwards: it is the record of what you planned before the code existed. If the work changes the plan, say what changed and why in the \`verificationPlan\` field of your final summary, which is the final version of the plan.`,
-].join("\n");
+/** The approved plan as the implement prompt carries it. */
+export interface ApprovedPlan {
+  implementationPlan: string;
+  verificationPlan: string;
+  context: ReadonlyArray<{ path: string; why: string }>;
+  contextEmptyReason?: string;
+  /** Context paths that are not in the worktree, checked just before the session starts. */
+  missingContext: readonly string[];
+}
 
-export const VERIFICATION_PLAN_DECISION_INSTRUCTION =
-  "If the plan involves a material product, architecture or workflow decision, call the `ask_operator` tool before you start coding and end your turn. Put the draft plan, or the part of it the decision affects, in the question text together with the decision and your recommended option: the operator sees only the question, and no plan is recorded for a step that asks.";
-
-/** Heading of the task's existing plan in the implement prompt. */
-export const EXISTING_PLAN_HEADING = "## Existing implementation plan";
-export const EXISTING_PLAN_INSTRUCTION =
-  "The task already has an implementation plan (above). Build your verification plan on it: keep what it asks for and add what it misses. Return only your own run's plan in `verificationPlan` and do not restate the existing plan: factory keeps the existing text and records your plan after it, under a heading for this run.";
+/** The approved plan block: the context list first, as files to read, then the implementation plan and the verification plan. */
+export function approvedPlanLines(plan: ApprovedPlan): string[] {
+  const missing = new Set(plan.missingContext);
+  const context =
+    plan.context.length > 0
+      ? plan.context.map((c) => `- ${c.path}${missing.has(c.path) ? ` ${MISSING_CONTEXT_MARK}` : ""}: ${c.why}`)
+      : [`No files to read first: ${plan.contextEmptyReason?.trim() || "the plan names none"}`];
+  return [
+    APPROVED_PLAN_HEADING,
+    "",
+    APPROVED_CONTEXT_HEADING,
+    APPROVED_CONTEXT_INSTRUCTION,
+    ...context,
+    "",
+    APPROVED_IMPLEMENTATION_HEADING,
+    plan.implementationPlan.trim(),
+    "",
+    APPROVED_VERIFICATION_HEADING,
+    plan.verificationPlan.trim(),
+    "",
+    APPROVED_PLAN_DEPARTURE_INSTRUCTION,
+    "",
+  ];
+}
 
 /** Tells the agent where to save the output of the checks it runs. */
 export function evidenceInstruction(evidenceDir: string): string {
@@ -53,24 +80,19 @@ export const ASK_OPERATOR_INSTRUCTION =
   "When you hit a material decision, an unexpected scope change or a missing precondition, call the `ask_operator` tool and end your turn instead of guessing, narrowing the task or substituting an easier one.";
 
 /** Implement prompt: title, description, acceptance criteria, definition of done, references and instructions. */
-export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, resumeNote?: string): string {
-  const lines = [`Implement ${task.id}: ${task.title}`, ""];
+export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, plan?: ApprovedPlan, resumeNote?: string): string {
+  const lines = [`Implement ${task.id}: ${task.title}`, "", ...(plan ? approvedPlanLines(plan) : [NO_APPROVED_PLAN_NOTE, ""])];
   if (task.description) lines.push("## Description", task.description, "");
   const criteria = numberItems("ac", task.acceptanceCriteria);
   if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c) => `${c.number}. ${c.text}`), "");
   const dod = numberItems("dod", task.definitionOfDone);
   if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
-  const existingPlan = task.implementationPlan?.trim();
-  if (existingPlan) lines.push(EXISTING_PLAN_HEADING, existingPlan, "", EXISTING_PLAN_INSTRUCTION, "");
   const references = (task.references ?? []).filter((r) => r.length > 0);
   if (references.length) lines.push("## References", ...references.map((r) => `- ${r}`), "");
   lines.push(
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     IMPLEMENT_COMMIT_INSTRUCTION,
     ASK_OPERATOR_INSTRUCTION,
-    "",
-    VERIFICATION_PLAN_INSTRUCTION,
-    VERIFICATION_PLAN_DECISION_INSTRUCTION,
     "",
     evidenceInstruction(evidenceDir),
     "",
@@ -81,14 +103,13 @@ export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, resu
 }
 
 /** Notes block for a finished implement session with a valid structured summary. */
-export function formatSummaryNotes(sessionId: string, summary: ImplementSummary, planFileLine?: string): string {
+export function formatSummaryNotes(sessionId: string, summary: ImplementSummary): string {
   return [
     notesSessionHeading(sessionId),
     `Changed: ${summary.changed}`,
     `Verified: ${summary.verified}`,
     `Left: ${summary.left}`,
     `Evidence: ${summary.evidence.trim() || "(none saved)"}`,
-    ...(planFileLine ? [planFileLine] : []),
   ].join("\n");
 }
 
@@ -97,13 +118,11 @@ export function formatMissingSummaryNotes(
   sessionId: string,
   failure: string | undefined,
   resultText: string | null,
-  planFileLine?: string,
 ): string {
   return [
     notesSessionHeading(sessionId),
     `Structured summary was missing${failure ? ` (${failure})` : ""}.`,
     `Result: ${resultText && resultText.trim() ? resultText.trim() : "(no result text)"}`,
-    ...(planFileLine ? [planFileLine] : []),
   ].join("\n");
 }
 
@@ -124,7 +143,7 @@ export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app fro
 export function verifyWriteInstruction(evidenceDir: string): string {
   return [
     `The evidence folder is: ${evidenceDir}`,
-    `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved (such as ${VERIFICATION_PLAN_FILE}); add new files instead.`,
+    `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved; add new files instead.`,
     "Save captured output from the shell into the evidence folder, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run `backlog` commands.",
     `${RESERVED_NAMES_DESCRIPTION}.`,
   ].join("\n");
@@ -152,6 +171,8 @@ export interface VerifyPromptInput {
   testCommand?: string;
   /** Project config `verify.app.instructions`. */
   appInstructions?: string;
+  /** The verification plan the operator approved at the plan step. */
+  verificationPlan?: string;
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
 }
@@ -179,13 +200,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
   if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c) => `${c.number}. ${c.text}`), "");
   const dod = numberItems("dod", task.definitionOfDone);
   if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
-  const plan = task.implementationPlan?.trim();
-  lines.push(
-    "## Verification plan",
-    `The implementer saved its plan from before coding as ${VERIFICATION_PLAN_FILE} in the evidence folder.${plan ? " The task's implementation plan field, which holds this run's plan, follows." : ""}`,
-    ...(plan ? ["", plan] : []),
-    "",
-  );
+  lines.push("## Verification plan", input.verificationPlan?.trim() || NO_VERIFICATION_PLAN_NOTE, "");
   lines.push(`## Diff against the base commit ${input.baseSha}`, input.diff.trim() ? capDiff(input.diff, input.baseSha) : "(no changes)", "");
   if (input.appUrl) {
     lines.push(

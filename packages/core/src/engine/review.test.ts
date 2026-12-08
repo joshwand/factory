@@ -15,7 +15,6 @@ const task = {
     { index: 3, text: "Third criterion", checked: false },
   ],
   definitionOfDone: [{ index: 2, text: "Docs updated", checked: false }],
-  implementationPlan: "### Run 7 plan\n- exercise the page",
 } as unknown as TaskDetail;
 
 const verifyReport: VerifyReport = {
@@ -26,7 +25,7 @@ const verifyReport: VerifyReport = {
 };
 
 describe("buildReviewPrompt", () => {
-  const prompt = buildReviewPrompt({ task, baseSha: BASE_SHA, diff: "diff --git a/x b/x\n+added line\n", verifyReport });
+  const prompt = buildReviewPrompt({ task, baseSha: BASE_SHA, diff: "diff --git a/x b/x\n+added line\n", verifyReport, verificationPlan: "### Run 7 plan\n- exercise the page" });
 
   it("carries the task, numbered as the task numbers it, and the plan", () => {
     expect(prompt).toContain("Review TASK-12: Review step");
@@ -34,7 +33,7 @@ describe("buildReviewPrompt", () => {
     expect(prompt).toContain("3. Third criterion");
     expect(prompt).toContain("Docs updated");
     expect(prompt).toContain("exercise the page");
-    expect(prompt).toContain(VERIFICATION_PLAN_FILE);
+    expect(prompt).not.toContain(VERIFICATION_PLAN_FILE);
   });
 
   it("carries the diff against base and the verify results", () => {
@@ -55,10 +54,10 @@ describe("buildReviewPrompt", () => {
   });
 
   it("says so when there is no diff, no verify report or no plan", () => {
-    const bare = buildReviewPrompt({ task: { ...task, implementationPlan: null } as unknown as TaskDetail, baseSha: BASE_SHA, diff: "  \n" });
+    const bare = buildReviewPrompt({ task, baseSha: BASE_SHA, diff: "  \n" });
     expect(bare).toContain("(no changes)");
     expect(bare).toContain("No valid verify report was saved");
-    expect(bare).toContain("The task has no implementation plan field");
+    expect(bare).toContain("No approved verification plan is stored for this run");
   });
 
   it("cuts a very long diff and says how to see the rest", () => {

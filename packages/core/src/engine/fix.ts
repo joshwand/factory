@@ -8,8 +8,8 @@ export interface FixInput {
   source: FixSource;
 }
 
-/** Structured final output of a fix session: the implement summary without the verification plan. */
-export const fixSummarySchema = implementSummarySchema.omit({ verificationPlan: true });
+/** Structured final output of a fix session: the same fields as the implement summary. */
+export const fixSummarySchema = implementSummarySchema;
 export type FixSummary = z.infer<typeof fixSummarySchema>;
 
 export const FIX_SUMMARY_INSTRUCTION =
