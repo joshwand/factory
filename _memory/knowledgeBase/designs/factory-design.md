@@ -186,7 +186,9 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
     blocked run is aborted from the web app), a new run starts only when the task
     newly enters `ready` with the trigger assignee. Abort of a blocked run and Retry (abort plus a
     fresh queued run for the same task, task status untouched) are built (TASK-58); the abort is a
-    `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31.
+    `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31. Resume of a
+    blocked run (same run, same worktree and branch, from the blocking step, with optional higher limits) is
+    built (TASK-59): see the Resume paragraph of the system architecture note.
   - Planned (decision-1): while a run waits for plan approval the task stays in
     `ready`. Moving it to `active` by hand at that point counts as approving the
     plan (actor `backlog`), an exception to flow 5 in section 6.
@@ -459,7 +461,11 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   interrupted, stops dev servers and watch children, then exits. On startup it stops
   any recorded child pid still alive (after confirming its command line), then
   reruns interrupted steps; an agent step resumes its session id with a note that
-  the previous turn was interrupted and to check `git status` for partial edits. Startup
+  the previous turn was interrupted and to check `git status` for partial edits. A blocked run
+  resumed by the operator (`factory resume` or the web app's Resume) reruns its blocking step the same
+  way: an agent step that stopped on a turn, wall-clock or budget limit resumes its stored session id with
+  a note naming the limit; turns and minutes given with the resume apply to that step only and a budget
+  is added to the run budget, recorded with who gave it. Startup
   also marks every step row still `running` as interrupted before the engine starts, so the
   database never claims work is running without a live factoryd. `factory restart` stops
   waiting for running work as soon as the factoryd it waits on is no longer alive, says so,
@@ -537,6 +543,7 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   session's process tree, keeps the output and records exit subtype
   `factory_ended_after_output`; the step notes say the session was ended after its output.
   Implement, fix and verify prompts tell the agent not to leave background commands running.
+  Implement and fix prompts also tell the agent to leave live app demonstrations to the verify step unless a criterion can only be checked that way while coding, and to delegate broad searches and side work to subagents (TASK-76); only top-level responses count against the step turn limit.
 - Recorded per session: session id, model, start/end, `num_turns`, `duration_ms`,
   `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
   (the top-level `usage` can be all zeros, as on a budget stop). With CLI

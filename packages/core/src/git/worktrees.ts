@@ -59,7 +59,10 @@ export interface RunWorktree {
 /**
  * Creates branch factory/<task>-r<n> from the target branch tip as a linked worktree. A target other
  * than the base branch (a feature branch) is created from the base tip first when it does not exist,
- * and used as it is when it does.
+ * and used as it is when it does. When the run's branch already exists (an earlier attempt of the
+ * worktree step created it and stopped before recording it), the branch is reused: its worktree is
+ * kept when it is already linked at the run's path, and linked there when it is not. The base sha is
+ * then the merge base of the branch and the target tip.
  */
 export function createRunWorktree(options: CreateRunWorktreeOptions): Promise<RunWorktree> {
   const { mainCheckout, factoryHome, projectSlug, taskId, runNumber, baseBranch } = options;
@@ -71,14 +74,40 @@ export function createRunWorktree(options: CreateRunWorktreeOptions): Promise<Ru
     if (targetBranch !== baseBranch && !(await branchExists(mainCheckout, targetBranch))) {
       await git(mainCheckout, ["branch", targetBranch, `refs/heads/${baseBranch}`]);
     }
-    const baseSha = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`])).trim();
-    const startSha =
-      options.startBranch && (await branchExists(mainCheckout, options.startBranch))
-        ? (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${options.startBranch}^{commit}`])).trim()
-        : baseSha;
-    await git(mainCheckout, ["worktree", "add", "-b", branch, worktreePath, startSha]);
+    const targetSha = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`])).trim();
+    if (!(await branchExists(mainCheckout, branch))) {
+      const startSha =
+        options.startBranch && (await branchExists(mainCheckout, options.startBranch))
+          ? (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${options.startBranch}^{commit}`])).trim()
+          : targetSha;
+      await git(mainCheckout, ["worktree", "add", "-b", branch, worktreePath, startSha]);
+      return { path: worktreePath, branch, baseSha: targetSha };
+    }
+    const baseSha = (await git(mainCheckout, ["merge-base", `refs/heads/${branch}`, targetSha])).trim();
+    await git(mainCheckout, ["worktree", "prune"]);
+    const linkedAt = await worktreePathOfBranch(mainCheckout, branch);
+    if (linkedAt === undefined) {
+      await git(mainCheckout, ["worktree", "add", worktreePath, branch]);
+    } else if ((await realpathOrSelf(linkedAt)) !== (await realpathOrSelf(worktreePath))) {
+      throw new Error(`branch ${branch} is already checked out in ${linkedAt}, not in ${worktreePath}`);
+    }
     return { path: worktreePath, branch, baseSha };
   });
+}
+
+/** The path of the linked worktree that has the branch checked out, or undefined when none does. */
+async function worktreePathOfBranch(mainCheckout: string, branch: string): Promise<string | undefined> {
+  const listing = await git(mainCheckout, ["worktree", "list", "--porcelain"]);
+  for (const entry of listing.split("\n\n")) {
+    const lines = entry.split("\n");
+    const worktree = lines.find((l) => l.startsWith("worktree "));
+    if (worktree && lines.includes(`branch refs/heads/${branch}`)) return worktree.slice("worktree ".length);
+  }
+  return undefined;
+}
+
+async function realpathOrSelf(p: string): Promise<string> {
+  return realpath(p).catch(() => p);
 }
 
 async function branchExists(mainCheckout: string, branch: string): Promise<boolean> {

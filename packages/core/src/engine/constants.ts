@@ -447,3 +447,60 @@ export const featureBranchComment = (featureBranch: string, outcome: { status: s
   outcome.status === "kept"
     ? `feature branch ${featureBranch} kept: its tip is not in the merge; commits not merged:\n${(outcome.unmerged ?? []).map((l) => `- ${l}`).join("\n")}`
     : `feature branch ${featureBranch} deleted`;
+/** Error codes of RunEngine.resumeRun. */
+export const RESUME_ERROR_CODE = {
+  notFound: "not-found",
+  notBlocked: "not-blocked",
+  stopping: "stopping",
+  /** The run's blocked step cannot be found or has no state to go back to. */
+  notResumable: "not-resumable",
+  invalidLimit: "invalid-limit",
+} as const;
+export type ResumeErrorCode = (typeof RESUME_ERROR_CODE)[keyof typeof RESUME_ERROR_CODE];
+
+/** Event kind appended when a blocked run is resumed. */
+export const RUN_RESUMED_EVENT = "run.resumed";
+
+/** The run state a blocked run goes back to for each step role that can block it. */
+export const RESUME_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
+  [STEP_ROLE.claim]: RUN_STATE.claimed,
+  [STEP_ROLE.worktree]: RUN_STATE.worktree,
+  [STEP_ROLE.prepare]: RUN_STATE.prepare,
+  [STEP_ROLE.implement]: RUN_STATE.implement,
+  [STEP_ROLE.fix]: RUN_STATE.fix,
+  [STEP_ROLE.sync]: RUN_STATE.sync,
+  [STEP_ROLE.verify]: RUN_STATE.verify,
+  [STEP_ROLE.review]: RUN_STATE.review,
+  [STEP_ROLE.evidence]: RUN_STATE.evidence,
+};
+
+/** Step roles that run an agent session, so a turn or time limit applies to them. */
+export const AGENT_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.fix, STEP_ROLE.verify, STEP_ROLE.review];
+
+/** Upper bounds for the limits a resume can give, so a typo cannot lift a limit to a runaway value. */
+export const MAX_RESUME_TURNS = 10_000;
+export const MAX_RESUME_MINUTES = 24 * 60;
+export const MAX_RESUME_BUDGET_USD = 1_000;
+
+/** What each session exit subtype that means a limit stopped the session is called in the resume note. */
+export const LIMIT_EXIT_NAMES: Readonly<Record<string, string>> = {
+  error_max_turns: "turn limit",
+  factory_max_turns: "turn limit",
+  factory_wall_clock: "time limit",
+  error_max_budget_usd: "budget limit",
+};
+
+const RESUME_CHECK_TAIL =
+  "Run `git status` to see your partial edits and carry on from where you stopped. The verification plan file (verification-plan.md in the evidence folder) may already exist: check with `test -e` first and do not overwrite it.";
+
+/** Note added to the prompt of a step resumed after a limit stopped its session. */
+export const limitResumeNote = (limitName: string): string =>
+  `Your previous run of this step was stopped by the ${limitName} before you finished. The operator has resumed it. Finish your work and give the final summary. ${RESUME_CHECK_TAIL}`;
+
+/** Note added to the prompt of a step resumed after it blocked for another reason. */
+export const blockedResumeNote = (reason: string): string =>
+  `Your previous run of this step stopped before you finished (${reason}). The operator has resumed it. Finish your work and give the final summary. ${RESUME_CHECK_TAIL}`;
+
+/** Comment on the task saying a blocked run was resumed, and by whom. */
+export const resumedComment = (runId: number, actor: string, step: string, limits: string): string =>
+  `executor: factory\nrun: ${runId}\nresumed by: ${actor}\nfrom step: ${step}${limits ? `\nlimits: ${limits}` : ""}`;

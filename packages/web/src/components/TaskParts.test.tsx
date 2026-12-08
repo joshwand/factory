@@ -1,7 +1,7 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { run } from "../lib/fixtures.js";
-import type { DecisionRecord, QuestionRecord, StepRecord } from "../lib/types.js";
+import type { DecisionRecord, QuestionRecord, ResumeRecord, StepRecord } from "../lib/types.js";
 import { FeatureSection, pickShownRun, runContentKey, shownRunQuestions, taskLiveKey, taskRunsKey } from "./TaskPage.js";
 import {
   DecisionHistory,
@@ -9,6 +9,8 @@ import {
   QuestionHistory,
   QuestionList,
   REPLY_COMMAND_HINT,
+  ResumeNotice,
+  resumeCellText,
   replyCommand,
   WAITING_FOR_REPLY_MESSAGE,
   RunFacts,
@@ -68,6 +70,30 @@ describe("RunFacts", () => {
     expect(html).toContain("Target");
     expect(html).toContain("feature/TASK-9");
     expect(html).toContain("$2.50");
+  });
+});
+
+const resume = (over: Partial<ResumeRecord> = {}): ResumeRecord => ({
+  id: 1, runId: 1, role: "verify", round: 1, actor: "web", turns: 200, minutes: 90, budgetUsd: 3, at: 0, ...over,
+});
+
+describe("resumed steps", () => {
+  it("shows who gave the limits on the step the resume started, and a dash on other steps", () => {
+    const html = renderToString(<StepTimeline steps={[step({ id: 1 }), step({ id: 2, ordinal: 2, resume: resume() })]} />);
+    expect(html).toContain("<th>Resume</th>");
+    expect(html).toContain("resumed by web: 200 turns, 90 minutes, +$3.00 run budget");
+    expect(html.match(/step-resume/g)).toHaveLength(2);
+  });
+
+  it("names the actor alone when the resume gave no limits", () => {
+    expect(resumeCellText(resume({ turns: null, minutes: null, budgetUsd: null, actor: "cli" }))).toBe("resumed by cli");
+  });
+
+  it("says what the latest resume did and where the run is now, and nothing for a run never resumed", () => {
+    const html = renderToString(<ResumeNotice resumes={[resume({ id: 1, actor: "cli", turns: null, minutes: null, budgetUsd: null }), resume({ id: 2 })]} state="implement" />);
+    expect(html).toContain("Resumed by web from the verify step with 200 turns, 90 minutes, +$3.00 run budget. The run is now implement.");
+    expect(renderToString(<ResumeNotice resumes={[]} state="blocked" />)).toBe("");
+    expect(renderToString(<ResumeNotice resumes={undefined} state="blocked" />)).toBe("");
   });
 });
 

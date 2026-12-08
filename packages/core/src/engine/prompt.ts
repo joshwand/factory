@@ -54,6 +54,14 @@ export function evidenceInstruction(evidenceDir: string): string {
 export const NO_BACKGROUND_INSTRUCTION =
   "Do not leave commands running in the background when you finish: stop every background command, server or watcher you started (check with `jobs` and `ps`) before you return your final answer.";
 
+/** Keeps live app demonstrations in the verify step, which repeats them, so the implement step stays within its turn limit. */
+export const LEAVE_LIVE_DEMO_INSTRUCTION =
+  "Run the project's checks (tests, lint, type check) and save their output as evidence. Leave live demonstrations of the app (for example a scratch factoryd through the verify-factory skill) to the verify step, unless an acceptance criterion can only be checked that way while you are coding.";
+
+/** Keeps broad searches out of the main session, whose turns are limited. */
+export const USE_SUBAGENTS_INSTRUCTION =
+  "Delegate broad code searches and other self-contained side work to subagents, and keep the main session for planning, editing and committing.";
+
 export const ASK_OPERATOR_INSTRUCTION =
   "When you hit a material decision, an unexpected scope change or a missing precondition, call the `ask_operator` tool and end your turn instead of guessing, narrowing the task or substituting an easier one.";
 
@@ -74,6 +82,8 @@ export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, resu
     IMPLEMENT_COMMIT_INSTRUCTION,
     ASK_OPERATOR_INSTRUCTION,
     NO_BACKGROUND_INSTRUCTION,
+    LEAVE_LIVE_DEMO_INSTRUCTION,
+    USE_SUBAGENTS_INSTRUCTION,
     "",
     VERIFICATION_PLAN_INSTRUCTION,
     VERIFICATION_PLAN_DECISION_INSTRUCTION,

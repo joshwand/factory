@@ -145,6 +145,25 @@ export interface StepRecord {
   authSource?: string | null;
   /** Path of the session transcript on the daemon's machine, when one was found. */
   transcriptPath: string | null;
+  /** The resume that started this step, with who gave its limits; null or absent for a step no resume started. */
+  resume?: ResumeRecord | null;
+}
+
+/** A blocked run resumed from its blocked step, with the limits the resumer gave. */
+export interface ResumeRecord {
+  id: number;
+  runId: number;
+  /** Role of the step that blocked and was resumed. */
+  role: string;
+  round: number;
+  actor: string;
+  /** Turn limit for the resumed step only, or null for the configured limit. */
+  turns: number | null;
+  /** Wall-clock limit in minutes for the resumed step only, or null for the configured limit. */
+  minutes: number | null;
+  /** USD added to the run budget, or null. */
+  budgetUsd: number | null;
+  at: number;
 }
 
 export interface DecisionRecord {
@@ -192,4 +211,6 @@ export interface RunResponse {
   decisions: DecisionRecord[];
   /** Operator questions the run's agent asked, oldest first. */
   questions?: QuestionRecord[];
+  /** Resumes of the run, oldest first; absent when the daemon predates resume. */
+  resumes?: ResumeRecord[];
 }

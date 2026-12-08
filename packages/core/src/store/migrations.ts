@@ -169,6 +169,24 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE runs ADD COLUMN target_branch TEXT;
   `,
   `
+  ALTER TABLE steps ADD COLUMN resume_id INTEGER;
+  ALTER TABLE runs ADD COLUMN budget_extra_usd REAL NOT NULL DEFAULT 0;
+
+  CREATE TABLE resumes (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    turns INTEGER,
+    minutes REAL,
+    budget_usd REAL,
+    last_step_id INTEGER NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX resumes_run ON resumes(run_id, id);
+  `,
+  `
   ALTER TABLE runs ADD COLUMN feature_branch TEXT;
   `,
 ];

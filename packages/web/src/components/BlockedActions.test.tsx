@@ -6,6 +6,9 @@ import { ApiError, postRunAction } from "../lib/api.js";
 import type { RunSummary, TaskItem } from "../lib/types.js";
 import {
   BlockedActions,
+  INVALID_BUDGET_MESSAGE,
+  INVALID_MINUTES_MESSAGE,
+  INVALID_TURNS_MESSAGE,
   NOT_BLOCKED_MESSAGE,
   NO_REASON_MESSAGE,
   SIGN_IN_MESSAGE,
@@ -13,6 +16,7 @@ import {
   UNREACHABLE_MESSAGE,
   WORKING_LABEL,
   actionErrorMessage,
+  parseResumeLimits,
   type PostRunAction,
 } from "./BlockedActions.js";
 import { TaskCard } from "./TaskCard.js";
@@ -52,7 +56,7 @@ describe("BlockedActions", () => {
   it("shows the block reason with Abort and Retry for a blocked run", () => {
     mount(<BlockedActions runId={7} state="blocked" reason={REASON} />);
     expect(container.textContent).toContain(REASON);
-    expect(buttons().map((b) => b.textContent)).toEqual(["Abort", "Retry"]);
+    expect(buttons().map((b) => b.textContent)).toEqual(["Abort", "Retry", "Resume"]);
   });
 
   it("says when no reason was recorded", () => {
@@ -99,6 +103,82 @@ describe("BlockedActions", () => {
   });
 });
 
+describe("Resume", () => {
+  const fill = (label: string, value: string): void => {
+    const input = [...container.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label))!.querySelector("input")!;
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  it("posts a resume with no limits when the limit fields are empty", async () => {
+    const post = vi.fn<PostRunAction>().mockResolvedValue(response);
+    const onDone = vi.fn();
+    mount(<BlockedActions runId={7} state="blocked" reason={REASON} post={post} onDone={onDone} />);
+    await click(button("Resume"));
+    expect(post).toHaveBeenCalledExactlyOnceWith(7, "resume", {});
+    expect(onDone).toHaveBeenCalledWith("resume", response);
+  });
+
+  it("posts the turns, minutes and budget typed into the limit fields", async () => {
+    const post = vi.fn<PostRunAction>().mockResolvedValue(response);
+    mount(<BlockedActions runId={7} state="blocked" reason={REASON} post={post} />);
+    fill("Turns", "250");
+    fill("Minutes", "90.5");
+    fill("Add to run budget", "3");
+    await click(button("Resume"));
+    expect(post).toHaveBeenCalledExactlyOnceWith(7, "resume", { turns: 250, minutes: 90.5, budgetUsd: 3 });
+  });
+
+  it("shows a message and sends nothing for an invalid limit", async () => {
+    const post = vi.fn<PostRunAction>().mockResolvedValue(response);
+    mount(<BlockedActions runId={7} state="blocked" reason={REASON} post={post} />);
+    fill("Turns", "0");
+    await click(button("Resume"));
+    expect(container.querySelector("[role=alert]")!.textContent).toBe(INVALID_TURNS_MESSAGE);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's refusal and keeps the buttons usable", async () => {
+    const post = vi.fn<PostRunAction>().mockRejectedValue(new ApiError("run 7 is queued, not blocked", 409, "not-blocked"));
+    mount(<BlockedActions runId={7} state="blocked" reason={REASON} post={post} />);
+    await click(button("Resume"));
+    expect(container.querySelector("[role=alert]")!.textContent).toBe(NOT_BLOCKED_MESSAGE);
+    expect(button("Resume").disabled).toBe(false);
+  });
+
+  it("shows Working... on Resume while the request is in flight and disables every button", async () => {
+    let finish!: (r: typeof response) => void;
+    const post = vi.fn<PostRunAction>().mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    mount(<BlockedActions runId={7} state="blocked" reason={REASON} post={post} />);
+    await click(button("Resume"));
+    expect(buttons().map((b) => b.textContent)).toEqual(["Abort", "Retry", WORKING_LABEL]);
+    expect(buttons().every((b) => b.disabled)).toBe(true);
+    await act(async () => finish(response));
+    expect(button("Resume").disabled).toBe(false);
+  });
+});
+
+describe("parseResumeLimits", () => {
+  it("leaves out empty fields and parses the rest", () => {
+    expect(parseResumeLimits({ turns: "", minutes: " ", budget: "" })).toEqual({});
+    expect(parseResumeLimits({ turns: "200", minutes: "1.5", budget: "0.25" })).toEqual({ turns: 200, minutes: 1.5, budgetUsd: 0.25 });
+  });
+
+  it.each([
+    [{ turns: "1.5", minutes: "", budget: "" }, INVALID_TURNS_MESSAGE],
+    [{ turns: "-2", minutes: "", budget: "" }, INVALID_TURNS_MESSAGE],
+    [{ turns: "", minutes: "0", budget: "" }, INVALID_MINUTES_MESSAGE],
+    [{ turns: "", minutes: "abc", budget: "" }, INVALID_MINUTES_MESSAGE],
+    [{ turns: "", minutes: "", budget: "0" }, INVALID_BUDGET_MESSAGE],
+    [{ turns: "", minutes: "", budget: "1e3" }, INVALID_BUDGET_MESSAGE],
+  ])("rejects %j", (fields, message) => {
+    expect(parseResumeLimits(fields)).toBe(message);
+  });
+});
+
 describe("actionErrorMessage", () => {
   it("maps codes and statuses, never message text", () => {
     expect(actionErrorMessage(new ApiError("x", 503, "stopping"))).toBe(STOPPING_MESSAGE);
@@ -123,6 +203,17 @@ describe("postRunAction", () => {
   });
 });
 
+describe("postRunAction with a body", () => {
+  it("sends the limits as JSON", async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ run: { id: 7 } }), { status: 200 }));
+    await postRunAction(7, "resume", fetcher, { turns: 200, budgetUsd: 2 });
+    const [path, init] = fetcher.mock.calls[0]!;
+    expect(path).toBe("/api/runs/7/resume");
+    expect(init.headers).toMatchObject({ "Content-Type": "application/json" });
+    expect(JSON.parse(init.body)).toEqual({ turns: 200, budgetUsd: 2 });
+  });
+});
+
 describe("board card", () => {
   const run = (state: string): RunSummary => ({
     id: 7, projectSlug: "a", taskId: "TASK-1", runNumber: 1, state, outcome: REASON, branch: null, currentStepRole: null, createdAt: 0, updatedAt: 0, elapsedMs: 0, costUsd: 0,
@@ -132,7 +223,7 @@ describe("board card", () => {
   it("shows the reason and both actions on a blocked run", () => {
     mount(<TaskCard projectSlug="a" task={task("blocked")} />);
     expect(container.textContent).toContain(REASON);
-    expect(buttons().map((b) => b.textContent)).toEqual(["Abort", "Retry"]);
+    expect(buttons().map((b) => b.textContent)).toEqual(["Abort", "Retry", "Resume"]);
   });
 
   it("shows no actions on a run that is not blocked", () => {
