@@ -84,6 +84,9 @@ class FakeBacklog {
   async checkItems() {
     return { status: "applied" } as const;
   }
+  async listTasks() {
+    return [] as never;
+  }
   async getTask(taskId: string) {
     return {
       id: taskId,
