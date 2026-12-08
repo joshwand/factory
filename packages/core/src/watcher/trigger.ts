@@ -4,6 +4,8 @@ export const HOLD_KINDS = {
   unmetDependencies: "unmet-dependencies",
   mainOffBase: "main-off-base",
   activeWithoutRun: "active-without-run",
+  /** A parent task waits for its subtasks to be Done or archived before its feature merge run. */
+  subtasksOpen: "subtasks-open",
 } as const;
 
 export const WARNING_KINDS = {
@@ -43,6 +45,8 @@ export interface TriggerContext {
   task: TriggerTask;
   /** Status of any task by id, or undefined when the task is not in the list. */
   statusOf: (taskId: string) => string | undefined;
+  /** Subtasks of the task that are neither Done nor archived; empty for a task with the opt-out label or without subtasks. */
+  openSubtasks?: readonly { id: string; status: string }[];
   hasOpenRun: boolean;
   hasPriorRun: boolean;
   /**
@@ -95,6 +99,15 @@ export function decideTrigger(ctx: TriggerContext): TriggerDecision {
   }
 
   if (task.status !== rule.readyStatus || ctx.hasOpenRun) return { action: "none" };
+  const open = ctx.openSubtasks ?? [];
+  if (open.length > 0) {
+    return {
+      action: "hold",
+      kind: HOLD_KINDS.subtasksOpen,
+      message: `Waiting for subtasks to be "${rule.doneStatus}" or archived: ${open.map((s) => `${s.id} (${s.status})`).join(", ")}`,
+      details: { subtasks: open },
+    };
+  }
   if (!(ctx.entered || ctx.pendingHold || !ctx.hasPriorRun)) return { action: "none" };
 
   if (!ctx.mainOnBase) {

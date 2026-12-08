@@ -168,4 +168,7 @@ export const MIGRATIONS: readonly string[] = [
   `
   ALTER TABLE runs ADD COLUMN target_branch TEXT;
   `,
+  `
+  ALTER TABLE runs ADD COLUMN feature_branch TEXT;
+  `,
 ];

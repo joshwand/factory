@@ -245,6 +245,41 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
       });
     });
 
+    describe("subtasks of a parent task", () => {
+      const parent = (fields: Parameters<typeof task>[1] = {}) => task("TASK-P", { assignees: [ME], ...fields });
+      const sub = (id: string, status: string) => task(id, { status, parentTaskId: "TASK-P" });
+
+      it("holds while a subtask is open and queues one run when all are done or archived", () => {
+        const first = apply([parent(), sub("TASK-P.1", "Done"), sub("TASK-P.2", "In Progress")]);
+        expect(first.queuedRuns).toEqual([]);
+        const hold = store.getTaskHold(projectId, "TASK-P")!;
+        expect(hold.kind).toBe(HOLD_KINDS.subtasksOpen);
+        expect(hold.message).toContain("TASK-P.2 (In Progress)");
+        expect(hold.message).not.toContain("TASK-P.1");
+        const result = apply([parent(), sub("TASK-P.1", "Done")]);
+        expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-P"]);
+        expect(store.getTaskHold(projectId, "TASK-P")).toBeUndefined();
+      });
+
+      it("holds a parent with an earlier aborted run and starts it when the subtasks finish", () => {
+        store.createRun({ projectId, taskId: "TASK-P", state: "aborted", factoryVersion: "v0" });
+        apply([parent(), sub("TASK-P.1", "To Do")]);
+        expect(store.getTaskHold(projectId, "TASK-P")?.kind).toBe(HOLD_KINDS.subtasksOpen);
+        const result = apply([parent(), sub("TASK-P.1", "Done")]);
+        expect(result.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-P"]);
+      });
+
+      it("does not wait for subtasks when the parent has the opt-out label or no subtasks", () => {
+        const result = apply([
+          parent({ labels: ["no-feature-branch"] }),
+          sub("TASK-P.1", "To Do"),
+          task("TASK-Q", { assignees: [ME] }),
+        ]);
+        expect(result.queuedRuns.map((r) => r.taskId).sort()).toEqual(["TASK-P", "TASK-Q"]);
+        expect(store.getTaskHold(projectId, "TASK-P")).toBeUndefined();
+      });
+    });
+
     describe("active status without a factory run", () => {
       it("warns and never queues", () => {
         const result = apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);

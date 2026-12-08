@@ -148,11 +148,20 @@ export interface FinalSummaryInput {
   work: readonly WorkSummary[];
   review: { blocking: boolean; summary: string } | undefined;
   tests: { ran: boolean; command: string | undefined; log: string | undefined };
+  /** The parent's subtasks, for a feature merge run. */
+  subtasks?: readonly { id: string; title: string }[];
+  featureBranch?: string;
+  /** What became of the feature branch: deleted, missing or kept. */
+  featureStatus?: string;
 }
 
 /** The task's final summary, assembled from what the run stored; no model writes it. */
 export function buildFinalSummary(input: FinalSummaryInput): string {
   const lines = [`Merged by factory run ${input.runId} (branch ${input.branch}) into ${input.targetBranch} as commit ${input.mergeSha}.`];
+  if (input.subtasks) {
+    lines.push("", "Subtasks:", ...input.subtasks.map((t) => `- ${t.id}: ${t.title}`));
+  }
+  if (input.featureBranch && input.featureStatus) lines.push("", `Feature branch ${input.featureBranch}: ${input.featureStatus}.`);
   for (const work of input.work) {
     lines.push("");
     if (input.work.length > 1) lines.push(`Round ${work.round}:`);

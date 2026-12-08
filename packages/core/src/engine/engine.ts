@@ -6,7 +6,9 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import { DEFAULT_CONCURRENCY_LIMIT, DEFAULT_PROJECT_CONCURRENCY_LIMIT, sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
 import { git } from "../git/exec.js";
-import { resolveTargetBranch } from "./target-branch.js";
+import { finishFeatureBranch } from "../git/worktrees.js";
+import { featureBranchName, resolveTargetBranch } from "./target-branch.js";
+import type { FeatureMergeContext } from "./feature-merge.js";
 import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
@@ -55,6 +57,8 @@ import {
   ABORT_ERROR_CODE,
   APPROVE_ERROR_CODE,
   MERGE_COMMIT_SEARCH_LIMIT,
+  FEATURE_UNMERGED_LIST_LIMIT,
+  featureBranchComment,
   MERGE_DETAIL,
   MERGE_REFUSAL,
   RUN_APPROVED_EVENT,
@@ -176,7 +180,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -469,6 +473,7 @@ export class RunEngine {
             optOutLabel: ctx.config.featureBranch.optOutLabel,
             getTask: (id) => ctx.backlog.getTask(id),
           });
+          const featureBranch = (await this.isFeatureParent(initial.taskId, ctx)) ? featureBranchName(initial.taskId) : null;
           const wt = await this.createWorktree({
             mainCheckout: ctx.path,
             factoryHome: this.options.factoryHome,
@@ -477,8 +482,9 @@ export class RunEngine {
             runNumber: initial.runNumber,
             baseBranch,
             targetBranch,
+            ...(featureBranch ? { startBranch: featureBranch } : {}),
           });
-          store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha, targetBranch });
+          store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha, targetBranch, featureBranch });
         });
       }
       if (setup && !done(STEP_ROLE.prepare)) {
@@ -570,6 +576,29 @@ export class RunEngine {
         return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.round === run.round;
       })
       .at(-1)?.payload as { from?: string; fix?: FixInput } | undefined;
+  }
+
+  /** The task's direct subtasks that are still listed (archived ones are not). */
+  private async subtasksOf(taskId: string, ctx: EngineProject): Promise<{ id: string; title: string; status: string }[]> {
+    return (await ctx.backlog.listTasks())
+      .filter((t) => t.parentTaskId === taskId)
+      .map((t) => ({ id: t.id, title: t.title, status: t.status }));
+  }
+
+  /** Whether the task is a parent that gets a feature merge run: it has subtasks and not the opt-out label. */
+  private async isFeatureParent(taskId: string, ctx: EngineProject): Promise<boolean> {
+    if ((await ctx.backlog.getTask(taskId)).labels.includes(ctx.config.featureBranch.optOutLabel)) return false;
+    return (await this.subtasksOf(taskId, ctx)).length > 0;
+  }
+
+  /** What the sessions of a feature merge run are told about the parent task and its subtasks; undefined for any other run. */
+  private async featureContext(run: Run, task: TaskDetail, ctx: EngineProject): Promise<FeatureMergeContext | undefined> {
+    if (!run.featureBranch) return undefined;
+    return {
+      description: task.description,
+      acceptanceCriteria: task.acceptanceCriteria.map((c) => c.text),
+      subtasks: (await this.subtasksOf(run.taskId, ctx)).map(({ id, title }) => ({ id, title })),
+    };
   }
 
   /** The branch the run starts from and merges into; a run that passed the worktree step with none stored targets base. */
@@ -692,7 +721,7 @@ export class RunEngine {
 
   /** The role a run's current round starts from: implement in round 1, otherwise what startRound recorded (verify when none is found). */
   private roundStartRole(run: Run): string {
-    if (run.round === FIRST_ROUND) return STEP_ROLE.implement;
+    if (run.round === FIRST_ROUND) return run.featureBranch ? STEP_ROLE.sync : STEP_ROLE.implement;
     return this.currentRoundStart(run)?.from ?? STEP_ROLE.verify;
   }
 
@@ -930,7 +959,9 @@ export class RunEngine {
         const fix = this.currentRoundStart(run)?.fix;
         if (!fix) throw new BlockRun(`round ${run.round} has no text for the fix step to act on`);
         const resumeSessionId = s.resumeSessionId ?? this.latestWorkSessionId(runId, step.id);
-        if (!resumeSessionId) throw new BlockRun(BLOCK_NO_IMPLEMENT_SESSION);
+        // A feature merge run has no implement session: its first fix session starts fresh on the implement model.
+        if (!resumeSessionId && !run.featureBranch) throw new BlockRun(BLOCK_NO_IMPLEMENT_SESSION);
+        const featureMerge = await this.featureContext(run, s.task, ctx);
         const model = (ctx.config.models ?? this.options.models).implement;
         store.updateStep(step.id, { model });
         const worktreePath = run.worktreePath!;
@@ -940,7 +971,7 @@ export class RunEngine {
           role: STEP_ROLE.fix,
           title: s.task.title,
           prompt: s.composePrompt((resumeNote) =>
-            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote }),
+            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote, featureMerge }),
           ),
           cwd: worktreePath,
           model,
@@ -1112,6 +1143,7 @@ export class RunEngine {
           const before = await this.verifyBaseline(run, worktreePath);
           const appUrl = devServer?.url ?? app?.url;
           const diff = await git(worktreePath, ["diff", run.baseSha!]);
+          const featureMerge = await this.featureContext(run, s.task, ctx);
           const prompt = s.composePrompt(
             (resumeNote) =>
               buildVerifyPrompt({
@@ -1124,6 +1156,7 @@ export class RunEngine {
                 testCommand: config.verify.tests,
                 appInstructions: app?.instructions,
                 resumeNote,
+                featureMerge,
               }),
             devServer && appUrl ? devServerRestartedNote(appUrl) : undefined,
           );
@@ -1219,6 +1252,7 @@ export class RunEngine {
           baseSha: run.baseSha!,
           diff,
           verifyReport,
+          featureMerge: await this.featureContext(run, task, ctx),
           previousReview: this.previousReview(runId, run.round),
           resumeNote: previous.length > 0 ? INTERRUPTED_NOTE : undefined,
         }),
@@ -1755,7 +1789,22 @@ export class RunEngine {
       });
     }
 
-    const closeSha = await this.closeTask(run, ctx, task, { mergeSha, targetBranch, testsRan: tests.ran, testLog: tests.log }, problems);
+    const feature = run.featureBranch ? await this.finishFeature(run, ctx, mergeSha, problems) : undefined;
+    let subtasks: { id: string; title: string }[] | undefined;
+    if (run.featureBranch) {
+      try {
+        subtasks = (await this.subtasksOf(run.taskId, ctx)).map(({ id, title }) => ({ id, title }));
+      } catch (err) {
+        problems.push(`listing the subtasks: ${describe(err)}`);
+      }
+    }
+    const closeSha = await this.closeTask(
+      run,
+      ctx,
+      task,
+      { mergeSha, targetBranch, testsRan: tests.ran, testLog: tests.log, feature, subtasks },
+      problems,
+    );
     if (run.worktreePath) {
       try {
         await removeRunWorktree({ mainCheckout: ctx.path, worktreePath: run.worktreePath, branch });
@@ -1778,6 +1827,41 @@ export class RunEngine {
   }
 
   /**
+   * Deletes the parent's feature branch when the merge contains its tip, or keeps it and records the
+   * commits the merge lacks. The outcome is stored as an event, so a restart reads it instead of
+   * repeating the deletion; a branch already deleted counts as finished.
+   */
+  private async finishFeature(
+    run: Run,
+    ctx: EngineProject,
+    mergeSha: string,
+    problems: string[],
+  ): Promise<{ featureBranch: string; status: string; unmerged?: string[] } | undefined> {
+    const featureBranch = run.featureBranch!;
+    const earlier = this.runEvent(run, ENGINE_EVENT.featureBranchFinished);
+    if (earlier) return earlier.payload as { featureBranch: string; status: string; unmerged?: string[] };
+    try {
+      const result = await finishFeatureBranch({
+        mainCheckout: ctx.path,
+        featureBranch,
+        mergeSha,
+        limit: FEATURE_UNMERGED_LIST_LIMIT,
+      });
+      const outcome = { featureBranch, ...result };
+      this.options.store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: ENGINE_EVENT.featureBranchFinished,
+        payload: { runId: run.id, ...outcome },
+      });
+      return outcome;
+    } catch (err) {
+      problems.push(`closing the feature branch ${featureBranch}: ${describe(err)}`);
+      return undefined;
+    }
+  }
+
+  /**
    * After a merge: checks the criteria and DoD items the stored evidence shows as passed, writes the
    * final summary and a comment, sets the task to done and commits the task file alone as `Close <task>`.
    * The writes are skipped when an earlier attempt finished them, the commit when an earlier attempt made
@@ -1787,7 +1871,14 @@ export class RunEngine {
     run: Run,
     ctx: EngineProject,
     task: TaskDetail | undefined,
-    merged: { mergeSha: string; targetBranch: string; testsRan: boolean; testLog: string | undefined },
+    merged: {
+      mergeSha: string;
+      targetBranch: string;
+      testsRan: boolean;
+      testLog: string | undefined;
+      feature?: { featureBranch: string; status: string; unmerged?: string[] } | undefined;
+      subtasks?: { id: string; title: string }[] | undefined;
+    },
     problems: string[],
   ): Promise<string | null> {
     const { store } = this.options;
@@ -1820,11 +1911,17 @@ export class RunEngine {
             work: this.workSummary(run.id),
             review: this.finalReview(run),
             tests: { ran: merged.testsRan, command: ctx.config.verify.tests, log: merged.testLog },
+            ...(merged.subtasks ? { subtasks: merged.subtasks } : {}),
+            ...(merged.feature ? { featureBranch: merged.feature.featureBranch, featureStatus: merged.feature.status } : {}),
           }),
         ),
       );
       await attempt("comment", () =>
-        ctx.backlog.addComment(run.taskId, mergedComment(run.id, merged.mergeSha, merged.testsRan, merged.targetBranch), COMMENT_AUTHOR),
+        ctx.backlog.addComment(
+          run.taskId,
+          `${mergedComment(run.id, merged.mergeSha, merged.testsRan, merged.targetBranch)}${merged.feature ? `\n${featureBranchComment(merged.feature.featureBranch, merged.feature)}` : ""}`,
+          COMMENT_AUTHOR,
+        ),
       );
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));

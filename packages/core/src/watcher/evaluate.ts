@@ -19,7 +19,7 @@ export const DONE_RUN_STATE = "done";
 export const RUN_CLOSED_EVENT = "run.closedTaskDone";
 
 /** Hold kinds that mean "entered ready but could not start yet; start when the cause clears". */
-const PENDING_HOLD_KINDS: readonly string[] = [HOLD_KINDS.unmetDependencies, HOLD_KINDS.mainOffBase];
+const PENDING_HOLD_KINDS: readonly string[] = [HOLD_KINDS.unmetDependencies, HOLD_KINDS.mainOffBase, HOLD_KINDS.subtasksOpen];
 
 export interface MainStatus {
   onBase: boolean;
@@ -176,6 +176,9 @@ function evaluateTrigger(input: ApplyTaskListInput, entered: ReadonlySet<string>
       rule,
       task,
       statusOf: (id) => statusById.get(id),
+      openSubtasks: task.labels.includes(config.featureBranch.optOutLabel)
+        ? []
+        : tasks.filter((t) => t.parentTaskId === task.id && t.status !== rule.doneStatus).map((t) => ({ id: t.id, status: t.status })),
       hasOpenRun: store.getOpenRun(projectId, task.id) !== undefined,
       hasPriorRun: store.listRunsForTask(projectId, task.id).length > 0,
       entered: entered.has(task.id),
