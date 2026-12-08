@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
-import type { ChecklistItem, DecisionRecord, QuestionRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
+import type { ChecklistItem, DecisionRecord, QuestionRecord, ResumeRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
 import { isActive, stateLabel } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
@@ -207,6 +207,35 @@ export function copyToClipboard(text: string): void {
   void navigator.clipboard?.writeText(text).catch(() => undefined);
 }
 
+/** The limits a resume gave, such as "200 turns, 90 minutes, +$3 run budget"; empty when it gave none. */
+export function resumeLimitsText(resume: ResumeRecord): string {
+  return [
+    resume.turns === null ? "" : `${resume.turns} turns`,
+    resume.minutes === null ? "" : `${resume.minutes} minutes`,
+    resume.budgetUsd === null ? "" : `+${formatCost(resume.budgetUsd)} run budget`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** The step table cell for a step a resume started: who resumed it and the limits they gave. */
+export function resumeCellText(resume: ResumeRecord): string {
+  const limits = resumeLimitsText(resume);
+  return `resumed by ${resume.actor}${limits ? `: ${limits}` : ""}`;
+}
+
+/** What the latest resume of the run did and where the run is now; renders nothing for a run that was never resumed. The state updates with the run's live data. */
+export function ResumeNotice(props: { resumes: ResumeRecord[] | undefined; state: string }) {
+  const latest = props.resumes?.at(-1);
+  if (latest === undefined) return null;
+  const limits = resumeLimitsText(latest);
+  return (
+    <p className="resume-notice" role="status">
+      {`Resumed by ${latest.actor} from the ${latest.role} step${limits ? ` with ${limits}` : ""}. The run is now ${props.state}.`}
+    </p>
+  );
+}
+
 /** The run's steps as a table. */
 export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: string) => void }) {
   if (props.steps.length === 0) return <p className="muted">{NO_STEPS_MESSAGE}</p>;
@@ -225,6 +254,7 @@ export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: strin
           <th className="num">Turns</th>
           <th className="num">Cost</th>
           <th>Exit</th>
+          <th>Resume</th>
         </tr>
       </thead>
       <tbody>
@@ -252,6 +282,7 @@ export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: strin
               <td className="num">{step.turns ?? EMPTY_CELL}</td>
               <td className="num">{step.costUsd === null ? EMPTY_CELL : formatCost(step.costUsd)}</td>
               <td>{step.error ?? step.exitSubtype ?? EMPTY_CELL}</td>
+              <td className="step-resume">{step.resume ? resumeCellText(step.resume) : EMPTY_CELL}</td>
             </tr>
           );
         })}

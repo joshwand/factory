@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, postRunAction, type RunAction } from "../lib/api.js";
+import { ApiError, postRunAction, type ResumeBody, type RunAction } from "../lib/api.js";
 import type { RunResponse } from "../lib/types.js";
 
 export const BLOCKED_STATE = "blocked";
 export const ABORT_LABEL = "Abort";
 export const RETRY_LABEL = "Retry";
+export const RESUME_LABEL = "Resume";
+export const RESUME_LIMITS_LABEL = "Higher limits for the resumed step (optional)";
+export const TURNS_LABEL = "Turns";
+export const MINUTES_LABEL = "Minutes";
+export const BUDGET_LABEL = "Add to run budget (USD)";
+export const INVALID_TURNS_MESSAGE = "Turns must be a whole number above 0.";
+export const INVALID_MINUTES_MESSAGE = "Minutes must be a number above 0.";
+export const INVALID_BUDGET_MESSAGE = "The budget to add must be a number above 0.";
 export const WORKING_LABEL = "Working...";
 export const BLOCK_REASON_LABEL = "Blocked because";
 export const NO_REASON_MESSAGE = "No reason was recorded.";
@@ -16,7 +24,30 @@ export const UNREACHABLE_MESSAGE = "Cannot reach factoryd; check that it is runn
 const HTTP_UNAUTHORIZED = 401;
 const STATUS_UNREACHABLE = 0;
 
-export type PostRunAction = (runId: number, action: RunAction) => Promise<RunResponse & { newRunId?: number }>;
+export type PostRunAction = (runId: number, action: RunAction, body?: ResumeBody) => Promise<RunResponse & { newRunId?: number }>;
+
+const postWithBody: PostRunAction = (runId, action, body) => postRunAction(runId, action, fetch, body);
+
+/** The limits typed into the resume form: empty fields are left out; returns the first problem's message when a field is invalid. */
+export function parseResumeLimits(fields: { turns: string; minutes: string; budget: string }): ResumeBody | string {
+  const body: ResumeBody = {};
+  const turns = fields.turns.trim();
+  const minutes = fields.minutes.trim();
+  const budget = fields.budget.trim();
+  if (turns !== "") {
+    if (!/^[1-9]\d*$/.test(turns)) return INVALID_TURNS_MESSAGE;
+    body.turns = Number(turns);
+  }
+  if (minutes !== "") {
+    if (!/^\d+(\.\d+)?$/.test(minutes) || Number(minutes) <= 0) return INVALID_MINUTES_MESSAGE;
+    body.minutes = Number(minutes);
+  }
+  if (budget !== "") {
+    if (!/^\d+(\.\d+)?$/.test(budget) || Number(budget) <= 0) return INVALID_BUDGET_MESSAGE;
+    body.budgetUsd = Number(budget);
+  }
+  return body;
+}
 
 /** The text shown for a failed action; branches on the server's error code, never on message text. */
 export function actionErrorMessage(error: unknown): string {
@@ -49,8 +80,9 @@ export function BlockedActions(props: {
   /** Hide the reason when the surrounding view already shows it. */
   hideReason?: boolean;
 }) {
-  const post = props.post ?? postRunAction;
+  const post = props.post ?? postWithBody;
   const [working, setWorking] = useState<RunAction | null>(null);
+  const [limits, setLimits] = useState({ turns: "", minutes: "", budget: "" });
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -63,10 +95,19 @@ export function BlockedActions(props: {
 
   const run = async (action: RunAction): Promise<void> => {
     if (working !== null) return;
+    let body: ResumeBody | undefined;
+    if (action === "resume") {
+      const parsed = parseResumeLimits(limits);
+      if (typeof parsed === "string") {
+        setError(parsed);
+        return;
+      }
+      body = parsed;
+    }
     setWorking(action);
     setError(null);
     try {
-      const response = await post(props.runId, action);
+      const response = body === undefined ? await post(props.runId, action) : await post(props.runId, action, body);
       props.onDone?.(action, response);
     } catch (err) {
       if (mounted.current) setError(actionErrorMessage(err));
@@ -88,8 +129,34 @@ export function BlockedActions(props: {
         </button>{" "}
         <button type="button" disabled={working !== null} onClick={() => void run("retry")} aria-describedby={error ? errorId : undefined}>
           {working === "retry" ? WORKING_LABEL : RETRY_LABEL}
+        </button>{" "}
+        <button type="button" disabled={working !== null} onClick={() => void run("resume")} aria-describedby={error ? errorId : undefined}>
+          {working === "resume" ? WORKING_LABEL : RESUME_LABEL}
         </button>
       </div>
+      <details className="resume-limits">
+        <summary>{RESUME_LIMITS_LABEL}</summary>
+        {(
+          [
+            ["turns", TURNS_LABEL, "1"],
+            ["minutes", MINUTES_LABEL, "any"],
+            ["budget", BUDGET_LABEL, "any"],
+          ] as const
+        ).map(([field, label, step]) => (
+          <label key={field} className="resume-limit">
+            {label}{" "}
+            <input
+              type="number"
+              min="0"
+              step={step}
+              inputMode="decimal"
+              value={limits[field]}
+              disabled={working !== null}
+              onChange={(e) => setLimits({ ...limits, [field]: e.target.value })}
+            />
+          </label>
+        ))}
+      </details>
       {error ? (
         <p className="error" id={errorId} role="alert">
           {error}
