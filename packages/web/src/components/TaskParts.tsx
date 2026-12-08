@@ -41,10 +41,14 @@ export function transcriptUrl(path: string): string {
   return `${FILE_URL_PREFIX}${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-/** Duration of a step: the recorded figure, else ended minus started, else null. */
-export function stepDurationMs(step: StepRecord): number | null {
+/**
+ * Duration of a step: the recorded figure, else ended minus started, else (for a running step,
+ * when the current time is given) now minus started, else null.
+ */
+export function stepDurationMs(step: StepRecord, now?: number): number | null {
   if (step.durationMs !== null) return step.durationMs;
   if (step.startedAt !== null && step.endedAt !== null) return Math.max(0, step.endedAt - step.startedAt);
+  if (now !== undefined && step.state === STEP_RUNNING_STATE && step.startedAt !== null) return Math.max(0, now - step.startedAt);
   return null;
 }
 
@@ -237,7 +241,7 @@ export function ResumeNotice(props: { resumes: ResumeRecord[] | undefined; state
 }
 
 /** The run's steps as a table. */
-export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: string) => void }) {
+export function StepTimeline(props: { steps: StepRecord[]; now?: number; onCopy?: (path: string) => void }) {
   if (props.steps.length === 0) return <p className="muted">{NO_STEPS_MESSAGE}</p>;
   const onCopy = props.onCopy ?? copyToClipboard;
   return (
@@ -259,7 +263,7 @@ export function StepTimeline(props: { steps: StepRecord[]; onCopy?: (path: strin
       </thead>
       <tbody>
         {props.steps.map((step) => {
-          const duration = stepDurationMs(step);
+          const duration = stepDurationMs(step, props.now);
           const warning = authWarning(step);
           return (
             <tr key={step.id}>

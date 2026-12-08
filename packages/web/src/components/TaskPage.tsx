@@ -238,7 +238,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         <>
           <section className="task-section">
             <h3>Steps</h3>
-            {runData.kind === "ready" ? <StepTimeline steps={runData.data.steps} /> : runData.kind === "error" ? <p className="error">{runData.message}</p> : <p className="muted">Loading steps...</p>}
+            {runData.kind === "ready" ? <StepTimeline steps={runData.data.steps} now={now} /> : runData.kind === "error" ? <p className="error">{runData.message}</p> : <p className="muted">Loading steps...</p>}
           </section>
           {runData.kind === "ready" && shownRunQuestions(shown.id, runData.data).some((q) => !q.open) ? (
             <section className="task-section">
