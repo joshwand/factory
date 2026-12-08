@@ -977,15 +977,15 @@ export class Store {
     return this.all("SELECT * FROM resumes WHERE run_id = ? ORDER BY id", runId).map(toResume);
   }
 
-  /** The run's newest resume that no step has started yet, or undefined. */
+  /**
+   * The run's newest resume when no step has started it yet, or undefined. Only the newest counts: an
+   * older resume that blocked before its step was created is superseded and never applies later.
+   */
   pendingResume(runId: number): Resume | undefined {
-    const r = this.get(
-      `SELECT * FROM resumes WHERE run_id = ? AND id NOT IN (SELECT resume_id FROM steps WHERE run_id = ? AND resume_id IS NOT NULL)
-       ORDER BY id DESC LIMIT 1`,
-      runId,
-      runId,
-    );
-    return r && toResume(r);
+    const newest = this.listResumes(runId).at(-1);
+    if (!newest) return undefined;
+    const used = this.get("SELECT 1 AS n FROM steps WHERE run_id = ? AND resume_id = ? LIMIT 1", runId, newest.id);
+    return used ? undefined : newest;
   }
 
   // Decisions

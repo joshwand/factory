@@ -326,3 +326,43 @@ describe("resumeRun", () => {
     });
   });
 });
+
+describe("resume limits do not leak", () => {
+  it("does not apply an old resume that never started a step to a later step of the same role in a later round", async () => {
+    const run = queue("TASK-20");
+    const runner = new ScriptedRunner({
+      review: (_input, call) => (call === 1 ? ok({ sessionId: "sess-r", output: { ok: true, value: { review: "x", blocking: true, summary: "fix it" } } }) : reviewOk()),
+    });
+    const eng = engine(runner, { budgets: { perRunUsd: 0.4 }, review: { maxFixRounds: 2 } });
+    expect((await eng.processNext())!.state).toBe(RUN_STATE.blocked);
+    // Resume A blocks on the spent budget before any step exists.
+    const a = await eng.resumeRun(run.id, ACTOR, { turns: 500 });
+    expect((await eng.processNext())!.state).toBe(RUN_STATE.blocked);
+    expect(steps(run.id, "verify")).toEqual([]);
+    const b = await eng.resumeRun(run.id, ACTOR, { budgetUsd: 20 });
+    await eng.processNext();
+    expect(steps(run.id, "verify")[0]!.resumeId).toBe(b.id);
+    expect(store.getRun(run.id)!.round).toBeGreaterThan(1);
+    // The round-2 verify must run on configured limits.
+    expect(store.pendingResume(run.id)).toBeUndefined();
+    for (const v of runner.inputs.verify.slice(1)) expect(v.limits.maxTurns).not.toBe(500);
+    expect(store.listSteps(run.id).filter((s) => s.resumeId === a.id)).toEqual([]);
+  });
+
+  it("keeps a resume's limits when its step is interrupted and rerun", async () => {
+    const run = queue("TASK-21");
+    const runner = new ScriptedRunner({ implement: (input, call) => (call === 1 ? stopped("error_max_turns", "s1")(input, call) : ok()) });
+    const eng = engine(runner);
+    await eng.processNext();
+    const r = await eng.resumeRun(run.id, ACTOR, { turns: 400 });
+    const resumed = await eng.processNext();
+    expect(resumed!.state).toBe(RUN_STATE.awaitingHuman);
+    // Simulate a restart cutting the resumed step short, then rerun.
+    const stepRow = steps(run.id, "implement").at(-1)!;
+    store.updateStep(stepRow.id, { state: STEP_STATE.interrupted });
+    store.updateRun(run.id, { state: RUN_STATE.implement });
+    await eng.processNext();
+    expect(runner.inputs.implement.at(-1)!.limits.maxTurns).toBe(400);
+    expect(steps(run.id, "implement").at(-1)!.resumeId).toBe(r.id);
+  });
+});

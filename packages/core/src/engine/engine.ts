@@ -808,9 +808,9 @@ export class RunEngine {
     if (this.abort?.signal.aborted) throw new EngineAborted();
     const step = store.transaction(() => {
       this.setRunState(runId, runState);
+      const resume = this.pendingResumeFor(runId, role);
       const created = store.createStep({ runId, role, state: STEP_STATE.running, startedAt: Date.now() });
-      const resume = store.pendingResume(runId);
-      if (resume?.role !== role) return created;
+      if (!resume) return created;
       store.updateStep(created.id, { resumeId: resume.id });
       return store.getStep(created.id)!;
     });
@@ -1016,8 +1016,14 @@ export class RunEngine {
 
   /** The newest resume of the run, not yet started by a step, that resumes the given step role. */
   private pendingResumeFor(runId: number, role: string): Resume | undefined {
-    const resume = this.options.store.pendingResume(runId);
-    return resume?.role === role ? resume : undefined;
+    const { store } = this.options;
+    const round = store.getRun(runId)?.round;
+    const pending = store.pendingResume(runId);
+    if (pending) return pending.role === role && pending.round === round ? pending : undefined;
+    // A resumed step interrupted by a restart reruns on the limits its resume gave.
+    const last = store.listSteps(runId, round).filter((s) => s.role === role).at(-1);
+    const resume = last?.state === STEP_STATE.interrupted && last.resumeId !== null ? store.getResume(last.resumeId) : undefined;
+    return resume?.role === role && resume.round === round ? resume : undefined;
   }
 
   /** Attempts of the role in the round are counted from the steps after this step id: the last resume's, or 0. */

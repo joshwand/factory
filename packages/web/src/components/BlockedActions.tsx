@@ -66,7 +66,7 @@ export function actionErrorMessage(error: unknown): string {
 }
 
 /**
- * The block reason and the Abort and Retry buttons for a blocked run. Both buttons are disabled
+ * The block reason and the Abort, Retry and Resume buttons for a blocked run. Both buttons are disabled
  * while either request is in flight. A failed request shows its message and leaves the buttons
  * usable. `onDone` is called when the server accepts the action, with the server's response.
  * Renders nothing for a run in any other state.
