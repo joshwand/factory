@@ -575,17 +575,21 @@ notes say the review still blocks and quote it.
   path relative to the factory home; event `run.prepareFinished`; a crash mid-setup
   reruns the whole prepare), `implement` (prompt `Implement <id>: <title>` with
   description, acceptance criteria, definition of done and references sections, the
-  task-ownership line, commit at checkpoints without pushing, the verification plan
-  guidance (write the plan before any code: how each acceptance criterion and DoD item
-  will be shown, expected edge cases, nearby features to re-check, evidence per check;
-  save it as `verification-plan.md` in the evidence folder before editing and never
-  rewrite it; ask the operator first for a material product, architecture or workflow
-  decision, with the draft plan in the question text; the task's existing
-  implementation plan, if any, is shown under its own heading),
+  task-ownership line, commit at checkpoints without pushing, and the approved plan from the run's
+  latest done plan step as the first block after the title: its context list first (each path with its
+  reason, an instruction to read them before anything else, a `(missing from the worktree)` mark on
+  paths `missingContextPaths` finds absent when the session starts, or the plan's
+  `contextEmptyReason` when the list is empty), then the implementation plan and the
+  verification plan, then the instruction to call `ask_operator` before departing
+  materially from the plan. A run without a stored plan output gets a note saying so. The
+  implement session is a fresh session (decision-1) and no longer writes or returns a
+  verification plan; the task's own Implementation Plan field is not repeated in the prompt,
+  because plan approval already wrote the approved plan into it. Missing context paths are also
+  appended to the task notes once, when the session starts fresh (not on a resume),
   the run's evidence folder (`<home>/runs/<run id>/evidence`, created before the step;
   the agent writes to it from the shell with `tee`, because the guard denies file tools
   outside the worktree) and a request for the structured summary
-  `{changed, verified, left, verificationPlan, evidence}` passed as `outputSchema`; limits from
+  `{changed, verified, left, evidence}` passed as `outputSchema` (the fix schema is the same); limits from
   project budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so
   far; `extraEnvAllow` = `worktree.envAllow`; `preToolUseHooks` = the guard hook for
   the worktree and the project's `backlogDir`; `extraMcpServers` from `steps.implement.mcp`,
@@ -594,15 +598,9 @@ notes say the review still blocks and quote it.
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
-  `Session <id>:` with `Changed/Verified/Left/Evidence` lines and a `Plan file:` line
-  (`checkPlanFile`: `missing`, `saved before the first commit`, `written after the first
-  commit (file <time>, first commit <time>)` or `saved (no commits to compare)`; it
-  compares the mtime of `verification-plan.md` in the evidence folder, in whole seconds,
-  with the first commit after baseSha, found with `git log --reverse --first-parent`
-  by author time, so a merge of the base branch is not counted and an amended commit keeps
-  its time). The line is left out, and the failure logged, when the check itself fails; it
-  never blocks the run. The plan is written
-  with `BacklogAdapter.mergePlan` (write op `merge-plan {taskId, runId, text}`): when the
+  `Session <id>:` with `Changed/Verified/Left/Evidence` lines. Implement writes nothing to the task's
+  Implementation Plan field; that field gets the approved plan at plan approval
+  (`BacklogAdapter.mergePlan`, write op `merge-plan {taskId, runId, text}`): when the
   write is applied, under the checkout mutex and also when replayed from the held-write
   queue, it reads the task and `mergeRunPlan` (`backlog/plan.ts`) stores the plan as the
   heading `## Run <id> verification plan`, the body, then the end marker line
@@ -615,13 +613,10 @@ notes say the review still blocks and quote it.
   replacing it adds the marker. Otherwise a section is appended. A held merge whose task
   cannot be read (missing, archived, invalid view) is logged and dropped so it does not
   block the writes behind it. Text outside run sections
-  is the operator's and is kept unchanged; a plan is never skipped because its text
-  appears in the existing plan. Nothing is written for an asked step or an empty plan; a
-  failed write is logged. `setPlan` (full replacement) still exists on the adapter but the
+  is the operator's and is kept unchanged. `setPlan` (full replacement) still exists on the adapter but the
   engine does not use it. A missing-summary note carries the result text instead of the
-  summary lines (a failed notes write is logged). The prompt tells the agent to return only
-  its own run's plan and not restate the existing one; the interrupted-step note says
-  `verification-plan.md` may already exist and must not be overwritten (check with `test -e`). The guard check runs only after
+  summary lines (a failed notes write is logged). The interrupted-step note tells the agent to
+  run `git status` and to check for evidence files it already saved. The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
   A finished implement that asked nothing runs the `verify` step (run state `verify`, an agent
   session in the worktree; role `verify`, model `models.verify` or the implement model, the
@@ -632,8 +627,7 @@ notes say the review still blocks and quote it.
   allowlist (`worktree.envAllow` added), logging to `dev-server.log` in the evidence folder; a
   failure to start or become ready blocks the run (an engine stop during startup interrupts the
   step). The prompt (`buildVerifyPrompt`) has the task title, description, numbered acceptance
-  criteria and DoD (the numbers the evidence step stores), the task's implementation plan field
-  with a pointer to `verification-plan.md`, the diff against `baseSha` (capped at
+  criteria and DoD (the numbers the evidence step stores), the approved verification plan from the plan step's stored output (a note when the run has none), the diff against `baseSha` (capped at
   `VERIFY_DIFF_MAX_CHARS`, with a note when cut), the app URL, `verify.app.instructions`, the
   `verify.tests` command with the instruction to rerun it and report `testRun`, the evidence
   folder as the only place file tools may write (guard verify mode), the reserved names, the
@@ -659,7 +653,7 @@ notes say the review still blocks and quote it.
   `mcpServers: {}` and no guard hook, so it cannot change the worktree; the same worktree
   comparison as verify (against the stored baseline) still blocks the run if it did. The
   prompt (`buildReviewPrompt` in `engine/review.ts`) has the task, numbered acceptance criteria and
-  DoD, the task's implementation plan field with a pointer to `verification-plan.md`, the verify
+  DoD, the approved verification plan from the plan step's stored output (a note when the run has none), the verify
   results (`formatVerifyResults`: write-up capped at `REVIEW_VERIFY_WRITEUP_MAX_CHARS`, per-item
   results, checks, test rerun), the diff against `baseSha` (capped like verify's), and five jobs:
   check the diff against the task, check CLAUDE.md and AGENTS.md, call out unrequested changes,

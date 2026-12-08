@@ -31,7 +31,8 @@ import {
 } from "./engine.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
+import { fixSummarySchema } from "./fix.js";
+import { ASK_OPERATOR_INSTRUCTION, implementSummarySchema } from "./prompt.js";
 import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
@@ -252,6 +253,20 @@ const queueApproved = (taskId: string) => {
   const run = queueUnclaimed(taskId);
   store.createStep({ runId: run.id, role: "plan", state: STEP_STATE.done, startedAt: Date.now() });
   return run;
+};
+
+/** Replaces the run's done plan step with one that stores an approved plan with the given verification plan. */
+const savePlanOutput = (runId: number, verificationPlan: string) => {
+  const existing = store.listSteps(runId).find((s) => s.role === "plan");
+  const step = existing ?? store.createStep({ runId, role: "plan", state: STEP_STATE.done, startedAt: Date.now() });
+  store.saveStepOutput(step.id, {
+    implementationPlan: "1. Do it",
+    verificationPlan,
+    context: [],
+    contextEmptyReason: "none needed",
+    existingPlan: { verdict: "none", reason: "no plan" },
+    missingContext: [],
+  });
 };
 
 /** A queued run as the trigger makes it: not claimed, so the engine plans it first. */
@@ -646,178 +661,110 @@ describe("RunEngine", () => {
       expect(runner.inputs[0]!.outputSchema).toBeDefined();
     });
 
-    it("asks for a verification plan before coding and for the checks' output in the run's evidence folder", async () => {
+    /** A queued run, claimed, with a done plan step that stores the given plan output. */
+    const queueWithPlan = (taskId: string, overrides: Record<string, unknown> = {}) => {
+      const run = queue(taskId);
+      const step = store.createStep({ runId: run.id, role: "plan", state: STEP_STATE.done, startedAt: Date.now() });
+      store.saveStepOutput(step.id, {
+        implementationPlan: "1. Change a.ts",
+        verificationPlan: "### AC1\nWill run the tests",
+        context: [{ path: "src/a.ts", why: "the file to change" }],
+        existingPlan: { verdict: "none", reason: "no plan" },
+        missingContext: [],
+        ...overrides,
+      });
+      return run;
+    };
+
+    it("asks for the checks' output in the run's evidence folder and no longer asks for a verification plan", async () => {
       queue("TASK-34");
       const runner = new FakeRunner();
       const finished = await engine(runner).processNext();
       const prompt = runner.inputs[0]!.prompt;
-      expect(prompt).toContain("Before you write any code, write a verification plan");
-      expect(prompt).toContain("how each acceptance criterion and each definition of done item will be shown");
-      expect(prompt).toContain("the edge cases you expect");
-      expect(prompt).toContain("nearby features to re-check");
-      expect(prompt).toContain("the evidence each check should produce");
-      expect(prompt).toContain("material product, architecture or workflow decision, call the `ask_operator` tool");
       const evidenceDir = join(home, "runs", String(finished!.id), "evidence");
       expect(prompt).toContain(`in the evidence folder: ${evidenceDir}`);
       expect((await stat(evidenceDir)).isDirectory()).toBe(true);
-      expect(prompt).toContain("`verificationPlan`");
       expect(prompt).toContain("`evidence`");
+      expect(prompt).not.toContain("write a verification plan");
+      expect(prompt).not.toContain("verification-plan.md");
+      expect(prompt).not.toContain("`verificationPlan`");
+      expect(prompt).not.toContain("factory keeps the existing text");
+      expect(prompt).not.toContain("## Existing implementation plan");
+      expect(prompt).toContain("No approved plan is stored for this run");
     });
 
-    it("tells the agent to save the plan before coding, never rewrite it, and put the draft plan in a question", async () => {
-      queue("TASK-34B");
+    it("carries the approved plan with the context list first, then the implementation and verification plans", async () => {
+      queueWithPlan("TASK-34B", { context: [{ path: "src/a.ts", why: "the file to change" }] });
       const runner = new FakeRunner();
       await engine(runner).processNext();
       const prompt = runner.inputs[0]!.prompt;
-      expect(prompt).toContain("Save it as verification-plan.md in the evidence folder");
-      expect(prompt).toContain("before you edit any file in the worktree");
-      expect(prompt).toContain("Do not rewrite or edit that saved file afterwards");
-      expect(prompt).toContain("Put the draft plan, or the part of it the decision affects, in the question text");
-      expect(prompt).not.toContain("## Existing implementation plan");
+      const iContext = prompt.indexOf("### Read these first");
+      const iImpl = prompt.indexOf("### Implementation plan\n1. Change a.ts");
+      const iVerify = prompt.indexOf("### Verification plan\n### AC1\nWill run the tests");
+      expect(iContext).toBeGreaterThan(-1);
+      expect(iContext).toBeLessThan(iImpl);
+      expect(iImpl).toBeLessThan(iVerify);
+      expect(prompt).toContain("Before anything else, read each of these files and folders");
+      expect(prompt).toContain("- src/a.ts");
+      expect(prompt.indexOf("## Approved plan")).toBeLessThan(prompt.indexOf("## Description"));
     });
 
-    it("shows an existing plan under its own heading and keeps its text when the run's plan is recorded", async () => {
-      backlog.implementationPlan = "1. Operator step: check the CLI";
-      queue("TASK-34C");
-      const runner = new FakeRunner(() =>
-        okResult({
-          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "- Run tests", evidence: "" } },
-        }),
-      );
-      const finished = await engine(runner).processNext();
+    it("tells the agent to ask the operator before departing materially from the approved plan", async () => {
+      queueWithPlan("TASK-34C");
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
       const prompt = runner.inputs[0]!.prompt;
-      expect(prompt).toContain("## Existing implementation plan\n1. Operator step: check the CLI");
-      expect(prompt).toContain("Build your verification plan on it");
-      expect(prompt).toContain("do not restate the existing plan");
-      expect(backlog.plans).toEqual([
-        {
-          taskId: "TASK-34C",
-          text: `1. Operator step: check the CLI\n\n${runPlanHeading(finished!.id)}\n\n- Run tests\n\n${runPlanEndMarker(finished!.id)}`,
-        },
-      ]);
+      expect(prompt).toContain("depart from it materially");
+      expect(prompt).toContain("call the `ask_operator` tool before you go ahead");
     });
 
-    it("records a plan whose text is a substring of the existing plan", async () => {
-      backlog.implementationPlan = "intro\n\n- Run tests";
-      queue("TASK-34D");
-      const runner = new FakeRunner(() =>
-        okResult({
-          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "- Run tests", evidence: "" } },
-        }),
-      );
-      const finished = await engine(runner).processNext();
-      expect(backlog.plans).toEqual([
-        { taskId: "TASK-34D", text: `intro\n\n- Run tests\n\n${runPlanHeading(finished!.id)}\n\n- Run tests\n\n${runPlanEndMarker(finished!.id)}` },
-      ]);
+    it("checks the context paths again before the session and reports a missing one in the prompt and the task notes", async () => {
+      await writeFile(join(repo, "README.md"), "readme\n");
+      await gitIn(repo, "add", "README.md");
+      await gitIn(repo, "commit", "-q", "-m", "add readme");
+      queueWithPlan("TASK-34D", {
+        context: [
+          { path: "src/a.ts", why: "the file to change" },
+          { path: "README.md", why: "the project readme" },
+        ],
+      });
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      const prompt = runner.inputs[0]!.prompt;
+      expect(prompt).toContain("- src/a.ts (missing from the worktree): the file to change");
+      expect(prompt).not.toContain("README.md (missing");
+      expect(backlog.notes[0]!.text).toContain("context paths from the approved plan missing from the worktree:\n- src/a.ts");
+      expect(backlog.notes[0]!.text).not.toContain("README.md");
     });
 
-    describe("plan file check", () => {
-      const planFileBehavior = (setup: (cwd: string, planFile: string) => Promise<void>) => (input: SessionRunInput) => {
-        const evidenceDir = /in the evidence folder: (\S+)/.exec(input.prompt)![1]!;
-        return setup(input.cwd, join(evidenceDir, "verification-plan.md")).then(() => okResult());
-      };
-      const planLine = () => backlog.notes[0]!.text.split("\n").find((l) => l.startsWith("Plan file:"));
-      const commit = (cwd: string) => gitIn(cwd, "commit", "-q", "--allow-empty", "-m", "work");
-      const SECONDS_OFFSET = 100;
-      const shifted = (seconds: number) => new Date(Date.now() + seconds * 1000);
-
-      it("notes a missing plan file", async () => {
-        queue("TASK-34E");
-        await engine(new FakeRunner()).processNext();
-        expect(planLine()).toBe("Plan file: missing");
-      });
-
-      it("notes a plan file saved before the first commit", async () => {
-        queue("TASK-34F");
-        const runner = new FakeRunner(
-          planFileBehavior(async (cwd, file) => {
-            await writeFile(file, "plan");
-            await utimes(file, shifted(-SECONDS_OFFSET), shifted(-SECONDS_OFFSET));
-            await commit(cwd);
-          }),
-        );
-        await engine(runner).processNext();
-        expect(planLine()).toBe("Plan file: saved before the first commit");
-      });
-
-      it("notes a plan file written after the first commit with both times", async () => {
-        queue("TASK-34G");
-        const runner = new FakeRunner(
-          planFileBehavior(async (cwd, file) => {
-            await commit(cwd);
-            await writeFile(file, "plan");
-            await utimes(file, shifted(SECONDS_OFFSET), shifted(SECONDS_OFFSET));
-          }),
-        );
-        await engine(runner).processNext();
-        expect(planLine()).toMatch(/^Plan file: written after the first commit \(file \S+, first commit \S+\)$/);
-      });
-
-      it("notes that there is nothing to compare when the run made no commits", async () => {
-        queue("TASK-34H");
-        const runner = new FakeRunner(planFileBehavior((_cwd, file) => writeFile(file, "plan")));
-        await engine(runner).processNext();
-        expect(planLine()).toBe("Plan file: saved (no commits to compare)");
-      });
-
-      it("leaves the plan file line out and logs when the check cannot run", async () => {
-        queue("TASK-34I");
-        const logged: string[] = [];
-        // A file where the evidence folder should be makes the plan file path fail with ENOTDIR, not ENOENT.
-        const runner = new FakeRunner(
-          planFileBehavior(async (_cwd, file) => {
-            const folder = dirname(file);
-            await rm(folder, { recursive: true, force: true });
-            await writeFile(folder, "not a folder");
-          }),
-        );
-        await engine(runner, {}, undefined, (message) => logged.push(message)).processNext();
-        expect(backlog.notes).toHaveLength(1);
-        expect(planLine()).toBeUndefined();
-        expect(logged.some((m) => m.startsWith("could not check the plan file for run"))).toBe(true);
-      });
-
-      it("tells a resumed step that the plan file may exist", () => {
-        expect(INTERRUPTED_NOTE).toContain("verification-plan.md");
-        expect(INTERRUPTED_NOTE).toContain("`test -e`");
-        expect(INTERRUPTED_NOTE).toContain("do not overwrite it");
-      });
+    it("adds no missing-context note when every context path exists", async () => {
+      await writeFile(join(repo, "README.md"), "readme\n");
+      await gitIn(repo, "add", "README.md");
+      await gitIn(repo, "commit", "-q", "-m", "add readme");
+      queueWithPlan("TASK-34E", { context: [{ path: "README.md", why: "the project readme" }] });
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      expect(runner.inputs[0]!.prompt).not.toContain("(missing from the worktree)");
+      expect(backlog.notes.some((n) => n.text.includes("missing from the worktree"))).toBe(false);
     });
 
-    it("writes the verification plan to the task's Implementation Plan and lists the evidence in the notes", async () => {
+    it("does not write the Implementation Plan field or a plan file note when implement ends", async () => {
       queue("TASK-35");
       const runner = new FakeRunner(() =>
         okResult({
           sessionId: "sess-plan",
-          output: {
-            ok: true,
-            value: { changed: "c", verified: "v", left: "", verificationPlan: "1. AC1: run tests", evidence: "tests.log: test run" },
-          },
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", evidence: "tests.log: test run" } },
         }),
       );
-      const finished = await engine(runner).processNext();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-35", text: `${runPlanHeading(finished!.id)}\n\n1. AC1: run tests\n\n${runPlanEndMarker(finished!.id)}` }]);
+      await engine(runner).processNext();
+      expect(backlog.plans).toEqual([]);
       expect(backlog.notes[0]!.text).toContain("Evidence: tests.log: test run");
+      expect(backlog.notes[0]!.text).not.toContain("Plan file");
     });
 
-    it("does not write an empty plan, and a failed plan write does not block the run", async () => {
-      queue("TASK-36");
-      const empty = new FakeRunner(() =>
-        okResult({ output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "  ", evidence: "" } } }),
-      );
-      await engine(empty).processNext();
-      expect(backlog.plans).toEqual([]);
-      expect(backlog.notes[0]!.text).toContain("Evidence: (none saved)");
-
-      queue("TASK-37");
-      backlog.mergePlan = async () => {
-        throw new Error("lock");
-      };
-      const runner = new FakeRunner(() =>
-        okResult({ output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "plan", evidence: "" } } }),
-      );
-      const finished = await engine(runner).processNext();
-      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    it("drops verificationPlan from the implement and fix summary schemas", () => {
+      expect(Object.keys(implementSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence"]);
+      expect(Object.keys(fixSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence"]);
     });
 
     it("appends the structured summary to the notes, prefixed with the session id", async () => {
@@ -825,13 +772,13 @@ describe("RunEngine", () => {
       const runner = new FakeRunner(() =>
         okResult({
           sessionId: "sess-xyz",
-          output: { ok: true, value: { changed: "added X", verified: "ran tests", left: "nothing", verificationPlan: "plan", evidence: "tests.log: tests" } },
+          output: { ok: true, value: { changed: "added X", verified: "ran tests", left: "nothing", evidence: "tests.log: tests" } },
         }),
       );
       const finished = await engine(runner).processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(backlog.notes.slice(0, 1)).toEqual([
-        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests\nPlan file: missing" },
+        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests" },
       ]);
     });
 
@@ -849,7 +796,7 @@ describe("RunEngine", () => {
       expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
       expect(backlog.notes).toHaveLength(3);
       expect(backlog.notes[0]!.text).toBe(
-        "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff\nPlan file: missing",
+        "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff",
       );
     });
 
@@ -973,8 +920,7 @@ describe("RunEngine", () => {
     expect(runner.inputs).toHaveLength(1);
     expect(runner.inputs[0]!.resumeSessionId).toBe("sess-prev");
     expect(runner.inputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
-    expect(runner.inputs[0]!.prompt).toContain("verification-plan.md");
-    expect(runner.inputs[0]!.prompt).toContain("do not overwrite it");
+    expect(runner.inputs[0]!.prompt).toContain("check before you write one again");
     const implement = store.listSteps(run.id).filter((s) => s.role === "implement");
     expect(implement.map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
     // Claim and worktree are not repeated.
@@ -1370,7 +1316,7 @@ describe("operator questions", () => {
       expect(backlog.statuses).toEqual([{ taskId: "TASK-37", status: TEST_STATUSES.review }]);
     });
 
-    it("writes no plan for an asked step and writes the plan once after the reply resumes the session", async () => {
+    it("writes no notes for an asked step and no plan field after the reply resumes the session", async () => {
       const run = await askedRun("TASK-70", "Which API?");
       expect(backlog.plans).toEqual([]);
       expect(backlog.notes).toEqual([]);
@@ -1378,14 +1324,14 @@ describe("operator questions", () => {
       const runner = new FakeRunner(() =>
         okResult({
           sessionId: "sess-ask",
-          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "final plan", evidence: "" } },
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", evidence: "" } },
         }),
       );
       const eng = engine(runner);
       await eng.reply(run.id, "Use v2.");
       eng.start();
       await eng.idle();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: `${runPlanHeading(run.id)}\n\nfinal plan\n\n${runPlanEndMarker(run.id)}` }]);
+      expect(backlog.plans).toEqual([]);
       expect(backlog.notes).toHaveLength(3);
     });
 
@@ -2032,8 +1978,8 @@ describe("verify step", () => {
   const lastComment = () => backlog.comments.at(-1)!.text;
 
   it("runs a verify session in the worktree after implement and hands its report to the evidence step", async () => {
-    backlog.implementationPlan = "### Verification plan\n- check the thing";
     const run = queueApproved("TASK-V1");
+    savePlanOutput(run.id, "- check the thing");
     const runner = new FakeRunner(implementWithCommit, verifySession());
     const finished = await engine(runner, {}).processNext();
 
@@ -2706,8 +2652,7 @@ describe("review step", () => {
   const stepsOf = (runId: number, role: string) => store.listSteps(runId).filter((s) => s.role === role);
 
   it("gives the reviewer the task, plan, diff and verify results, and only read-only tools with no MCP servers", async () => {
-    backlog.implementationPlan = "### Verification plan\n- check the thing";
-    queue("TASK-R1");
+    savePlanOutput(queue("TASK-R1").id, "- check the thing");
     const runner = new FakeRunner(implementWithCommit);
     await engine(runner).processNext();
 

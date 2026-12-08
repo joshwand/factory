@@ -313,10 +313,10 @@ implements. Runs claimed before the plan step existed continue without a plan or
   saves their output to the run's evidence folder, commits at checkpoints and
   ends with a structured summary (what changed, what was verified, what is left,
   the plan).
-  Planned (decision-1): implement starts a fresh session (it does not resume the plan
-  session) whose prompt carries the approved plan, with its context list first; it no
-  longer writes its own verification plan, and factory checks the context paths again
-  before the session starts.
+  Built (TASK-71.4, decision-1): implement starts a fresh session (it does not resume
+  the plan session) whose prompt carries the approved plan, with its context list first;
+  it no longer writes its own verification plan, and factory checks the context paths
+  again before the session starts, marking missing ones in the prompt and the task notes.
   Until verify and review exist (m1), a finished implement step moves the task to
   `review`; afterwards the evidence step owns that transition.
 - **verify**: an agent session that reads the task's requirements and the repo,
@@ -432,13 +432,12 @@ implements. Runs claimed before the plan step existed continue without a plan or
      the main checkout, with the result recorded as task edits through the
      backlog CLI. If a task changes while its run is open, the review page says
      so and the next fix step gets the new version. Factory writes the
-     Implementation Plan field only at the end of implement, so later user edits
+     Implementation Plan field only inside its own marked section, so later user edits
      are kept. Built (TASK-71.2, decision-1): factory also writes the approved plan
      (implementation plan and verification plan) at plan approval, in the claim step,
      still only inside its own marked section. The section heading still reads
-     "Run N verification plan", and the implement step's later write replaces the
-     section body with its verification plan; TASK-71.4 (implement works from the
-     approved plan) settles what the section keeps.
+     "Run N verification plan", and the section keeps the approved plan: the
+     implement step (TASK-71.4) no longer writes to the field.
   5. *Change a task's status by hand while its run is open*: treated as Abort;
      factory stops, comments, and leaves the worktree for pruning. Exception
      (decision-1): moving the task to `active` while its plan awaits approval
@@ -584,30 +583,22 @@ These depend on the task, so they cannot be a fixed list in `factory.yml`. The
 implementer runs the project's checks (test suite, lint, type check) as part of
 its work and saves their output as evidence, and the verify agent reruns the
 test suite as a backstop hard check (decision 2026-11-28). The rest comes from a
-**verification plan** the implementer writes before it starts
-coding: how each acceptance criterion and DoD item will be shown, which edge
+**verification plan** the plan step writes and the operator approves before
+coding starts: how each acceptance criterion and DoD item will be shown, which edge
 cases it expects, which nearby features to re-check, and what evidence each
-check should produce. If the plan involves a material product, architecture or
-workflow decision, the implementer asks the operator before coding (section 6,
-operator questions). The plan is part of the implement step's summary, and
-factory writes it into the task's Implementation Plan field when the step ends.
-Each run's plan is stored under its own `## Run <id> verification plan` heading:
-a rerun of the same run replaces only its own section, a new run appends one, and
-text outside those sections (the operator's) is never changed. The merge happens
-when the write is applied, so it also holds for writes queued while the main
-checkout was off its base branch. The agent also saves the plan as
-`verification-plan.md` in the run's evidence folder before editing; after the
-step factory notes whether that file exists and whether it is older than the first
-commit on the run branch (information only, it never blocks the run). The agent
-saves check output to the run's evidence folder from the shell. The verify step
-works through it; the reviewer judges the result against it, checks the
-standing rules (4) against the diff, and says what the plan missed.
-
-Planned (decision-1): the plan step writes the verification plan as part of the
-plan the operator approves, and implement works from it instead of writing its
-own. The `## Run <id>` section in the Implementation Plan field then holds the
-approved plan, written at approval. `verification-plan.md` and the `Plan file:`
-notes line change with the implement prompt (TASK-71.4).
+check should produce. The implementer works from the approved plan, and asks the
+operator before it departs from it materially (section 6, operator questions).
+Factory writes the approved plan into the task's Implementation Plan field at
+approval, under its own `## Run <id> verification plan` heading: a rerun of the same
+run replaces only its own section, a new run appends one, and text outside those
+sections (the operator's) is never changed. The merge happens when the write is
+applied, so it also holds for writes queued while the main checkout was off its base
+branch. The implementer saves check output to the run's evidence folder from the
+shell. Verify and review get the approved verification plan from the plan step's
+stored output. The verify step works through it; the reviewer judges the result
+against it, checks the standing rules (4) against the diff, and says what the plan
+missed. Built (TASK-71.4): implement no longer saves `verification-plan.md` or
+returns a plan, and the `Plan file:` notes line is gone.
 
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and

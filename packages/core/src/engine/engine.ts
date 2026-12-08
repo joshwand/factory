@@ -59,6 +59,7 @@ import {
   RUN_PLAN_APPROVED_EVENT,
   approvePlanDecisionComment,
   approvedPlanText,
+  missingContextNotes,
   baseSyncConflictReason,
   planAbortedComment,
   planApprovedComment,
@@ -132,7 +133,6 @@ import {
 } from "./fix.js";
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { checkPlanFile } from "./plan-file.js";
 import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
@@ -146,6 +146,7 @@ import { BlockRun, evidenceOutputDir, prepareOutputDir, prepareWorktree } from "
 import { conflictFixText, conflictUnresolvedReason, syncMergeMessage, syncOutputSchema, type SyncOutput } from "./sync.js";
 import {
   buildImplementPrompt,
+  type ApprovedPlan,
   buildVerifyPrompt,
   devServerRestartedNote,
   formatMissingSummaryNotes,
@@ -919,11 +920,12 @@ export class RunEngine {
         store.updateStep(step.id, { model });
         const worktreePath = run.worktreePath!;
         const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.implement);
+        const approved = await this.approvedPlanForImplement(runId, worktreePath, s.resumeSessionId === undefined, ctx);
         const result = await this.runAgentStep(step, {
           taskId: run.taskId,
           role: STEP_ROLE.implement,
           title: s.task.title,
-          prompt: s.composePrompt((resumeNote) => buildImplementPrompt(s.task, s.evidenceDir, resumeNote)),
+          prompt: s.composePrompt((resumeNote) => buildImplementPrompt(s.task, s.evidenceDir, approved, resumeNote)),
           cwd: worktreePath,
           model,
           resumeSessionId: s.resumeSessionId,
@@ -940,6 +942,34 @@ export class RunEngine {
         return result;
       },
     });
+  }
+
+  /** The latest approved plan of the run, as the plan step stored it. */
+  private approvedPlan(runId: number): PlanStepOutput | undefined {
+    const parsed = planStepOutputSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  /**
+   * The approved plan for the implement prompt, with its context paths checked against the worktree again.
+   * Missing paths are recorded in the task notes once, when the session starts fresh.
+   */
+  private async approvedPlanForImplement(runId: number, worktreePath: string, fresh: boolean, ctx: EngineProject): Promise<ApprovedPlan | undefined> {
+    const plan = this.approvedPlan(runId);
+    if (!plan) return undefined;
+    const missingContext = await missingContextPaths(
+      worktreePath,
+      plan.context.map((c) => c.path),
+    );
+    if (fresh && missingContext.length > 0) {
+      const run = this.options.store.getRun(runId)!;
+      try {
+        await ctx.backlog.appendNotes(run.taskId, missingContextNotes(runId, missingContext));
+      } catch (err) {
+        this.options.log?.(`could not append the missing context paths to ${run.taskId} for run ${runId}: ${describe(err)}`);
+      }
+    }
+    return { ...plan, missingContext };
   }
 
   /**
@@ -1146,6 +1176,7 @@ export class RunEngine {
                 evidenceDir: s.evidenceDir,
                 baseSha: run.baseSha!,
                 diff,
+                verificationPlan: this.approvedPlan(runId)?.verificationPlan,
                 appUrl,
                 devServerStarted: devServer !== undefined,
                 testCommand: config.verify.tests,
@@ -1238,6 +1269,7 @@ export class RunEngine {
           task,
           baseSha: run.baseSha!,
           diff,
+          verificationPlan: this.approvedPlan(runId)?.verificationPlan,
           verifyReport,
           previousReview: this.previousReview(runId, run.round),
           resumeNote: previous.length > 0 ? INTERRUPTED_NOTE : undefined,
@@ -1957,31 +1989,14 @@ export class RunEngine {
 
     const sessionId = result.sessionId ?? stepSessionId ?? UNKNOWN_SESSION_ID;
     const output = result.output;
-    let planFileLine: string | undefined;
-    try {
-      planFileLine = await checkPlanFile({
-        evidenceDir: evidenceOutputDir(this.options.factoryHome, runId),
-        worktreePath: run.worktreePath!,
-        baseSha: run.baseSha!,
-      });
-    } catch (err) {
-      this.options.log?.(`could not check the plan file for run ${runId}: ${describe(err)}`);
-    }
     const notes =
       output?.ok === true
-        ? formatSummaryNotes(sessionId, output.value, planFileLine)
-        : formatMissingSummaryNotes(sessionId, output && !output.ok ? output.message : undefined, result.resultText, planFileLine);
+        ? formatSummaryNotes(sessionId, output.value)
+        : formatMissingSummaryNotes(sessionId, output && !output.ok ? output.message : undefined, result.resultText);
     try {
       await ctx.backlog.appendNotes(run.taskId, notes);
     } catch (err) {
       this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
-    }
-    if (output?.ok === true && output.value.verificationPlan.trim()) {
-      try {
-        await ctx.backlog.mergePlan(run.taskId, runId, output.value.verificationPlan);
-      } catch (err) {
-        this.options.log?.(`could not write the plan to ${run.taskId} for run ${runId}: ${describe(err)}`);
-      }
     }
   }
 
