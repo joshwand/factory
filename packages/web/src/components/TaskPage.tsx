@@ -118,6 +118,25 @@ function Header(props: { project: string; taskId: string; task?: TaskResponse })
   );
 }
 
+/** The feature branch of a parent's own run and the parent's subtasks with their status; nothing for a task without subtasks. */
+export function FeatureSection(props: { featureBranch: string | null; subtasks: readonly { id: string; title: string; status: string }[]; project: string }) {
+  const { featureBranch, subtasks, project } = props;
+  if (subtasks.length === 0 && featureBranch === null) return null;
+  return (
+    <section className="task-section">
+      <h3>Subtasks</h3>
+      {featureBranch !== null ? <p>Feature branch: <code>{featureBranch}</code></p> : null}
+      <ul className="subtask-list">
+        {subtasks.map((s) => (
+          <li key={s.id}>
+            <Link to={{ page: "task", project, taskId: s.id }}>{s.id}</Link> {s.title} <span className="chip">{s.status}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export interface TaskPageProps {
   route: TaskRoute;
   state: DataState;
@@ -212,6 +231,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           </section>
         </>
       ) : null}
+      <FeatureSection featureBranch={shownRun?.featureBranch ?? null} subtasks={data.subtasks ?? []} project={project} />
       <TaskDetailSections detail={data.detail} detailError={data.detailError} />
       {shown !== undefined ? (
         <>

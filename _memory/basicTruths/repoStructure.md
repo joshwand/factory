@@ -18,7 +18,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     and `listActiveWork` (running steps and mid-flight runs), used by `factory restart`.
   - `git/`: run worktrees, diff against merge base, merge in a temporary worktree
     with fast-forward of the main checkout, removal and prune.
-    `git/sync.ts` merges the run's target branch (base or feature branch) into a run worktree and reads merge state (conflicts, markers).
+    `git/sync.ts` merges the run's target branch (base or feature branch) into a run worktree and reads merge state (conflicts, markers). `finishFeatureBranch` in `git/worktrees.ts` deletes or keeps a parent's feature branch after its merge.
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
   - `runner/`: Agent SDK session runner.
   - `engine/`: run state machine (`RunEngine`), runs processed concurrently under the global and per-project limits (selection and queue order in `scheduling.ts`, each run in an `AsyncLocalStorage` scope that holds its abort controller); `operator-question.ts`
@@ -37,7 +37,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     `engine/constants.ts`), and `evidenceOutputDir(home, runId, round)` gives a round's evidence folder;
     the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
     `engine/prompt.ts` (`buildVerifyPrompt`) and `engine/open-questions.ts` finding the asked
-    step (implement, fix or verify) a reply answers; `engine/target-branch.ts` resolves a task's target branch; `engine/sync.ts` holds the sync step's output schema and the conflict fix text (the step is `RunEngine.sync`); `engine/fix.ts` holds the fix step's prompt, summary
+    step (implement, fix or verify) a reply answers; `engine/target-branch.ts` resolves a task's target branch; `engine/feature-merge.ts` holds the prompt text for a parent's feature merge run (parent task and subtasks); `engine/sync.ts` holds the sync step's output schema and the conflict fix text (the step is `RunEngine.sync`); `engine/fix.ts` holds the fix step's prompt, summary
     schema and notes text (the step is `RunEngine.fix`, started by `RunEngine.startRound(runId, "fix", input)`); the merge step and close-out are `RunEngine.approveRun` and the `merge` step in `engine/engine.ts`, with helpers in `engine/merge.ts`, tested in `engine/merge.test.ts`.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,

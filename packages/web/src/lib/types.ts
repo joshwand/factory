@@ -44,6 +44,8 @@ export interface RunSummary {
   branch: string | null;
   /** The branch the run merges into (a feature branch for a subtask); null before the worktree step stores it, and absent when the daemon predates the field. */
   targetBranch?: string | null;
+  /** The feature branch of a parent's own run; null or absent for any other run. */
+  featureBranch?: string | null;
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question; absent when the daemon predates the field. */
   openQuestion?: boolean;
@@ -117,6 +119,8 @@ export interface TaskResponse {
   detail: TaskDetail | null;
   detailError: string | null;
   hold: TaskHold | null;
+  /** The task's subtasks with their status; absent when the daemon predates the field. */
+  subtasks?: { id: string; title: string; status: string }[];
   runs: RunSummary[];
 }
 

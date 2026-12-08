@@ -30,7 +30,23 @@ merge in the temporary worktree and moves the branch with `git update-ref` expec
 (rebuild up to `MAX_MERGE_BUILDS`), touches no checkout, and refuses with `target-checked-out` (naming the
 worktree) when any worktree has the branch checked out. Close-out still commits the task file on base. The
 run API returns `targetBranch`; the merge output, final summary, merged comment and `factory approve`
-name the branch. Not yet built: the parent's own run that merges the feature into its target (TASK-72.2).
+name the branch.
+
+**Feature merge run** (TASK-72.2, decision-2): a parent task with subtasks and without the opt-out label
+waits under the hold kind `subtasks-open` (in `PENDING_HOLD_KINDS`; set in `decideTrigger` from the
+`openSubtasks` the evaluator passes, even for a parent with earlier runs) until every subtask is Done or
+archived (gone from the list), then gets a run like any other. The worktree step marks it with
+`runs.feature_branch` (`feature/<task id>`) when `RunEngine.isFeatureParent` finds subtasks. The run
+branch starts from the feature tip (`startBranch` of `createRunWorktree`; the target tip when the feature
+branch does not exist) while `base_sha` and `target_branch` are the target (base, or the feature branch
+above for a nested parent). Round 1 starts at sync (no implement or plan step). Verify, review and fix
+prompts carry `FeatureMergeContext` (`engine/feature-merge.ts`: parent description, criteria, subtasks); the
+fix step starts a fresh session when no implement or fix session exists. Approve merges as for any run;
+`finishFeature` then calls `finishFeatureBranch` (delete when the tip is in the merge, else keep and list
+the unmerged commits in the task comment), stores a `run.featureBranchFinished` event so a restart does not
+repeat it, and the final summary lists each subtask id and title. `findMergeCommit` returns the target tip when
+the branch is already deleted. The task API returns `subtasks` (from task snapshots) and runs return
+`featureBranch`; the task page shows both.
 
 **Sync** (TASK-30): a `sync` step (role and run state `sync`) runs before every verify, in the round's
 stage order implement or fix, sync, verify, review, evidence. `RunEngine.sync` merges the base branch into

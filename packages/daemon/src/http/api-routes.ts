@@ -203,6 +203,8 @@ export interface RunSummary {
   branch: string | null;
   /** The branch the run merges into; null until the worktree step stores it (the base branch then). */
   targetBranch: string | null;
+  /** The feature branch of a parent's own (feature merge) run; null for any other run. */
+  featureBranch: string | null;
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question, so Approve is not offered. */
   openQuestion: boolean;
@@ -265,6 +267,7 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     outcome: run.outcome,
     branch: run.branch,
     targetBranch: run.targetBranch,
+    featureBranch: run.featureBranch,
     currentStepRole: steps.at(-1)?.role ?? null,
     openQuestion: hasReplyableQuestion(store, run),
     queuePosition: run.state === RUN_STATE.queued ? queuePositionOf(store, run) : null,
@@ -357,6 +360,10 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       detail,
       detailError,
       hold: store.getTaskHold(project.id, taskId) ?? null,
+      subtasks: store
+        .listTaskSnapshots(project.id)
+        .filter((t) => (t.raw as { parentTaskId?: string | null } | null)?.parentTaskId === taskId)
+        .map((t) => ({ id: t.taskId, title: t.title, status: t.status })),
       runs: store.listRunsForTask(project.id, taskId).map((r) => summarizeRun(store, r, project.slug, at)),
     };
   });
