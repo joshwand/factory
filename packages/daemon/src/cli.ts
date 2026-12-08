@@ -41,7 +41,8 @@ const USAGE = `usage: factory <command>
   ${APPROVE_COMMAND_NAME} <run-id> [--${APPROVE_NO_WAIT_FLAG}] [--${APPROVE_WAIT_TIMEOUT_FLAG} <duration>]
                                 approve an awaiting-human run and wait for the merge (--${APPROVE_NO_WAIT_FLAG}
                                 returns once merging starts; default timeout ${formatDuration(DEFAULT_APPROVE_WAIT_TIMEOUT_MS)});
-                                exits non-zero when the merge is refused
+                                exits non-zero when the merge is refused; on an awaiting-plan run
+                                it approves the plan and returns at once
   projects add <path>           add a project to config.yml
   projects list                 list configured projects
   projects remove <path>        remove a project from config.yml

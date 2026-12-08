@@ -164,6 +164,33 @@ describe("runApproveCommand", () => {
     expect((err as Error).message).toMatch(/gave up waiting for run 7/);
   });
 
+  it("approves the plan of an awaiting-plan run after the merge approval is refused, and says the run moves to implement", async () => {
+    answers = [
+      { status: 409, body: { error: { code: "not-awaiting-human", message: "run 7 is awaiting-plan, not awaiting-human" } } },
+      detail("awaiting-plan"),
+      detail("claimed"),
+    ];
+    await listen();
+    const text = await run();
+    expect(text).toBe("approved the plan of run 7; the run moves to implement");
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([
+      `POST /api/runs/${RUN_ID}/approve`,
+      `GET /api/runs/${RUN_ID}`,
+      `POST /api/runs/${RUN_ID}/approve-plan`,
+    ]);
+    expect(JSON.parse(seen[2]!.body)).toEqual({ actor: CLI_ACTOR });
+  });
+
+  it("keeps the merge refusal for a run in another state", async () => {
+    answers = [
+      { status: 409, body: { error: { code: "not-awaiting-human", message: "run 7 is blocked, not awaiting-human" } } },
+      detail("blocked"),
+    ];
+    await listen();
+    await expect(run()).rejects.toThrow("run 7 is blocked, not awaiting-human");
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual([`POST /api/runs/${RUN_ID}/approve`, `GET /api/runs/${RUN_ID}`]);
+  });
+
   it("returns right after the approval with --no-wait", async () => {
     await listen();
     const text = await run({ noWait: true });

@@ -81,12 +81,11 @@ async function waitFor(check: () => boolean, timeoutMs = WAIT_MS): Promise<void>
   }
 }
 
-/** Waits for the run to park in awaiting-plan, then moves it on the way plan approval will: out of the parked state, so the engine claims it. */
+/** Waits for the run to park in awaiting-plan, then approves its plan through the engine as the CLI does. */
 async function approvePlan(daemon: Awaited<ReturnType<typeof startFactoryd>>): Promise<void> {
   await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
   const run = daemon.store.listRuns({}).find((r) => r.state === "awaiting-plan")!;
-  daemon.store.updateRun(run.id, { state: "claimed" });
-  daemon.engine.kick();
+  await daemon.engine.approvePlan(run.id, "cli");
 }
 
 const git = (cwd: string, ...args: string[]) =>
@@ -222,6 +221,27 @@ describe("factoryd run engine", () => {
       expect(runner.inputs).toHaveLength(1);
     } finally {
       await (shutdown ?? daemon.shutdown());
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("approves the plan when the operator moves the task to the active status by hand, then claims and implements", async () => {
+    await makeProject(projectDir);
+    await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
+    const runner = new FakeRunner();
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    try {
+      await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
+      const runId = daemon.store.listRuns({})[0]!.id;
+      const env = { ...process.env, BACKLOG_CWD: projectDir, ASDF_NODEJS_VERSION: NODE_VERSION };
+      await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", "In Progress"], { cwd: projectDir, env });
+      await waitFor(() => daemon.store.getRun(runId)!.state === "awaiting-human");
+      expect(daemon.store.listDecisions(runId)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by backlog" }]);
+      expect(daemon.store.listSteps(runId).map((s) => s.role)).toEqual(
+        expect.arrayContaining(["plan", "claim", "base-sync", "implement"]),
+      );
+      expect(runner.inputs).toHaveLength(1);
+    } finally {
+      await daemon.shutdown();
     }
   }, TEST_TIMEOUT_MS);
 });

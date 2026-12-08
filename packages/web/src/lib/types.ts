@@ -34,12 +34,35 @@ export interface ProjectInfo {
   openRuns: { total: number; byState: Record<string, number> };
 }
 
+/** The run states the daemon reports as they are (RUN_STATE in packages/core/src/engine/constants.ts). */
+export const RUN_STATES = [
+  "queued",
+  "claimed",
+  "worktree",
+  "prepare",
+  "plan",
+  "awaiting-plan",
+  "implement",
+  "fix",
+  "sync",
+  "verify",
+  "review",
+  "evidence",
+  "merging",
+  "awaiting-human",
+  "blocked",
+  "aborted",
+  "done",
+] as const;
+export type RunState = (typeof RUN_STATES)[number];
+
 export interface RunSummary {
   id: number;
   projectSlug: string;
   taskId: string;
   runNumber: number;
-  state: string;
+  /** A RunState; typed wider so a state a newer daemon adds still parses. */
+  state: RunState | (string & {});
   outcome: string | null;
   branch: string | null;
   currentStepRole: string | null;
@@ -142,7 +165,7 @@ export interface StepRecord {
 export interface DecisionRecord {
   id: number;
   runId: number;
-  kind: "approve" | "send_back" | "abort";
+  kind: "approve" | "approve-plan" | "send_back" | "abort";
   comment: string | null;
   at: number;
 }

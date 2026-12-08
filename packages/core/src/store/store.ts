@@ -6,7 +6,7 @@ export type EpochMs = number;
 
 export type FindingSeverity = "blocking" | "minor" | "nit";
 export type FindingStatus = "open" | "fixed";
-export type DecisionKind = "approve" | "send_back" | "abort";
+export type DecisionKind = "approve" | "approve-plan" | "send_back" | "abort";
 
 /** Run states after which a run is no longer open. */
 export const TERMINAL_RUN_STATES: readonly string[] = ["done", "aborted"];

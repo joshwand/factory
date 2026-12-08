@@ -86,7 +86,30 @@ claims then implements. A question asked during plan puts the run in `awaiting-h
 while a plan waiting for approval shows `awaiting-plan` with `openQuestion: false`; `RunEngine.reply` on an
 `awaiting-plan` run refuses with `not-waiting` and a message naming plan approval. The web app counts
 `awaiting-plan` as needing the human. A blocked run's comment (`blockedComment`) already names the executor
-and run, which covers blocks before the claim. Approval (and the web view of the plan) are separate tasks.
+and run, which covers blocks before the claim. Plan approval is described under "Plan approval" below; the web view of the plan is a separate task.
+
+**Plan approval** (TASK-71.2, decision-1): `RunEngine.approvePlan(runId, actor)` accepts only an
+`awaiting-plan` run (`ApprovePlanError` codes `not-found`, `not-awaiting-plan`, `stopping`). In one
+transaction it stores a decision of kind `approve-plan` (the `decisions` table's kind check was widened by
+a migration), sets the run to `claimed` and appends `run.planApproved`; then it comments on the task
+(`plan: approved by <actor>`, plus the plan's `missingContext` paths, which never refuse an approval) and
+kicks the engine. Entry points: `POST /api/runs/:id/approve-plan` (body actor `web` or `cli`, 404/409/503
+for the three codes); `factory approve <run>`, which posts `/approve` first and, when that answers
+`not-awaiting-human` and the run is `awaiting-plan`, posts `/approve-plan` and prints that the plan was
+approved and the run moves to implement (an awaiting-human run keeps the merge flow); and a hand move of the task
+to the active status, actor `backlog`: `applyTaskList` returns `planApprovals` (open `awaiting-plan` runs
+whose task is in the active status, found on every evaluation) and `ProjectWatcher` passes each to
+`onPlanApprovedByHand`, which factoryd wires to `approvePlan(run.id, "backlog")` (a `not-awaiting-plan` refusal
+from a repeat emission is ignored); when the move came before the run parked, `parkForPlanApproval` reads the
+task status and approves itself. The claim step runs after approval: it writes the approved plan with
+`mergePlan` (implementation and verification plan under `### ` headings in the run's marked section; a rerun
+after a crash replaces it, a write held while main is off base is replayed), sets the active status only when
+the task is not already in it and comments `starting: implement`. Then a `base-sync` step (role
+`base-sync`, run state `sync`, only for runs that have a plan step and no implement step yet) merges the base
+branch into the run branch with `doSync`; a conflict blocks the run. `RunEngine.abortRun` also accepts an
+`awaiting-plan` run (decision `abort`, comment `plan: aborted by <actor>`, no status write, so the task
+stays ready); `retryRun` still needs `blocked`. A task moved to done closes an `awaiting-plan` run like an
+`awaiting-human` one. The web `RunSummary` state type lists `awaiting-plan` (`RUN_STATES`).
 
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix

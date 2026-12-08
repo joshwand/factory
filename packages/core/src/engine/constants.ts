@@ -61,6 +61,8 @@ export const STEP_ROLE = {
   fix: "fix",
   /** Merges the base branch into the run branch in the worktree before verify; it saves a SyncOutput on the step row. */
   sync: "sync",
+  /** Merges the base branch into the run branch after claim and before the first implement, so a plan approved long after it was made is implemented on the current base; it saves a SyncOutput on the step row. */
+  baseSync: "base-sync",
   /** The verify agent's step; it saves its report on the step row for the evidence step to read. */
   verify: "verify",
   /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
@@ -157,6 +159,43 @@ export const PLAN_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];
 export const PLAN_BLOCK = {
   noPlan: (detail?: string): string => `the plan session did not return a valid plan${detail ? ` (${detail})` : ""}`,
 } as const;
+
+/** Why RunEngine.approvePlan refused. */
+export const APPROVE_PLAN_ERROR_CODE = {
+  notFound: "not-found",
+  notAwaitingPlan: "not-awaiting-plan",
+  stopping: "stopping",
+} as const;
+export type ApprovePlanErrorCode = (typeof APPROVE_PLAN_ERROR_CODE)[keyof typeof APPROVE_PLAN_ERROR_CODE];
+
+/** Event kind appended when an awaiting-plan run's plan is approved. */
+export const RUN_PLAN_APPROVED_EVENT = "run.planApproved";
+
+/** The actor recorded when the operator approves a plan by moving the task to the active status in Backlog. */
+export const BACKLOG_ACTOR = "backlog";
+
+/** Decision kind recording who approved a plan. */
+export const APPROVE_PLAN_DECISION_KIND = "approve-plan";
+
+/** Decision comment recording who approved a plan. */
+export const approvePlanDecisionComment = (actor: string): string => `plan approved by ${actor}`;
+
+/** Comment on the task saying a plan was approved and by whom; lists the context paths the plan named that are missing from the worktree. */
+export const planApprovedComment = (runId: number, actor: string, missingContext: readonly string[]): string =>
+  [
+    "executor: factory",
+    `run: ${runId}`,
+    `plan: approved by ${actor}`,
+    ...(missingContext.length > 0 ? ["missing context paths:", ...missingContext.map((p) => `- ${p}`)] : []),
+  ].join("\n");
+
+/** The text factory writes into the task's Implementation Plan for an approved plan: the implementation plan and the verification plan under their own headings. */
+export const approvedPlanText = (implementationPlan: string, verificationPlan: string): string =>
+  `### Implementation plan\n\n${implementationPlan.trim()}\n\n### Verification plan\n\n${verificationPlan.trim()}`;
+
+/** Block reason when the sync before implement stops on conflicts. */
+export const baseSyncConflictReason = (files: readonly string[]): string =>
+  `merging the base branch into the run branch before implement stopped on conflicts: ${files.join(", ") || "no files listed"}`;
 
 /** Comment on the task when a run's plan is ready and waits for the operator's approval. */
 export const planAwaitingComment = (runId: number): string =>
@@ -291,6 +330,10 @@ export const retriedComment = (runId: number, actor: string, newRunNumber: numbe
   `executor: factory\nrun: ${runId}\naborted by: ${actor}\nretry: run ${newRunNumber} queued`;
 
 /** Decision comment recording who aborted a run. */
+/** Comment on the task saying an awaiting-plan run was aborted; the task stays in its ready status. */
+export const planAbortedComment = (runId: number, actor: string): string =>
+  `executor: factory\nrun: ${runId}\nplan: aborted by ${actor}`;
+
 export const abortDecisionComment = (actor: string): string => `aborted by ${actor}`;
 
 /** exitSubtype of a session whose structured final output could not be produced. */

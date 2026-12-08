@@ -29,6 +29,8 @@ export interface ProjectWatcherOptions {
   baseCheckIntervalMs?: number;
   /** Called after each applied emission that changed something or queued a run. */
   onApplied?: (result: { project: Project; changes: TaskChange[]; events: StoredEvent[]; queuedRuns: Run[] }) => void;
+  /** Called for each open run in awaiting-plan whose task is in the active status; approve its plan (the actor is the Backlog status move). */
+  onPlanApprovedByHand?: (run: Run) => void;
   onError?: (error: unknown) => void;
 }
 
@@ -115,6 +117,7 @@ export class ProjectWatcher {
 
   private report(result: ReturnType<typeof applyTaskList>): void {
     if (result.events.length > 0) this.options.onApplied?.({ project: this.options.project, ...result });
+    for (const run of result.planApprovals) this.options.onPlanApprovedByHand?.(run);
   }
 
   private enqueue(fn: () => Promise<void>): Promise<void> {
