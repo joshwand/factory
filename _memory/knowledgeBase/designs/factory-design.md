@@ -392,7 +392,7 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   data, sets the task `done`, commits the task file alone as `Close TASK-N` (decision
   2026-12-03), removes the worktree and branch and marks the run `done`. Progress events make
   a restart mid-merge finish without a second merge or close commit.
-- **Feature branches** (subtask half built in TASK-72.1, the parent's own run is planned; decision-2, user, 2026-12-05; TASK-72). As built: the merge for a feature target is recorded with `targetBranch` on the merge output and `runs.target_branch`, the refusal reason is `target-checked-out`, and the diff of a merged run starts from the stored `baseSha`, so it needs neither branch. The opt-out label is read from the parent task. Design: a task's target
+- **Feature branches** (subtask half built in TASK-72.1, the parent's own run built in TASK-72.2; decision-2, user, 2026-12-05; TASK-72). As built: the merge for a feature target is recorded with `targetBranch` on the merge output and `runs.target_branch`, the refusal reason is `target-checked-out`, and the diff of a merged run starts from the stored `baseSha`, so it needs neither branch. The opt-out label is read from the parent task. Design: a task's target
   branch is `feature/<parent-id>` when it has a parent without the opt-out label
   (`featureBranch.optOutLabel` in `factory.yml`, default `no-feature-branch`), otherwise base.
   A parent's own target follows the same rule from its parent, so a nested feature merges
@@ -409,6 +409,8 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   waits for Approve, which merges into the target, closes the parent and deletes the feature
   branch when its tip is in the merge. A conflict or blocking review in that run starts a fix
   round whose fix session starts fresh, since there is no implement session to resume.
+  As built in TASK-72.2: the wait is the hold kind `subtasks-open`, the run is marked by `runs.feature_branch`, a feature branch that does not exist makes the run start from the target tip, a kept feature branch is reported in the merged task comment, and `findMergeCommit` returns the target tip for a deleted branch.
+  A parent whose subtasks are all archived still gets a feature merge run when `feature/<id>` exists (the engine checks the branch as well as the subtask list); the final summary lists only subtasks still listed.
   Membership comes from the Backlog parent link only; the plan step does not choose a branch.
 - **Operator questions**: any agent step can stop and ask the operator a
   question or raise an issue (user requirement, 2026-11-28), through a small

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { RESERVED_NAMES_DESCRIPTION, VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 
 /** Structured final output requested from the implement session. */
@@ -169,6 +170,8 @@ export interface VerifyPromptInput {
   appInstructions?: string;
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
+  /** Set for a feature merge run: the subtasks the combined diff came from. */
+  featureMerge?: FeatureMergeContext;
 }
 
 /** The diff as the prompt carries it: at most VERIFY_DIFF_MAX_CHARS, with a note when it was cut. */
@@ -201,6 +204,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     ...(plan ? ["", plan] : []),
     "",
   );
+  if (input.featureMerge) lines.push("## Feature merge", ...featureMergeLines(task.id, input.featureMerge), "There is no implementer verification plan for this run: work out the checks from the criteria and the combined diff.", "");
   lines.push(`## Diff against the base commit ${input.baseSha}`, input.diff.trim() ? capDiff(input.diff, input.baseSha) : "(no changes)", "");
   if (input.appUrl) {
     lines.push(

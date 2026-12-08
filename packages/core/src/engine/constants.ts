@@ -83,6 +83,8 @@ export const ENGINE_EVENT = {
   mergeTested: "run.mergeTested",
   /** The task's close-out writes (checked items, final summary, comment, done status) were all attempted, whether or not each succeeded; keeps a restart from repeating them. */
   closeWritten: "run.closeWritten",
+  /** The feature branch close-out ran (deleted, already gone, or kept with unmerged commits); the payload has the run and the outcome. Keeps a restart from repeating it. */
+  featureBranchFinished: "run.featureBranchFinished",
   /** The close-out commit step finished; the payload has the commit (null when there was nothing to commit). */
   closed: "run.closed",
 } as const;
@@ -437,6 +439,16 @@ export const endedAfterOutputLog = (stepRole: string, runId: number): string =>
 /** First line of the task note a verify session adds when factory ended it after its output. */
 export const VERIFY_SESSION_NOTE_HEADING = "Verify session:";
 
+/** How many unmerged feature branch commits the task comment lists. */
+export const FEATURE_UNMERGED_LIST_LIMIT = 20;
+
+/** Comment lines about the feature branch after a parent's merge. */
+export const featureBranchComment = (featureBranch: string, outcome: { status: string; unmerged?: readonly string[] }): string =>
+  outcome.status === "kept"
+    ? `feature branch ${featureBranch} kept: its tip is not in the merge; commits not merged:\n${(outcome.unmerged ?? []).map((l) => `- ${l}`).join("\n")}`
+    : outcome.status === "missing"
+      ? `feature branch ${featureBranch} was already gone`
+      : `feature branch ${featureBranch} deleted`;
 /** Error codes of RunEngine.resumeRun. */
 export const RESUME_ERROR_CODE = {
   notFound: "not-found",

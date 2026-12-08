@@ -10,6 +10,7 @@ export const run = (over: Partial<RunSummary> = {}): RunSummary => ({
   outcome: null,
   branch: "factory/task-1",
   targetBranch: "main",
+  featureBranch: null,
   currentStepRole: "implement",
   createdAt: 1_000_000,
   updatedAt: 1_000_000,

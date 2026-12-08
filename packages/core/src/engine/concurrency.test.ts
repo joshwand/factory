@@ -55,6 +55,7 @@ class FakeBacklog implements EngineBacklog {
   async checkItems() { return { status: "applied" } as const; }
   async setStatus() { return { status: "applied" } as const; }
   async addComment() { return { status: "applied" } as const; }
+  async listTasks() { return [] as never; }
   async getTask(taskId: string) {
     return {
       id: taskId, title: taskId, status: TEST_STATUSES.active, assignees: [], labels: [], dependencies: [], description: "d",

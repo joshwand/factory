@@ -186,4 +186,7 @@ export const MIGRATIONS: readonly string[] = [
   );
   CREATE INDEX resumes_run ON resumes(run_id, id);
   `,
+  `
+  ALTER TABLE runs ADD COLUMN feature_branch TEXT;
+  `,
 ];

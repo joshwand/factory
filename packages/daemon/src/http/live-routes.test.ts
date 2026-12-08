@@ -252,6 +252,20 @@ describe("GET /api/runs/:id/diff", () => {
     expect(JSON.parse(merged.body.toString("utf8")).files.map((f: { path: string }) => f.path)).toEqual(["own.txt"]);
   });
 
+  it("lists a parent's subtasks with status on the task and names the feature branch on its run", async () => {
+    const project = store.upsertProject({ mainPath: path.join(home, "repo"), slug: "alpha" });
+    const snap = (taskId: string, status: string, raw: unknown) => store.upsertTaskSnapshot({ projectId: project.id, taskId, status, assignees: [], title: `Title ${taskId}`, raw });
+    snap("TASK-9", "To Do", { id: "TASK-9" });
+    snap("TASK-9.1", "Done", { id: "TASK-9.1", parentTaskId: "TASK-9" });
+    snap("TASK-8", "To Do", { id: "TASK-8" });
+    const run = store.createRun({ projectId: project.id, taskId: "TASK-9", state: "review", factoryVersion: "v" });
+    store.updateRun(run.id, { featureBranch: "feature/TASK-9" });
+    await start({ resolveBaseBranch: async () => "main", readTaskDetail: async () => ({}) as never });
+    const task = JSON.parse((await sendRaw(server.port, "/api/projects/alpha/tasks/TASK-9", auth)).body.toString("utf8"));
+    expect(task.subtasks).toEqual([{ id: "TASK-9.1", title: "Title TASK-9.1", status: "Done" }]);
+    expect(task.runs[0].featureBranch).toBe("feature/TASK-9");
+  });
+
   it("answers 409 project-unavailable when the main checkout no longer exists", async () => {
     const project = store.upsertProject({ mainPath: path.join(home, "missing-repo"), slug: "gone" });
     const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "review", factoryVersion: "v" });

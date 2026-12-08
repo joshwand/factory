@@ -9,6 +9,7 @@ import {
   createRunWorktree,
   diffRun,
   findMergeCommit,
+  finishFeatureBranch,
   getMainCheckoutStatus,
   listUncommittedChanges,
   MAX_MERGE_BUILDS,
@@ -185,6 +186,47 @@ describe("feature branch targets", () => {
       headCommit: `${result.mergeSha}^2`,
     });
     expect(diff.files.map((f) => f.path)).toEqual(["b.txt"]);
+  });
+});
+
+describe("feature merge run worktree and close-out", () => {
+  it("branches from the feature tip while baseSha stays the target tip", async () => {
+    await git(repo, ["branch", FEATURE]);
+    await git(repo, ["checkout", "-q", FEATURE]);
+    await commitFile(repo, "sub.txt", "sub\n", "subtask work");
+    await git(repo, ["checkout", "-q", "main"]);
+    const wt = await createRunWorktree({
+      mainCheckout: repo, factoryHome, projectSlug: "proj", taskId: "TASK-9", runNumber: 1, baseBranch: "main", startBranch: FEATURE,
+    });
+    expect(wt.baseSha).toBe(await revParse("main"));
+    expect(await revParse(wt.branch)).toBe(await revParse(FEATURE));
+  });
+
+  it("starts from the target tip when the feature branch does not exist", async () => {
+    const wt = await createRunWorktree({
+      mainCheckout: repo, factoryHome, projectSlug: "proj", taskId: "TASK-9", runNumber: 1, baseBranch: "main", startBranch: FEATURE,
+    });
+    expect(await revParse(wt.branch)).toBe(await revParse("main"));
+  });
+
+  it("deletes a contained feature branch, keeps one with unmerged commits and reports a missing one", async () => {
+    await git(repo, ["branch", FEATURE]);
+    const tip = await revParse("main");
+    expect(await finishFeatureBranch({ mainCheckout: repo, featureBranch: FEATURE, mergeSha: tip, limit: 10 })).toEqual({ status: "deleted" });
+    expect(await branches()).not.toContain(FEATURE);
+    expect(await finishFeatureBranch({ mainCheckout: repo, featureBranch: FEATURE, mergeSha: tip, limit: 10 })).toEqual({ status: "missing" });
+    await git(repo, ["branch", FEATURE]);
+    await git(repo, ["checkout", "-q", FEATURE]);
+    await commitFile(repo, "late.txt", "late\n", "late commit");
+    await git(repo, ["checkout", "-q", "main"]);
+    const kept = await finishFeatureBranch({ mainCheckout: repo, featureBranch: FEATURE, mergeSha: tip, limit: 10 });
+    expect(kept).toMatchObject({ status: "kept" });
+    expect((kept as { unmerged: string[] }).unmerged[0]).toContain("late commit");
+    expect(await branches()).toContain(FEATURE);
+  });
+
+  it("findMergeCommit returns the target tip when the branch is already deleted", async () => {
+    expect(await findMergeCommit({ mainCheckout: repo, targetBranch: "main", branch: "feature/gone", limit: 10 })).toBe(await revParse("main"));
   });
 });
 

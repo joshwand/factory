@@ -43,6 +43,11 @@ export interface CreateRunWorktreeOptions extends MutexOption {
   baseBranch: string;
   /** The branch the run starts from and later merges into; defaults to the base branch. */
   targetBranch?: string;
+  /**
+   * Branch the run branch starts from instead of the target tip (a parent's feature branch, for its own run).
+   * Used when it exists; otherwise the run starts from the target tip. `baseSha` stays the target tip.
+   */
+  startBranch?: string;
 }
 
 export interface RunWorktree {
@@ -71,7 +76,11 @@ export function createRunWorktree(options: CreateRunWorktreeOptions): Promise<Ru
     }
     const targetSha = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`])).trim();
     if (!(await branchExists(mainCheckout, branch))) {
-      await git(mainCheckout, ["worktree", "add", "-b", branch, worktreePath, targetSha]);
+      const startSha =
+        options.startBranch && (await branchExists(mainCheckout, options.startBranch))
+          ? (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${options.startBranch}^{commit}`])).trim()
+          : targetSha;
+      await git(mainCheckout, ["worktree", "add", "-b", branch, worktreePath, startSha]);
       return { path: worktreePath, branch, baseSha: targetSha };
     }
     const baseSha = (await git(mainCheckout, ["merge-base", `refs/heads/${branch}`, targetSha])).trim();
@@ -101,7 +110,7 @@ async function realpathOrSelf(p: string): Promise<string> {
   return realpath(p).catch(() => p);
 }
 
-async function branchExists(mainCheckout: string, branch: string): Promise<boolean> {
+export async function branchExists(mainCheckout: string, branch: string): Promise<boolean> {
   return (await gitRaw(mainCheckout, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).code === 0;
 }
 
@@ -519,12 +528,17 @@ export interface FindMergeCommitOptions extends MutexOption {
 
 /**
  * The commit on the target's first-parent line that merged the branch (its second parent is the branch tip),
- * or the branch tip when none does (a fast-forward or a rebase merged it).
+ * or the branch tip when none does (a fast-forward or a rebase merged it). When the branch itself no longer
+ * exists (deleted after its merge) the commit cannot be identified, so the target's current tip is returned;
+ * that is a stand-in, not the merge commit, and callers that have the merge sha recorded should use that.
  */
 export function findMergeCommit(options: FindMergeCommitOptions): Promise<string> {
   const { mainCheckout, targetBranch, branch, limit } = options;
   return withMainCheckout(mainCheckout, options.mutex, async () => {
-    const tip = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim();
+    const tipRaw = await gitRaw(mainCheckout, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+    // A branch that was already deleted after its merge cannot be matched to a merge commit; the target tip contains it.
+    if (tipRaw.code !== 0) return (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`])).trim();
+    const tip = tipRaw.stdout.trim();
     const listing = await git(mainCheckout, [
       "log",
       "--first-parent",
@@ -618,5 +632,38 @@ export function pruneRunWorktrees(options: PruneOptions): Promise<PrunableRun[]>
       removed.push(run);
     }
     return removed;
+  });
+}
+
+// ---- feature branch close-out ----
+
+export interface FinishFeatureBranchOptions extends MutexOption {
+  mainCheckout: string;
+  featureBranch: string;
+  /** The merge commit that took the parent run branch into the target. */
+  mergeSha: string;
+  /** Lists at most this many unmerged commits. */
+  limit: number;
+}
+
+export type FinishFeatureBranchResult =
+  | { status: "deleted" | "missing" }
+  | { status: "kept"; unmerged: string[] };
+
+/**
+ * Deletes the feature branch when its tip is an ancestor of the merge commit; otherwise keeps it and
+ * lists the commits the merge does not contain. A branch that is already gone reports "missing".
+ */
+export function finishFeatureBranch(options: FinishFeatureBranchOptions): Promise<FinishFeatureBranchResult> {
+  const { mainCheckout, featureBranch, mergeSha, limit } = options;
+  return withMainCheckout(mainCheckout, options.mutex, async () => {
+    if (!(await branchExists(mainCheckout, featureBranch))) return { status: "missing" };
+    const contained = await gitRaw(mainCheckout, ["merge-base", "--is-ancestor", `refs/heads/${featureBranch}`, mergeSha]);
+    if (contained.code === 0) {
+      await git(mainCheckout, ["branch", "-D", featureBranch]);
+      return { status: "deleted" };
+    }
+    const listing = await git(mainCheckout, ["log", "-n", String(limit), "--format=%h %s", `${mergeSha}..refs/heads/${featureBranch}`]);
+    return { status: "kept", unmerged: listing.split("\n").filter((l) => l !== "") };
   });
 }

@@ -19,6 +19,7 @@ function run(id: number, state: string, projectId = 1): Run {
     outcome: null,
     round: 1,
     targetBranch: null,
+    featureBranch: null,
     budgetExtraUsd: 0,
   };
 }

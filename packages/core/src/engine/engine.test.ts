@@ -128,7 +128,9 @@ class FakeBacklog implements EngineBacklog {
     this.notes.push({ taskId, text });
     return { status: "applied" } as const;
   }
-  async setFinalSummary() {
+  summaries: Array<{ taskId: string; text: string }> = [];
+  async setFinalSummary(taskId: string, text: string) {
+    this.summaries.push({ taskId, text });
     return { status: "applied" } as const;
   }
   async checkItems() {
@@ -150,6 +152,11 @@ class FakeBacklog implements EngineBacklog {
       references: this.references,
       implementationPlan: this.implementationPlan,
     } as never;
+  }
+  async listTasks() {
+    return Object.entries(this.taskLinks)
+      .filter(([, link]) => link.parentTaskId !== undefined)
+      .map(([id, link]) => ({ id, title: `Title ${id}`, status: "Done", assignees: [], labels: link.labels ?? [], dependencies: [], parentTaskId: link.parentTaskId })) as never;
   }
   async setStatus(taskId: string, status: string) {
     this.statuses.push({ taskId, status });
@@ -3438,6 +3445,148 @@ describe("sync step", () => {
       expect(finished!.id).toBe(top.id);
       expect(finished!.targetBranch).toBe("main");
       expect(await gitOut(repo, ["branch", "--list", "feature/*"])).toBe("");
+    });
+  });
+
+  describe("feature merge run (a parent's own run)", () => {
+    const FEATURE = "feature/TASK-P";
+    /** A feature branch holding one subtask commit, forked from main. */
+    const makeFeature = async (file = "sub.txt", text = "sub\n"): Promise<void> => {
+      await gitIn(repo, "checkout", "-q", "-b", FEATURE);
+      await commit(repo, file, text);
+      await gitIn(repo, "checkout", "-q", "main");
+    };
+    const approve = async (runId: number): Promise<Run> => {
+      const e = engine(new FakeRunner());
+      await e.approveRun(runId, "op");
+      e.start();
+      await e.idle();
+      await e.stop();
+      return store.getRun(runId)!;
+    };
+
+    it("starts from the feature tip, skips implement, syncs main, verifies the combined diff, and approve merges and deletes the feature branch", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      await commit(repo, "main-only.txt", "m\n");
+      const run = queue("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(finished!.featureBranch).toBe(FEATURE);
+      expect(finished!.targetBranch).toBe("main");
+      expect(runner.inputs).toHaveLength(0);
+      expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "sync", "verify", "review", "evidence"]);
+      const wt = finished!.worktreePath!;
+      expect(await readFile(join(wt, "sub.txt"), "utf8")).toBe("sub\n");
+      expect(await readFile(join(wt, "main-only.txt"), "utf8")).toBe("m\n");
+      expect(finished!.baseSha).toBe(await rev(repo, "main"));
+      const prompt = runner.verifyInputs[0]!.prompt;
+      expect(prompt).toContain("Do the thing");
+      expect(prompt).toContain("TASK-P.1: Title TASK-P.1");
+      expect(prompt).toContain("sub.txt");
+      expect(prompt).not.toContain("main-only.txt");
+      expect(runner.reviewInputs[0]!.prompt).toContain("TASK-P.1: Title TASK-P.1");
+
+      const done = await approve(run.id);
+      expect(done.state).toBe(RUN_STATE.done);
+      expect((await gitOut(repo, ["log", "-1", "--first-parent", "--format=%s", "main"])).trim()).toBe("Merge TASK-P: Title TASK-P");
+      expect(await gitOut(repo, ["branch", "--list", FEATURE])).toBe("");
+      expect(backlog.summaries[0]!.text).toContain("- TASK-P.1: Title TASK-P.1");
+      expect(backlog.comments.at(-1)!.text).toContain(`feature branch ${FEATURE} deleted`);
+      expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === "run.featureBranchFinished")).toBe(true);
+    });
+
+    it("starts a fresh fix session with the conflict text, the parent task and the subtasks", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature("shared.txt", "theirs\n");
+      await commit(repo, "shared.txt", "main\n");
+      queue("TASK-P");
+      const runner = new FakeRunner(undefined, undefined, undefined, async (input) => {
+        await writeFile(join(input.cwd!, "shared.txt"), "both\n");
+        await gitIn(input.cwd!, "add", "shared.txt");
+        await gitIn(input.cwd!, "commit", "-q", "--no-edit");
+        return fixResult();
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.fixInputs).toHaveLength(1);
+      const fix = runner.fixInputs[0]!;
+      expect(fix.resumeSessionId).toBeUndefined();
+      expect(fix.prompt).toContain("shared.txt");
+      expect(fix.prompt).toContain("Do the thing");
+      expect(fix.prompt).toContain("TASK-P.1: Title TASK-P.1");
+    });
+
+    it("keeps the feature branch and names the unmerged commits when its tip is not in the merge", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      const run = queue("TASK-P");
+      await engine(new FakeRunner()).processNext();
+      await gitIn(repo, "checkout", "-q", FEATURE);
+      await commit(repo, "late.txt", "late\n");
+      await gitIn(repo, "checkout", "-q", "main");
+      const done = await approve(run.id);
+      expect(done.state).toBe(RUN_STATE.done);
+      expect(await gitOut(repo, ["branch", "--list", FEATURE])).toContain(FEATURE);
+      expect(backlog.comments.at(-1)!.text).toContain("kept");
+      expect(backlog.comments.at(-1)!.text).toContain("late.txt");
+      expect(backlog.comments.at(-1)!.text).not.toContain("sub.txt");
+    });
+
+    it("gives a parent whose subtasks are all archived a feature merge run when its feature branch exists", async () => {
+      await makeFeature();
+      queue("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(finished!.featureBranch).toBe(FEATURE);
+      expect(runner.inputs).toHaveLength(0);
+      expect(await readFile(join(finished!.worktreePath!, "sub.txt"), "utf8")).toBe("sub\n");
+    });
+
+    it("starts a fresh fix session with the review text when the review blocks", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      queue("TASK-P");
+      let reviews = 0;
+      const runner = new FakeRunner(undefined, undefined, () => (++reviews === 1 ? okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review\nBlocking finding B.", blocking: true, summary: "B" } } }) : cleanReviewResult()), () => fixResult());
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.fixInputs).toHaveLength(1);
+      expect(runner.fixInputs[0]!.resumeSessionId).toBeUndefined();
+      expect(runner.fixInputs[0]!.prompt).toContain("TASK-P.1: Title TASK-P.1");
+      expect(runner.fixInputs[0]!.prompt).toContain("Do the thing");
+    });
+
+    it("does not delete the feature branch again when a restart finds the close-out event", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      const run = queue("TASK-P");
+      await engine(new FakeRunner()).processNext();
+      const done = await approve(run.id);
+      expect(done.state).toBe(RUN_STATE.done);
+      const events = () => store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.featureBranchFinished").length;
+      expect(events()).toBe(1);
+      // A branch recreated after the close-out stays: the stored event, not the branch, decides.
+      await gitIn(repo, "branch", FEATURE);
+      store.updateRun(run.id, { state: RUN_STATE.merging });
+      const e = engine(new FakeRunner());
+      e.start();
+      e.kick();
+      await e.idle();
+      await e.stop();
+      expect(events()).toBe(1);
+      expect(await gitOut(repo, ["branch", "--list", FEATURE])).toContain(FEATURE);
+    });
+
+    it("runs a parent with the opt-out label as an ordinary task", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" }, "TASK-P": { labels: ["no-feature-branch"] } };
+      queue("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(finished!.featureBranch).toBeNull();
+      expect(runner.inputs).toHaveLength(1);
     });
   });
 

@@ -2,7 +2,7 @@ import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { run } from "../lib/fixtures.js";
 import type { DecisionRecord, QuestionRecord, ResumeRecord, StepRecord } from "../lib/types.js";
-import { pickShownRun, runContentKey, shownRunQuestions, taskLiveKey, taskRunsKey } from "./TaskPage.js";
+import { FeatureSection, pickShownRun, runContentKey, shownRunQuestions, taskLiveKey, taskRunsKey } from "./TaskPage.js";
 import {
   DecisionHistory,
   NO_DECISIONS_MESSAGE,
@@ -304,5 +304,19 @@ describe("reload keys", () => {
     expect(runContentKey(state, 11, "x")).toBe("implement:5");
     expect(runContentKey({ ...state, highestStepId: { 11: 6 } }, 11, "x")).toBe("implement:6");
     expect(runContentKey(emptyState, 11, "review")).toBe("review:0");
+  });
+});
+
+describe("FeatureSection", () => {
+  it("shows the feature branch and each subtask with its status", () => {
+    const html = renderToString(<FeatureSection project="alpha" featureBranch="feature/TASK-P" subtasks={[{ id: "TASK-P.1", title: "First", status: "Done" }]} />);
+    expect(html).toContain("feature/TASK-P");
+    expect(html).toContain("TASK-P.1");
+    expect(html).toContain("First");
+    expect(html).toContain("Done");
+  });
+
+  it("renders nothing for a task without subtasks or feature branch", () => {
+    expect(renderToString(<FeatureSection project="alpha" featureBranch={null} subtasks={[]} />)).toBe("");
   });
 });
