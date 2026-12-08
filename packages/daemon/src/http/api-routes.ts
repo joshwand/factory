@@ -1,5 +1,9 @@
 import {
   ABORT_ERROR_CODE,
+  RESUME_ERROR_CODE,
+  ResumeError,
+  type Resume,
+  type ResumeLimits,
   APPROVE_ERROR_CODE,
   APPROVE_PLAN_ERROR_CODE,
   AbortError,
@@ -19,6 +23,7 @@ import {
   STEP_ROLE,
   STEP_STATE,
   TERMINAL_RUN_STATES,
+  queuePositions,
   diffRun,
   gitRaw,
   hasReplyableQuestion,
@@ -127,6 +132,9 @@ export type AbortFn = (runId: number, actor: string) => Promise<void>;
 /** Aborts a blocked run and queues a fresh run for its task (RunEngine.retryRun); resolves with the fresh run. */
 export type RetryFn = (runId: number, actor: string) => Promise<Run>;
 
+/** Resumes a blocked run from its blocked step (RunEngine.resumeRun) with optional limits; resolves with the resume record. */
+export type ResumeFn = (runId: number, actor: string, limits: ResumeLimits) => Promise<Resume>;
+
 /** Approves an awaiting-human run (RunEngine.approveRun); resolves once the run is merging. */
 export type ApproveFn = (runId: number, actor: string) => Promise<void>;
 
@@ -155,6 +163,14 @@ const ABORT_STATUS: Record<string, number> = {
   [ABORT_ERROR_CODE.notFound]: STATUS.notFound,
   [ABORT_ERROR_CODE.notBlocked]: STATUS.conflict,
   [ABORT_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
+const RESUME_STATUS: Record<string, number> = {
+  [RESUME_ERROR_CODE.notFound]: STATUS.notFound,
+  [RESUME_ERROR_CODE.notBlocked]: STATUS.conflict,
+  [RESUME_ERROR_CODE.notResumable]: STATUS.conflict,
+  [RESUME_ERROR_CODE.invalidLimit]: STATUS.badRequest,
+  [RESUME_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
 const APPROVE_STATUS: Record<string, number> = {
@@ -192,6 +208,8 @@ export interface ApiDeps {
   abort?: AbortFn;
   /** Answers POST /api/runs/:id/retry; without it that route answers 503. */
   retry?: RetryFn;
+  /** Answers POST /api/runs/:id/resume; without it that route answers 503. */
+  resume?: ResumeFn;
   /** Answers POST /api/runs/:id/approve; without it that route answers 503. */
   approve?: ApproveFn;
   /** Answers POST /api/runs/:id/approve-plan; without it that route answers 503. */
@@ -218,9 +236,15 @@ export interface RunSummary {
   state: string;
   outcome: string | null;
   branch: string | null;
+  /** The branch the run merges into; null until the worktree step stores it (the base branch then). */
+  targetBranch: string | null;
+  /** The feature branch of a parent's own (feature merge) run; null for any other run. */
+  featureBranch: string | null;
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question, so Approve is not offered. */
   openQuestion: boolean;
+  /** 1-based place in the queue (1 starts next once limits allow) for a queued run, otherwise null. */
+  queuePosition: number | null;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -252,6 +276,30 @@ function approveActor(body: unknown): string {
   return actor;
 }
 
+const RESUME_LIMIT_FIELDS = ["turns", "minutes", "budgetUsd"] as const;
+
+/** The actor and limits a resume request names in its optional JSON body; the web app and no limits when there is no body. */
+function resumeRequest(body: unknown): { actor: string; limits: ResumeLimits } {
+  if (body === undefined) return { actor: WEB_ACTOR, limits: {} };
+  const bad = (message: string): HttpError => new HttpError(STATUS.badRequest, "bad-request", message);
+  if (typeof body !== "object" || body === null || Array.isArray(body)) throw bad("body must be a JSON object or empty");
+  const fields = body as Record<string, unknown>;
+  const unknown = Object.keys(fields).filter((k) => k !== "actor" && !(RESUME_LIMIT_FIELDS as readonly string[]).includes(k));
+  if (unknown.length > 0) throw bad(`unknown fields: ${unknown.join(", ")}`);
+  const actor = fields.actor ?? WEB_ACTOR;
+  if (typeof actor !== "string" || !APPROVE_ACTORS.includes(actor)) {
+    throw bad(`actor must be ${APPROVE_ACTORS.map((a) => `"${a}"`).join(" or ")}`);
+  }
+  const limits: ResumeLimits = {};
+  for (const field of RESUME_LIMIT_FIELDS) {
+    const value = fields[field];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== "number") throw bad(`${field} must be a number`);
+    limits[field] = value;
+  }
+  return { actor, limits };
+}
+
 function validRunId(raw: string): number {
   if (!RUN_ID_PATTERN.test(raw)) throw new HttpError(STATUS.badRequest, "invalid-run-id", `invalid run id: ${raw}`);
   return Number(raw);
@@ -259,6 +307,11 @@ function validRunId(raw: string): number {
 
 function isTerminal(run: Run): boolean {
   return TERMINAL_RUN_STATES.includes(run.state);
+}
+
+function queuePositionOf(store: Store, run: Run): number | null {
+  const positions = queuePositions(store.listOpenRuns(), (r) => store.getTaskSnapshot(r.projectId, r.taskId));
+  return positions.get(run.id) ?? null;
 }
 
 function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSummary {
@@ -272,8 +325,11 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     state: run.state,
     outcome: run.outcome,
     branch: run.branch,
+    targetBranch: run.targetBranch,
+    featureBranch: run.featureBranch,
     currentStepRole: steps.at(-1)?.role ?? null,
     openQuestion: hasReplyableQuestion(store, run),
+    queuePosition: run.state === RUN_STATE.queued ? queuePositionOf(store, run) : null,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     elapsedMs: Math.max(0, end - run.createdAt),
@@ -364,6 +420,10 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       detail,
       detailError,
       hold: store.getTaskHold(project.id, taskId) ?? null,
+      subtasks: store
+        .listTaskSnapshots(project.id)
+        .filter((t) => (t.raw as { parentTaskId?: string | null } | null)?.parentTaskId === taskId)
+        .map((t) => ({ id: t.taskId, title: t.title, status: t.status })),
       runs: store.listRunsForTask(project.id, taskId).map((r) => summarizeRun(store, r, project.slug, at)),
     };
   });
@@ -422,8 +482,13 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     return {
       run: { ...run, ...summarizeRun(store, run, project?.slug ?? "", now()) },
       steps: await Promise.all(
-        store.listSteps(id).map(async (step) => ({ ...step, transcriptPath: await findTranscript(step.sessionId) })),
+        store.listSteps(id).map(async (step) => ({
+          ...step,
+          transcriptPath: await findTranscript(step.sessionId),
+          resume: step.resumeId === null ? null : (store.getResume(step.resumeId) ?? null),
+        })),
       ),
+      resumes: store.listResumes(id),
       merge: latestMergeOutput(id) ?? null,
       plan: await planDetail(run, project),
       findings: store.listFindings(id),
@@ -464,6 +529,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       return await action();
     } catch (err) {
       if (err instanceof AbortError) throw new HttpError(ABORT_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      if (err instanceof ResumeError) throw new HttpError(RESUME_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
       throw err;
     }
   };
@@ -482,6 +548,15 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!retry) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
     const fresh = await refusable(() => retry(id, WEB_ACTOR));
     return { ...(await runDetail(id)), newRunId: fresh.id };
+  });
+
+  router.post(`${API_PREFIX}/runs/:id/resume`, async ({ req, params }) => {
+    const id = validRunId(params.id!);
+    const { actor, limits } = resumeRequest(await readOptionalJsonBody(req, MAX_REPLY_BODY_BYTES));
+    const resume = deps.resume;
+    if (!resume) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    await refusable(() => resume(id, actor, limits));
+    return runDetail(id);
   });
 
   router.post(`${API_PREFIX}/runs/:id/approve`, async ({ req, params }) => {
@@ -530,13 +605,15 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (baseBranch === undefined) {
       throw new HttpError(STATUS.conflict, "project-unavailable", `project ${project.slug} could not be loaded`);
     }
-    if (!(await branchExists(project.mainPath, baseBranch))) {
-      throw new HttpError(STATUS.conflict, "base-branch-missing", `base branch ${baseBranch} not found`);
+    const targetBranch = run.targetBranch ?? baseBranch;
+    // A run with a fork point diffs from it, so the target branch itself is not read (a merged feature branch may be deleted).
+    if (!run.baseSha && !(await branchExists(project.mainPath, targetBranch))) {
+      throw new HttpError(STATUS.conflict, "base-branch-missing", `target branch ${targetBranch} not found`);
     }
     const diff = await diffRun({
       mainCheckout: project.mainPath,
       branch: run.branch ?? "",
-      baseBranch,
+      targetBranch,
       ...(run.baseSha ? { baseSha: run.baseSha } : {}),
       ...(!branchPresent && merged ? { headCommit: `${merged.mergeSha}${MERGED_BRANCH_PARENT}` } : {}),
     });

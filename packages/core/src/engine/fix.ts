@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { FIX_SOURCE, type FixSource } from "./constants.js";
-import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
+import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
 
 /** The text a fix step acts on and where it came from; a send-back comment from a human uses the same shape. */
 export interface FixInput {
@@ -44,6 +45,8 @@ export interface FixPromptInput {
   evidenceDir: string;
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
+  /** Set for a feature merge run, whose fix session starts fresh: the parent task and its subtasks. */
+  featureMerge?: FeatureMergeContext;
 }
 
 /**
@@ -63,11 +66,15 @@ export function buildFixPrompt(input: FixPromptInput): string {
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     `${IMPLEMENT_COMMIT_INSTRUCTION} Commit the fixes of this round before you finish.`,
     ASK_OPERATOR_INSTRUCTION,
+    NO_BACKGROUND_INSTRUCTION,
+    LEAVE_LIVE_DEMO_INSTRUCTION,
+    USE_SUBAGENTS_INSTRUCTION,
     "",
     evidenceInstruction(input.evidenceDir),
     "",
     `When you are done, factory verifies and reviews the change again as round ${input.round}. ${FIX_SUMMARY_INSTRUCTION}`,
   ];
+  if (input.featureMerge) lines.splice(2, 0, ...featureMergeLines(input.taskId, input.featureMerge), "");
   if (input.resumeNote) lines.push("", input.resumeNote);
   return lines.join("\n");
 }

@@ -4,7 +4,11 @@ import { VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS } from "./constants.js";
 import { taskItems } from "./task-items.js";
 import {
   ASK_OPERATOR_INSTRUCTION,
+  buildImplementPrompt,
   buildVerifyPrompt,
+  LEAVE_LIVE_DEMO_INSTRUCTION,
+  NO_BACKGROUND_INSTRUCTION,
+  USE_SUBAGENTS_INSTRUCTION,
   capDiff,
   devServerRestartedNote,
   type VerifyPromptInput,
@@ -140,5 +144,31 @@ describe("verify report schema with testRun", () => {
   it("rejects a testRun with an absolute transcript path or a non-integer exit code", () => {
     expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0, transcript: "/tmp/t.log" } }).success).toBe(false);
     expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0.5, transcript: "t.log" } }).success).toBe(false);
+  });
+});
+
+describe("background command instruction", () => {
+  it("is in the implement and verify prompts", () => {
+    expect(buildImplementPrompt(task, EVIDENCE_DIR)).toContain(NO_BACKGROUND_INSTRUCTION);
+    expect(buildVerifyPrompt(input())).toContain(NO_BACKGROUND_INSTRUCTION);
+    expect(NO_BACKGROUND_INSTRUCTION).toContain("stop every background command");
+  });
+});
+
+describe("implement turn-saving instructions", () => {
+  it("tells the agent to save check output and leave live demos to the verify step", () => {
+    expect(buildImplementPrompt(task, EVIDENCE_DIR)).toContain(LEAVE_LIVE_DEMO_INSTRUCTION);
+    expect(buildVerifyPrompt(input())).not.toContain(LEAVE_LIVE_DEMO_INSTRUCTION);
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("save their output as evidence");
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("verify-factory");
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("Leave live demonstrations");
+    expect(LEAVE_LIVE_DEMO_INSTRUCTION).toContain("can only be checked that way");
+  });
+
+  it("tells the agent to delegate side work to subagents", () => {
+    expect(buildImplementPrompt(task, EVIDENCE_DIR)).toContain(USE_SUBAGENTS_INSTRUCTION);
+    expect(buildVerifyPrompt(input())).not.toContain(USE_SUBAGENTS_INSTRUCTION);
+    expect(USE_SUBAGENTS_INSTRUCTION).toContain("subagents");
+    expect(USE_SUBAGENTS_INSTRUCTION).toContain("planning, editing and committing");
   });
 });

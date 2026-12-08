@@ -12,7 +12,7 @@ export function NeedsYou(props: { items: NeedsYouItem[] }) {
           <li key={`${projectSlug}/${task.taskId}`}>
             <Link to={{ page: "task", project: projectSlug, taskId: task.taskId }}>{task.taskId}</Link>
             <span className="chip chip-project">{projectSlug}</span>
-            <span className="chip chip-needs-you">{stateLabel(run.state)}</span>
+            <span className="chip chip-needs-you">{stateLabel(run)}</span>
             <span>{task.title}</span>
           </li>
         ))}

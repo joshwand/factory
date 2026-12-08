@@ -11,7 +11,7 @@ import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
 import { PLAN_HEADING, PlanActions, PlanView } from "./PlanReview.js";
 import { ArtifactViewer } from "./ArtifactViewer.js";
-import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionHistory, QuestionList, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
+import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionHistory, QuestionList, ResumeNotice, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
 import { DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 
@@ -119,6 +119,25 @@ function Header(props: { project: string; taskId: string; task?: TaskResponse })
   );
 }
 
+/** The feature branch of a parent's own run and the parent's subtasks with their status; nothing for a task without subtasks. */
+export function FeatureSection(props: { featureBranch: string | null; subtasks: readonly { id: string; title: string; status: string }[]; project: string }) {
+  const { featureBranch, subtasks, project } = props;
+  if (subtasks.length === 0 && featureBranch === null) return null;
+  return (
+    <section className="task-section">
+      <h3>Subtasks</h3>
+      {featureBranch !== null ? <p>Feature branch: <code>{featureBranch}</code></p> : null}
+      <ul className="subtask-list">
+        {subtasks.map((s) => (
+          <li key={s.id}>
+            <Link to={{ page: "task", project, taskId: s.id }}>{s.id}</Link> {s.title} <span className="chip">{s.status}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export interface TaskPageProps {
   route: TaskRoute;
   state: DataState;
@@ -188,6 +207,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         <h3>Run</h3>
         {shown === undefined ? <p className="muted">{NO_RUNS_MESSAGE}</p> : <RunFacts run={runData.kind === "ready" ? runData.data.run : shown} now={now} steps={runData.kind === "ready" ? runData.data.steps : undefined} />}
         {shownRun !== undefined ? <BlockedActions runId={shownRun.id} state={shownRun.state} reason={shownRun.outcome} onDone={() => reloadRun()} /> : null}
+        {shownRun !== undefined ? <ResumeNotice resumes={runData.kind === "ready" ? runData.data.resumes : undefined} state={shownRun.state} /> : null}
         {shownRun !== undefined ? <ApproveAction runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <PlanActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <MergeStatus state={shownRun.state} merge={runData.kind === "ready" ? runData.data.merge : undefined} steps={runData.kind === "ready" ? runData.data.steps : undefined} testLogHref={artifactHref} /> : null}
@@ -220,12 +240,13 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           </section>
         </>
       ) : null}
+      <FeatureSection featureBranch={shownRun?.featureBranch ?? null} subtasks={data.subtasks ?? []} project={project} />
       <TaskDetailSections detail={data.detail} detailError={data.detailError} />
       {shown !== undefined ? (
         <>
           <section className="task-section">
             <h3>Steps</h3>
-            {runData.kind === "ready" ? <StepTimeline steps={runData.data.steps} /> : runData.kind === "error" ? <p className="error">{runData.message}</p> : <p className="muted">Loading steps...</p>}
+            {runData.kind === "ready" ? <StepTimeline steps={runData.data.steps} now={now} /> : runData.kind === "error" ? <p className="error">{runData.message}</p> : <p className="muted">Loading steps...</p>}
           </section>
           {runData.kind === "ready" && shownRunQuestions(shown.id, runData.data).some((q) => !q.open) ? (
             <section className="task-section">

@@ -8,6 +8,8 @@ import { git } from "./exec.js";
 import {
   createRunWorktree,
   diffRun,
+  findMergeCommit,
+  finishFeatureBranch,
   getMainCheckoutStatus,
   listUncommittedChanges,
   MAX_MERGE_BUILDS,
@@ -44,7 +46,7 @@ const create = (runNumber = 1, taskId = "TASK-1"): Promise<RunWorktree> =>
   createRunWorktree({ mainCheckout: repo, factoryHome, projectSlug: "proj", taskId, runNumber, baseBranch: "main" });
 
 const merge = (branch = "factory/TASK-1-r1") =>
-  mergeRun({ mainCheckout: repo, factoryHome, branch, baseBranch: "main", message: "Merge TASK-1" });
+  mergeRun({ mainCheckout: repo, factoryHome, branch, baseBranch: "main", targetBranch: "main", message: "Merge TASK-1" });
 
 beforeEach(async () => {
   sandbox = await realpath(await mkdtemp(path.join(tmpdir(), "factory-git-")));
@@ -61,6 +63,173 @@ afterEach(async () => {
   await rm(sandbox, { recursive: true, force: true });
 });
 
+const FEATURE = "feature/TASK-9";
+
+const createOnFeature = (runNumber = 1, taskId = "TASK-9.1"): Promise<RunWorktree> =>
+  createRunWorktree({ mainCheckout: repo, factoryHome, projectSlug: "proj", taskId, runNumber, baseBranch: "main", targetBranch: FEATURE });
+
+const mergeIntoFeature = (branch: string, extra: Partial<Parameters<typeof mergeRun>[0]> = {}) =>
+  mergeRun({ mainCheckout: repo, factoryHome, branch, baseBranch: "main", targetBranch: FEATURE, message: "Merge TASK-9.1", ...extra });
+
+const revParse = async (ref: string): Promise<string> => (await git(repo, ["rev-parse", ref])).trim();
+
+describe("feature branch targets", () => {
+  it("creates the feature branch from base when missing and branches the run from it", async () => {
+    const base = await revParse("main");
+    const wt = await createOnFeature();
+    expect(await revParse(FEATURE)).toBe(base);
+    expect(wt.baseSha).toBe(base);
+    expect((await branches())).toContain(FEATURE);
+  });
+
+  it("uses an existing feature branch as it is, even when base has moved on", async () => {
+    await git(repo, ["branch", FEATURE]);
+    await commitFile(repo, "later.txt", "x\n", "base moves");
+    const featureTip = await revParse(FEATURE);
+    const wt = await createOnFeature();
+    expect(wt.baseSha).toBe(featureTip);
+    expect(await revParse(FEATURE)).toBe(featureTip);
+    expect(await exists(path.join(wt.path, "later.txt"))).toBe(false);
+  });
+
+  it("merges into the feature branch without touching main or its checkout, even when the checkout is dirty", async () => {
+    const wt = await createOnFeature();
+    await commitFile(wt.path, "b.txt", "first\n", "first");
+    await writeFile(path.join(repo, "a.txt"), "dirty\n");
+    const mainBefore = await revParse("main");
+    const result = await mergeIntoFeature(wt.branch);
+    expect(result).toMatchObject({ status: "merged" });
+    if (result.status !== "merged") return;
+    expect(await revParse(FEATURE)).toBe(result.mergeSha);
+    expect(await revParse("main")).toBe(mainBefore);
+    expect(await readFile(path.join(repo, "a.txt"), "utf8")).toBe("dirty\n");
+    expect(await exists(path.join(repo, "b.txt"))).toBe(false);
+  });
+
+  it("builds the second subtask on the first one's merge and keeps both merges in the feature log", async () => {
+    const first = await createOnFeature(1, "TASK-9.1");
+    await commitFile(first.path, "one.txt", "1\n", "one");
+    await mergeIntoFeature(first.branch);
+    const second = await createOnFeature(1, "TASK-9.2");
+    expect(await exists(path.join(second.path, "one.txt"))).toBe(true);
+    await commitFile(second.path, "two.txt", "2\n", "two");
+    expect((await mergeIntoFeature(second.branch, { message: "Merge TASK-9.2" })).status).toBe("merged");
+    const log = await git(repo, ["log", "--first-parent", "--format=%s", FEATURE]);
+    expect(log.split("\n")).toEqual(expect.arrayContaining(["Merge TASK-9.1", "Merge TASK-9.2"]));
+  });
+
+  it("refuses while the feature branch is checked out in the main checkout, naming the worktree", async () => {
+    const wt = await createOnFeature();
+    await commitFile(wt.path, "b.txt", "first\n", "first");
+    await git(repo, ["checkout", "-q", FEATURE]);
+    const tip = await revParse(FEATURE);
+    const result = await mergeIntoFeature(wt.branch);
+    expect(result).toMatchObject({ status: "waiting", reason: "target-checked-out", worktree: repo });
+    expect(await revParse(FEATURE)).toBe(tip);
+  });
+
+  it("refuses while the feature branch is checked out in a linked worktree", async () => {
+    const wt = await createOnFeature();
+    await commitFile(wt.path, "b.txt", "first\n", "first");
+    const other = path.join(sandbox, "other");
+    await git(repo, ["worktree", "add", other, FEATURE]);
+    const result = await mergeIntoFeature(wt.branch);
+    expect(result).toMatchObject({ status: "waiting", reason: "target-checked-out", worktree: other });
+  });
+
+  it("rebuilds when the feature branch moves during the merge-time check, and runs the check only when it had moved", async () => {
+    const wt = await createOnFeature();
+    await commitFile(wt.path, "b.txt", "mine\n", "mine");
+    const other = await createOnFeature(1, "TASK-9.2");
+    await commitFile(other.path, "c.txt", "theirs\n", "theirs");
+    await mergeIntoFeature(other.branch, { message: "Merge TASK-9.2" });
+    let checks = 0;
+    const result = await mergeIntoFeature(wt.branch, {
+      checkMerged: async ({ worktreePath }) => {
+        checks++;
+        expect(await exists(path.join(worktreePath, "c.txt"))).toBe(true);
+        if (checks === 1) {
+          const third = await createOnFeature(1, "TASK-9.3");
+          await commitFile(third.path, "d.txt", "third\n", "third");
+          await mergeIntoFeature(third.branch, { message: "Merge TASK-9.3" });
+        }
+        return { passed: true };
+      },
+    });
+    expect(checks).toBe(2);
+    expect(result).toMatchObject({ status: "merged", checked: true });
+    const files = await git(repo, ["ls-tree", "-r", "--name-only", FEATURE]);
+    expect(files).toContain("d.txt");
+    expect(files).toContain("b.txt");
+  });
+
+  it("finds the merge commit on the feature branch after the run branch is gone", async () => {
+    const wt = await createOnFeature();
+    await commitFile(wt.path, "b.txt", "first\n", "first");
+    const result = await mergeIntoFeature(wt.branch);
+    if (result.status !== "merged") throw new Error("not merged");
+    expect(await findMergeCommit({ mainCheckout: repo, targetBranch: FEATURE, branch: wt.branch, limit: 10 })).toBe(result.mergeSha);
+  });
+
+  it("diffs a merged run after the feature and run branches are deleted", async () => {
+    const wt = await createOnFeature();
+    await commitFile(wt.path, "b.txt", "first\n", "first");
+    const result = await mergeIntoFeature(wt.branch);
+    if (result.status !== "merged") throw new Error("not merged");
+    await removeRunWorktree({ mainCheckout: repo, worktreePath: wt.path, branch: wt.branch });
+    await git(repo, ["branch", "-D", FEATURE]);
+    const diff = await diffRun({
+      mainCheckout: repo,
+      branch: wt.branch,
+      targetBranch: FEATURE,
+      baseSha: wt.baseSha,
+      headCommit: `${result.mergeSha}^2`,
+    });
+    expect(diff.files.map((f) => f.path)).toEqual(["b.txt"]);
+  });
+});
+
+describe("feature merge run worktree and close-out", () => {
+  it("branches from the feature tip while baseSha stays the target tip", async () => {
+    await git(repo, ["branch", FEATURE]);
+    await git(repo, ["checkout", "-q", FEATURE]);
+    await commitFile(repo, "sub.txt", "sub\n", "subtask work");
+    await git(repo, ["checkout", "-q", "main"]);
+    const wt = await createRunWorktree({
+      mainCheckout: repo, factoryHome, projectSlug: "proj", taskId: "TASK-9", runNumber: 1, baseBranch: "main", startBranch: FEATURE,
+    });
+    expect(wt.baseSha).toBe(await revParse("main"));
+    expect(await revParse(wt.branch)).toBe(await revParse(FEATURE));
+  });
+
+  it("starts from the target tip when the feature branch does not exist", async () => {
+    const wt = await createRunWorktree({
+      mainCheckout: repo, factoryHome, projectSlug: "proj", taskId: "TASK-9", runNumber: 1, baseBranch: "main", startBranch: FEATURE,
+    });
+    expect(await revParse(wt.branch)).toBe(await revParse("main"));
+  });
+
+  it("deletes a contained feature branch, keeps one with unmerged commits and reports a missing one", async () => {
+    await git(repo, ["branch", FEATURE]);
+    const tip = await revParse("main");
+    expect(await finishFeatureBranch({ mainCheckout: repo, featureBranch: FEATURE, mergeSha: tip, limit: 10 })).toEqual({ status: "deleted" });
+    expect(await branches()).not.toContain(FEATURE);
+    expect(await finishFeatureBranch({ mainCheckout: repo, featureBranch: FEATURE, mergeSha: tip, limit: 10 })).toEqual({ status: "missing" });
+    await git(repo, ["branch", FEATURE]);
+    await git(repo, ["checkout", "-q", FEATURE]);
+    await commitFile(repo, "late.txt", "late\n", "late commit");
+    await git(repo, ["checkout", "-q", "main"]);
+    const kept = await finishFeatureBranch({ mainCheckout: repo, featureBranch: FEATURE, mergeSha: tip, limit: 10 });
+    expect(kept).toMatchObject({ status: "kept" });
+    expect((kept as { unmerged: string[] }).unmerged[0]).toContain("late commit");
+    expect(await branches()).toContain(FEATURE);
+  });
+
+  it("findMergeCommit returns the target tip when the branch is already deleted", async () => {
+    expect(await findMergeCommit({ mainCheckout: repo, targetBranch: "main", branch: "feature/gone", limit: 10 })).toBe(await revParse("main"));
+  });
+});
+
 describe("createRunWorktree", () => {
   it("creates a linked worktree on a new branch from base and returns the base sha", async () => {
     const base = (await git(repo, ["rev-parse", "main"])).trim();
@@ -74,6 +243,44 @@ describe("createRunWorktree", () => {
   });
 });
 
+describe("createRunWorktree when the run branch already exists", () => {
+  it("reuses a branch left without a worktree, linking it at the run's path with the original fork point", async () => {
+    const base = (await git(repo, ["rev-parse", "main"])).trim();
+    await git(repo, ["branch", "factory/TASK-8-r1", "main"]);
+    await commitFile(repo, "later.txt", "base moved\n", "base moves on");
+    const wt = await create(1, "TASK-8");
+    expect(wt.branch).toBe("factory/TASK-8-r1");
+    expect(wt.baseSha).toBe(base);
+    expect((await git(wt.path, ["rev-parse", "--abbrev-ref", "HEAD"])).trim()).toBe("factory/TASK-8-r1");
+  });
+
+  it("returns the existing worktree when the branch is already linked at the run's path, keeping its commits", async () => {
+    const first = await create(1, "TASK-9");
+    await commitFile(first.path, "work.txt", "partial work\n", "partial work");
+    const tip = (await git(first.path, ["rev-parse", "HEAD"])).trim();
+    const again = await create(1, "TASK-9");
+    expect(again).toEqual(first);
+    expect((await git(again.path, ["rev-parse", "HEAD"])).trim()).toBe(tip);
+  });
+
+  it("relinks the branch when its worktree folder was deleted, keeping its commits", async () => {
+    const first = await create(1, "TASK-10");
+    await commitFile(first.path, "work.txt", "partial work\n", "partial work");
+    const tip = (await git(first.path, ["rev-parse", "HEAD"])).trim();
+    await rm(first.path, { recursive: true, force: true });
+    const again = await create(1, "TASK-10");
+    expect(again.path).toBe(first.path);
+    expect(again.baseSha).toBe(first.baseSha);
+    expect((await git(again.path, ["rev-parse", "HEAD"])).trim()).toBe(tip);
+  });
+
+  it("refuses a branch checked out in a different worktree", async () => {
+    const other = path.join(sandbox, "elsewhere");
+    await git(repo, ["worktree", "add", "-b", "factory/TASK-11-r1", other, "main"]);
+    await expect(create(1, "TASK-11")).rejects.toThrow(/already checked out in/);
+  });
+});
+
 describe("diffRun", () => {
   it("returns unified text and per-file stats against the merge base", async () => {
     const wt = await create();
@@ -83,7 +290,7 @@ describe("diffRun", () => {
     // base moves on; the diff must still be relative to the merge base
     await commitFile(repo, "c.txt", "base only\n", "base change");
 
-    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, targetBranch: "main" });
     expect(diff.mergeBase).toBe(wt.baseSha);
     expect(diff.unified).toContain("+++ b/b.txt");
     expect(diff.unified).not.toContain("c.txt");
@@ -98,9 +305,9 @@ describe("diffRun", () => {
     await commitFile(wt.path, "b.txt", "feature\n", "feature");
     await git(repo, ["merge", "-q", "--no-ff", "-m", "merge run", wt.branch]);
 
-    const againstBranch = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    const againstBranch = await diffRun({ mainCheckout: repo, branch: wt.branch, targetBranch: "main" });
     expect(againstBranch.files).toEqual([]);
-    const againstForkPoint = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main", baseSha: wt.baseSha });
+    const againstForkPoint = await diffRun({ mainCheckout: repo, branch: wt.branch, targetBranch: "main", baseSha: wt.baseSha });
     expect(againstForkPoint.mergeBase).toBe(wt.baseSha);
     expect(againstForkPoint.files).toEqual([{ path: "b.txt", status: "A", added: 1, deleted: 0 }]);
   });
@@ -111,7 +318,7 @@ describe("diffRun", () => {
     await git(wt.path, ["mv", "old.txt", "new.txt"]);
     await git(wt.path, ["rm", "-q", "a.txt"]);
     await git(wt.path, ["commit", "-q", "-m", "rename and delete"]);
-    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, targetBranch: "main" });
     expect(diff.files).toEqual([
       { path: "a.txt", status: "D", added: 0, deleted: 3 },
       { path: "new.txt", oldPath: "old.txt", status: "R", added: 0, deleted: 0 },
@@ -128,7 +335,7 @@ describe("diffRun", () => {
     await writeFile(path.join(wt.path, "m.txt"), "added\n");
     await git(wt.path, ["add", "-A"]);
     await git(wt.path, ["commit", "-q", "-m", "mixed"]);
-    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, targetBranch: "main" });
     const headerOrder = [...diff.unified.matchAll(/^diff --git a\/(.+) b\/(.+)$/gm)].map((m) => m[2]!);
     // deleted files keep their path in both header halves
     expect(diff.files.map((f) => f.path)).toEqual(headerOrder);
@@ -143,7 +350,7 @@ describe("diffRun", () => {
     await git(repo, ["config", "diff.mnemonicPrefix", "true"]);
     await git(repo, ["config", "core.quotepath", "true"]);
     await git(repo, ["config", "diff.external", "false"]);
-    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, targetBranch: "main" });
     expect(diff.files.map((f) => f.path)).toEqual(["caf\u00e9 \u65e5\u672c.txt"]);
     expect(diff.unified).toContain("+++ b/caf\u00e9 \u65e5\u672c.txt");
   });
@@ -152,7 +359,7 @@ describe("diffRun", () => {
     const wt = await create();
     await mkdir(path.join(wt.path, "x b"), { recursive: true });
     await commitFile(wt.path, "x b/y.txt", "x\n", "tricky");
-    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, baseBranch: "main" });
+    const diff = await diffRun({ mainCheckout: repo, branch: wt.branch, targetBranch: "main" });
     expect(diff.files).toEqual([{ path: "x b/y.txt", status: "A", added: 1, deleted: 0 }]);
   });
 });
@@ -260,7 +467,7 @@ describe("mergeRun", () => {
 
   describe("merge-time check", () => {
     const mergeChecked = (checkMerged: NonNullable<Parameters<typeof mergeRun>[0]["checkMerged"]>, mutex?: KeyedMutex) =>
-      mergeRun({ mainCheckout: repo, factoryHome, branch: "factory/TASK-1-r1", baseBranch: "main", message: "Merge TASK-1", checkMerged, mutex });
+      mergeRun({ mainCheckout: repo, factoryHome, branch: "factory/TASK-1-r1", baseBranch: "main", targetBranch: "main", message: "Merge TASK-1", checkMerged, mutex });
 
     it("does not run the check when base has not moved", async () => {
       const wt = await create();
@@ -440,7 +647,7 @@ describe("mutex", () => {
       }),
     );
     const merged = mergeRun({
-      mainCheckout: repo, factoryHome, branch: wt.branch, baseBranch: "main", message: "m", mutex,
+      mainCheckout: repo, factoryHome, branch: wt.branch, baseBranch: "main", targetBranch: "main", message: "m", mutex,
     });
     const status = getMainCheckoutStatus({ mainCheckout: repo, baseBranch: "main", mutex });
     await Promise.all([...others, merged, status]);

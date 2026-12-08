@@ -19,6 +19,35 @@ current round, and a restart resumes it. Round 1 keeps its evidence in the run's
 later rounds in `evidence/round-<n>/`. The fix loop and the sync step's conflict handling call `startRound`; send-back will, in a later task. The evidence folder's `evidence.md` (the file the web app shows) is the
 final round's bundle and links the earlier rounds.
 
+**Target branch** (TASK-72.1, decision-2): the worktree step resolves the run's target with
+`resolveTargetBranch` (`engine/target-branch.ts`): `feature/<parent id>` when the task has a parent
+without the `featureBranch.optOutLabel` label (exact match, default `no-feature-branch`), else base. It
+stores it in `runs.target_branch` (a run with none, from before the migration or before the worktree
+step, targets base). `createRunWorktree` creates the feature branch from base when missing. Sync, the
+conflict fix text, `diffRun`, `mergeRun` and `findMergeCommit` take the target; `baseBranch` is read only by
+the main-checkout guard, held backlog writes and `commitPaths`. For a non-base target `mergeRun` builds the
+merge in the temporary worktree and moves the branch with `git update-ref` expecting the tip it built on
+(rebuild up to `MAX_MERGE_BUILDS`), touches no checkout, and refuses with `target-checked-out` (naming the
+worktree) when any worktree has the branch checked out. Close-out still commits the task file on base. The
+run API returns `targetBranch`; the merge output, final summary, merged comment and `factory approve`
+name the branch.
+
+**Feature merge run** (TASK-72.2, decision-2): a parent task with subtasks and without the opt-out label
+waits under the hold kind `subtasks-open` (in `PENDING_HOLD_KINDS`; set in `decideTrigger` from the
+`openSubtasks` the evaluator passes, even for a parent with earlier runs) until every subtask is Done or
+archived (gone from the list), then gets a run like any other. The worktree step marks it with
+`runs.feature_branch` (`feature/<task id>`) when `RunEngine.isFeatureParent` finds subtasks. The run
+branch starts from the feature tip (`startBranch` of `createRunWorktree`; the target tip when the feature
+branch does not exist) while `base_sha` and `target_branch` are the target (base, or the feature branch
+above for a nested parent). Round 1 starts at sync (no implement or plan step). Verify, review and fix
+prompts carry `FeatureMergeContext` (`engine/feature-merge.ts`: parent description, criteria, subtasks); the
+fix step starts a fresh session when no implement or fix session exists. Approve merges as for any run;
+`finishFeature` then calls `finishFeatureBranch` (delete when the tip is in the merge, else keep and list
+the unmerged commits in the task comment), stores a `run.featureBranchFinished` event so a restart does not
+repeat it, and the final summary lists each subtask id and title. `findMergeCommit` returns the target tip when
+the branch is already deleted. The task API returns `subtasks` (from task snapshots) and runs return
+`featureBranch`; the task page shows both.
+
 **Sync** (TASK-30): a `sync` step (role and run state `sync`) runs before every verify, in the round's
 stage order implement or fix, sync, verify, review, evidence. `RunEngine.sync` merges the base branch into
 the run branch in the worktree with `git merge --no-ff` (`git/sync.ts`), reruns the setup commands when the
@@ -27,6 +56,27 @@ the run's own changes. It saves a `SyncOutput` (`engine/sync.ts`) on the step ro
 round with source `conflict` (not counted by `review.maxFixRounds`); the next sync blocks the run unless
 the merge was resolved and committed. Because the branch contains the base tip, `mergeRun` sees no moved
 base and runs no merge-time tests; a base that moved after the sync still gets them.
+
+**Resume a blocked run** (TASK-59): `RunEngine.resumeRun(runId, actor, limits)` takes a `blocked` run back to
+the state of the step that blocked it (the `step` of the run's latest `run.blocked` event; `claim` through
+`evidence` can be resumed, `ResumeError` codes `not-found`, `not-blocked`, `stopping`, `not-resumable`,
+`invalid-limit`) and kicks the engine, which skips finished steps and reruns that one in the same worktree and
+branch. One transaction writes a `resumes` row (role, round, actor, turns, minutes, budget USD, and the id of
+the run's newest step then), adds a budget raise to `runs.budget_extra_usd`, clears the run outcome, appends
+`run.resumed` and sets the state. The step the resume starts carries `steps.resume_id` (`Store.pendingResume`
+finds a resume no step has started). Turns and minutes replace the configured limits for that step only
+(refused for steps that run no agent session); the budget is added to `perRunUsd` for every later step of the
+run (`runBudgetUsd`). An agent step whose last attempt failed resumes that step's stored session id with a note:
+`limitResumeNote` when its stored `exit_subtype` is a limit (`LIMIT_EXIT_NAMES`: max turns, wall clock, max
+budget), else `blockedResumeNote` with the error; with no session id it starts fresh. A resume also resets the
+attempt count (`MAX_STEP_ATTEMPTS`) for that step. `createRunWorktree` reuses a run branch that already exists
+(relinks it at the run's path, base sha from the merge base with the target), so a worktree step that crashed
+after creating the branch can be resumed. `POST /api/runs/:id/resume` takes an optional JSON body
+`{actor, turns, minutes, budgetUsd}` (actor `web` or `cli`); run detail steps carry `resume` and the run detail
+has `resumes`. `factory resume <task-id> [--run N] [--project slug] [--turns N] [--minutes N] [--budget USD]`
+finds the task's run in `GET /api/runs` (the only blocked run, or the run number given) and posts to that route.
+The web app's `BlockedActions.tsx` shows Resume next to Abort and Retry with optional limit fields, the step table
+has a Resume column, and the task page shows a live `Resumed by ...` line (`ResumeNotice`).
 
 **Approve and merge** (TASK-64): `RunEngine.approveRun(runId, actor)` accepts only an
 `awaiting-human` run with no open question (`ApproveError` codes `not-found`, `stopping`,
@@ -104,7 +154,7 @@ does) posts `/approve-plan`, Abort posts `/abort`; each shows its outcome or the
 (`not-awaiting-plan` and `not-blocked` read as no longer waiting for plan approval). The merge Approve and
 Retry never show for `awaiting-plan` (`canApprove` needs `awaiting-human`; Retry is blocked-only). `stateLabel`
 (`lib/runs.ts`) is what the board card and the Needs you strip print: `awaiting-plan` is "Plan to approve",
-`awaiting-human` is "Ready for review", other states show as they are; the Runs view still prints the raw state.
+`awaiting-human` is "Ready for review", other states show as they are (a queued run shows its queue place); the Runs view and task page use the same label.
 A question asked during plan shows as `awaiting-human` with an open question, so the task page shows the reply form.
 
 **Plan approval** (TASK-71.2, decision-1): `RunEngine.approvePlan(runId, actor)` accepts only an
@@ -130,6 +180,14 @@ branch into the run branch with `doSync`; a conflict blocks the run. `RunEngine.
 stays ready); `retryRun` still needs `blocked`. A task moved to done closes an `awaiting-plan` run like an
 `awaiting-human` one. The web `RunSummary` state type lists `awaiting-plan` (`RUN_STATES`).
 
+**Concurrency** (TASK-23): `RunEngine.drain` starts runs while limits allow: global `concurrencyLimit` (config.yml,
+default 3, applied live through a config subscription) and per-project `concurrencyLimit` (factory.yml, default 1).
+Only runs the engine is processing occupy slots. The first pass after `start()` resumes every mid-flight run whatever the
+limits; afterwards a run moved back into flight (reply, approve, send-back) and queued runs need a free slot, mid-flight first. Order is in `engine/scheduling.ts`: merging, mid-flight, then
+queued by task priority, ordinal and run id. Each run runs inside an `AsyncLocalStorage` scope holding its own
+`AbortController`; `stop()` aborts all of them. `processNext()` still processes one run ignoring limits (tests). Run
+summaries have `queuePosition`; the web app shows "queued (#N)".
+
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review`, so a restart keeps the count; 0 means no fix step), the engine calls
@@ -142,7 +200,7 @@ notes say the review still blocks and quote it.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
-  `projects` (paths), `webPort` (4747), `concurrencyLimit` (1), `models`, `budgets`.
+  `projects` (paths), `webPort` (4747), `concurrencyLimit` (3), `models`, `budgets`.
   A project is loaded from its main checkout: `factory.yml` at the root plus the
   Backlog.md config (its `auto_commit` is read into `LoadedProject.autoCommit`)
   found at `backlog.config.yml`, `backlog/config.yml` or
@@ -218,14 +276,27 @@ notes say the review still blocks and quote it.
   own wall-clock limit and a turn limit (SDK limit + 1) abort the query. Factory counts a turn as one model response: the SDK sends one assistant message per content block, so consecutive top-level assistant messages sharing a `message.id` count once (a message with no id counts once). Metrics come
   from the result message, tokens summed over `modelUsage`. The runner never sets a
   step's state; the engine owns it. A structured-output step uses extra turns for
-  the output tool call.
+  the output tool call. When the session has made a schema-valid `StructuredOutput` tool
+  call after the rename result and no final result follows within
+  `STRUCTURED_OUTPUT_GRACE_MS` (30 s; background shell tasks keep the CLI from sending the
+  result), the runner SIGKILLs the child, its process group and every descendant (the
+  child is spawned `detached`; descendants come from the process table, read before
+  anything dies), then aborts the query and returns the step as successful with that output,
+  `exitSubtype: factory_ended_after_output` (`FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE`) and no
+  limit. The engine logs it (`endedAfterOutputLog`) and appends `ENDED_AFTER_OUTPUT_NOTE` to
+  the step's task notes. A wall-clock limit that fires after valid output ends the session the same way (output kept, same subtype, no limit hit); a later valid output call replaces an earlier one. A result that arrives in time, a schema-invalid output, a turn limit
+  or a caller abort leave the normal paths unchanged. State is per session, so
+  concurrent runs do not affect each other.
 - **factoryd and CLI** (`packages/daemon`): `factory start [--detach]|stop|restart`, `projects
   add|list|remove`, `worktrees prune [--max-age]`, `reply <run-id> <text...>` (a lone `-` as the text
   reads the reply from stdin). State is `FACTORY_HOME/state.db`;
   `factoryd.json` {pid, version, startedAt, port, token} is written atomically and a second start
   is refused while a live factoryd holds it (pid alive and `ps` command line matches
   factoryd). The version is the factory repo's short git sha (+`-dirty`), resolved
-  at start. SIGTERM/SIGINT mark running steps interrupted (keeping their child pid),
+  at start. At start, after the instance file is acquired (so no other live factoryd owns
+  the home) and before orphan cleanup and the engine, every step row still `running` is marked
+  interrupted (keeping its child pid), so `state.db` never shows a running step without a live
+  factoryd; run states are left for the engine to resume. SIGTERM/SIGINT mark running steps interrupted (keeping their child pid),
   run registered shutdown callbacks within 10 s, remove `factoryd.json` and exit. On
   start, interrupted or running steps' child pids are signalled only if alive and the
   command line is the SDK's claude binary (`claude-agent-sdk` and
@@ -247,14 +318,16 @@ notes say the review still blocks and quote it.
   the child exits first, or 60 s pass (`DEFAULT_DETACH_STARTUP_TIMEOUT_MS`; the child is
   then sent SIGTERM), it fails with the last 20 lines of `factoryd.out` and
   `factoryd.log`. `factory restart [--now] [--wait-timeout <duration>]` (`restart.ts`)
-  reads `factoryd.json`: with none, or a stale one (reported), it only starts detached.
+  reads `factoryd.json`: with none, or a stale one (reported), it only starts detached
+  (`listActiveWork` is not consulted for a home with no live factoryd).
   For a live factoryd, unless `--now`, it opens `state.db` read-only through core's
   `openDatabaseReadOnly` (never creates the file, never migrates, so a newer build on disk
   does not migrate the database under the running daemon) and polls every 2 s with
   `listActiveWork` until no step is in state `running` and no run is in a mid-flight state
   (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, plan, implement, fix, verify, review, evidence), so a
   run between two steps is not interrupted. It prints the work it waits for (run id, task,
-  and step role or `run state <state>`) once and a "still waiting" line each minute; after
+  and step role or `run state <state>`) once and a "still waiting" line each minute; if the
+  factoryd it waits on exits meanwhile it says so and goes on to start the new instance; after
   the timeout (default 30m) it fails naming them and mentioning `--now`, leaving factoryd
   running. A missing or unreadable `state.db`, or a schema version outside 1 to this
   build's migration count, fails the restart with a message. A queued run can still start

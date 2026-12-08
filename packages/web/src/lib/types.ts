@@ -65,9 +65,15 @@ export interface RunSummary {
   state: RunState | (string & {});
   outcome: string | null;
   branch: string | null;
+  /** The branch the run merges into (a feature branch for a subtask); null before the worktree step stores it, and absent when the daemon predates the field. */
+  targetBranch?: string | null;
+  /** The feature branch of a parent's own run; null or absent for any other run. */
+  featureBranch?: string | null;
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question; absent when the daemon predates the field. */
   openQuestion?: boolean;
+  /** 1-based place in the queue for a queued run; null or absent otherwise (absent when the daemon predates the field). */
+  queuePosition?: number | null;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -136,6 +142,8 @@ export interface TaskResponse {
   detail: TaskDetail | null;
   detailError: string | null;
   hold: TaskHold | null;
+  /** The task's subtasks with their status; absent when the daemon predates the field. */
+  subtasks?: { id: string; title: string; status: string }[];
   runs: RunSummary[];
 }
 
@@ -160,6 +168,25 @@ export interface StepRecord {
   authSource?: string | null;
   /** Path of the session transcript on the daemon's machine, when one was found. */
   transcriptPath: string | null;
+  /** The resume that started this step, with who gave its limits; null or absent for a step no resume started. */
+  resume?: ResumeRecord | null;
+}
+
+/** A blocked run resumed from its blocked step, with the limits the resumer gave. */
+export interface ResumeRecord {
+  id: number;
+  runId: number;
+  /** Role of the step that blocked and was resumed. */
+  role: string;
+  round: number;
+  actor: string;
+  /** Turn limit for the resumed step only, or null for the configured limit. */
+  turns: number | null;
+  /** Wall-clock limit in minutes for the resumed step only, or null for the configured limit. */
+  minutes: number | null;
+  /** USD added to the run budget, or null. */
+  budgetUsd: number | null;
+  at: number;
 }
 
 export interface DecisionRecord {
@@ -189,11 +216,12 @@ export type MergeRefusalReason =
   | "main-not-on-base"
   | "local-changes"
   | "uncommitted-changes"
+  | "target-checked-out"
   | "merge-failed";
 
 /** What the merge step saved: a merge, or a refusal that leaves the run awaiting the human. */
 export type MergeOutput =
-  | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string; closeOutProblems?: string[] }
+  | { status: "merged"; mergeSha: string; targetBranch?: string; closeSha: string | null; testsRan: boolean; testLog?: string; closeOutProblems?: string[] }
   | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
 
 /** The plan the plan step made, as GET /api/runs/:id returns it. */
@@ -222,4 +250,6 @@ export interface RunResponse {
   decisions: DecisionRecord[];
   /** Operator questions the run's agent asked, oldest first. */
   questions?: QuestionRecord[];
+  /** Resumes of the run, oldest first; absent when the daemon predates resume. */
+  resumes?: ResumeRecord[];
 }

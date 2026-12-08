@@ -1,14 +1,19 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
+import { DEFAULT_CONCURRENCY_LIMIT, DEFAULT_PROJECT_CONCURRENCY_LIMIT, sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
 import { git } from "../git/exec.js";
+import { branchExists, finishFeatureBranch } from "../git/worktrees.js";
+import { featureBranchName, resolveTargetBranch } from "./target-branch.js";
+import type { FeatureMergeContext } from "./feature-merge.js";
 import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
 import { buildChildEnv } from "../runner/env.js";
+import { orderRuns, selectRunsToStart, type ConcurrencyLimits } from "./scheduling.js";
 import { checkBacklogUntouched } from "../guard/backlog-check.js";
 import {
   commitPaths,
@@ -24,6 +29,7 @@ import {
 import { discoverMcpServers, selectMcpServers, unusableMcpServersReason } from "../mcp/discovery.js";
 import {
   FACTORY_ABORTED_SUBTYPE,
+  FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE,
   type McpServerConfig,
   type SDKMessage,
   type SessionLimits,
@@ -31,7 +37,7 @@ import {
   type SessionRunInput,
   type SessionRunner,
 } from "../runner/types.js";
-import type { NewEvidenceResult, Project, Run, Step, Store } from "../store/index.js";
+import type { NewEvidenceResult, Project, Resume, Run, Step, Store } from "../store/index.js";
 import {
   BLOCK_NO_IMPLEMENT_SESSION,
   CONFLICT_MARKER_PATTERN,
@@ -64,7 +70,21 @@ import {
   planAbortedComment,
   planApprovedComment,
   type ApprovePlanErrorCode,
+  AGENT_STEP_ROLES,
+  LIMIT_EXIT_NAMES,
+  MAX_RESUME_BUDGET_USD,
+  MAX_RESUME_MINUTES,
+  MAX_RESUME_TURNS,
+  RESUME_ERROR_CODE,
+  RESUME_STATE_FOR_ROLE,
+  RUN_RESUMED_EVENT,
+  blockedResumeNote,
+  limitResumeNote,
+  resumedComment,
+  type ResumeErrorCode,
   MERGE_COMMIT_SEARCH_LIMIT,
+  FEATURE_UNMERGED_LIST_LIMIT,
+  featureBranchComment,
   MERGE_DETAIL,
   MERGE_REFUSAL,
   RUN_APPROVED_EVENT,
@@ -91,6 +111,9 @@ import {
   STEP_ROLE,
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
+  ENDED_AFTER_OUTPUT_NOTE,
+  VERIFY_SESSION_NOTE_HEADING,
+  endedAfterOutputLog,
   TRANSCRIPT_MTIME_SLACK_MS,
   UNKNOWN_SESSION_ID,
   VERIFY_BLOCK,
@@ -184,7 +207,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -220,6 +243,8 @@ export interface RunEngineOptions {
   devServerReadyTimeoutMs?: number;
   /** Home folder that holds `.claude.json`, where MCP servers are discovered; defaults to the process's home. */
   homeDir?: string;
+  /** The global cap on runs in flight; read at every scheduling pass so a config change applies at once. Defaults to DEFAULT_CONCURRENCY_LIMIT. */
+  concurrencyLimit?: () => number;
   /** Called for engine diagnostics that have no other home (such as a failed comment write). */
   log?: (message: string) => void;
   /** Receives one structured line per run state change, step start and step end, and for blocked runs and step errors. */
@@ -227,9 +252,10 @@ export interface RunEngineOptions {
 }
 
 /**
- * Moves queued runs through claimed, worktree, prepare and implement to awaiting-human, one run at
- * a time, oldest first. Every state change and every step row is written to the store
- * before the work it describes starts.
+ * Moves queued runs through claimed, worktree, prepare and implement to awaiting-human. Runs are
+ * processed concurrently up to the global and per-project concurrency limits; each run in flight has its
+ * own abort signal. Every state change and every step row is written to the store before the work it
+ * describes starts.
  */
 export class RunEngine {
   private readonly createWorktree: CreateWorktreeFn;
@@ -241,10 +267,24 @@ export class RunEngine {
   private stopping = false;
   /** Set by start(); the next drain first removes the merge worktrees an earlier process left behind. */
   private sweepPending = false;
-  private abort: AbortController | undefined;
+  /** The runs being processed now, with the work that processes each. */
+  private readonly active = new Map<number, { abort: AbortController; done: Promise<void> }>();
+  /** Holds the abort controller of the run whose work is executing, so step code finds its own run's signal. */
+  private readonly runScope = new AsyncLocalStorage<AbortController>();
+  /** Resolves the drain's wait for a change (a run finished or kick() was called). */
+  private wake: (() => void) | undefined;
+  /** Set by start(); the first scheduling pass resumes every mid-flight run whatever the limits. */
+  private resumeAllPending = false;
+  /** Set when something that can start a run happened since the drain last looked. */
+  private changed = false;
 
   constructor(private readonly options: RunEngineOptions) {
     this.createWorktree = options.createWorktree ?? createRunWorktree;
+  }
+
+  /** The abort controller of the run the calling code is processing; undefined outside a run. */
+  private get abort(): AbortController | undefined {
+    return this.runScope.getStore();
   }
 
   /** Allows kick() to process runs. */
@@ -252,17 +292,19 @@ export class RunEngine {
     this.stopped = false;
     this.stopping = false;
     this.sweepPending = true;
+    this.resumeAllPending = true;
     this.kick();
   }
 
   /**
-   * Aborts the running session, if any, and resolves once the loop has ended. The aborted step is left
-   * interrupted and the run is not blocked, so the next start resumes it.
+   * Aborts every run in flight and resolves once the loop has ended. Each aborted step is left
+   * interrupted and its run is not blocked, so the next start resumes it.
    */
   async stop(): Promise<void> {
     this.stopped = true;
     this.stopping = true;
-    this.abort?.abort();
+    for (const { abort } of this.active.values()) abort.abort();
+    this.notify();
     await this.loop;
   }
 
@@ -271,9 +313,15 @@ export class RunEngine {
     if (this.stopped) return;
     if (this.loop) {
       this.kickPending = true;
+      this.notify();
       return;
     }
     this.loop = this.drainUntilQuiet();
+  }
+
+  private notify(): void {
+    this.changed = true;
+    this.wake?.();
   }
 
   /** Drains again for as long as kick() was called during the previous pass; clears the loop handle with no gap after the last check. */
@@ -314,33 +362,97 @@ export class RunEngine {
     return this.loop ?? Promise.resolve();
   }
 
-  /** Processes runs until none are left. Never runs two runs at once. */
+  /**
+   * Starts runs as the limits allow and waits for the ones in flight, until none is in flight and none
+   * can start. A run that finishes or a kick() makes it look again for runs to start.
+   */
   async drain(): Promise<void> {
-    while (!this.stopped && (await this.processNext())) {
-      // keep going
+    for (;;) {
+      this.changed = false;
+      if (!this.stopped) {
+        for (const run of await this.startableRuns().catch((err: unknown) => {
+          this.options.log?.(`could not schedule runs: ${describe(err)}`);
+          return [] as Run[];
+        })) {
+          if (this.stopped) break;
+          this.launch(run);
+        }
+      }
+      if (this.active.size === 0) return;
+      if (!this.changed) await new Promise<void>((resolve) => (this.wake = resolve));
+      this.wake = undefined;
     }
   }
 
-  /** The run to work on next: an approved run being merged, then a mid-flight run to resume, otherwise the oldest queued one. */
-  nextRun(): Run | undefined {
-    const open = this.options.store.listOpenRuns();
-    return (
-      open.find((r) => r.state === RUN_STATE.merging) ??
-      open.find((r) => RESUMABLE_RUN_STATES.includes(r.state)) ??
-      open.find((r) => r.state === RUN_STATE.queued)
-    );
+  /** Starts processing a run in its own abort scope; its completion wakes the drain. */
+  private launch(run: Run): void {
+    const abort = new AbortController();
+    const done = this.runScope
+      .run(abort, () => this.process(run))
+      .catch((err: unknown) => this.options.log?.(`run ${run.id} ended with an unexpected error: ${describe(err)}`))
+      .finally(() => {
+        this.active.delete(run.id);
+        this.notify();
+      });
+    this.active.set(run.id, { abort, done });
   }
 
-  /** Processes one run to awaiting-human or blocked. Returns it, or null when nothing is runnable. */
+  /** The limits a scheduling pass applies, with each project's limit read from its factory.yml. */
+  private async concurrencyLimits(open: readonly Run[]): Promise<ConcurrencyLimits> {
+    const perProject = new Map<number, number>();
+    for (const projectId of new Set(open.map((r) => r.projectId))) {
+      const project = this.options.store.getProject(projectId);
+      try {
+        const ctx = project ? await this.options.resolveProject(project) : undefined;
+        perProject.set(projectId, ctx?.config.concurrencyLimit ?? DEFAULT_PROJECT_CONCURRENCY_LIMIT);
+      } catch {
+        perProject.set(projectId, DEFAULT_PROJECT_CONCURRENCY_LIMIT);
+      }
+    }
+    return {
+      global: this.options.concurrencyLimit?.() ?? DEFAULT_CONCURRENCY_LIMIT,
+      forProject: (projectId) => perProject.get(projectId) ?? DEFAULT_PROJECT_CONCURRENCY_LIMIT,
+    };
+  }
+
+  private orderedRuns(open: readonly Run[]): Run[] {
+    return orderRuns(open, (run) => this.options.store.getTaskSnapshot(run.projectId, run.taskId));
+  }
+
+  /** The runs that may start now under the concurrency limits. */
+  private async startableRuns(): Promise<Run[]> {
+    // The restart override applies to the first pass after start() only, even when that pass finds nothing to start.
+    const resumeAll = this.resumeAllPending;
+    this.resumeAllPending = false;
+    const open = this.options.store.listOpenRuns();
+    if (open.length === 0) return [];
+    const ordered = this.orderedRuns(open).filter((run) => !this.active.has(run.id));
+    if (ordered.length === 0) return [];
+    const limits = await this.concurrencyLimits(open);
+    const perProject = new Map<number, number>();
+    for (const id of this.active.keys()) {
+      const projectId = this.options.store.getRun(id)?.projectId;
+      if (projectId !== undefined) perProject.set(projectId, (perProject.get(projectId) ?? 0) + 1);
+    }
+    return selectRunsToStart(ordered, perProject, limits, resumeAll);
+  }
+
+  /** The run to work on first, ignoring the concurrency limits: see orderRuns for the order. */
+  nextRun(): Run | undefined {
+    return this.orderedRuns(this.options.store.listOpenRuns()).find((run) => !this.active.has(run.id));
+  }
+
+  /** Processes one run to awaiting-human or blocked, ignoring the concurrency limits. Returns it, or null when nothing is runnable. */
   async processNext(): Promise<Run | null> {
-    if (this.abort) throw new Error("engine is already processing a run");
     const run = this.nextRun();
     if (!run) return null;
-    this.abort = new AbortController();
+    const abort = new AbortController();
+    const done = this.runScope.run(abort, () => this.process(run));
+    this.active.set(run.id, { abort, done });
     try {
-      await this.process(run);
+      await done;
     } finally {
-      this.abort = undefined;
+      this.active.delete(run.id);
     }
     return this.options.store.getRun(run.id)!;
   }
@@ -369,15 +481,25 @@ export class RunEngine {
         currentStep = STEP_ROLE.worktree;
         await this.step(initial.id, STEP_ROLE.worktree, RUN_STATE.worktree, async () => {
           if (store.getRun(initial.id)!.worktreePath) return;
+          const baseBranch = ctx.config.baseBranch;
+          const targetBranch = await resolveTargetBranch({
+            taskId: initial.taskId,
+            baseBranch,
+            optOutLabel: ctx.config.featureBranch.optOutLabel,
+            getTask: (id) => ctx.backlog.getTask(id),
+          });
+          const featureBranch = (await this.isFeatureParent(initial.taskId, ctx)) ? featureBranchName(initial.taskId) : null;
           const wt = await this.createWorktree({
             mainCheckout: ctx.path,
             factoryHome: this.options.factoryHome,
             projectSlug: project.slug,
             taskId: initial.taskId,
             runNumber: initial.runNumber,
-            baseBranch: ctx.config.baseBranch,
+            baseBranch,
+            targetBranch,
+            ...(featureBranch ? { startBranch: featureBranch } : {}),
           });
-          store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha });
+          store.updateRun(initial.id, { branch: wt.branch, worktreePath: wt.path, baseSha: wt.baseSha, targetBranch, featureBranch });
         });
       }
       if (setup && !done(STEP_ROLE.prepare)) {
@@ -500,6 +622,36 @@ export class RunEngine {
       .at(-1)?.payload as { from?: string; fix?: FixInput } | undefined;
   }
 
+  /** The task's direct subtasks that are still listed (archived ones are not). */
+  private async subtasksOf(taskId: string, ctx: EngineProject): Promise<{ id: string; title: string; status: string }[]> {
+    return (await ctx.backlog.listTasks())
+      .filter((t) => t.parentTaskId === taskId)
+      .map((t) => ({ id: t.id, title: t.title, status: t.status }));
+  }
+
+  /** Whether the task is a parent that gets a feature merge run: it has subtasks and not the opt-out label. */
+  private async isFeatureParent(taskId: string, ctx: EngineProject): Promise<boolean> {
+    if ((await ctx.backlog.getTask(taskId)).labels.includes(ctx.config.featureBranch.optOutLabel)) return false;
+    if ((await this.subtasksOf(taskId, ctx)).length > 0) return true;
+    // Archived subtasks are not listed, but the work they merged is still on the feature branch.
+    return branchExists(ctx.path, featureBranchName(taskId));
+  }
+
+  /** What the sessions of a feature merge run are told about the parent task and its subtasks; undefined for any other run. */
+  private async featureContext(run: Run, task: TaskDetail, ctx: EngineProject): Promise<FeatureMergeContext | undefined> {
+    if (!run.featureBranch) return undefined;
+    return {
+      description: task.description,
+      acceptanceCriteria: task.acceptanceCriteria.map((c) => c.text),
+      subtasks: (await this.subtasksOf(run.taskId, ctx)).map(({ id, title }) => ({ id, title })),
+    };
+  }
+
+  /** The branch the run starts from and merges into; a run that passed the worktree step with none stored targets base. */
+  private targetOf(run: Run, ctx: EngineProject): string {
+    return run.targetBranch ?? ctx.config.baseBranch;
+  }
+
   /**
    * The sync step, before each verify: merges the base branch into the run branch in the worktree (see
    * doSync) and keeps the run's diff base at the base tip merged, so diffs and evidence show the run's own
@@ -517,7 +669,7 @@ export class RunEngine {
     }
     const output = syncOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.sync, STEP_STATE.done, run.round));
     if (output.success && output.data.status === "conflict") {
-      this.startRound(runId, STEP_ROLE.fix, { text: conflictFixText(ctx.config.baseBranch, output.data.files), source: FIX_SOURCE.conflict });
+      this.startRound(runId, STEP_ROLE.fix, { text: conflictFixText(this.targetOf(run, ctx), output.data.files, this.targetOf(run, ctx) !== ctx.config.baseBranch), source: FIX_SOURCE.conflict });
     }
   }
 
@@ -543,8 +695,8 @@ export class RunEngine {
     }
     const merge = await mergeBaseIntoBranch({
       worktreePath,
-      baseBranch: ctx.config.baseBranch,
-      message: syncMergeMessage(ctx.config.baseBranch, run.branch!),
+      targetBranch: this.targetOf(run, ctx),
+      message: syncMergeMessage(this.targetOf(run, ctx), run.branch!),
     });
     // An earlier attempt may have made the merge commit and stopped before moving the diff base.
     const diffBaseBehind = merge.status === "unchanged" && merge.baseTip !== from && (await isAncestor(worktreePath, from, merge.baseTip));
@@ -615,7 +767,7 @@ export class RunEngine {
 
   /** The role a run's current round starts from: implement in round 1, otherwise what startRound recorded (verify when none is found). */
   private roundStartRole(run: Run): string {
-    if (run.round === FIRST_ROUND) return STEP_ROLE.implement;
+    if (run.round === FIRST_ROUND) return run.featureBranch ? STEP_ROLE.sync : STEP_ROLE.implement;
     return this.currentRoundStart(run)?.from ?? STEP_ROLE.verify;
   }
 
@@ -719,7 +871,11 @@ export class RunEngine {
     if (this.abort?.signal.aborted) throw new EngineAborted();
     const step = store.transaction(() => {
       this.setRunState(runId, runState);
-      return store.createStep({ runId, role, state: STEP_STATE.running, startedAt: Date.now() });
+      const resume = this.pendingResumeFor(runId, role);
+      const created = store.createStep({ runId, role, state: STEP_STATE.running, startedAt: Date.now() });
+      if (!resume) return created;
+      store.updateStep(created.id, { resumeId: resume.id });
+      return store.getStep(created.id)!;
     });
     const logger = this.options.logger;
     const logStep = (level: "info" | "error", message: string): void => {
@@ -987,7 +1143,9 @@ export class RunEngine {
         const fix = this.currentRoundStart(run)?.fix;
         if (!fix) throw new BlockRun(`round ${run.round} has no text for the fix step to act on`);
         const resumeSessionId = s.resumeSessionId ?? this.latestWorkSessionId(runId, step.id);
-        if (!resumeSessionId) throw new BlockRun(BLOCK_NO_IMPLEMENT_SESSION);
+        // A feature merge run has no implement session: its first fix session starts fresh on the implement model.
+        if (!resumeSessionId && !run.featureBranch) throw new BlockRun(BLOCK_NO_IMPLEMENT_SESSION);
+        const featureMerge = await this.featureContext(run, s.task, ctx);
         const model = (ctx.config.models ?? this.options.models).implement;
         store.updateStep(step.id, { model });
         const worktreePath = run.worktreePath!;
@@ -997,7 +1155,7 @@ export class RunEngine {
           role: STEP_ROLE.fix,
           title: s.task.title,
           prompt: s.composePrompt((resumeNote) =>
-            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote }),
+            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote, featureMerge }),
           ),
           cwd: worktreePath,
           model,
@@ -1044,10 +1202,43 @@ export class RunEngine {
         ? formatFixNotes(round, source, sessionId, output.value)
         : formatMissingFixNotes(round, source, sessionId, output && !output.ok ? output.message : undefined, result.resultText);
     try {
-      await ctx.backlog.appendNotes(run.taskId, notes);
+      await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(notes, result));
     } catch (err) {
       this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
+  }
+
+  /** The run's budget: the configured per-run budget plus what resumes added. */
+  private runBudgetUsd(run: Run, budgets: Budgets): number {
+    return budgets.perRunUsd + run.budgetExtraUsd;
+  }
+
+  /** The newest resume of the run, not yet started by a step, that resumes the given step role. */
+  private pendingResumeFor(runId: number, role: string): Resume | undefined {
+    const { store } = this.options;
+    const round = store.getRun(runId)?.round;
+    const pending = store.pendingResume(runId);
+    if (pending) return pending.role === role && pending.round === round ? pending : undefined;
+    // A resumed step interrupted by a restart reruns on the limits its resume gave.
+    const last = store.listSteps(runId, round).filter((s) => s.role === role).at(-1);
+    const resume = last?.state === STEP_STATE.interrupted && last.resumeId !== null ? store.getResume(last.resumeId) : undefined;
+    return resume?.role === role && resume.round === round ? resume : undefined;
+  }
+
+  /** Attempts of the role in the round are counted from the steps after this step id: the last resume's, or 0. */
+  private attemptBoundary(runId: number, role: string, round: number): number {
+    return (
+      this.options.store
+        .listResumes(runId)
+        .filter((r) => r.role === role && r.round === round)
+        .at(-1)?.lastStepId ?? 0
+    );
+  }
+
+  /** The prompt note for a step resumed after it blocked: its limit when a limit stopped it, else its error. */
+  private blockedResumeNoteFor(failed: Step): string {
+    const limitName = failed.exitSubtype === null ? undefined : LIMIT_EXIT_NAMES[failed.exitSubtype];
+    return limitName ? limitResumeNote(limitName) : blockedResumeNote(failed.error ?? failed.exitSubtype ?? "no reason recorded");
   }
 
   /**
@@ -1083,17 +1274,23 @@ export class RunEngine {
       this.setRunState(runId, RUN_STATE.awaitingHuman);
       return false;
     }
-    const attemptsSinceAsked = previous.length - (lastAskedIndex + 1);
+    const boundary = this.attemptBoundary(runId, role, run.round);
+    const attemptsSinceAsked = previous.slice(lastAskedIndex + 1).filter((s) => s.id > boundary).length;
     if (attemptsSinceAsked >= MAX_STEP_ATTEMPTS) {
       throw new BlockRun(`${role} was interrupted ${attemptsSinceAsked} times; not rerunning`);
     }
     const interruptedBefore = last?.state === STEP_STATE.interrupted;
+    const resume = this.pendingResumeFor(runId, role);
+    const resumedFromBlock = resume !== undefined && last?.state === STEP_STATE.failed;
     const resumeSessionId =
-      last?.state === STEP_STATE.asked || interruptedBefore ? (last?.sessionId ?? lastAsked?.sessionId ?? undefined) : undefined;
+      last?.state === STEP_STATE.asked || interruptedBefore || resumedFromBlock
+        ? (last?.sessionId ?? lastAsked?.sessionId ?? undefined)
+        : undefined;
+    const blockedNote = resumedFromBlock && last ? this.blockedResumeNoteFor(last) : undefined;
 
     const budgets = { ...this.options.budgets, ...ctx.config.budgets };
-    const remainingUsd = budgets.perRunUsd - store.getRunCostUsd(runId);
-    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
+    const remainingUsd = this.runBudgetUsd(run, budgets) - store.getRunCostUsd(runId);
+    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${this.runBudgetUsd(run, budgets)} is spent`);
 
     const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
     const evidenceDir = evidenceOutputDir(this.options.factoryHome, runId, run.round);
@@ -1102,13 +1299,13 @@ export class RunEngine {
       const addendum = replyAddendum ? `\n\n${replyAddendum}` : "";
       if (reply !== undefined && last?.state === STEP_STATE.asked) return `${replyPrompt(reply)}${addendum}`;
       if (reply !== undefined && interruptedBefore) return `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}${addendum}`;
-      return fresh(interruptedBefore ? INTERRUPTED_NOTE : undefined);
+      return fresh(blockedNote ?? (interruptedBefore ? INTERRUPTED_NOTE : undefined));
     };
 
     const limits: SessionLimits = {
-      maxTurns: budgets.perStepTurns,
+      maxTurns: resume?.turns ?? budgets.perStepTurns,
       maxBudgetUsd: remainingUsd,
-      wallClockMs: minutesToMs(budgets.perStepMinutes),
+      wallClockMs: minutesToMs(resume?.minutes ?? budgets.perStepMinutes),
     };
     const outcome = await this.step(
       runId,
@@ -1169,6 +1366,7 @@ export class RunEngine {
           const before = await this.verifyBaseline(run, worktreePath);
           const appUrl = devServer?.url ?? app?.url;
           const diff = await git(worktreePath, ["diff", run.baseSha!]);
+          const featureMerge = await this.featureContext(run, s.task, ctx);
           const prompt = s.composePrompt(
             (resumeNote) =>
               buildVerifyPrompt({
@@ -1182,6 +1380,7 @@ export class RunEngine {
                 testCommand: config.verify.tests,
                 appInstructions: app?.instructions,
                 resumeNote,
+                featureMerge,
               }),
             devServer && appUrl ? devServerRestartedNote(appUrl) : undefined,
           );
@@ -1210,6 +1409,13 @@ export class RunEngine {
           const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
           let reportError: unknown;
           if (outcome.kind === "result") {
+            if (outcome.result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE) {
+              try {
+                await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(VERIFY_SESSION_NOTE_HEADING, outcome.result));
+              } catch (err) {
+                this.options.log?.(`could not append the verify session note to ${run.taskId} for run ${runId}: ${describe(err)}`);
+              }
+            }
             try {
               await this.recordVerifyOutcome(step, outcome.result, ctx);
             } catch (err) {
@@ -1239,18 +1445,22 @@ export class RunEngine {
     const round = store.getRun(runId)!.round;
     const previous = store.listSteps(runId, round).filter((s) => s.role === STEP_ROLE.review);
     if (previous.some((s) => s.state === STEP_STATE.done)) return;
-    if (previous.length >= MAX_STEP_ATTEMPTS) throw new BlockRun(`review was interrupted ${previous.length} times; not rerunning`);
+    const attempts = previous.filter((s) => s.id > this.attemptBoundary(runId, STEP_ROLE.review, round)).length;
+    if (attempts >= MAX_STEP_ATTEMPTS) throw new BlockRun(`review was interrupted ${attempts} times; not rerunning`);
     const run = store.getRun(runId)!;
+    const resume = this.pendingResumeFor(runId, STEP_ROLE.review);
+    const failedBefore = previous.at(-1)?.state === STEP_STATE.failed ? previous.at(-1) : undefined;
+    const resumedFromBlock = resume !== undefined && failedBefore !== undefined;
     const models = ctx.config.models ?? this.options.models;
     if (sameModelName(models.review, models.implement)) throw new BlockRun(REVIEW_BLOCK.sameModel(models.review));
     const budgets = { ...this.options.budgets, ...ctx.config.budgets };
-    const remainingUsd = budgets.perRunUsd - store.getRunCostUsd(runId);
-    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
+    const remainingUsd = this.runBudgetUsd(run, budgets) - store.getRunCostUsd(runId);
+    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${this.runBudgetUsd(run, budgets)} is spent`);
     const worktreePath = run.worktreePath!;
     const limits: SessionLimits = {
-      maxTurns: budgets.perStepTurns,
+      maxTurns: resume?.turns ?? budgets.perStepTurns,
       maxBudgetUsd: remainingUsd,
-      wallClockMs: minutesToMs(budgets.perStepMinutes),
+      wallClockMs: minutesToMs(resume?.minutes ?? budgets.perStepMinutes),
     };
 
     await this.step(runId, STEP_ROLE.review, RUN_STATE.review, async (step) => {
@@ -1271,9 +1481,11 @@ export class RunEngine {
           diff,
           verificationPlan: this.approvedPlan(runId)?.verificationPlan,
           verifyReport,
+          featureMerge: await this.featureContext(run, task, ctx),
           previousReview: this.previousReview(runId, run.round),
-          resumeNote: previous.length > 0 ? INTERRUPTED_NOTE : undefined,
+          resumeNote: resumedFromBlock ? this.blockedResumeNoteFor(failedBefore) : previous.length > 0 ? INTERRUPTED_NOTE : undefined,
         }),
+        ...(resumedFromBlock && failedBefore.sessionId ? { resumeSessionId: failedBefore.sessionId } : {}),
         cwd: worktreePath,
         model: models.review,
         extraEnvAllow: ctx.config.worktree.envAllow,
@@ -1284,6 +1496,7 @@ export class RunEngine {
         signal: this.abort?.signal,
       });
       if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+      this.logEndedAfterOutput(step, result);
       const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
       const reason = failureReason(result);
       if (reason) throw new BlockRun(problem ? `${reason}; ${problem}` : reason);
@@ -1292,7 +1505,7 @@ export class RunEngine {
       if (output?.ok !== true) throw new BlockRun(REVIEW_BLOCK.noReview(output && !output.ok ? output.message : undefined));
       store.saveStepOutput(step.id, output.value);
       try {
-        await ctx.backlog.appendNotes(run.taskId, formatReviewNotes(runId, models.review, output.value));
+        await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(formatReviewNotes(runId, models.review, output.value), result));
       } catch (err) {
         this.options.log?.(`could not append the review summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
       }
@@ -1447,6 +1660,7 @@ export class RunEngine {
       this.options.store.addQuestion({ runId: step.runId, stepId: step.id, question });
     }
     if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+    this.logEndedAfterOutput(step, result);
     const asked = collector.questions.length > 0;
     const reason = failureReason(result);
     // A session that asked and then could not produce its structured summary still counts as asked.
@@ -1456,6 +1670,11 @@ export class RunEngine {
     }
     if (asked) return { kind: "asked", questions: [...collector.questions] };
     return { kind: "result", result };
+  }
+
+  /** Logs a session factory ended after its output; the task notes of the step say so too. */
+  private logEndedAfterOutput(step: Step, result: SessionResult): void {
+    if (result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE) this.options.log?.(endedAfterOutputLog(step.role, step.runId));
   }
 
   /** Comments the questions on the task; a failed comment write is logged. */
@@ -1527,6 +1746,76 @@ export class RunEngine {
     const fresh = await this.abortBlocked(runId, actor, true);
     this.kick();
     return fresh!;
+  }
+
+  /**
+   * Resumes a blocked run from the step that blocked it, in its existing worktree and branch: the run goes
+   * back to that step's state and the engine is kicked, so the loop skips every finished step and reruns
+   * the blocked one. An agent step that was stopped resumes its Claude session with a note. The limits are
+   * for the resumed step only (turns, minutes) or added to the run budget (budgetUsd), and are recorded
+   * with the actor. Returns the resume record. Throws ResumeError and changes nothing then.
+   */
+  async resumeRun(runId: number, actor: string, limits: ResumeLimits = {}): Promise<Resume> {
+    const { store } = this.options;
+    if (this.stopping) throw new ResumeError(RESUME_ERROR_CODE.stopping, "the engine is shutting down");
+    validateResumeLimits(limits);
+    const resume = store.transaction(() => {
+      const run = store.getRun(runId);
+      if (!run) throw new ResumeError(RESUME_ERROR_CODE.notFound, `run ${runId} does not exist`);
+      if (run.state !== RUN_STATE.blocked) {
+        throw new ResumeError(RESUME_ERROR_CODE.notBlocked, `run ${runId} is ${run.state}, not ${RUN_STATE.blocked}`);
+      }
+      const role = this.blockedStepRole(run);
+      const state = role === undefined ? undefined : RESUME_STATE_FOR_ROLE[role];
+      if (role === undefined || state === undefined) {
+        throw new ResumeError(RESUME_ERROR_CODE.notResumable, `run ${runId} has no blocked step to resume from`);
+      }
+      if ((limits.turns !== undefined || limits.minutes !== undefined) && !AGENT_STEP_ROLES.includes(role)) {
+        throw new ResumeError(RESUME_ERROR_CODE.invalidLimit, `the ${role} step runs no agent session, so turns and minutes do not apply to it`);
+      }
+      const added = store.addResume({
+        runId,
+        role,
+        round: run.round,
+        actor,
+        turns: limits.turns ?? null,
+        minutes: limits.minutes ?? null,
+        budgetUsd: limits.budgetUsd ?? null,
+        lastStepId: store.listSteps(runId).at(-1)?.id ?? 0,
+      });
+      store.updateRun(runId, {
+        outcome: null,
+        ...(limits.budgetUsd === undefined ? {} : { budgetExtraUsd: run.budgetExtraUsd + limits.budgetUsd }),
+      });
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_RESUMED_EVENT,
+        payload: { runId, actor, step: role, round: run.round, ...limits },
+      });
+      this.setRunState(runId, state);
+      return added;
+    });
+    this.kick();
+    const run = store.getRun(runId)!;
+    try {
+      const project = store.getProject(run.projectId);
+      const ctx = project && (await this.options.resolveProject(project));
+      await ctx?.backlog.addComment(run.taskId, resumedComment(runId, actor, resume.role, describeResumeLimits(limits)), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the resume on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+    return resume;
+  }
+
+  /** The role of the step that blocked the run, from the run's latest blocked event. */
+  private blockedStepRole(run: Run): string | undefined {
+    const blocked = this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => e.kind === ENGINE_EVENT.blocked && (e.payload as { runId?: number }).runId === run.id)
+      .at(-1);
+    const step = (blocked?.payload as { step?: unknown } | undefined)?.step;
+    return typeof step === "string" ? step : undefined;
   }
 
   private async abortBlocked(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
@@ -1730,6 +2019,7 @@ export class RunEngine {
     if (!run.branch || !run.worktreePath) throw new BlockRun(`run ${runId} has no branch and worktree to merge`);
     const branch = run.branch;
     const baseBranch = ctx.config.baseBranch;
+    const targetBranch = this.targetOf(run, ctx);
     const problems: string[] = [];
     let task: TaskDetail | undefined;
     try {
@@ -1760,6 +2050,7 @@ export class RunEngine {
         mainCheckout: ctx.path,
         factoryHome,
         branch,
+        targetBranch,
         baseBranch,
         message: mergeCommitMessage(run.taskId, task?.title),
         checkMerged: async ({ worktreePath, mergeSha }) => {
@@ -1804,6 +2095,13 @@ export class RunEngine {
             ...(tests.log ? { testLog: tests.log } : {}),
           });
         case "waiting":
+          if (result.reason === "target-checked-out") {
+            return refused({
+              status: "refused",
+              reason: MERGE_REFUSAL.targetCheckedOut,
+              detail: MERGE_DETAIL.targetCheckedOut(targetBranch, result.worktree),
+            });
+          }
           return refused({
             status: "refused",
             reason: result.reason === "main-not-on-base" ? MERGE_REFUSAL.mainNotOnBase : MERGE_REFUSAL.localChanges,
@@ -1817,7 +2115,7 @@ export class RunEngine {
           if (!result.checked) tests.ran = false;
           break;
         case "up-to-date":
-          mergeSha = await findMergeCommit({ mainCheckout: ctx.path, baseBranch, branch, limit: MERGE_COMMIT_SEARCH_LIMIT });
+          mergeSha = await findMergeCommit({ mainCheckout: ctx.path, targetBranch, branch, limit: MERGE_COMMIT_SEARCH_LIMIT });
           {
             const tested = this.runEvents(run, ENGINE_EVENT.mergeTested).filter((e) => e.payload.mergeSha === mergeSha).at(-1);
             tests.ran = tested !== undefined;
@@ -1834,7 +2132,22 @@ export class RunEngine {
       });
     }
 
-    const closeSha = await this.closeTask(run, ctx, task, { mergeSha, testsRan: tests.ran, testLog: tests.log }, problems);
+    const feature = run.featureBranch ? await this.finishFeature(run, ctx, mergeSha, problems) : undefined;
+    let subtasks: { id: string; title: string }[] | undefined;
+    if (run.featureBranch) {
+      try {
+        subtasks = (await this.subtasksOf(run.taskId, ctx)).map(({ id, title }) => ({ id, title }));
+      } catch (err) {
+        problems.push(`listing the subtasks: ${describe(err)}`);
+      }
+    }
+    const closeSha = await this.closeTask(
+      run,
+      ctx,
+      task,
+      { mergeSha, targetBranch, testsRan: tests.ran, testLog: tests.log, feature, subtasks },
+      problems,
+    );
     if (run.worktreePath) {
       try {
         await removeRunWorktree({ mainCheckout: ctx.path, worktreePath: run.worktreePath, branch });
@@ -1846,6 +2159,7 @@ export class RunEngine {
       output: {
         status: "merged",
         mergeSha,
+        targetBranch,
         closeSha,
         testsRan: tests.ran,
         ...(tests.log ? { testLog: tests.log } : {}),
@@ -1853,6 +2167,41 @@ export class RunEngine {
       },
       problems,
     };
+  }
+
+  /**
+   * Deletes the parent's feature branch when the merge contains its tip, or keeps it and records the
+   * commits the merge lacks. The outcome is stored as an event, so a restart reads it instead of
+   * repeating the deletion; a branch already deleted counts as finished.
+   */
+  private async finishFeature(
+    run: Run,
+    ctx: EngineProject,
+    mergeSha: string,
+    problems: string[],
+  ): Promise<{ featureBranch: string; status: string; unmerged?: string[] } | undefined> {
+    const featureBranch = run.featureBranch!;
+    const earlier = this.runEvent(run, ENGINE_EVENT.featureBranchFinished);
+    if (earlier) return earlier.payload as { featureBranch: string; status: string; unmerged?: string[] };
+    try {
+      const result = await finishFeatureBranch({
+        mainCheckout: ctx.path,
+        featureBranch,
+        mergeSha,
+        limit: FEATURE_UNMERGED_LIST_LIMIT,
+      });
+      const outcome = { featureBranch, ...result };
+      this.options.store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: ENGINE_EVENT.featureBranchFinished,
+        payload: { runId: run.id, ...outcome },
+      });
+      return outcome;
+    } catch (err) {
+      problems.push(`closing the feature branch ${featureBranch}: ${describe(err)}`);
+      return undefined;
+    }
   }
 
   /**
@@ -1865,7 +2214,14 @@ export class RunEngine {
     run: Run,
     ctx: EngineProject,
     task: TaskDetail | undefined,
-    merged: { mergeSha: string; testsRan: boolean; testLog: string | undefined },
+    merged: {
+      mergeSha: string;
+      targetBranch: string;
+      testsRan: boolean;
+      testLog: string | undefined;
+      feature?: { featureBranch: string; status: string; unmerged?: string[] } | undefined;
+      subtasks?: { id: string; title: string }[] | undefined;
+    },
     problems: string[],
   ): Promise<string | null> {
     const { store } = this.options;
@@ -1894,14 +2250,21 @@ export class RunEngine {
             runId: run.id,
             branch: run.branch!,
             mergeSha: merged.mergeSha,
+            targetBranch: merged.targetBranch,
             work: this.workSummary(run.id),
             review: this.finalReview(run),
             tests: { ran: merged.testsRan, command: ctx.config.verify.tests, log: merged.testLog },
+            ...(merged.subtasks ? { subtasks: merged.subtasks } : {}),
+            ...(merged.feature ? { featureBranch: merged.feature.featureBranch, featureStatus: merged.feature.status } : {}),
           }),
         ),
       );
       await attempt("comment", () =>
-        ctx.backlog.addComment(run.taskId, mergedComment(run.id, merged.mergeSha, merged.testsRan), COMMENT_AUTHOR),
+        ctx.backlog.addComment(
+          run.taskId,
+          `${mergedComment(run.id, merged.mergeSha, merged.testsRan, merged.targetBranch)}${merged.feature ? `\n${featureBranchComment(merged.feature.featureBranch, merged.feature)}` : ""}`,
+          COMMENT_AUTHOR,
+        ),
       );
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));
@@ -1994,7 +2357,7 @@ export class RunEngine {
         ? formatSummaryNotes(sessionId, output.value)
         : formatMissingSummaryNotes(sessionId, output && !output.ok ? output.message : undefined, result.resultText);
     try {
-      await ctx.backlog.appendNotes(run.taskId, notes);
+      await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(notes, result));
     } catch (err) {
       this.options.log?.(`could not append notes to ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
@@ -2212,6 +2575,46 @@ function evidencePrefix(round: number): string {
   return round === FIRST_ROUND ? "" : `${roundFolderName(round)}/`;
 }
 
+/** The limits a resume can give: turns and minutes for the resumed step only, USD added to the run budget. */
+export interface ResumeLimits {
+  turns?: number;
+  minutes?: number;
+  budgetUsd?: number;
+}
+
+/** Thrown by RunEngine.resumeRun when the run cannot be resumed or a limit is invalid. */
+export class ResumeError extends Error {
+  constructor(
+    readonly code: ResumeErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ResumeError";
+  }
+}
+
+function validateResumeLimits(limits: ResumeLimits): void {
+  const check = (name: string, value: number | undefined, max: number, integer: boolean): void => {
+    if (value === undefined) return;
+    if (!Number.isFinite(value) || value <= 0 || (integer && !Number.isInteger(value)) || value > max) {
+      throw new ResumeError(RESUME_ERROR_CODE.invalidLimit, `${name} must be ${integer ? "a whole number " : "a number "}above 0 and at most ${max}`);
+    }
+  };
+  check("turns", limits.turns, MAX_RESUME_TURNS, true);
+  check("minutes", limits.minutes, MAX_RESUME_MINUTES, false);
+  check("budget", limits.budgetUsd, MAX_RESUME_BUDGET_USD, false);
+}
+
+function describeResumeLimits(limits: ResumeLimits): string {
+  return [
+    limits.turns === undefined ? "" : `${limits.turns} turns`,
+    limits.minutes === undefined ? "" : `${limits.minutes} minutes`,
+    limits.budgetUsd === undefined ? "" : `+$${limits.budgetUsd} budget`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 /** Thrown by RunEngine.abortRun and retryRun when the run cannot be aborted. */
 export class AbortError extends Error {
   constructor(
@@ -2255,6 +2658,11 @@ class EngineAborted extends Error {
   constructor() {
     super("engine stopped");
   }
+}
+
+/** The notes with the ended-after-output line added when factory ended the session after its output. */
+function withSessionEndNote(notes: string, result: SessionResult): string {
+  return result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE ? `${notes}\n\n${ENDED_AFTER_OUTPUT_NOTE}` : notes;
 }
 
 /** Why a finished session counts as a failure, or undefined when it succeeded. */

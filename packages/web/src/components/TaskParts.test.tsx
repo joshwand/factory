@@ -1,14 +1,16 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { run } from "../lib/fixtures.js";
-import type { DecisionRecord, QuestionRecord, StepRecord } from "../lib/types.js";
-import { pickShownRun, runContentKey, shownRunQuestions, taskLiveKey, taskRunsKey } from "./TaskPage.js";
+import type { DecisionRecord, QuestionRecord, ResumeRecord, StepRecord } from "../lib/types.js";
+import { FeatureSection, pickShownRun, runContentKey, shownRunQuestions, taskLiveKey, taskRunsKey } from "./TaskPage.js";
 import {
   DecisionHistory,
   NO_DECISIONS_MESSAGE,
   QuestionHistory,
   QuestionList,
   REPLY_COMMAND_HINT,
+  ResumeNotice,
+  resumeCellText,
   replyCommand,
   WAITING_FOR_REPLY_MESSAGE,
   RunFacts,
@@ -20,6 +22,7 @@ import {
   runTimeFacts,
   transcriptUrl,
 } from "./TaskParts.js";
+import { formatDuration } from "../lib/format.js";
 import { emptyState } from "../lib/state.js";
 
 const base = { page: "task" as const, project: "alpha", taskId: "TASK-1" };
@@ -61,11 +64,58 @@ describe("RunsList", () => {
 
 describe("RunFacts", () => {
   it("shows number, state, branch and cost", () => {
-    const html = renderToString(<RunFacts run={run({ id: 42, runNumber: 3, state: "review", branch: "factory/x", costUsd: 2.5, elapsedMs: 65_000 })} now={5_000_000} />);
+    const html = renderToString(<RunFacts run={run({ id: 42, runNumber: 3, state: "review", branch: "factory/x", targetBranch: "feature/TASK-9", costUsd: 2.5, elapsedMs: 65_000 })} now={5_000_000} />);
     expect(html).toContain("#3 (factory run 42)");
     expect(html).toContain("review");
     expect(html).toContain("factory/x");
+    expect(html).toContain("Target");
+    expect(html).toContain("feature/TASK-9");
     expect(html).toContain("$2.50");
+  });
+});
+
+const resume = (over: Partial<ResumeRecord> = {}): ResumeRecord => ({
+  id: 1, runId: 1, role: "verify", round: 1, actor: "web", turns: 200, minutes: 90, budgetUsd: 3, at: 0, ...over,
+});
+
+describe("resumed steps", () => {
+  it("shows who gave the limits on the step the resume started, and a dash on other steps", () => {
+    const html = renderToString(<StepTimeline steps={[step({ id: 1 }), step({ id: 2, ordinal: 2, resume: resume() })]} />);
+    expect(html).toContain("<th>Resume</th>");
+    expect(html).toContain("resumed by web: 200 turns, 90 minutes, +$3.00 run budget");
+    expect(html.match(/step-resume/g)).toHaveLength(2);
+  });
+
+  it("names the actor alone when the resume gave no limits", () => {
+    expect(resumeCellText(resume({ turns: null, minutes: null, budgetUsd: null, actor: "cli" }))).toBe("resumed by cli");
+  });
+
+  it("says what the latest resume did and where the run is now, and nothing for a run never resumed", () => {
+    const html = renderToString(<ResumeNotice resumes={[resume({ id: 1, actor: "cli", turns: null, minutes: null, budgetUsd: null }), resume({ id: 2 })]} state="implement" />);
+    expect(html).toContain("Resumed by web from the verify step with 200 turns, 90 minutes, +$3.00 run budget. The run is now implement.");
+    expect(renderToString(<ResumeNotice resumes={[]} state="blocked" />)).toBe("");
+    expect(renderToString(<ResumeNotice resumes={undefined} state="blocked" />)).toBe("");
+  });
+});
+
+describe("StepTimeline live elapsed time", () => {
+  const running = step({ state: "running", startedAt: 1_000_000, endedAt: null, durationMs: null });
+
+  it("counts a running step from its start to now and moves as now moves", () => {
+    expect(stepDurationMs(running, 1_065_000)).toBe(65_000);
+    const a = renderToString(<StepTimeline steps={[running]} now={1_065_000} />);
+    const b = renderToString(<StepTimeline steps={[running]} now={1_125_000} />);
+    expect(a).not.toBe(b);
+    expect(a).toContain(formatDuration(65_000));
+    expect(b).toContain(formatDuration(125_000));
+  });
+
+  it("clamps clock skew to zero, ignores now for finished steps and shows a dash without a start or a clock", () => {
+    expect(stepDurationMs(running, 900_000)).toBe(0);
+    expect(stepDurationMs(step({ durationMs: 5000 }), 9_000_000)).toBe(5000);
+    expect(stepDurationMs(step(), 9_000_000)).toBe(65_000);
+    expect(stepDurationMs({ ...running, startedAt: null }, 1_065_000)).toBeNull();
+    expect(stepDurationMs(running)).toBeNull();
   });
 });
 
@@ -276,5 +326,19 @@ describe("reload keys", () => {
     expect(runContentKey(state, 11, "x")).toBe("implement:5");
     expect(runContentKey({ ...state, highestStepId: { 11: 6 } }, 11, "x")).toBe("implement:6");
     expect(runContentKey(emptyState, 11, "review")).toBe("review:0");
+  });
+});
+
+describe("FeatureSection", () => {
+  it("shows the feature branch and each subtask with its status", () => {
+    const html = renderToString(<FeatureSection project="alpha" featureBranch="feature/TASK-P" subtasks={[{ id: "TASK-P.1", title: "First", status: "Done" }]} />);
+    expect(html).toContain("feature/TASK-P");
+    expect(html).toContain("TASK-P.1");
+    expect(html).toContain("First");
+    expect(html).toContain("Done");
+  });
+
+  it("renders nothing for a task without subtasks or feature branch", () => {
+    expect(renderToString(<FeatureSection project="alpha" featureBranch={null} subtasks={[]} />)).toBe("");
   });
 });

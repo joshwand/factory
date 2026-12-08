@@ -76,18 +76,36 @@ export async function postReply(runId: number, text: string, fetcher: Fetcher = 
   throw new ApiError(message, response.status, code);
 }
 
-/** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort and retry for a blocked run, approve for an awaiting-human one, approve-plan (and abort) for an awaiting-plan one. */
-export type RunAction = "abort" | "retry" | "approve" | "approve-plan";
+/** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort, retry and resume for a blocked run, approve for an awaiting-human one, approve-plan (and abort) for an awaiting-plan one. */
+export type RunAction = "abort" | "retry" | "resume" | "approve" | "approve-plan";
+
+/** The limits a resume can give: turns and minutes for the resumed step only, USD added to the run budget. */
+export interface ResumeBody {
+  turns?: number;
+  minutes?: number;
+  budgetUsd?: number;
+}
 
 /**
- * Aborts or retries a blocked run, or approves an awaiting-human one. Resolves with the old run's response (and, for a retry, the new
- * run's id); on an error response throws an ApiError whose `code` is the server's error code.
+ * Aborts, retries or resumes a blocked run, or approves an awaiting-human one. `body` carries the limits of a resume. Resolves with
+ * the old run's response (and, for a retry, the new run's id); on an error response throws an ApiError whose `code` is the server's
+ * error code.
  */
-export async function postRunAction(runId: number, action: RunAction, fetcher: Fetcher = fetch): Promise<RunResponse & { newRunId?: number }> {
+export async function postRunAction(
+  runId: number,
+  action: RunAction,
+  fetcher: Fetcher = fetch,
+  body?: ResumeBody,
+): Promise<RunResponse & { newRunId?: number }> {
   const path = `${API_PREFIX}/runs/${runId}/${action}`;
   let response: Response;
   try {
-    response = await fetcher(path, { method: "POST", credentials: "same-origin", headers: { Accept: "application/json" } });
+    response = await fetcher(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
   } catch (error) {
     throw new ApiError(`Cannot reach factoryd for ${path}: ${error instanceof Error ? error.message : String(error)}`);
   }

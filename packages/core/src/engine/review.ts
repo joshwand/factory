@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { REVIEW_VERIFY_WRITEUP_MAX_CHARS, reviewNotesHeading } from "./constants.js";
 import { NO_VERIFICATION_PLAN_NOTE, capDiff } from "./prompt.js";
+import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
 
@@ -42,6 +43,8 @@ export interface ReviewPromptInput {
   previousReview?: { round: number; markdown: string };
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
+  /** Set for a feature merge run: the subtasks the combined diff came from. */
+  featureMerge?: FeatureMergeContext;
 }
 
 export const PREVIOUS_REVIEW_INSTRUCTION =
@@ -85,6 +88,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
           "",
         ]
       : []),
+    ...(input.featureMerge ? ["## Feature merge", ...featureMergeLines(task.id, input.featureMerge), ""] : []),
     "## Verify results",
     formatVerifyResults(input.verifyReport),
     "",

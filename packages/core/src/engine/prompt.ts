@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { RESERVED_NAMES_DESCRIPTION, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 
 /** Structured final output requested from the implement session. */
@@ -76,6 +77,18 @@ export function evidenceInstruction(evidenceDir: string): string {
   ].join("\n");
 }
 
+/** Tells the agent not to leave background commands running, since they hold its session open after it has finished. */
+export const NO_BACKGROUND_INSTRUCTION =
+  "Do not leave commands running in the background when you finish: stop every background command, server or watcher you started (check with `jobs` and `ps`) before you return your final answer.";
+
+/** Keeps live app demonstrations in the verify step, which repeats them, so the implement step stays within its turn limit. */
+export const LEAVE_LIVE_DEMO_INSTRUCTION =
+  "Run the project's checks (tests, lint, type check) and save their output as evidence. Leave live demonstrations of the app (for example a scratch factoryd through the verify-factory skill) to the verify step, unless an acceptance criterion can only be checked that way while you are coding.";
+
+/** Keeps broad searches out of the main session, whose turns are limited. */
+export const USE_SUBAGENTS_INSTRUCTION =
+  "Delegate broad code searches and other self-contained side work to subagents, and keep the main session for planning, editing and committing.";
+
 export const ASK_OPERATOR_INSTRUCTION =
   "When you hit a material decision, an unexpected scope change or a missing precondition, call the `ask_operator` tool and end your turn instead of guessing, narrowing the task or substituting an easier one.";
 
@@ -93,6 +106,9 @@ export function buildImplementPrompt(task: TaskDetail, evidenceDir: string, plan
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     IMPLEMENT_COMMIT_INSTRUCTION,
     ASK_OPERATOR_INSTRUCTION,
+    NO_BACKGROUND_INSTRUCTION,
+    LEAVE_LIVE_DEMO_INSTRUCTION,
+    USE_SUBAGENTS_INSTRUCTION,
     "",
     evidenceInstruction(evidenceDir),
     "",
@@ -175,6 +191,8 @@ export interface VerifyPromptInput {
   verificationPlan?: string;
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
+  /** Set for a feature merge run: the subtasks the combined diff came from. */
+  featureMerge?: FeatureMergeContext;
 }
 
 /** The diff as the prompt carries it: at most VERIFY_DIFF_MAX_CHARS, with a note when it was cut. */
@@ -201,6 +219,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
   const dod = numberItems("dod", task.definitionOfDone);
   if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
   lines.push("## Verification plan", input.verificationPlan?.trim() || NO_VERIFICATION_PLAN_NOTE, "");
+  if (input.featureMerge) lines.push("## Feature merge", ...featureMergeLines(task.id, input.featureMerge), "There is no implementer verification plan for this run: work out the checks from the criteria and the combined diff.", "");
   lines.push(`## Diff against the base commit ${input.baseSha}`, input.diff.trim() ? capDiff(input.diff, input.baseSha) : "(no changes)", "");
   if (input.appUrl) {
     lines.push(
@@ -218,6 +237,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     verifyWriteInstruction(input.evidenceDir),
     "",
     ASK_OPERATOR_INSTRUCTION,
+    NO_BACKGROUND_INSTRUCTION,
     "",
     `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
   );

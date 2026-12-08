@@ -139,6 +139,8 @@ class FakeBacklog implements EngineBacklog {
   acceptanceCriteria = [{ index: 1, text: "It works", checked: false }];
   definitionOfDone = [{ index: 1, text: "Docs updated", checked: false }];
   references = ["docs/design.md"];
+  /** Parent and labels per task id; tasks not listed have no parent and no labels. */
+  taskLinks: Record<string, { parentTaskId?: string; labels?: string[] }> = {};
   implementationPlan: string | null = null;
   /** The task's status as getTask reports it. */
   taskStatus: string = TEST_STATUSES.ready;
@@ -151,7 +153,9 @@ class FakeBacklog implements EngineBacklog {
     this.notes.push({ taskId, text });
     return { status: "applied" } as const;
   }
-  async setFinalSummary() {
+  summaries: Array<{ taskId: string; text: string }> = [];
+  async setFinalSummary(taskId: string, text: string) {
+    this.summaries.push({ taskId, text });
     return { status: "applied" } as const;
   }
   async checkItems() {
@@ -163,7 +167,8 @@ class FakeBacklog implements EngineBacklog {
       title: `Title ${taskId}`,
       status: this.taskStatus,
       assignees: [],
-      labels: [],
+      labels: this.taskLinks[taskId]?.labels ?? [],
+      parentTaskId: this.taskLinks[taskId]?.parentTaskId,
       dependencies: [],
       description: "Do the thing",
       comments: [],
@@ -172,6 +177,11 @@ class FakeBacklog implements EngineBacklog {
       references: this.references,
       implementationPlan: this.implementationPlan,
     } as never;
+  }
+  async listTasks() {
+    return Object.entries(this.taskLinks)
+      .filter(([, link]) => link.parentTaskId !== undefined)
+      .map(([id, link]) => ({ id, title: `Title ${id}`, status: "Done", assignees: [], labels: link.labels ?? [], dependencies: [], parentTaskId: link.parentTaskId })) as never;
   }
   async setStatus(taskId: string, status: string) {
     this.statuses.push({ taskId, status });
@@ -780,6 +790,23 @@ describe("RunEngine", () => {
       expect(backlog.notes.slice(0, 1)).toEqual([
         { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests" },
       ]);
+    });
+
+    it("logs a session factory ended after its output and says so in the notes", async () => {
+      queue("TASK-38");
+      const logged: string[] = [];
+      const runner = new FakeRunner(() =>
+        okResult({
+          sessionId: "sess-cut",
+          exitSubtype: "factory_ended_after_output",
+          resultText: null,
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "plan", evidence: "tests.log: tests" } },
+        }),
+      );
+      const finished = await engine(runner, {}, undefined, (m) => logged.push(m)).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(logged.some((l) => l.includes("implement session ended by factory after it returned its output"))).toBe(true);
+      expect(backlog.notes[0]!.text).toContain("The session was ended by factory after it returned its output");
     });
 
     it("hands off with a fallback note when the structured output is missing", async () => {
@@ -2009,6 +2036,22 @@ describe("verify step", () => {
       ["dod", "pass", [PROOF]],
     ]);
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
+  });
+
+  it("says in the task notes when factory ended the verify session after its output", async () => {
+    queue("TASK-V1E");
+    const logged: string[] = [];
+    const inner = verifySession();
+    const runner = new FakeRunner(implementWithCommit, async (input) => ({
+      ...(await inner(input)),
+      exitSubtype: "factory_ended_after_output",
+      resultText: null,
+    }));
+    const finished = await engine(runner, {}, undefined, (m) => logged.push(m)).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(logged.some((l) => l.includes("verify session ended by factory after it returned its output"))).toBe(true);
+    const note = backlog.notes.find((n) => n.text.startsWith("Verify session:"));
+    expect(note?.text).toContain("The session was ended by factory after it returned its output");
   });
 
   it("uses models.verify when set and falls back to the implement model otherwise", async () => {
@@ -3329,6 +3372,217 @@ describe("sync step", () => {
     return okResult({ sessionId: "sess-implement" });
   };
 
+  describe("feature branch targets", () => {
+    const FEATURE = "feature/TASK-P";
+    /** Moves the feature branch forward from the main checkout, then returns to main. */
+    const advanceFeature = async (file: string, text: string): Promise<void> => {
+      await gitIn(repo, "checkout", "-q", FEATURE);
+      await commit(repo, file, text);
+      await gitIn(repo, "checkout", "-q", "main");
+    };
+
+    it("creates the feature branch from base, stores the target on the run, and syncs, diffs and branches from the feature branch", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      const run = queue("TASK-P.1");
+      const mainBefore = await rev(repo, "main");
+      const runner = new FakeRunner(async (input) => {
+        expect(await rev(repo, FEATURE)).toBe(mainBefore);
+        expect(await rev(input.cwd!, "HEAD")).toBe(mainBefore);
+        await commit(input.cwd!, "own.txt", "own\n");
+        await advanceFeature("sibling.txt", "sibling\n");
+        return okResult({ sessionId: "sess-implement" });
+      });
+      const finished = await engine(runner).processNext();
+
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(finished!.targetBranch).toBe(FEATURE);
+      const wt = finished!.worktreePath!;
+      expect((await gitOut(wt, ["log", "-1", "--format=%s"])).trim()).toBe(`Merge ${FEATURE} into factory/TASK-P.1-r1`);
+      expect(await readFile(join(wt, "sibling.txt"), "utf8")).toBe("sibling\n");
+      expect(finished!.baseSha).toBe(await rev(repo, FEATURE));
+      expect(await rev(repo, "main")).toBe(mainBefore);
+      const diff = await diffRun({ mainCheckout: repo, branch: finished!.branch!, targetBranch: FEATURE, baseSha: finished!.baseSha! });
+      expect(diff.files.map((f) => f.path)).toEqual(["own.txt"]);
+    });
+
+    it("names the feature branch in the conflict fix text", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      queue("TASK-P.1");
+      const runner = new FakeRunner(
+        async (input) => {
+          await commit(input.cwd!, "shared.txt", "mine\n");
+          await advanceFeature("shared.txt", "theirs\n");
+          return okResult({ sessionId: "sess-implement" });
+        },
+        undefined,
+        undefined,
+        async (input) => {
+          await writeFile(join(input.cwd!, "shared.txt"), "mine\ntheirs\n");
+          await gitIn(input.cwd!, "add", "shared.txt");
+          await gitIn(input.cwd!, "commit", "-q", "--no-edit");
+          return fixResult();
+        },
+      );
+      const run = await engine(runner).processNext();
+      expect(runner.fixInputs[0]!.prompt).toContain(`feature branch \`${FEATURE}\``);
+      expect(run!.state).toBe(RUN_STATE.awaitingHuman);
+    });
+
+    it("targets base when the parent carries the opt-out label, and for a task without a parent", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" }, "TASK-P": { labels: ["no-feature-branch"] } };
+      queue("TASK-P.1");
+      const optedOut = await engine(new FakeRunner(() => okResult({ sessionId: "s1" }))).processNext();
+      expect(optedOut!.targetBranch).toBe("main");
+      const top = queue("TASK-TOP");
+      const finished = await engine(new FakeRunner(() => okResult({ sessionId: "s2" }))).processNext();
+      expect(finished!.id).toBe(top.id);
+      expect(finished!.targetBranch).toBe("main");
+      expect(await gitOut(repo, ["branch", "--list", "feature/*"])).toBe("");
+    });
+  });
+
+  describe("feature merge run (a parent's own run)", () => {
+    const FEATURE = "feature/TASK-P";
+    /** A feature branch holding one subtask commit, forked from main. */
+    const makeFeature = async (file = "sub.txt", text = "sub\n"): Promise<void> => {
+      await gitIn(repo, "checkout", "-q", "-b", FEATURE);
+      await commit(repo, file, text);
+      await gitIn(repo, "checkout", "-q", "main");
+    };
+    const approve = async (runId: number): Promise<Run> => {
+      const e = engine(new FakeRunner());
+      await e.approveRun(runId, "op");
+      e.start();
+      await e.idle();
+      await e.stop();
+      return store.getRun(runId)!;
+    };
+
+    it("starts from the feature tip, skips implement, syncs main, verifies the combined diff, and approve merges and deletes the feature branch", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      await commit(repo, "main-only.txt", "m\n");
+      const run = queue("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(finished!.featureBranch).toBe(FEATURE);
+      expect(finished!.targetBranch).toBe("main");
+      expect(runner.inputs).toHaveLength(0);
+      expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "sync", "verify", "review", "evidence"]);
+      const wt = finished!.worktreePath!;
+      expect(await readFile(join(wt, "sub.txt"), "utf8")).toBe("sub\n");
+      expect(await readFile(join(wt, "main-only.txt"), "utf8")).toBe("m\n");
+      expect(finished!.baseSha).toBe(await rev(repo, "main"));
+      const prompt = runner.verifyInputs[0]!.prompt;
+      expect(prompt).toContain("Do the thing");
+      expect(prompt).toContain("TASK-P.1: Title TASK-P.1");
+      expect(prompt).toContain("sub.txt");
+      expect(prompt).not.toContain("main-only.txt");
+      expect(runner.reviewInputs[0]!.prompt).toContain("TASK-P.1: Title TASK-P.1");
+
+      const done = await approve(run.id);
+      expect(done.state).toBe(RUN_STATE.done);
+      expect((await gitOut(repo, ["log", "-1", "--first-parent", "--format=%s", "main"])).trim()).toBe("Merge TASK-P: Title TASK-P");
+      expect(await gitOut(repo, ["branch", "--list", FEATURE])).toBe("");
+      expect(backlog.summaries[0]!.text).toContain("- TASK-P.1: Title TASK-P.1");
+      expect(backlog.comments.at(-1)!.text).toContain(`feature branch ${FEATURE} deleted`);
+      expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === "run.featureBranchFinished")).toBe(true);
+    });
+
+    it("starts a fresh fix session with the conflict text, the parent task and the subtasks", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature("shared.txt", "theirs\n");
+      await commit(repo, "shared.txt", "main\n");
+      queue("TASK-P");
+      const runner = new FakeRunner(undefined, undefined, undefined, async (input) => {
+        await writeFile(join(input.cwd!, "shared.txt"), "both\n");
+        await gitIn(input.cwd!, "add", "shared.txt");
+        await gitIn(input.cwd!, "commit", "-q", "--no-edit");
+        return fixResult();
+      });
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.fixInputs).toHaveLength(1);
+      const fix = runner.fixInputs[0]!;
+      expect(fix.resumeSessionId).toBeUndefined();
+      expect(fix.prompt).toContain("shared.txt");
+      expect(fix.prompt).toContain("Do the thing");
+      expect(fix.prompt).toContain("TASK-P.1: Title TASK-P.1");
+    });
+
+    it("keeps the feature branch and names the unmerged commits when its tip is not in the merge", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      const run = queue("TASK-P");
+      await engine(new FakeRunner()).processNext();
+      await gitIn(repo, "checkout", "-q", FEATURE);
+      await commit(repo, "late.txt", "late\n");
+      await gitIn(repo, "checkout", "-q", "main");
+      const done = await approve(run.id);
+      expect(done.state).toBe(RUN_STATE.done);
+      expect(await gitOut(repo, ["branch", "--list", FEATURE])).toContain(FEATURE);
+      expect(backlog.comments.at(-1)!.text).toContain("kept");
+      expect(backlog.comments.at(-1)!.text).toContain("late.txt");
+      expect(backlog.comments.at(-1)!.text).not.toContain("sub.txt");
+    });
+
+    it("gives a parent whose subtasks are all archived a feature merge run when its feature branch exists", async () => {
+      await makeFeature();
+      queue("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(finished!.featureBranch).toBe(FEATURE);
+      expect(runner.inputs).toHaveLength(0);
+      expect(await readFile(join(finished!.worktreePath!, "sub.txt"), "utf8")).toBe("sub\n");
+    });
+
+    it("starts a fresh fix session with the review text when the review blocks", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      queue("TASK-P");
+      let reviews = 0;
+      const runner = new FakeRunner(undefined, undefined, () => (++reviews === 1 ? okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review\nBlocking finding B.", blocking: true, summary: "B" } } }) : cleanReviewResult()), () => fixResult());
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.fixInputs).toHaveLength(1);
+      expect(runner.fixInputs[0]!.resumeSessionId).toBeUndefined();
+      expect(runner.fixInputs[0]!.prompt).toContain("TASK-P.1: Title TASK-P.1");
+      expect(runner.fixInputs[0]!.prompt).toContain("Do the thing");
+    });
+
+    it("does not delete the feature branch again when a restart finds the close-out event", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      const run = queue("TASK-P");
+      await engine(new FakeRunner()).processNext();
+      const done = await approve(run.id);
+      expect(done.state).toBe(RUN_STATE.done);
+      const events = () => store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.featureBranchFinished").length;
+      expect(events()).toBe(1);
+      // A branch recreated after the close-out stays: the stored event, not the branch, decides.
+      await gitIn(repo, "branch", FEATURE);
+      store.updateRun(run.id, { state: RUN_STATE.merging });
+      const e = engine(new FakeRunner());
+      e.start();
+      e.kick();
+      await e.idle();
+      await e.stop();
+      expect(events()).toBe(1);
+      expect(await gitOut(repo, ["branch", "--list", FEATURE])).toContain(FEATURE);
+    });
+
+    it("runs a parent with the opt-out label as an ordinary task", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" }, "TASK-P": { labels: ["no-feature-branch"] } };
+      queue("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(finished!.featureBranch).toBeNull();
+      expect(runner.inputs).toHaveLength(1);
+    });
+  });
+
   it("merges base into the run branch with a merge commit, reruns setup, and shows only the run's own changes", async () => {
     const run = queue("TASK-S1");
     const runner = new FakeRunner(implementing(["own.txt", "own\n"], [["base.txt", "base\n"], ["backlog/tasks/base-note.md", "note\n"]]));
@@ -3349,7 +3603,7 @@ describe("sync step", () => {
     // Own changes only: the verify prompt, the run diff and the evidence diffstat leave out what base brought in.
     expect(runner.verifyInputs[0]!.prompt).toContain("own.txt");
     expect(runner.verifyInputs[0]!.prompt).not.toContain("base.txt");
-    const diff = await diffRun({ mainCheckout: repo, branch: finished!.branch!, baseBranch: "main", baseSha: finished!.baseSha! });
+    const diff = await diffRun({ mainCheckout: repo, branch: finished!.branch!, targetBranch: "main", baseSha: finished!.baseSha! });
     expect(diff.files.map((f) => f.path)).toEqual(["own.txt"]);
     const diffstat = await readFile(join(evidenceOutputDir(home, run.id), "factory", "diffstat.txt"), "utf8");
     expect(diffstat).toContain("own.txt");

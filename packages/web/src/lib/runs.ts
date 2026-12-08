@@ -41,9 +41,6 @@ export const canApprove = (run: { state: string; openQuestion?: boolean }): bool
 /** True when Approve plan is offered: the run waits for its plan to be approved. */
 export const canApprovePlan = (run: { state: string }): boolean => run.state === AWAITING_PLAN_STATE;
 
-/** The label shown for a run state on cards and in the Needs you strip. */
-export const stateLabel = (state: string): string => STATE_LABELS[state] ?? state;
-
 export const needsHuman = (state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
 export const isActive = (state: string): boolean => !TERMINAL_STATES.includes(state);
 
@@ -75,4 +72,11 @@ export function sortRuns(runs: RunSummary[]): RunSummary[] {
     const activeDiff = Number(isActive(b.state)) - Number(isActive(a.state));
     return activeDiff !== 0 ? activeDiff : b.createdAt - a.createdAt;
   });
+}
+
+/** The run's state for display: the waiting states get their plain names, a queued run shows its place in the queue, such as "queued (#2)". */
+export function stateLabel(run: string | { state: string; queuePosition?: number | null }): string {
+  const state = typeof run === "string" ? run : run.state;
+  if (typeof run !== "string" && state === "queued" && typeof run.queuePosition === "number") return `${state} (#${run.queuePosition})`;
+  return STATE_LABELS[state] ?? state;
 }

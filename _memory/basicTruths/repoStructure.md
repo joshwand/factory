@@ -16,12 +16,12 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     `DatabaseSync` from there, not from `node:sqlite` (type imports are fine).
     `readonly.ts`: `openDatabaseReadOnly` (no create, no migrate, schema version check)
     and `listActiveWork` (running steps and mid-flight runs), used by `factory restart`.
-  - `git/`: run worktrees, diff against merge base, merge in a temporary worktree
+  - `git/`: run worktrees (an existing run branch is reused, see `createRunWorktree`), diff against merge base, merge in a temporary worktree
     with fast-forward of the main checkout, removal and prune.
-    `git/sync.ts` merges the base branch into a run worktree and reads merge state (conflicts, markers).
+    `git/sync.ts` merges the run's target branch (base or feature branch) into a run worktree and reads merge state (conflicts, markers). `finishFeatureBranch` in `git/worktrees.ts` deletes or keeps a parent's feature branch after its merge.
   - `backlog/`: Backlog.md CLI adapter with lock retry and held writes.
   - `runner/`: Agent SDK session runner.
-  - `engine/`: run state machine (`RunEngine`), one run at a time; `operator-question.ts`
+  - `engine/`: run state machine (`RunEngine`), runs processed concurrently under the global and per-project limits (selection and queue order in `scheduling.ts`, each run in an `AsyncLocalStorage` scope that holds its abort controller); `operator-question.ts`
     builds the in-process `factory` MCP server with the `ask_operator` tool.
   - `watcher/`: backlog `--watch` per project, task diffing, run trigger.
   - `guard/`: agent guardrails (PreToolUse deny hook with a verify mode that limits file tools to the
@@ -37,19 +37,19 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
     `engine/constants.ts`), and `evidenceOutputDir(home, runId, round)` gives a round's evidence folder;
     the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
     `engine/prompt.ts` (`buildVerifyPrompt`) and `engine/open-questions.ts` finding the asked
-    step (implement, fix or verify) a reply answers; `engine/plan.ts` holds the plan step's prompt, output schema and context path check (the step is `RunEngine.plan`, tested in `engine/plan.test.ts` and the plan step block of `engine/engine.test.ts`); `backlog/plan.ts` also relabels earlier run sections for that prompt; `engine/sync.ts` holds the sync step's output schema and the conflict fix text (the step is `RunEngine.sync`); `engine/fix.ts` holds the fix step's prompt, summary
+    step (implement, fix or verify) a reply answers; `engine/plan.ts` holds the plan step's prompt, output schema and context path check (the step is `RunEngine.plan`, tested in `engine/plan.test.ts` and the plan step block of `engine/engine.test.ts`); `backlog/plan.ts` also relabels earlier run sections for that prompt; `engine/target-branch.ts` resolves a task's target branch; `engine/feature-merge.ts` holds the prompt text for a parent's feature merge run (parent task and subtasks); `engine/sync.ts` holds the sync step's output schema and the conflict fix text (the step is `RunEngine.sync`); `engine/fix.ts` holds the fix step's prompt, summary
     schema and notes text (the step is `RunEngine.fix`, started by `RunEngine.startRound(runId, "fix", input)`); plan approval is `RunEngine.approvePlan` (with the `base-sync` step and `ProjectWatcher`'s `onPlanApprovedByHand`, tested in the approvePlan block of `engine/engine.test.ts`, `watcher/watcher.test.ts` and `daemon/src/engine-host.test.ts`); the merge step and close-out are `RunEngine.approveRun` and the `merge` step in `engine/engine.ts`, with helpers in `engine/merge.ts`, tested in `engine/merge.test.ts`.
 - `packages/daemon` (`@factory/daemon`): `factory` CLI (`src/cli.ts`, bin
   `factory`), factoryd lifecycle (`factoryd.ts`, `instance.ts`, `shutdown.ts`,
   `orphans.ts`), config editing and watching, project sync into the watcher manager
-  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`), `factory reply` (`reply.ts`), `factory approve` (`approve.ts`), the shared factoryd lookup and API call (`factoryd-client.ts`), `factory start
+  (`projects-sync.ts`), prune, logger, `factory open` (`open.ts`), `factory reply` (`reply.ts`), `factory approve` (`approve.ts`), `factory resume` (`resume.ts`), the shared factoryd lookup and API call (`factoryd-client.ts`), `factory start
   --detach` (`detach.ts`), `factory restart` (`restart.ts`). `src/test-fixtures/factoryd.js`
   is a plain-JS stand-in factoryd the detach and restart tests spawn. `src/http/` holds
   the HTTP server: `auth.ts` (token, cookies, Host and Origin checks), `session-secret.ts`
   (the persistent browser session secret in `FACTORY_HOME/session-secret`), `router.ts`
   (`Router` with `:param` and trailing `*rest` segments), `static.ts` (web app
   files with SPA fallback), `api-routes.ts` (JSON
-  routes, diff), `evidence.ts` (evidence listing, containment, streaming),
+  routes, diff, reply, abort, retry, resume and approve), `evidence.ts` (evidence listing, containment, streaming),
   `events.ts` (`SseHub` for `/api/events`), `transcripts.ts` (finds a session's
   transcript file under Claude Code's projects folder, read-only, with caches),
   `server.ts` (`startHttpServer`).
@@ -63,7 +63,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   rewriting) and `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
   `diff.test.ts`; `lib/useRoute.tsx` (router hook and links) with
   `useRoute.test.tsx`; `src/components/` the views, including the task page
-  (`TaskPage.tsx`, `TaskParts.tsx`, `BlockedActions.tsx` (block reason, Abort and Retry), `ApproveActions.tsx` (Approve with confirm, merging state, merge outcome), `PlanReview.tsx` (plan view and Approve plan or Abort for an awaiting-plan run), `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
+  (`TaskPage.tsx`, `TaskParts.tsx`, `BlockedActions.tsx` (block reason, Abort, Retry and Resume with limit fields), `ApproveActions.tsx` (Approve with confirm, merging state, merge outcome), `PlanReview.tsx` (plan view and Approve plan or Abort for an awaiting-plan run), `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
   `DiffView.tsx`) with `TaskParts.test.tsx` and `evidenceDiff.test.tsx`;
   `src/styles.css` the one stylesheet; `proxy.ts` the dev proxy config. Tests render
   with `react-dom/server`; a test file that needs a DOM starts with
@@ -74,7 +74,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
 - `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,
   Doctor, Drive, Evidence, Cleanup, Helpers), `scripts/` (`launch.sh`, `doctor.sh`, `cleanup.sh`,
   `seed-project.sh`, `seed-agent-task.sh`, `drive.py` Python Playwright journeys, `lib.sh`), and
-  `features/` (README index plus board, task page, runs view, agent question reply, abort and retry,
+  `features/` (README index plus board, task page, runs view, agent question reply, abort, retry and resume,
   sign-in persistence). It starts a scratch factoryd with its own FACTORY_HOME, project and port
   under `/tmp/verify-factory` and never touches the user's instance on 4747.
 - `backlog/`: this project's own tasks (Backlog.md).

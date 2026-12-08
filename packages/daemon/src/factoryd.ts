@@ -3,6 +3,7 @@ import {
   APPROVE_PLAN_ERROR_CODE,
   ApprovePlanError,
   BACKLOG_ACTOR,
+  DEFAULT_CONCURRENCY_LIMIT,
   DEFAULT_WEB_PORT,
   type RunEngine,
   type SessionRunner,
@@ -67,6 +68,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   if (recoveredStale) log.warn("recovered stale factoryd.json", { ...recoveredStale });
 
   const store = Store.open(path.join(home, STATE_DB_FILENAME));
+  // No other factoryd owns the home, so a step still running was left by one that died without shutting down.
+  // Orphan cleanup below still handles its recorded child pid; the engine resumes the run.
+  const repaired = markRunningStepsInterrupted(store, log);
+  if (repaired > 0) log.warn("steps left running by a dead factoryd marked interrupted", { count: repaired });
   const registry = new ShutdownRegistry();
   const config = new ConfigWatcher(home, log);
   const statusRegistry = new ProjectStatusRegistry();
@@ -92,7 +97,9 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   try {
     const loaded = await loadGlobalConfig(home);
     if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
+    let concurrencyLimit = loaded.ok ? loaded.value.concurrencyLimit : DEFAULT_CONCURRENCY_LIMIT;
     engine = createEngine({
+      concurrencyLimit: () => concurrencyLimit,
       store,
       home,
       version,
@@ -117,6 +124,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       reply: (runId, text) => engine!.reply(runId, text),
       abort: (runId, actor) => engine!.abortRun(runId, actor),
       retry: (runId, actor) => engine!.retryRun(runId, actor),
+      resume: (runId, actor, limits) => engine!.resumeRun(runId, actor, limits),
       approve: (runId, actor) => engine!.approveRun(runId, actor),
       approvePlan: (runId, actor) => engine!.approvePlan(runId, actor),
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
@@ -128,6 +136,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;
+      if (result.value.concurrencyLimit !== concurrencyLimit) {
+        concurrencyLimit = result.value.concurrencyLimit;
+        engine?.kick();
+      }
       syncProjects(result.value, store, watchers, log, statusRegistry).catch((err: unknown) =>
         log.error("project sync failed", { error: (err as Error).message }),
       );

@@ -25,9 +25,10 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
       <div className="card-title">{task.title}</div>
       {run ? (
         <div className="card-run">
-          <span className={`chip ${waiting ? "chip-needs-you" : "chip-run"}`}>{stateLabel(run.state)}</span>
+          <span className={`chip ${waiting ? "chip-needs-you" : "chip-run"}`}>{stateLabel(run)}</span>
           {run.currentStepRole ? <span className="muted">{`step: ${run.currentStepRole}`}</span> : null}
           <span className="muted">run {run.runNumber}</span>
+          {run.targetBranch ? <span className="chip chip-target" title="Branch this run merges into">{`into ${run.targetBranch}`}</span> : null}
           <span className="muted">{formatCost(run.costUsd)}</span>
         </div>
       ) : null}

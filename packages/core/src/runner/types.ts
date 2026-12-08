@@ -18,6 +18,12 @@ export type FactoryLimit = "wall_clock" | "turns";
 /** exitSubtype of a session the caller stopped through SessionRunInput.signal. */
 export const FACTORY_ABORTED_SUBTYPE = "factory_aborted";
 
+/**
+ * exitSubtype of a session that returned its structured output but sent no final result within the grace
+ * period (or the wall-clock limit fired in that window), so factory ended it (and its background tasks) and kept the output.
+ */
+export const FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE = "factory_ended_after_output";
+
 export interface SessionRunInput<T = unknown> {
   /** Step row that session identity and metrics are recorded on. */
   stepId: number;
@@ -58,7 +64,7 @@ export type StructuredOutput<T> = { ok: true; value: T } | ({ ok: false } & Stru
 
 export interface SessionResult<T = unknown> {
   sessionId: string | null;
-  /** SDK result subtype, or `factory_wall_clock` / `factory_max_turns` when factory aborted, or `factory_aborted` when the caller's signal fired. */
+  /** SDK result subtype, or `factory_wall_clock` / `factory_max_turns` when factory aborted, `factory_aborted` when the caller's signal fired, or `factory_ended_after_output` when factory ended a session that had already returned its output. */
   exitSubtype: string;
   /** Set when factory aborted the query because its own limit was crossed. */
   limitHit: FactoryLimit | null;

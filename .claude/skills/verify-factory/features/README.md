@@ -31,5 +31,5 @@ Each file has an H1, one paragraph describing the user-visible behavior, then ex
 - [Task page](./task-page.md): header, run summary, evidence panel, diff, task detail, steps and decisions.
 - [Runs view](./runs-view.md): the table of runs with state, step, elapsed time and cost.
 - [Answering an agent question](./agent-question-reply.md): the web reply form and `factory reply`.
-- [Abort and Retry on a blocked run](./abort-and-retry.md): the two buttons and what they do to runs.
+- [Abort, Retry and Resume on a blocked run](./abort-and-retry.md): the three buttons, `factory resume` and what they do to runs.
 - [Browser sign-in persistence](./signin-persistence.md): `factory open`, the session cookie, and surviving a factoryd restart.

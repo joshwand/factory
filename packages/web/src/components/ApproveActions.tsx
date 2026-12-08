@@ -17,9 +17,9 @@ import { WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
 export const APPROVE_LABEL = "Approve";
 export const CONFIRM_APPROVE_LABEL = "Confirm approve";
 export const CANCEL_LABEL = "Cancel";
-export const CONFIRM_PROMPT = "Merge this run into the base branch and close the task?";
-export const MERGING_MESSAGE = "Merging into the base branch...";
-export const MERGE_WAITING_MESSAGE = "Waiting for the run the engine is working on to finish before merging.";
+export const CONFIRM_PROMPT = "Merge this run into its target branch and close the task?";
+export const MERGING_MESSAGE = "Merging into the target branch...";
+export const MERGE_WAITING_MESSAGE = "Waiting for a free run slot before merging.";
 export const NOT_AWAITING_MESSAGE = "The run is no longer awaiting your approval.";
 export const OPEN_QUESTION_MESSAGE = "The run has an open question; answer it before approving.";
 export const MERGED_HEADING = "Merged";
@@ -28,11 +28,12 @@ export const TEST_LOG_LABEL = "Test log";
 
 /** What each refusal reason means for the human. */
 export const REFUSAL_REASON_LABELS: Record<MergeRefusalReason, string> = {
-  conflict: "The merge conflicts with the base branch",
+  conflict: "The merge conflicts with the target branch",
   "tests-failed": "The tests failed on the merged result",
   "main-not-on-base": "The main checkout is not on the base branch",
   "local-changes": "Local edits in the main checkout conflict with the merge",
   "uncommitted-changes": "The run worktree has uncommitted changes to tracked files",
+  "target-checked-out": "The feature branch is checked out in a worktree",
   "merge-failed": "The merge hit an error before it could finish",
 };
 
@@ -123,7 +124,7 @@ export function ApproveAction(props: {
  * and the merge and close commits once the run is done. Renders nothing otherwise.
  * A merge result shows only while the merge step is the run's latest step, so a later round does not
  * show an earlier attempt's result. A merging run whose merge step has not started yet says it is
- * waiting for the engine's current run. `steps` is undefined until the run detail has loaded.
+ * waiting for a free run slot. `steps` is undefined until the run detail has loaded.
  * `testLogHref` turns a path in the run's evidence folder into a link to the evidence viewer.
  */
 export function MergeStatus(props: {

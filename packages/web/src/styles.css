@@ -721,6 +721,19 @@ table.runs {
 .blocked-actions .error {
   margin: 0.4rem 0 0;
 }
+.resume-limits {
+  margin-top: 0.4rem;
+}
+.resume-limit {
+  display: inline-block;
+  margin: 0.3rem 1rem 0 0;
+}
+.resume-limit input {
+  width: 6rem;
+}
+.resume-notice {
+  margin: 0.5rem 0;
+}
 
 .approve-actions {
   margin: 0.5rem 0;

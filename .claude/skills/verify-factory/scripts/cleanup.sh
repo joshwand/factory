@@ -7,9 +7,10 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<USAGE
 usage: cleanup.sh
 
-Reads $VF_STATE_FILE (override with VERIFY_FACTORY_STATE). If the recorded pid is alive and is the factoryd of
-the scratch FACTORY_HOME, runs 'factory stop' with that FACTORY_HOME and, only if that fails, sends SIGTERM to
-that one pid. A factoryd with a different pid is never signalled. Then removes the scratch root (home,
+Reads $VF_STATE_FILE (override with VERIFY_FACTORY_STATE). Any 'factory restart' process started for the scratch
+home is stopped first. Then the factoryd that factoryd.json in the scratch FACTORY_HOME names (after a restart this
+is not the pid recorded at launch) is stopped with 'factory stop' and, only if that fails, SIGTERM to that one pid;
+the exit status is 1 when it is still running. A launch-time pid that is alive but not named by factoryd.json is never signalled. Then removes the scratch root (home,
 project, worktrees) and the state file. The evidence folder is left intact. Safe to run twice.
 USAGE
   exit 0
@@ -23,30 +24,34 @@ RC=0
 case "$ROOT" in "$VF_BASE"/runs/*) ;; *) vf_die "scratch root $ROOT is not under $VF_BASE/runs; refusing to remove anything" ;; esac
 case "$EVIDENCE_DIR" in "$ROOT"|"$ROOT"/*) vf_die "evidence dir $EVIDENCE_DIR is inside the scratch root; refusing" ;; esac
 
-# Returns 0 when the pid is a live factoryd whose factoryd.json (in the scratch home) names the same pid.
-is_ours() {
-  [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null || return 1
-  local json_pid
-  json_pid="$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pid))}catch{}' "$FACTORY_HOME/factoryd.json" 2>/dev/null)"
-  [ "$json_pid" = "$PID" ]
-}
+# A 'factory restart' still waiting for work would otherwise outlive the scratch run and start a factoryd in a deleted home.
+for rpid in $(vf_restart_pids); do
+  echo "stopping pending 'factory restart' pid $rpid"
+  kill -TERM "$rpid" 2>/dev/null || true
+done
 
-if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
-  if is_ours; then
-    echo "stopping factoryd pid $PID (FACTORY_HOME=$FACTORY_HOME)"
-    vf_factory stop || true
-    deadline=$(( $(date +%s) + VF_STOP_TIMEOUT_S ))
-    while kill -0 "$PID" 2>/dev/null && [ "$(date +%s)" -lt "$deadline" ]; do sleep 0.5; done
-    if kill -0 "$PID" 2>/dev/null; then
-      echo "factory stop did not end pid $PID; sending SIGTERM to that pid only"
-      kill -TERM "$PID" 2>/dev/null || true
-      sleep 2
-      if kill -0 "$PID" 2>/dev/null; then echo "pid $PID is still running" >&2; RC=1; fi
-    fi
-  else
-    echo "pid $PID is alive but is not the factoryd of $FACTORY_HOME (factoryd.json names another pid); leaving it running" >&2
-    RC=1
+# The factoryd that owns the scratch home now: factoryd.json names it. After a completed 'factory restart' (or one killed
+# after it started the new instance) this is a different pid from the one recorded at launch.
+sleep 1
+CUR_PID="$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pid||""))}catch{}' "$FACTORY_HOME/factoryd.json" 2>/dev/null)"
+
+if [ -n "$CUR_PID" ] && kill -0 "$CUR_PID" 2>/dev/null; then
+  echo "stopping factoryd pid $CUR_PID (FACTORY_HOME=$FACTORY_HOME)"
+  vf_factory stop || true
+  deadline=$(( $(date +%s) + VF_STOP_TIMEOUT_S ))
+  while kill -0 "$CUR_PID" 2>/dev/null && [ "$(date +%s)" -lt "$deadline" ]; do sleep 0.5; done
+  if kill -0 "$CUR_PID" 2>/dev/null; then
+    echo "factory stop did not end pid $CUR_PID; sending SIGTERM to that pid only"
+    kill -TERM "$CUR_PID" 2>/dev/null || true
+    sleep 2
+    if kill -0 "$CUR_PID" 2>/dev/null; then echo "pid $CUR_PID is still running" >&2; RC=1; fi
   fi
+fi
+
+# The pid recorded at launch, when it is still alive but the scratch home does not name it, is not ours to stop.
+if [ -n "$PID" ] && [ "$PID" != "$CUR_PID" ] && kill -0 "$PID" 2>/dev/null; then
+  echo "pid $PID is alive but is not the factoryd of $FACTORY_HOME (factoryd.json names another pid); leaving it running" >&2
+  RC=1
 fi
 
 if [ "$RC" -eq 0 ]; then

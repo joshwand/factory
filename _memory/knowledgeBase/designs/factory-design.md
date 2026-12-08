@@ -186,7 +186,9 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
     blocked run is aborted from the web app), a new run starts only when the task
     newly enters `ready` with the trigger assignee. Abort of a blocked run and Retry (abort plus a
     fresh queued run for the same task, task status untouched) are built (TASK-58); the abort is a
-    `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31.
+    `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31. Resume of a
+    blocked run (same run, same worktree and branch, from the blocking step, with optional higher limits) is
+    built (TASK-59): see the Resume paragraph of the system architecture note.
   - Built (TASK-71.2, decision-1): while a run waits for plan approval the task stays in
     `ready`. Moving it to `active` by hand at that point counts as approving the
     plan (actor `backlog`), an exception to flow 5 in section 6. The watcher finds
@@ -404,6 +406,26 @@ implements. Runs claimed before the plan step existed continue without a plan or
   data, sets the task `done`, commits the task file alone as `Close TASK-N` (decision
   2026-12-03), removes the worktree and branch and marks the run `done`. Progress events make
   a restart mid-merge finish without a second merge or close commit.
+- **Feature branches** (subtask half built in TASK-72.1, the parent's own run built in TASK-72.2; decision-2, user, 2026-12-05; TASK-72). As built: the merge for a feature target is recorded with `targetBranch` on the merge output and `runs.target_branch`, the refusal reason is `target-checked-out`, and the diff of a merged run starts from the stored `baseSha`, so it needs neither branch. The opt-out label is read from the parent task. Design: a task's target
+  branch is `feature/<parent-id>` when it has a parent without the opt-out label
+  (`featureBranch.optOutLabel` in `factory.yml`, default `no-feature-branch`), otherwise base.
+  A parent's own target follows the same rule from its parent, so a nested feature merges
+  into the feature above it. The worktree step resolves the target, stores it on the run and
+  creates the feature branch from base if it does not exist. A subtask run branches from,
+  syncs with, diffs against and merges into its target. Approve builds the merge in a
+  temporary worktree and moves the feature branch with a compare-and-set ref update
+  (rebuilding if it moved); it refuses when the feature branch is checked out in any
+  worktree. Task files are still written and committed on base in the main checkout, so a
+  subtask shows Done while its code is only on the feature branch. The feature branch takes
+  in base only during the parent's run: a parent handed to factory waits until every subtask
+  is Done or archived, then its run (no implement or plan step) branches from the feature
+  tip, syncs its own target into the run branch, verifies and reviews the combined diff, and
+  waits for Approve, which merges into the target, closes the parent and deletes the feature
+  branch when its tip is in the merge. A conflict or blocking review in that run starts a fix
+  round whose fix session starts fresh, since there is no implement session to resume.
+  As built in TASK-72.2: the wait is the hold kind `subtasks-open`, the run is marked by `runs.feature_branch`, a feature branch that does not exist makes the run start from the target tip, a kept feature branch is reported in the merged task comment, and `findMergeCommit` returns the target tip for a deleted branch.
+  A parent whose subtasks are all archived still gets a feature merge run when `feature/<id>` exists (the engine checks the branch as well as the subtask list); the final summary lists only subtasks still listed.
+  Membership comes from the Backlog parent link only; the plan step does not choose a branch.
 - **Operator questions**: any agent step can stop and ask the operator a
   question or raise an issue (user requirement, 2026-11-28), through a small
   factory-provided MCP tool (`ask_operator`) that records the question and tells
@@ -442,14 +464,30 @@ implements. Runs claimed before the plan step existed continue without a plan or
      factory stops, comments, and leaves the worktree for pruning. Exception
      (decision-1): moving the task to `active` while its plan awaits approval
      approves the plan.
-- **Concurrency**: the engine runs one run at a time until the run queue task adds
-  configurable limits.
+- **Concurrency** (TASK-23): the engine processes runs concurrently. A run is in flight
+  while its state is in `RESUMABLE_RUN_STATES`; queued, awaiting-human and blocked runs do
+  not count. The global `concurrencyLimit` (config.yml, default 3) caps runs in flight
+  overall and the project's `concurrencyLimit` (factory.yml, default 1) caps each project.
+  Within a project a merging run goes first, then a mid-flight run to resume, then queued runs by
+  task priority and ordinal (from the watcher's task snapshot), then run id. After a start, every
+  mid-flight run resumes in the first pass even above the limits; later, a run a reply, approval or
+  send-back moves back into flight waits for a free slot and takes the next one before queued runs. Each run has its own abort signal;
+  git and backlog writes stay serialised per main checkout by `mainCheckoutMutex`. Run
+  summaries carry `queuePosition` and the web app shows it as "queued (#N)".
 - **Restart**: steps are recorded before they start, with the claude child pid of
   agent steps. On SIGTERM/SIGINT factoryd aborts running queries, marks their steps
   interrupted, stops dev servers and watch children, then exits. On startup it stops
   any recorded child pid still alive (after confirming its command line), then
   reruns interrupted steps; an agent step resumes its session id with a note that
-  the previous turn was interrupted and to check `git status` for partial edits.
+  the previous turn was interrupted and to check `git status` for partial edits. A blocked run
+  resumed by the operator (`factory resume` or the web app's Resume) reruns its blocking step the same
+  way: an agent step that stopped on a turn, wall-clock or budget limit resumes its stored session id with
+  a note naming the limit; turns and minutes given with the resume apply to that step only and a budget
+  is added to the run budget, recorded with who gave it. Startup
+  also marks every step row still `running` as interrupted before the engine starts, so the
+  database never claims work is running without a live factoryd. `factory restart` stops
+  waiting for running work as soon as the factoryd it waits on is no longer alive, says so,
+  and starts the new instance.
 
 ## 7. Session runner
 
@@ -518,6 +556,12 @@ implements. Runs claimed before the plan step existed continue without a plan or
   exists.
 - Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
   Factory aborts the query when a limit is crossed and moves the run to `blocked`.
+- A session that has returned its structured output but sends no final result (the CLI
+  waits for background shell tasks) is ended after a grace period (30 s): factory kills the
+  session's process tree, keeps the output and records exit subtype
+  `factory_ended_after_output`; the step notes say the session was ended after its output.
+  Implement, fix and verify prompts tell the agent not to leave background commands running.
+  Implement and fix prompts also tell the agent to leave live app demonstrations to the verify step unless a criterion can only be checked that way while coding, and to delegate broad searches and side work to subagents (TASK-76); only top-level responses count against the step turn limit.
 - Recorded per session: session id, model, start/end, `num_turns`, `duration_ms`,
   `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
   (the top-level `usage` can be all zeros, as on a budget stop). With CLI
@@ -690,7 +734,9 @@ features to re-check. Its proof standards apply to factory's evidence: exercise
 the real user path, capture the action and the resulting state, verify side
 effects, and keep evidence after cleanup.
 Factory's own repo has one at `.claude/skills/verify-factory/` (TASK-61); `verify.app` and the
-verify step prompt do not point at it yet.
+verify step prompt do not point at it yet. Its demos use `factory restart --now` or a short
+`--wait-timeout` (its `lib.sh` adds one to a bare `restart`), and its `cleanup.sh` also stops
+any `factory restart` still pending for the scratch home.
 
 The evidence for a run lives at `~/.factory/runs/<run-id>/evidence/`: the
 verify agent's markdown write-up, the artifacts it cites (including the transcript of
@@ -793,7 +839,7 @@ pnpm workspace, TypeScript, vitest.
 
 1. Resolved 2026-12-05 (user): concurrency limits are configurable globally (`concurrencyLimit`
    in config.yml, default 3) and per project (`concurrencyLimit` in factory.yml, default 1).
-   Until TASK-23 is built, factoryd runs one run at a time across all projects.
+   Built in TASK-23.
 2. Resolved 2026-11-28: `auto_commit: true` is allowed with a warning.
 3. Resolved 2026-11-30: vsagent registers no URI handler, so the task page shows
    the transcript file path; an in-app transcript viewer is TASK-42 (user decision).

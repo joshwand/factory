@@ -218,6 +218,16 @@ describe("board card", () => {
     expect(labels()).toEqual([]);
   });
 
+  it("shows the queue position of a queued run", () => {
+    mount(card({ state: "queued", queuePosition: 2 }));
+    expect(container.querySelector(".chip-run")!.textContent).toBe("queued (#2)");
+  });
+
+  it("shows a queued run without a position as plain queued", () => {
+    mount(card({ state: "queued" }));
+    expect(container.querySelector(".chip-run")!.textContent).toBe("queued");
+  });
+
   it("shows a merging run as active with no actions", () => {
     mount(card({ state: "merging" }));
     expect(labels()).toEqual([]);

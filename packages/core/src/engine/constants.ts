@@ -92,6 +92,8 @@ export const ENGINE_EVENT = {
   mergeTested: "run.mergeTested",
   /** The task's close-out writes (checked items, final summary, comment, done status) were all attempted, whether or not each succeeded; keeps a restart from repeating them. */
   closeWritten: "run.closeWritten",
+  /** The feature branch close-out ran (deleted, already gone, or kept with unmerged commits); the payload has the run and the outcome. Keeps a restart from repeating it. */
+  featureBranchFinished: "run.featureBranchFinished",
   /** The close-out commit step finished; the payload has the commit (null when there was nothing to commit). */
   closed: "run.closed",
 } as const;
@@ -423,6 +425,8 @@ export const MERGE_REFUSAL = {
   conflict: "conflict",
   testsFailed: "tests-failed",
   mainNotOnBase: "main-not-on-base",
+  /** The feature branch the merge would move is checked out in a worktree (the main checkout included). */
+  targetCheckedOut: "target-checked-out",
   localChanges: "local-changes",
   /** The run worktree has staged or unstaged changes to tracked files that no commit holds. */
   uncommittedChanges: "uncommitted-changes",
@@ -452,6 +456,8 @@ export const MERGE_COMMIT_SEARCH_LIMIT = 500;
 /** Details the merge step reports with a refusal. */
 export const MERGE_DETAIL = {
   conflict: (files: readonly string[]): string => `merge conflict in: ${files.join(", ")}`,
+  targetCheckedOut: (targetBranch: string, worktree: string | undefined): string =>
+    `the feature branch ${targetBranch} is checked out in ${worktree ?? "a worktree"}; check out another branch there, then approve again`,
   mainNotOnBase: (currentBranch: string | null, baseBranch: string): string =>
     `the main checkout is on ${currentBranch ?? "a detached HEAD"}, not ${baseBranch}`,
   localChanges: "the main checkout could not be fast-forwarded",
@@ -469,8 +475,8 @@ export const mergeRefusedComment = (runId: number, reason: string, detail: strin
   `executor: factory\nrun: ${runId}\nmerge refused: ${reason}\ndetail: ${detail}${files && files.length > 0 ? `\nfiles:\n${files.map((f) => `- ${f}`).join("\n")}` : ""}`;
 
 /** Comment on the task when the run branch is merged. */
-export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean): string =>
-  `executor: factory\nrun: ${runId}\nmerged: ${mergeSha}\nmerge-time tests: ${testsRan ? "passed" : "not run"}`;
+export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean, targetBranch: string): string =>
+  `executor: factory\nrun: ${runId}\nmerged: ${mergeSha}\nbranch: ${targetBranch}\nmerge-time tests: ${testsRan ? "passed" : "not run"}`;
 
 /** Run outcome text after a merge. */
 export const mergedOutcome = (mergeSha: string, problems: readonly string[]): string =>
@@ -480,3 +486,82 @@ export const mergedOutcome = (mergeSha: string, problems: readonly string[]): st
 export const SYNC_SETUP_DIR = "sync";
 /** Lines a merge conflict leaves at the start and end of a conflicted block. */
 export const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>)( |$)";
+
+/** Line added to the task notes of a step whose session factory ended after it had returned its structured output. */
+export const ENDED_AFTER_OUTPUT_NOTE =
+  "The session was ended by factory after it returned its output: no final result arrived within the grace period (a background command was probably still running), so the session and its background tasks were stopped.";
+
+/** Log line for the same event. */
+export const endedAfterOutputLog = (stepRole: string, runId: number): string =>
+  `run ${runId}: ${stepRole} session ended by factory after it returned its output (no final result in the grace period)`;
+
+/** First line of the task note a verify session adds when factory ended it after its output. */
+export const VERIFY_SESSION_NOTE_HEADING = "Verify session:";
+
+/** How many unmerged feature branch commits the task comment lists. */
+export const FEATURE_UNMERGED_LIST_LIMIT = 20;
+
+/** Comment lines about the feature branch after a parent's merge. */
+export const featureBranchComment = (featureBranch: string, outcome: { status: string; unmerged?: readonly string[] }): string =>
+  outcome.status === "kept"
+    ? `feature branch ${featureBranch} kept: its tip is not in the merge; commits not merged:\n${(outcome.unmerged ?? []).map((l) => `- ${l}`).join("\n")}`
+    : outcome.status === "missing"
+      ? `feature branch ${featureBranch} was already gone`
+      : `feature branch ${featureBranch} deleted`;
+/** Error codes of RunEngine.resumeRun. */
+export const RESUME_ERROR_CODE = {
+  notFound: "not-found",
+  notBlocked: "not-blocked",
+  stopping: "stopping",
+  /** The run's blocked step cannot be found or has no state to go back to. */
+  notResumable: "not-resumable",
+  invalidLimit: "invalid-limit",
+} as const;
+export type ResumeErrorCode = (typeof RESUME_ERROR_CODE)[keyof typeof RESUME_ERROR_CODE];
+
+/** Event kind appended when a blocked run is resumed. */
+export const RUN_RESUMED_EVENT = "run.resumed";
+
+/** The run state a blocked run goes back to for each step role that can block it. */
+export const RESUME_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
+  [STEP_ROLE.claim]: RUN_STATE.claimed,
+  [STEP_ROLE.worktree]: RUN_STATE.worktree,
+  [STEP_ROLE.prepare]: RUN_STATE.prepare,
+  [STEP_ROLE.implement]: RUN_STATE.implement,
+  [STEP_ROLE.fix]: RUN_STATE.fix,
+  [STEP_ROLE.sync]: RUN_STATE.sync,
+  [STEP_ROLE.verify]: RUN_STATE.verify,
+  [STEP_ROLE.review]: RUN_STATE.review,
+  [STEP_ROLE.evidence]: RUN_STATE.evidence,
+};
+
+/** Step roles that run an agent session, so a turn or time limit applies to them. */
+export const AGENT_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.fix, STEP_ROLE.verify, STEP_ROLE.review];
+
+/** Upper bounds for the limits a resume can give, so a typo cannot lift a limit to a runaway value. */
+export const MAX_RESUME_TURNS = 10_000;
+export const MAX_RESUME_MINUTES = 24 * 60;
+export const MAX_RESUME_BUDGET_USD = 1_000;
+
+/** What each session exit subtype that means a limit stopped the session is called in the resume note. */
+export const LIMIT_EXIT_NAMES: Readonly<Record<string, string>> = {
+  error_max_turns: "turn limit",
+  factory_max_turns: "turn limit",
+  factory_wall_clock: "time limit",
+  error_max_budget_usd: "budget limit",
+};
+
+const RESUME_CHECK_TAIL =
+  "Run `git status` to see your partial edits and carry on from where you stopped. The verification plan file (verification-plan.md in the evidence folder) may already exist: check with `test -e` first and do not overwrite it.";
+
+/** Note added to the prompt of a step resumed after a limit stopped its session. */
+export const limitResumeNote = (limitName: string): string =>
+  `Your previous run of this step was stopped by the ${limitName} before you finished. The operator has resumed it. Finish your work and give the final summary. ${RESUME_CHECK_TAIL}`;
+
+/** Note added to the prompt of a step resumed after it blocked for another reason. */
+export const blockedResumeNote = (reason: string): string =>
+  `Your previous run of this step stopped before you finished (${reason}). The operator has resumed it. Finish your work and give the final summary. ${RESUME_CHECK_TAIL}`;
+
+/** Comment on the task saying a blocked run was resumed, and by whom. */
+export const resumedComment = (runId: number, actor: string, step: string, limits: string): string =>
+  `executor: factory\nrun: ${runId}\nresumed by: ${actor}\nfrom step: ${step}${limits ? `\nlimits: ${limits}` : ""}`;

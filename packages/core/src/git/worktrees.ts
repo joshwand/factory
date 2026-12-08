@@ -41,6 +41,13 @@ export interface CreateRunWorktreeOptions extends MutexOption {
   taskId: string;
   runNumber: number;
   baseBranch: string;
+  /** The branch the run starts from and later merges into; defaults to the base branch. */
+  targetBranch?: string;
+  /**
+   * Branch the run branch starts from instead of the target tip (a parent's feature branch, for its own run).
+   * Used when it exists; otherwise the run starts from the target tip. `baseSha` stays the target tip.
+   */
+  startBranch?: string;
 }
 
 export interface RunWorktree {
@@ -49,17 +56,62 @@ export interface RunWorktree {
   baseSha: string;
 }
 
-/** Creates branch factory/<task>-r<n> from the base branch tip as a linked worktree. */
+/**
+ * Creates branch factory/<task>-r<n> from the target branch tip as a linked worktree. A target other
+ * than the base branch (a feature branch) is created from the base tip first when it does not exist,
+ * and used as it is when it does. When the run's branch already exists (an earlier attempt of the
+ * worktree step created it and stopped before recording it), the branch is reused: its worktree is
+ * kept when it is already linked at the run's path, and linked there when it is not. The base sha is
+ * then the merge base of the branch and the target tip.
+ */
 export function createRunWorktree(options: CreateRunWorktreeOptions): Promise<RunWorktree> {
   const { mainCheckout, factoryHome, projectSlug, taskId, runNumber, baseBranch } = options;
   return withMainCheckout(mainCheckout, options.mutex, async () => {
     const branch = runBranchName(taskId, runNumber);
     const worktreePath = runWorktreePath(factoryHome, projectSlug, taskId, runNumber);
     await mkdir(path.dirname(worktreePath), { recursive: true });
-    const baseSha = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${baseBranch}^{commit}`])).trim();
-    await git(mainCheckout, ["worktree", "add", "-b", branch, worktreePath, baseSha]);
+    const targetBranch = options.targetBranch ?? baseBranch;
+    if (targetBranch !== baseBranch && !(await branchExists(mainCheckout, targetBranch))) {
+      await git(mainCheckout, ["branch", targetBranch, `refs/heads/${baseBranch}`]);
+    }
+    const targetSha = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`])).trim();
+    if (!(await branchExists(mainCheckout, branch))) {
+      const startSha =
+        options.startBranch && (await branchExists(mainCheckout, options.startBranch))
+          ? (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${options.startBranch}^{commit}`])).trim()
+          : targetSha;
+      await git(mainCheckout, ["worktree", "add", "-b", branch, worktreePath, startSha]);
+      return { path: worktreePath, branch, baseSha: targetSha };
+    }
+    const baseSha = (await git(mainCheckout, ["merge-base", `refs/heads/${branch}`, targetSha])).trim();
+    await git(mainCheckout, ["worktree", "prune"]);
+    const linkedAt = await worktreePathOfBranch(mainCheckout, branch);
+    if (linkedAt === undefined) {
+      await git(mainCheckout, ["worktree", "add", worktreePath, branch]);
+    } else if ((await realpathOrSelf(linkedAt)) !== (await realpathOrSelf(worktreePath))) {
+      throw new Error(`branch ${branch} is already checked out in ${linkedAt}, not in ${worktreePath}`);
+    }
     return { path: worktreePath, branch, baseSha };
   });
+}
+
+/** The path of the linked worktree that has the branch checked out, or undefined when none does. */
+async function worktreePathOfBranch(mainCheckout: string, branch: string): Promise<string | undefined> {
+  const listing = await git(mainCheckout, ["worktree", "list", "--porcelain"]);
+  for (const entry of listing.split("\n\n")) {
+    const lines = entry.split("\n");
+    const worktree = lines.find((l) => l.startsWith("worktree "));
+    if (worktree && lines.includes(`branch refs/heads/${branch}`)) return worktree.slice("worktree ".length);
+  }
+  return undefined;
+}
+
+async function realpathOrSelf(p: string): Promise<string> {
+  return realpath(p).catch(() => p);
+}
+
+export async function branchExists(mainCheckout: string, branch: string): Promise<boolean> {
+  return (await gitRaw(mainCheckout, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).code === 0;
 }
 
 // ---- diff ----
@@ -84,7 +136,8 @@ export interface RunDiff {
 export interface DiffRunOptions extends MutexOption {
   mainCheckout: string;
   branch: string;
-  baseBranch: string;
+  /** The branch the run merges into; the diff starts at the merge base with it when `baseSha` is not set. */
+  targetBranch: string;
   /**
    * The run's fork point. When set, the diff starts from the merge base of this commit
    * and the branch, so a run already merged into base still shows its own changes.
@@ -154,11 +207,11 @@ const DIFF_CONFIG_ARGS = ["-c", "core.quotepath=false"];
 /** Fixed header prefixes, so `diff.noprefix` and `diff.mnemonicPrefix` cannot change them. */
 const DIFF_PREFIX_ARGS = ["--src-prefix=a/", "--dst-prefix=b/"];
 
-/** Diff of a run branch (or `headCommit`) against its merge base with the run's fork point, or else the base branch. */
+/** Diff of a run branch (or `headCommit`) against its merge base with the run's fork point, or else the target branch. */
 export function diffRun(options: DiffRunOptions): Promise<RunDiff> {
-  const { mainCheckout, branch, baseBranch, baseSha, headCommit } = options;
+  const { mainCheckout, branch, targetBranch, baseSha, headCommit } = options;
   return withMainCheckout(mainCheckout, options.mutex, async () => {
-    const base = baseSha ?? `refs/heads/${baseBranch}`;
+    const base = baseSha ?? `refs/heads/${targetBranch}`;
     const head = headCommit ?? `refs/heads/${branch}`;
     const mergeBase = (await git(mainCheckout, ["merge-base", base, head])).trim();
     const range = [mergeBase, head];
@@ -203,8 +256,11 @@ export function getMainCheckoutStatus(
 
 // ---- merge ----
 
-/** Why a merge commit could not advance base: the main checkout is not on base, or git refused the fast-forward. */
-export type WaitingReason = "main-not-on-base" | "local-changes";
+/**
+ * Why a merge commit could not advance its target: the main checkout is not on base, git refused the
+ * fast-forward, or (for a feature branch) the target is checked out in a worktree.
+ */
+export type WaitingReason = "main-not-on-base" | "local-changes" | "target-checked-out";
 
 /** What a merge-time check of the merged tree reports. */
 export type MergeCheckResult = { passed: true } | { passed: false; detail: string };
@@ -233,6 +289,8 @@ export type MergeResult =
       currentBranch: string | null;
       /** Git's own message when it refused the fast-forward. */
       detail?: string;
+      /** The worktree that has the target branch checked out, for `target-checked-out`. */
+      worktree?: string;
     }
   | { status: "checks-failed"; mergeSha: string; detail: string }
   | { status: "conflict"; files: string[] };
@@ -241,22 +299,40 @@ export interface MergeRunOptions extends MutexOption {
   mainCheckout: string;
   factoryHome: string;
   branch: string;
+  /** The branch the run merges into: the base branch or a feature branch. */
+  targetBranch: string;
+  /**
+   * The base branch. A target equal to it is advanced by fast-forwarding the main checkout, which must
+   * be on it; any other target (a feature branch) has its ref moved with a compare-and-set update and
+   * is refused while any worktree has it checked out.
+   */
   baseBranch: string;
   message: string;
   /**
-   * Runs in the temporary merge worktree, outside the main-checkout mutex, when base has moved since
-   * the run branch's fork point (the merge base differs from the base tip). Base advances only when it passes.
+   * Runs in the temporary merge worktree, outside the main-checkout mutex, when the target has moved since
+   * the run branch's fork point (the merge base differs from the target tip). The target advances only when it passes.
    */
   checkMerged?: (context: MergeCheckContext) => Promise<MergeCheckResult>;
 }
 
-/** The merge is rebuilt when base moves while the check runs; it gives up after this many builds. */
+/** The merge is rebuilt when the target moves while the check runs; it gives up after this many builds. */
 export const MAX_MERGE_BUILDS = 5;
 
 async function removeTempWorktree(mainCheckout: string, tempPath: string, tempRoot: string): Promise<void> {
   await gitRaw(mainCheckout, ["worktree", "remove", "--force", tempPath]);
   await rm(tempRoot, { recursive: true, force: true });
   await gitRaw(mainCheckout, ["worktree", "prune"]);
+}
+
+/** The worktree (the main checkout included) that has the branch checked out, if any. */
+async function worktreeHolding(mainCheckout: string, branch: string): Promise<string | undefined> {
+  const listing = await git(mainCheckout, ["worktree", "list", "--porcelain"]);
+  let current: string | undefined;
+  for (const line of listing.split("\n")) {
+    if (line.startsWith(WORKTREE_LIST_PREFIX)) current = line.slice(WORKTREE_LIST_PREFIX.length);
+    else if (line === `${WORKTREE_BRANCH_PREFIX}refs/heads/${branch}`) return current;
+  }
+  return undefined;
 }
 
 interface BuiltMerge {
@@ -268,20 +344,23 @@ interface BuiltMerge {
 }
 
 /**
- * Merges a run branch into base with a merge commit built in a temporary detached worktree of the
- * base tip, then fast-forwards the main checkout with `git merge --ff-only` and lets git decide:
+ * Merges a run branch into its target with a merge commit built in a temporary detached worktree of the
+ * target tip. For the base branch it then fast-forwards the main checkout with `git merge --ff-only` and lets git decide:
  * local edits block it only when the merge changes a file that has them (or an untracked file is in
  * the way); a main checkout off base blocks it too. The main checkout's branch and working tree are
  * untouched except by that fast-forward. When base moved since the branch forked and `checkMerged`
  * is given, it runs on the merge commit with the mutex released; if base moves again meanwhile the
- * merge is rebuilt and checked again.
+ * merge is rebuilt and checked again. For any other target the branch ref moves with `git update-ref`
+ * expecting the tip the merge was built on, so a target that moved meanwhile means a rebuild, and no
+ * checkout is touched.
  */
 export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
-  const { mainCheckout, factoryHome, branch, baseBranch, message, checkMerged } = options;
+  const { mainCheckout, factoryHome, branch, targetBranch, baseBranch, message, checkMerged } = options;
+  const viaRef = targetBranch !== baseBranch;
   const locked = <T>(fn: () => Promise<T>): Promise<T> => withMainCheckout(mainCheckout, options.mutex, fn);
   const ref = `${PENDING_MERGE_REF_PREFIX}${branch}`;
   const readBaseTip = async (): Promise<string> =>
-    (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${baseBranch}^{commit}`])).trim();
+    (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`])).trim();
   const cleanup = (built: BuiltMerge): Promise<void> => removeTempWorktree(mainCheckout, built.tempPath, built.tempRoot);
 
   /** Builds the merge commit; the caller holds the mutex. The temporary worktree stays only when this returns a BuiltMerge. */
@@ -323,9 +402,20 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
     reason: WaitingReason,
     currentBranch: string | null,
     detail?: string,
+    worktree?: string,
   ): Promise<MergeResult> => {
     await git(mainCheckout, ["update-ref", ref, mergeSha]);
-    return { status: "waiting", reason, mergeSha, ref, currentBranch, ...(detail ? { detail } : {}) };
+    return { status: "waiting", reason, mergeSha, ref, currentBranch, ...(detail ? { detail } : {}), ...(worktree ? { worktree } : {}) };
+  };
+
+  /** Why the target cannot advance right now (the main checkout is off base, or a worktree has the feature branch), if it cannot; the caller holds the mutex. */
+  const blocked = async (mergeSha: string): Promise<MergeResult | undefined> => {
+    if (viaRef) {
+      const holder = await worktreeHolding(mainCheckout, targetBranch);
+      return holder === undefined ? undefined : waiting(mergeSha, "target-checked-out", null, undefined, holder);
+    }
+    const status = await readMainCheckoutStatus(mainCheckout, baseBranch);
+    return status.onBase ? undefined : waiting(mergeSha, "main-not-on-base", status.currentBranch);
   };
 
   /** Fast-forwards the main checkout to the merge commit; the caller holds the mutex. Returns "rebuild" when base is no longer the tip the merge was built on. */
@@ -334,8 +424,13 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
     await cleanup(built);
     if (!stillBuiltOnTip) return "rebuild";
     const { mergeSha, baseTip } = built;
+    const refused = await blocked(mergeSha);
+    if (refused) return refused;
+    if (viaRef) {
+      const moved = await gitRaw(mainCheckout, ["update-ref", `refs/heads/${targetBranch}`, mergeSha, baseTip]);
+      return moved.code === 0 ? { status: "merged", mergeSha, previousBaseSha: baseTip, checked } : "rebuild";
+    }
     const status = await readMainCheckoutStatus(mainCheckout, baseBranch);
-    if (!status.onBase) return waiting(mergeSha, "main-not-on-base", status.currentBranch);
     const advanced = await gitRaw(mainCheckout, ["merge", "--ff-only", mergeSha]);
     if (advanced.code !== 0) {
       return waiting(mergeSha, "local-changes", status.currentBranch, advanced.stderr.trim() || advanced.stdout.trim());
@@ -349,10 +444,10 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
       if (!("tempPath" in built)) return built;
       if (!(built.baseMoved && checkMerged)) return advance(built, false);
       // Off base: refuse now instead of running minutes of checks first.
-      const status = await readMainCheckoutStatus(mainCheckout, baseBranch);
-      if (!status.onBase) {
+      const refused = await blocked(built.mergeSha);
+      if (refused) {
         await cleanup(built);
-        return waiting(built.mergeSha, "main-not-on-base", status.currentBranch);
+        return refused;
       }
       return built;
     });
@@ -373,7 +468,7 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
     const final = await locked(() => advance(first, true));
     if (final !== "rebuild") return final;
   }
-  throw new Error(`base kept moving: the merge was rebuilt ${MAX_MERGE_BUILDS} times without advancing it`);
+  throw new Error(`${targetBranch} kept moving: the merge was rebuilt ${MAX_MERGE_BUILDS} times without advancing it`);
 }
 
 // ---- merge helpers ----
@@ -381,6 +476,7 @@ export async function mergeRun(options: MergeRunOptions): Promise<MergeResult> {
 /** Column where the path starts in a `git status --porcelain` line (two status letters and a space). */
 const PORCELAIN_PATH_OFFSET = 3;
 const WORKTREE_LIST_PREFIX = "worktree ";
+const WORKTREE_BRANCH_PREFIX = "branch ";
 
 /** Tracked files with staged or unstaged changes in a worktree, as listed by `git status --porcelain`; untracked files are not checked. */
 export async function listUncommittedChanges(worktreePath: string): Promise<string[]> {
@@ -424,20 +520,25 @@ export function removeStaleMergeWorktrees(options: MutexOption & { mainCheckout:
 
 export interface FindMergeCommitOptions extends MutexOption {
   mainCheckout: string;
-  baseBranch: string;
+  targetBranch: string;
   branch: string;
-  /** How many first-parent commits of base to search. */
+  /** How many first-parent commits of the target to search. */
   limit: number;
 }
 
 /**
- * The commit on base's first-parent line that merged the branch (its second parent is the branch tip),
- * or the branch tip when none does (a fast-forward or a rebase merged it).
+ * The commit on the target's first-parent line that merged the branch (its second parent is the branch tip),
+ * or the branch tip when none does (a fast-forward or a rebase merged it). When the branch itself no longer
+ * exists (deleted after its merge) the commit cannot be identified, so the target's current tip is returned;
+ * that is a stand-in, not the merge commit, and callers that have the merge sha recorded should use that.
  */
 export function findMergeCommit(options: FindMergeCommitOptions): Promise<string> {
-  const { mainCheckout, baseBranch, branch, limit } = options;
+  const { mainCheckout, targetBranch, branch, limit } = options;
   return withMainCheckout(mainCheckout, options.mutex, async () => {
-    const tip = (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])).trim();
+    const tipRaw = await gitRaw(mainCheckout, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+    // A branch that was already deleted after its merge cannot be matched to a merge commit; the target tip contains it.
+    if (tipRaw.code !== 0) return (await git(mainCheckout, ["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`])).trim();
+    const tip = tipRaw.stdout.trim();
     const listing = await git(mainCheckout, [
       "log",
       "--first-parent",
@@ -445,7 +546,7 @@ export function findMergeCommit(options: FindMergeCommitOptions): Promise<string
       "-n",
       String(limit),
       "--format=%H %P",
-      `refs/heads/${baseBranch}`,
+      `refs/heads/${targetBranch}`,
     ]);
     for (const line of listing.split("\n")) {
       const [sha, , secondParent] = line.trim().split(" ");
@@ -531,5 +632,38 @@ export function pruneRunWorktrees(options: PruneOptions): Promise<PrunableRun[]>
       removed.push(run);
     }
     return removed;
+  });
+}
+
+// ---- feature branch close-out ----
+
+export interface FinishFeatureBranchOptions extends MutexOption {
+  mainCheckout: string;
+  featureBranch: string;
+  /** The merge commit that took the parent run branch into the target. */
+  mergeSha: string;
+  /** Lists at most this many unmerged commits. */
+  limit: number;
+}
+
+export type FinishFeatureBranchResult =
+  | { status: "deleted" | "missing" }
+  | { status: "kept"; unmerged: string[] };
+
+/**
+ * Deletes the feature branch when its tip is an ancestor of the merge commit; otherwise keeps it and
+ * lists the commits the merge does not contain. A branch that is already gone reports "missing".
+ */
+export function finishFeatureBranch(options: FinishFeatureBranchOptions): Promise<FinishFeatureBranchResult> {
+  const { mainCheckout, featureBranch, mergeSha, limit } = options;
+  return withMainCheckout(mainCheckout, options.mutex, async () => {
+    if (!(await branchExists(mainCheckout, featureBranch))) return { status: "missing" };
+    const contained = await gitRaw(mainCheckout, ["merge-base", "--is-ancestor", `refs/heads/${featureBranch}`, mergeSha]);
+    if (contained.code === 0) {
+      await git(mainCheckout, ["branch", "-D", featureBranch]);
+      return { status: "deleted" };
+    }
+    const listing = await git(mainCheckout, ["log", "-n", String(limit), "--format=%h %s", `${mergeSha}..refs/heads/${featureBranch}`]);
+    return { status: "kept", unmerged: listing.split("\n").filter((l) => l !== "") };
   });
 }

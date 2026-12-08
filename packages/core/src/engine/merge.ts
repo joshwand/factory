@@ -20,6 +20,8 @@ export type MergeStepOutput =
   | {
       status: "merged";
       mergeSha: string;
+      /** The branch the code went to; absent in outputs saved before runs had a target. */
+      targetBranch?: string;
       closeSha: string | null;
       testsRan: boolean;
       testLog?: string;
@@ -140,15 +142,26 @@ export interface FinalSummaryInput {
   runId: number;
   branch: string;
   mergeSha: string;
+  /** The branch the merge commit went to. */
+  targetBranch: string;
   /** One entry per finished implement or fix step, oldest first. */
   work: readonly WorkSummary[];
   review: { blocking: boolean; summary: string } | undefined;
   tests: { ran: boolean; command: string | undefined; log: string | undefined };
+  /** The parent's subtasks, for a feature merge run. */
+  subtasks?: readonly { id: string; title: string }[];
+  featureBranch?: string;
+  /** What became of the feature branch: deleted, missing or kept. */
+  featureStatus?: string;
 }
 
 /** The task's final summary, assembled from what the run stored; no model writes it. */
 export function buildFinalSummary(input: FinalSummaryInput): string {
-  const lines = [`Merged by factory run ${input.runId} (branch ${input.branch}) as commit ${input.mergeSha}.`];
+  const lines = [`Merged by factory run ${input.runId} (branch ${input.branch}) into ${input.targetBranch} as commit ${input.mergeSha}.`];
+  if (input.subtasks) {
+    lines.push("", "Subtasks:", ...input.subtasks.map((t) => `- ${t.id}: ${t.title}`));
+  }
+  if (input.featureBranch && input.featureStatus) lines.push("", `Feature branch ${input.featureBranch}: ${input.featureStatus}.`);
   for (const work of input.work) {
     lines.push("");
     if (input.work.length > 1) lines.push(`Round ${work.round}:`);

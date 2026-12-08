@@ -4,10 +4,12 @@ title: Plan step and plan approval before implementation
 status: To Do
 assignee: []
 created_date: '2026-12-05T20:44:55Z'
+updated_date: '2026-12-07T06:55:53Z'
 labels:
   - engine
   - web
-dependencies: []
+dependencies:
+  - TASK-72.2
 references:
   - _memory/knowledgeBase/designs/factory-design.md
 ordinal: 62000
@@ -31,3 +33,9 @@ decision-1 (2026-12-03): handing a task to factory (Up Next, assigned @factory) 
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+2026-12-06: TASK-73 added an instruction to the implement, fix and verify prompts telling agents not to leave background commands running (NO_BACKGROUND_INSTRUCTION). The plan prompt on feature/TASK-71 needs the same instruction before TASK-71 merges.
+<!-- SECTION:NOTES:END -->
