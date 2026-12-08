@@ -35,7 +35,7 @@ import {
   type SessionRunInput,
   type SessionRunner,
 } from "../runner/types.js";
-import type { NewEvidenceResult, Project, Run, Step, Store } from "../store/index.js";
+import type { NewEvidenceResult, Project, Resume, Run, Step, Store } from "../store/index.js";
 import {
   BLOCK_NO_IMPLEMENT_SESSION,
   CONFLICT_MARKER_PATTERN,
@@ -53,7 +53,19 @@ import {
   MAX_STEP_ATTEMPTS,
   NOT_A_TRANSCRIPT,
   ABORT_ERROR_CODE,
+  AGENT_STEP_ROLES,
   APPROVE_ERROR_CODE,
+  LIMIT_EXIT_NAMES,
+  MAX_RESUME_BUDGET_USD,
+  MAX_RESUME_MINUTES,
+  MAX_RESUME_TURNS,
+  RESUME_ERROR_CODE,
+  RESUME_STATE_FOR_ROLE,
+  RUN_RESUMED_EVENT,
+  blockedResumeNote,
+  limitResumeNote,
+  resumedComment,
+  type ResumeErrorCode,
   MERGE_COMMIT_SEARCH_LIMIT,
   MERGE_DETAIL,
   MERGE_REFUSAL,
@@ -796,7 +808,11 @@ export class RunEngine {
     if (this.abort?.signal.aborted) throw new EngineAborted();
     const step = store.transaction(() => {
       this.setRunState(runId, runState);
-      return store.createStep({ runId, role, state: STEP_STATE.running, startedAt: Date.now() });
+      const resume = this.pendingResumeFor(runId, role);
+      const created = store.createStep({ runId, role, state: STEP_STATE.running, startedAt: Date.now() });
+      if (!resume) return created;
+      store.updateStep(created.id, { resumeId: resume.id });
+      return store.getStep(created.id)!;
     });
     const logger = this.options.logger;
     const logStep = (level: "info" | "error", message: string): void => {
@@ -993,6 +1009,39 @@ export class RunEngine {
     }
   }
 
+  /** The run's budget: the configured per-run budget plus what resumes added. */
+  private runBudgetUsd(run: Run, budgets: Budgets): number {
+    return budgets.perRunUsd + run.budgetExtraUsd;
+  }
+
+  /** The newest resume of the run, not yet started by a step, that resumes the given step role. */
+  private pendingResumeFor(runId: number, role: string): Resume | undefined {
+    const { store } = this.options;
+    const round = store.getRun(runId)?.round;
+    const pending = store.pendingResume(runId);
+    if (pending) return pending.role === role && pending.round === round ? pending : undefined;
+    // A resumed step interrupted by a restart reruns on the limits its resume gave.
+    const last = store.listSteps(runId, round).filter((s) => s.role === role).at(-1);
+    const resume = last?.state === STEP_STATE.interrupted && last.resumeId !== null ? store.getResume(last.resumeId) : undefined;
+    return resume?.role === role && resume.round === round ? resume : undefined;
+  }
+
+  /** Attempts of the role in the round are counted from the steps after this step id: the last resume's, or 0. */
+  private attemptBoundary(runId: number, role: string, round: number): number {
+    return (
+      this.options.store
+        .listResumes(runId)
+        .filter((r) => r.role === role && r.round === round)
+        .at(-1)?.lastStepId ?? 0
+    );
+  }
+
+  /** The prompt note for a step resumed after it blocked: its limit when a limit stopped it, else its error. */
+  private blockedResumeNoteFor(failed: Step): string {
+    const limitName = failed.exitSubtype === null ? undefined : LIMIT_EXIT_NAMES[failed.exitSubtype];
+    return limitName ? limitResumeNote(limitName) : blockedResumeNote(failed.error ?? failed.exitSubtype ?? "no reason recorded");
+  }
+
   /**
    * Runs or resumes a step whose agent may ask the operator a question (implement, fix or verify). A step
    * that already finished is not rerun. A step that asked waits for the reply and then resumes the
@@ -1026,17 +1075,23 @@ export class RunEngine {
       this.setRunState(runId, RUN_STATE.awaitingHuman);
       return false;
     }
-    const attemptsSinceAsked = previous.length - (lastAskedIndex + 1);
+    const boundary = this.attemptBoundary(runId, role, run.round);
+    const attemptsSinceAsked = previous.slice(lastAskedIndex + 1).filter((s) => s.id > boundary).length;
     if (attemptsSinceAsked >= MAX_STEP_ATTEMPTS) {
       throw new BlockRun(`${role} was interrupted ${attemptsSinceAsked} times; not rerunning`);
     }
     const interruptedBefore = last?.state === STEP_STATE.interrupted;
+    const resume = this.pendingResumeFor(runId, role);
+    const resumedFromBlock = resume !== undefined && last?.state === STEP_STATE.failed;
     const resumeSessionId =
-      last?.state === STEP_STATE.asked || interruptedBefore ? (last?.sessionId ?? lastAsked?.sessionId ?? undefined) : undefined;
+      last?.state === STEP_STATE.asked || interruptedBefore || resumedFromBlock
+        ? (last?.sessionId ?? lastAsked?.sessionId ?? undefined)
+        : undefined;
+    const blockedNote = resumedFromBlock && last ? this.blockedResumeNoteFor(last) : undefined;
 
     const budgets = { ...this.options.budgets, ...ctx.config.budgets };
-    const remainingUsd = budgets.perRunUsd - store.getRunCostUsd(runId);
-    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
+    const remainingUsd = this.runBudgetUsd(run, budgets) - store.getRunCostUsd(runId);
+    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${this.runBudgetUsd(run, budgets)} is spent`);
 
     const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
     const evidenceDir = evidenceOutputDir(this.options.factoryHome, runId, run.round);
@@ -1045,13 +1100,13 @@ export class RunEngine {
       const addendum = replyAddendum ? `\n\n${replyAddendum}` : "";
       if (reply !== undefined && last?.state === STEP_STATE.asked) return `${replyPrompt(reply)}${addendum}`;
       if (reply !== undefined && interruptedBefore) return `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}${addendum}`;
-      return fresh(interruptedBefore ? INTERRUPTED_NOTE : undefined);
+      return fresh(blockedNote ?? (interruptedBefore ? INTERRUPTED_NOTE : undefined));
     };
 
     const limits: SessionLimits = {
-      maxTurns: budgets.perStepTurns,
+      maxTurns: resume?.turns ?? budgets.perStepTurns,
       maxBudgetUsd: remainingUsd,
-      wallClockMs: minutesToMs(budgets.perStepMinutes),
+      wallClockMs: minutesToMs(resume?.minutes ?? budgets.perStepMinutes),
     };
     const outcome = await this.step(
       runId,
@@ -1188,18 +1243,22 @@ export class RunEngine {
     const round = store.getRun(runId)!.round;
     const previous = store.listSteps(runId, round).filter((s) => s.role === STEP_ROLE.review);
     if (previous.some((s) => s.state === STEP_STATE.done)) return;
-    if (previous.length >= MAX_STEP_ATTEMPTS) throw new BlockRun(`review was interrupted ${previous.length} times; not rerunning`);
+    const attempts = previous.filter((s) => s.id > this.attemptBoundary(runId, STEP_ROLE.review, round)).length;
+    if (attempts >= MAX_STEP_ATTEMPTS) throw new BlockRun(`review was interrupted ${attempts} times; not rerunning`);
     const run = store.getRun(runId)!;
+    const resume = this.pendingResumeFor(runId, STEP_ROLE.review);
+    const failedBefore = previous.at(-1)?.state === STEP_STATE.failed ? previous.at(-1) : undefined;
+    const resumedFromBlock = resume !== undefined && failedBefore !== undefined;
     const models = ctx.config.models ?? this.options.models;
     if (sameModelName(models.review, models.implement)) throw new BlockRun(REVIEW_BLOCK.sameModel(models.review));
     const budgets = { ...this.options.budgets, ...ctx.config.budgets };
-    const remainingUsd = budgets.perRunUsd - store.getRunCostUsd(runId);
-    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${budgets.perRunUsd} is spent`);
+    const remainingUsd = this.runBudgetUsd(run, budgets) - store.getRunCostUsd(runId);
+    if (remainingUsd <= 0) throw new BlockRun(`run budget of $${this.runBudgetUsd(run, budgets)} is spent`);
     const worktreePath = run.worktreePath!;
     const limits: SessionLimits = {
-      maxTurns: budgets.perStepTurns,
+      maxTurns: resume?.turns ?? budgets.perStepTurns,
       maxBudgetUsd: remainingUsd,
-      wallClockMs: minutesToMs(budgets.perStepMinutes),
+      wallClockMs: minutesToMs(resume?.minutes ?? budgets.perStepMinutes),
     };
 
     await this.step(runId, STEP_ROLE.review, RUN_STATE.review, async (step) => {
@@ -1220,8 +1279,9 @@ export class RunEngine {
           diff,
           verifyReport,
           previousReview: this.previousReview(runId, run.round),
-          resumeNote: previous.length > 0 ? INTERRUPTED_NOTE : undefined,
+          resumeNote: resumedFromBlock ? this.blockedResumeNoteFor(failedBefore) : previous.length > 0 ? INTERRUPTED_NOTE : undefined,
         }),
+        ...(resumedFromBlock && failedBefore.sessionId ? { resumeSessionId: failedBefore.sessionId } : {}),
         cwd: worktreePath,
         model: models.review,
         extraEnvAllow: ctx.config.worktree.envAllow,
@@ -1479,6 +1539,76 @@ export class RunEngine {
     const fresh = await this.abortBlocked(runId, actor, true);
     this.kick();
     return fresh!;
+  }
+
+  /**
+   * Resumes a blocked run from the step that blocked it, in its existing worktree and branch: the run goes
+   * back to that step's state and the engine is kicked, so the loop skips every finished step and reruns
+   * the blocked one. An agent step that was stopped resumes its Claude session with a note. The limits are
+   * for the resumed step only (turns, minutes) or added to the run budget (budgetUsd), and are recorded
+   * with the actor. Returns the resume record. Throws ResumeError and changes nothing then.
+   */
+  async resumeRun(runId: number, actor: string, limits: ResumeLimits = {}): Promise<Resume> {
+    const { store } = this.options;
+    if (this.stopping) throw new ResumeError(RESUME_ERROR_CODE.stopping, "the engine is shutting down");
+    validateResumeLimits(limits);
+    const resume = store.transaction(() => {
+      const run = store.getRun(runId);
+      if (!run) throw new ResumeError(RESUME_ERROR_CODE.notFound, `run ${runId} does not exist`);
+      if (run.state !== RUN_STATE.blocked) {
+        throw new ResumeError(RESUME_ERROR_CODE.notBlocked, `run ${runId} is ${run.state}, not ${RUN_STATE.blocked}`);
+      }
+      const role = this.blockedStepRole(run);
+      const state = role === undefined ? undefined : RESUME_STATE_FOR_ROLE[role];
+      if (role === undefined || state === undefined) {
+        throw new ResumeError(RESUME_ERROR_CODE.notResumable, `run ${runId} has no blocked step to resume from`);
+      }
+      if ((limits.turns !== undefined || limits.minutes !== undefined) && !AGENT_STEP_ROLES.includes(role)) {
+        throw new ResumeError(RESUME_ERROR_CODE.invalidLimit, `the ${role} step runs no agent session, so turns and minutes do not apply to it`);
+      }
+      const added = store.addResume({
+        runId,
+        role,
+        round: run.round,
+        actor,
+        turns: limits.turns ?? null,
+        minutes: limits.minutes ?? null,
+        budgetUsd: limits.budgetUsd ?? null,
+        lastStepId: store.listSteps(runId).at(-1)?.id ?? 0,
+      });
+      store.updateRun(runId, {
+        outcome: null,
+        ...(limits.budgetUsd === undefined ? {} : { budgetExtraUsd: run.budgetExtraUsd + limits.budgetUsd }),
+      });
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_RESUMED_EVENT,
+        payload: { runId, actor, step: role, round: run.round, ...limits },
+      });
+      this.setRunState(runId, state);
+      return added;
+    });
+    this.kick();
+    const run = store.getRun(runId)!;
+    try {
+      const project = store.getProject(run.projectId);
+      const ctx = project && (await this.options.resolveProject(project));
+      await ctx?.backlog.addComment(run.taskId, resumedComment(runId, actor, resume.role, describeResumeLimits(limits)), COMMENT_AUTHOR);
+    } catch (err) {
+      this.options.log?.(`could not comment the resume on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+    return resume;
+  }
+
+  /** The role of the step that blocked the run, from the run's latest blocked event. */
+  private blockedStepRole(run: Run): string | undefined {
+    const blocked = this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => e.kind === ENGINE_EVENT.blocked && (e.payload as { runId?: number }).runId === run.id)
+      .at(-1);
+    const step = (blocked?.payload as { step?: unknown } | undefined)?.step;
+    return typeof step === "string" ? step : undefined;
   }
 
   private async abortBlocked(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
@@ -2150,6 +2280,46 @@ function isEventOfRound(payload: unknown, run: Pick<Run, "id" | "round">): boole
 /** The path prefix of a round's folder inside the evidence folder, such as `round-2/`; empty for round 1. */
 function evidencePrefix(round: number): string {
   return round === FIRST_ROUND ? "" : `${roundFolderName(round)}/`;
+}
+
+/** The limits a resume can give: turns and minutes for the resumed step only, USD added to the run budget. */
+export interface ResumeLimits {
+  turns?: number;
+  minutes?: number;
+  budgetUsd?: number;
+}
+
+/** Thrown by RunEngine.resumeRun when the run cannot be resumed or a limit is invalid. */
+export class ResumeError extends Error {
+  constructor(
+    readonly code: ResumeErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ResumeError";
+  }
+}
+
+function validateResumeLimits(limits: ResumeLimits): void {
+  const check = (name: string, value: number | undefined, max: number, integer: boolean): void => {
+    if (value === undefined) return;
+    if (!Number.isFinite(value) || value <= 0 || (integer && !Number.isInteger(value)) || value > max) {
+      throw new ResumeError(RESUME_ERROR_CODE.invalidLimit, `${name} must be ${integer ? "a whole number " : "a number "}above 0 and at most ${max}`);
+    }
+  };
+  check("turns", limits.turns, MAX_RESUME_TURNS, true);
+  check("minutes", limits.minutes, MAX_RESUME_MINUTES, false);
+  check("budget", limits.budgetUsd, MAX_RESUME_BUDGET_USD, false);
+}
+
+function describeResumeLimits(limits: ResumeLimits): string {
+  return [
+    limits.turns === undefined ? "" : `${limits.turns} turns`,
+    limits.minutes === undefined ? "" : `${limits.minutes} minutes`,
+    limits.budgetUsd === undefined ? "" : `+$${limits.budgetUsd} budget`,
+  ]
+    .filter(Boolean)
+    .join(", ");
 }
 
 /** Thrown by RunEngine.abortRun and retryRun when the run cannot be aborted. */

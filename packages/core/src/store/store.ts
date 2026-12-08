@@ -46,6 +46,8 @@ export interface Run {
   outcome: string | null;
   /** The round the run is in; steps created now carry it. Starts at 1. */
   round: number;
+  /** USD added to the run budget by resumes, on top of the configured per-run budget. */
+  budgetExtraUsd: number;
 }
 
 export interface NewRun {
@@ -58,7 +60,7 @@ export interface NewRun {
   baseSha?: string;
 }
 
-export type RunPatch = Partial<Pick<Run, "state" | "branch" | "worktreePath" | "baseSha" | "targetBranch" | "outcome" | "round">>;
+export type RunPatch = Partial<Pick<Run, "state" | "branch" | "worktreePath" | "baseSha" | "targetBranch" | "outcome" | "round" | "budgetExtraUsd">>;
 
 export interface Step {
   id: number;
@@ -86,7 +88,30 @@ export interface Step {
   error: string | null;
   /** The session's apiKeySource from its system init message; null before init or for steps that start no session. */
   authSource: string | null;
+  /** The resume (limits and who gave them) this step was started by; null for a step no resume started. */
+  resumeId: number | null;
 }
+
+/** A blocked run resumed from its blocked step, with the limits the resumer gave for it. */
+export interface Resume {
+  id: number;
+  runId: number;
+  /** The role of the step that blocked and was resumed. */
+  role: string;
+  round: number;
+  actor: string;
+  /** Turn limit for the resumed step only; null keeps the configured limit. */
+  turns: number | null;
+  /** Wall-clock limit in minutes for the resumed step only; null keeps the configured limit. */
+  minutes: number | null;
+  /** USD added to the run budget; null adds nothing. */
+  budgetUsd: number | null;
+  /** The id of the run's newest step when it was resumed: attempts are counted from steps after it. */
+  lastStepId: number;
+  at: EpochMs;
+}
+
+export type NewResume = Omit<Resume, "id" | "at"> & { at?: EpochMs };
 
 export interface NewStep {
   runId: number;
@@ -260,6 +285,7 @@ const STEP_COLUMNS: Record<keyof StepPatch, string> = {
   exitSubtype: "exit_subtype",
   error: "error",
   authSource: "auth_source",
+  resumeId: "resume_id",
 };
 
 const RUN_COLUMNS: Record<keyof RunPatch, string> = {
@@ -270,6 +296,7 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   targetBranch: "target_branch",
   outcome: "outcome",
   round: "round",
+  budgetExtraUsd: "budget_extra_usd",
 };
 
 const json = (v: unknown): string => JSON.stringify(v ?? null);
@@ -312,6 +339,22 @@ function toRun(r: Row): Run {
     updatedAt: r.updated_at as number,
     outcome: r.outcome as string | null,
     round: r.round as number,
+    budgetExtraUsd: r.budget_extra_usd as number,
+  };
+}
+
+function toResume(r: Row): Resume {
+  return {
+    id: r.id as number,
+    runId: r.run_id as number,
+    role: r.role as string,
+    round: r.round as number,
+    actor: r.actor as string,
+    turns: r.turns as number | null,
+    minutes: r.minutes as number | null,
+    budgetUsd: r.budget_usd as number | null,
+    lastStepId: r.last_step_id as number,
+    at: r.at as number,
   };
 }
 
@@ -341,6 +384,7 @@ function toStep(r: Row): Step {
     exitSubtype: r.exit_subtype as string | null,
     error: r.error as string | null,
     authSource: r.auth_source as string | null,
+    resumeId: r.resume_id as number | null,
   };
 }
 
@@ -899,6 +943,49 @@ export class Store {
 
   setFindingStatus(id: number, status: FindingStatus): void {
     this.run("UPDATE review_findings SET status = ? WHERE id = ?", status, id);
+  }
+
+  // Resumes
+
+  /** Records a resume of a blocked run. */
+  addResume(input: NewResume): Resume {
+    const id = this.run(
+      `INSERT INTO resumes (run_id, role, round, actor, turns, minutes, budget_usd, last_step_id, at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      input.runId,
+      input.role,
+      input.round,
+      input.actor,
+      input.turns,
+      input.minutes,
+      input.budgetUsd,
+      input.lastStepId,
+      input.at ?? this.now(),
+    );
+    const run = this.get("SELECT project_id, task_id FROM runs WHERE id = ?", input.runId);
+    if (run) this.emitChange(this.runChange({ id: input.runId, projectId: run.project_id as number, taskId: run.task_id as string }));
+    return toResume(this.get("SELECT * FROM resumes WHERE id = ?", id)!);
+  }
+
+  getResume(id: number): Resume | undefined {
+    const r = this.get("SELECT * FROM resumes WHERE id = ?", id);
+    return r && toResume(r);
+  }
+
+  /** A run's resumes, oldest first. */
+  listResumes(runId: number): Resume[] {
+    return this.all("SELECT * FROM resumes WHERE run_id = ? ORDER BY id", runId).map(toResume);
+  }
+
+  /**
+   * The run's newest resume when no step has started it yet, or undefined. Only the newest counts: an
+   * older resume that blocked before its step was created is superseded and never applies later.
+   */
+  pendingResume(runId: number): Resume | undefined {
+    const newest = this.listResumes(runId).at(-1);
+    if (!newest) return undefined;
+    const used = this.get("SELECT 1 AS n FROM steps WHERE run_id = ? AND resume_id = ? LIMIT 1", runId, newest.id);
+    return used ? undefined : newest;
   }
 
   // Decisions

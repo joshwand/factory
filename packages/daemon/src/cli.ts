@@ -16,6 +16,16 @@ import {
   DEFAULT_APPROVE_WAIT_TIMEOUT_MS,
   runApproveCommand,
 } from "./approve.js";
+import {
+  RESUME_BUDGET_FLAG,
+  RESUME_COMMAND_NAME,
+  RESUME_MINUTES_FLAG,
+  RESUME_PROJECT_FLAG,
+  RESUME_RUN_FLAG,
+  RESUME_TURNS_FLAG,
+  ResumeCommandError,
+  runResumeCommand,
+} from "./resume.js";
 import { REPLY_COMMAND_NAME, ReplyCommandError, runReplyCommand } from "./reply.js";
 import {
   DEFAULT_RESTART_WAIT_TIMEOUT_MS,
@@ -42,6 +52,10 @@ const USAGE = `usage: factory <command>
                                 approve an awaiting-human run and wait for the merge (--${APPROVE_NO_WAIT_FLAG}
                                 returns once merging starts; default timeout ${formatDuration(DEFAULT_APPROVE_WAIT_TIMEOUT_MS)});
                                 exits non-zero when the merge is refused
+  ${RESUME_COMMAND_NAME} <task-id> [--${RESUME_RUN_FLAG} N] [--${RESUME_PROJECT_FLAG} slug] [--${RESUME_TURNS_FLAG} N] [--${RESUME_MINUTES_FLAG} N] [--${RESUME_BUDGET_FLAG} USD]
+                                resume the task's blocked run from the step that blocked it, in its
+                                worktree (--${RESUME_TURNS_FLAG} and --${RESUME_MINUTES_FLAG} apply to that step only, --${RESUME_BUDGET_FLAG}
+                                adds to the run budget; --${RESUME_RUN_FLAG} picks the run number)
   projects add <path>           add a project to config.yml
   projects list                 list configured projects
   projects remove <path>        remove a project from config.yml
@@ -183,6 +197,36 @@ async function main(argv: string[]): Promise<void> {
         process.stdout.write(`${text}\n`);
       } catch (err) {
         if (err instanceof ApproveCommandError) fail(err.message);
+        throw err;
+      }
+      return;
+    }
+    case RESUME_COMMAND_NAME: {
+      const args = [sub, ...rest].filter((a): a is string => a !== undefined);
+      const { values, positionals } = parseCommandArgs({
+        args,
+        allowPositionals: true,
+        options: {
+          [RESUME_RUN_FLAG]: { type: "string" },
+          [RESUME_PROJECT_FLAG]: { type: "string" },
+          [RESUME_TURNS_FLAG]: { type: "string" },
+          [RESUME_MINUTES_FLAG]: { type: "string" },
+          [RESUME_BUDGET_FLAG]: { type: "string" },
+        },
+      });
+      try {
+        const line = await runResumeCommand({
+          home,
+          args: positionals,
+          ...(values[RESUME_RUN_FLAG] === undefined ? {} : { runNumber: values[RESUME_RUN_FLAG] }),
+          ...(values[RESUME_PROJECT_FLAG] === undefined ? {} : { project: values[RESUME_PROJECT_FLAG] }),
+          ...(values[RESUME_TURNS_FLAG] === undefined ? {} : { turns: values[RESUME_TURNS_FLAG] }),
+          ...(values[RESUME_MINUTES_FLAG] === undefined ? {} : { minutes: values[RESUME_MINUTES_FLAG] }),
+          ...(values[RESUME_BUDGET_FLAG] === undefined ? {} : { budget: values[RESUME_BUDGET_FLAG] }),
+        });
+        process.stdout.write(`${line}\n`);
+      } catch (err) {
+        if (err instanceof ResumeCommandError) fail(err.message);
         throw err;
       }
       return;
