@@ -76,8 +76,8 @@ export async function postReply(runId: number, text: string, fetcher: Fetcher = 
   throw new ApiError(message, response.status, code);
 }
 
-/** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort and retry for a blocked run, approve for an awaiting-human one. */
-export type RunAction = "abort" | "retry" | "approve";
+/** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort and retry for a blocked run, approve for an awaiting-human one, approve-plan (and abort) for an awaiting-plan one. */
+export type RunAction = "abort" | "retry" | "approve" | "approve-plan";
 
 /**
  * Aborts or retries a blocked run, or approves an awaiting-human one. Resolves with the old run's response (and, for a retry, the new

@@ -17,6 +17,15 @@ export const TERMINAL_STATES: readonly string[] = [DONE_STATE, "aborted"];
 export const MERGING_STATE = "merging";
 /** Run state in which the human can approve. */
 export const AWAITING_HUMAN_STATE = "awaiting-human";
+/** Run state in which the human can approve the plan. */
+export const AWAITING_PLAN_STATE = "awaiting-plan";
+/** What the board card and the Needs you strip call a run that waits for the human, by run state; other states show as they are. */
+export const STATE_LABELS: Readonly<Record<string, string>> = {
+  [AWAITING_HUMAN_STATE]: "Ready for review",
+  [AWAITING_PLAN_STATE]: "Plan to approve",
+};
+/** Error codes of a refused plan approval (packages/core/src/engine/constants.ts, APPROVE_PLAN_ERROR_CODE). */
+export const APPROVE_PLAN_NOT_AWAITING_CODE = "not-awaiting-plan";
 /** Role of the step that merges an approved run (packages/core/src/engine/constants.ts, STEP_ROLE.merge). */
 export const MERGE_STEP_ROLE = "merge";
 /** State of a finished step (packages/core/src/engine/constants.ts, STEP_STATE.done). */
@@ -28,6 +37,12 @@ export const APPROVE_OPEN_QUESTION_CODE = "open-question";
 /** True when Approve is offered: the run awaits the human and no operator question is open. */
 export const canApprove = (run: { state: string; openQuestion?: boolean }): boolean =>
   run.state === AWAITING_HUMAN_STATE && run.openQuestion !== true;
+
+/** True when Approve plan is offered: the run waits for its plan to be approved. */
+export const canApprovePlan = (run: { state: string }): boolean => run.state === AWAITING_PLAN_STATE;
+
+/** The label shown for a run state on cards and in the Needs you strip. */
+export const stateLabel = (state: string): string => STATE_LABELS[state] ?? state;
 
 export const needsHuman = (state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
 export const isActive = (state: string): boolean => !TERMINAL_STATES.includes(state);

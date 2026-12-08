@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -62,7 +63,23 @@ export const planOutputSchema = z
 export type PlanOutput = z.infer<typeof planOutputSchema>;
 
 /** What factory stores on the plan step: the agent's output plus the context paths that are not in the worktree. */
-export type PlanStepOutput = PlanOutput & { missingContext: string[] };
+export type PlanStepOutput = PlanOutput & { missingContext: string[]; taskDigest?: string };
+
+/** The task fields a plan is made from; the run's status, assignees and comments are left out because factory itself changes them. */
+type PlanTaskFields = Pick<TaskDetail, "title" | "description" | "acceptanceCriteria" | "definitionOfDone" | "references" | "implementationPlan">;
+
+/** A hash of the task fields a plan depends on; a different hash later means the task changed after the plan was made. */
+export function taskPlanDigest(task: PlanTaskFields): string {
+  const fields = {
+    title: task.title,
+    description: task.description ?? "",
+    acceptanceCriteria: task.acceptanceCriteria.map((c) => c.text),
+    definitionOfDone: task.definitionOfDone.map((c) => c.text),
+    references: task.references,
+    implementationPlan: task.implementationPlan?.trim() ?? "",
+  };
+  return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+}
 
 /** The stored form read back from the store; it trusts what factory itself wrote. */
 export const planStepOutputSchema = z.object({
@@ -72,6 +89,7 @@ export const planStepOutputSchema = z.object({
   contextEmptyReason: z.string().optional(),
   existingPlan: z.object({ verdict: z.enum([PLAN_VERDICT.none, PLAN_VERDICT.sufficient, PLAN_VERDICT.insufficient]), reason: z.string() }),
   missingContext: z.array(z.string()),
+  taskDigest: z.string().optional(),
 });
 
 /**

@@ -86,7 +86,26 @@ claims then implements. A question asked during plan puts the run in `awaiting-h
 while a plan waiting for approval shows `awaiting-plan` with `openQuestion: false`; `RunEngine.reply` on an
 `awaiting-plan` run refuses with `not-waiting` and a message naming plan approval. The web app counts
 `awaiting-plan` as needing the human. A blocked run's comment (`blockedComment`) already names the executor
-and run, which covers blocks before the claim. Plan approval is described under "Plan approval" below; the web view of the plan is a separate task.
+and run, which covers blocks before the claim. Plan approval is described under "Plan approval" below; the web view of the plan is under "Plan view".
+
+**Plan view** (TASK-71.3, decision-1): the plan step saves `taskDigest` with its output (`taskPlanDigest` in
+`engine/plan.ts`: a sha256 of the task's title, description, acceptance criteria and definition of done texts,
+references and implementation plan; status, assignees and comments are left out because factory writes them).
+`GET /api/runs/:id` returns `plan` (the stored output without the digest, plus `taskChanged`) for any run with a
+finished plan step, else null. `taskChanged` is computed only while the run is `awaiting-plan`: the daemon's
+task reader (`createTaskDetailReader`) returns a `planDigest` of the task as it is now, and the run detail
+compares it with the stored one; it is null when the task cannot be read or the plan predates the digest
+(`/tasks/:id` strips `planDigest` from `detail`). The web task page shows, for an `awaiting-plan` run,
+a "Plan to approve" section (`PlanReview.tsx`: the agent's verdict on the existing plan with its reason, or a
+message that the task had no plan; the implementation plan and verification plan as preformatted text; the
+context list with a "missing" chip on paths in `missingContext`; a notice when `taskChanged` is true) and
+`PlanActions` in the Run section: Approve plan (first click shows Confirm approve plan and Cancel, as Approve
+does) posts `/approve-plan`, Abort posts `/abort`; each shows its outcome or the message for the error code
+(`not-awaiting-plan` and `not-blocked` read as no longer waiting for plan approval). The merge Approve and
+Retry never show for `awaiting-plan` (`canApprove` needs `awaiting-human`; Retry is blocked-only). `stateLabel`
+(`lib/runs.ts`) is what the board card and the Needs you strip print: `awaiting-plan` is "Plan to approve",
+`awaiting-human` is "Ready for review", other states show as they are; the Runs view still prints the raw state.
+A question asked during plan shows as `awaiting-human` with an open question, so the task page shows the reply form.
 
 **Plan approval** (TASK-71.2, decision-1): `RunEngine.approvePlan(runId, actor)` accepts only an
 `awaiting-plan` run (`ApprovePlanError` codes `not-found`, `not-awaiting-plan`, `stopping`). In one

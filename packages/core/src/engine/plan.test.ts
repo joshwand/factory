@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { labelPreviousRunPlans, mergeRunPlan } from "../backlog/plan.js";
-import { buildPlanPrompt, isWorktreeRelativePath, missingContextPaths, planOutputSchema } from "./plan.js";
+import { buildPlanPrompt, isWorktreeRelativePath, missingContextPaths, planOutputSchema, taskPlanDigest } from "./plan.js";
 
 const validPlan = {
   implementationPlan: "1. change it",
@@ -112,5 +112,37 @@ describe("buildPlanPrompt", () => {
     expect(prompt).toContain("## Previous run 2: plan written by an earlier factory run");
     expect(prompt).not.toContain("## Run 2 verification plan");
     expect(prompt).toContain("Judge whether this plan is enough for this run");
+  });
+});
+
+describe("taskPlanDigest", () => {
+  const base = {
+    title: "Do it",
+    description: "why",
+    acceptanceCriteria: [{ text: "a" }],
+    definitionOfDone: [{ text: "d" }],
+    references: ["r"],
+    implementationPlan: "plan",
+  };
+
+  it("is stable for the same fields and ignores a checked box and surrounding plan whitespace", () => {
+    expect(taskPlanDigest({ ...base, acceptanceCriteria: [{ text: "a", checked: true }], implementationPlan: "plan\n" })).toBe(taskPlanDigest(base));
+  });
+
+  it.each([
+    ["title", { title: "Do more" }],
+    ["description", { description: "other" }],
+    ["acceptance criteria", { acceptanceCriteria: [{ text: "a" }, { text: "b" }] }],
+    ["definition of done", { definitionOfDone: [] }],
+    ["references", { references: [] }],
+    ["implementation plan", { implementationPlan: "new plan" }],
+  ])("changes when the %s changes", (_name, change) => {
+    expect(taskPlanDigest({ ...base, ...change })).not.toBe(taskPlanDigest(base));
+  });
+
+  it("treats a missing description and plan as empty", () => {
+    expect(taskPlanDigest({ ...base, description: null, implementationPlan: undefined })).toBe(
+      taskPlanDigest({ ...base, description: "", implementationPlan: "" }),
+    );
   });
 });
