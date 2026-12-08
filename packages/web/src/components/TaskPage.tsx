@@ -5,10 +5,11 @@ import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
-import { DONE_STATE } from "../lib/runs.js";
+import { AWAITING_PLAN_STATE, DONE_STATE } from "../lib/runs.js";
 import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
+import { PLAN_HEADING, PlanActions, PlanView } from "./PlanReview.js";
 import { ArtifactViewer } from "./ArtifactViewer.js";
 import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionHistory, QuestionList, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
 import { DiffView } from "./DiffView.js";
@@ -188,11 +189,18 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {shown === undefined ? <p className="muted">{NO_RUNS_MESSAGE}</p> : <RunFacts run={runData.kind === "ready" ? runData.data.run : shown} now={now} steps={runData.kind === "ready" ? runData.data.steps : undefined} />}
         {shownRun !== undefined ? <BlockedActions runId={shownRun.id} state={shownRun.state} reason={shownRun.outcome} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <ApproveAction runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
+        {shownRun !== undefined ? <PlanActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <MergeStatus state={shownRun.state} merge={runData.kind === "ready" ? runData.data.merge : undefined} steps={runData.kind === "ready" ? runData.data.steps : undefined} testLogHref={artifactHref} /> : null}
         {task.refreshError !== undefined ? <p className="error">Could not refresh the task: {task.refreshError}</p> : null}
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
       </section>
+      {shownRun?.state === AWAITING_PLAN_STATE && runData.kind === "ready" && runData.data.run.id === shown?.id && runData.data.plan ? (
+        <section className="task-section">
+          <h3>{PLAN_HEADING}</h3>
+          <PlanView plan={runData.data.plan} />
+        </section>
+      ) : null}
       {runData.kind === "ready" && shownRunQuestions(shown?.id, runData.data).length > 0 ? (
         <section className="task-section">
           <QuestionList key={runData.data.run.id} onReplied={onReplied} runId={runData.data.run.id} runState={runData.data.run.state} questions={shownRunQuestions(shown?.id, runData.data)} />

@@ -4,7 +4,7 @@ import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
 import { RUN_STATES, type RunSummary } from "./types.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
-import { canApprove, filterRuns, isActive, needsHuman, needsYou, sortRuns } from "./runs.js";
+import { canApprove, canApprovePlan, filterRuns, isActive, needsHuman, needsYou, sortRuns, stateLabel } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
@@ -343,5 +343,19 @@ describe("event stream reconnect", () => {
     sources[2]!.fire("error");
     expect(timeouts).toEqual([2000, 4000, 2000]);
     expect(events).toContain("open");
+  });
+});
+
+describe("stateLabel", () => {
+  it("names the two waiting states for the human and leaves other states as they are", () => {
+    expect(stateLabel("awaiting-plan")).toBe("Plan to approve");
+    expect(stateLabel("awaiting-human")).toBe("Ready for review");
+    expect(stateLabel("blocked")).toBe("blocked");
+    expect(stateLabel("implement")).toBe("implement");
+  });
+
+  it("offers plan approval only to awaiting-plan runs", () => {
+    expect(canApprovePlan({ state: "awaiting-plan" })).toBe(true);
+    expect(canApprovePlan({ state: "awaiting-human" })).toBe(false);
   });
 });

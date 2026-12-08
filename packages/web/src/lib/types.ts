@@ -196,9 +196,25 @@ export type MergeOutput =
   | { status: "merged"; mergeSha: string; closeSha: string | null; testsRan: boolean; testLog?: string; closeOutProblems?: string[] }
   | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
 
+/** The plan the plan step made, as GET /api/runs/:id returns it. */
+export interface PlanDetail {
+  implementationPlan: string;
+  verificationPlan: string;
+  context: { path: string; why: string }[];
+  contextEmptyReason?: string;
+  /** The agent's verdict on the task's existing implementation plan. */
+  existingPlan: { verdict: "none" | "sufficient" | "insufficient"; reason: string };
+  /** Context paths that were not in the run worktree when the plan was made. */
+  missingContext: string[];
+  /** True when the task differs from what the plan was made from; null when that is unknown. Only set while the run waits for plan approval. */
+  taskChanged: boolean | null;
+}
+
 /** Response of GET /api/runs/:id. */
 export interface RunResponse {
   run: RunSummary;
+  /** The finished plan step's output; null when the run has none, absent when the daemon predates the field. */
+  plan?: PlanDetail | null;
   /** The latest merge step output; null before any merge attempt, absent when the daemon predates the field. */
   merge?: MergeOutput | null;
   steps: StepRecord[];
