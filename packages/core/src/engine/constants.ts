@@ -173,6 +173,13 @@ export type ApprovePlanErrorCode = (typeof APPROVE_PLAN_ERROR_CODE)[keyof typeof
 /** Event kind appended when an awaiting-plan run's plan is approved. */
 export const RUN_PLAN_APPROVED_EVENT = "run.planApproved";
 
+/**
+ * Event kind appended when a run's plan step first starts. Its payload records whether the task was already in the
+ * active status then (a retried run's task is), because an active task only counts as approving the plan when
+ * the operator moved it there after planning began.
+ */
+export const RUN_PLAN_STARTED_EVENT = "run.planStarted";
+
 /** The actor recorded when the operator approves a plan by moving the task to the active status in Backlog. */
 export const BACKLOG_ACTOR = "backlog";
 
@@ -323,11 +330,11 @@ export const abortedComment = (runId: number, actor: string): string =>
 export const retriedComment = (runId: number, actor: string, newRunNumber: number): string =>
   `executor: factory\nrun: ${runId}\naborted by: ${actor}\nretry: run ${newRunNumber} queued`;
 
-/** Decision comment recording who aborted a run. */
 /** Comment on the task saying an awaiting-plan run was aborted; the task stays in its ready status. */
 export const planAbortedComment = (runId: number, actor: string): string =>
   `executor: factory\nrun: ${runId}\nplan: aborted by ${actor}`;
 
+/** Decision comment recording who aborted a run. */
 export const abortDecisionComment = (actor: string): string => `aborted by ${actor}`;
 
 /** exitSubtype of a session whose structured final output could not be produced. */

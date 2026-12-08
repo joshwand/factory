@@ -15,6 +15,8 @@ export const RUN_QUEUED_EVENT = "trigger.queued";
 export const QUEUED_RUN_STATE = "queued";
 export const AWAITING_HUMAN_RUN_STATE = "awaiting-human";
 export const AWAITING_PLAN_RUN_STATE = "awaiting-plan";
+/** Event kind the engine appends when a run starts planning (engine/constants.ts, RUN_PLAN_STARTED_EVENT). */
+const PLAN_STARTED_EVENT_KIND = "run.planStarted";
 /** Run states that wait on the operator and are closed when their task moves to done outside factory. */
 const CLOSABLE_WAITING_RUN_STATES: readonly string[] = [AWAITING_HUMAN_RUN_STATE, AWAITING_PLAN_RUN_STATE];
 export const DONE_RUN_STATE = "done";
@@ -106,7 +108,11 @@ function runsApprovedByHand(store: Store, projectId: number, config: ProjectConf
   for (const task of tasks) {
     if (task.status !== config.statusMap.active) continue;
     const run = store.getOpenRun(projectId, task.id);
-    if (run?.state === AWAITING_PLAN_RUN_STATE) runs.push(run);
+    if (run?.state !== AWAITING_PLAN_RUN_STATE) continue;
+    const started = store.listEvents({ projectId, taskId: task.id }).filter((e) => e.kind === PLAN_STARTED_EVENT_KIND && (e.payload as { runId?: number }).runId === run.id);
+    // A task that was already active when planning began (a retried run) is not a hand approval.
+    if ((started.at(-1)?.payload as { taskActive?: boolean } | undefined)?.taskActive === true) continue;
+    runs.push(run);
   }
   return runs;
 }

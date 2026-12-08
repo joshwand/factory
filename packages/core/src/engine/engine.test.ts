@@ -3491,6 +3491,18 @@ describe("sync step", () => {
       expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === "run.featureBranchFinished")).toBe(true);
     });
 
+    it("runs no plan step for a parent's feature merge run started by the trigger", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      const run = queueUnclaimed("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.planInputs).toHaveLength(0);
+      expect(rolesOf(run.id, 1)).toEqual(["worktree", "prepare", "claim", "sync", "verify", "review", "evidence"]);
+    });
+
     it("starts a fresh fix session with the conflict text, the parent task and the subtasks", async () => {
       backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
       await makeFeature("shared.txt", "theirs\n");
@@ -4131,16 +4143,30 @@ describe("approvePlan", () => {
     expect(backlog.comments.some((c) => c.text.includes("starting: implement"))).toBe(true);
   });
 
-  it("approves by itself, as backlog, when the task was moved to the active status before the run reached awaiting-plan", async () => {
+  it("approves by itself, as backlog, when the task was moved to the active status while the plan was being made", async () => {
     const run = queueUnclaimed("TASK-A4");
-    backlog.taskStatus = TEST_STATUSES.active;
-    const eng = engine(new FakeRunner());
+    const eng = engine(
+      new FakeRunner(undefined, undefined, undefined, undefined, () => {
+        backlog.taskStatus = TEST_STATUSES.active;
+        return planResult();
+      }),
+    );
     const first = await eng.processNext();
     expect(first!.state).toBe(RUN_STATE.claimed);
     expect(store.listDecisions(run.id)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by backlog" }]);
     const finished = await eng.processNext();
     expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.review]);
+  });
+
+  it("does not approve the plan of a retried run whose task is still in the active status", async () => {
+    const run = queueUnclaimed("TASK-A6");
+    backlog.taskStatus = TEST_STATUSES.active;
+    const eng = engine(new FakeRunner());
+    const first = await eng.processNext();
+    expect(first!.state).toBe(RUN_STATE.awaitingPlan);
+    expect(store.listDecisions(run.id)).toEqual([]);
+    expect(store.listSteps(run.id).some((s) => s.role === "claim")).toBe(false);
   });
 
   it("refuses an unknown run, a run in another state and a stopping engine, and changes nothing", async () => {

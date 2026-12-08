@@ -63,6 +63,7 @@ import {
   APPROVE_PLAN_ERROR_CODE,
   BACKLOG_ACTOR,
   RUN_PLAN_APPROVED_EVENT,
+  RUN_PLAN_STARTED_EVENT,
   approvePlanDecisionComment,
   approvedPlanText,
   missingContextNotes,
@@ -531,7 +532,8 @@ export class RunEngine {
       }
       // A run that was claimed before the plan step existed has no plan step; every other run plans first and then
       // waits for approval (awaiting-plan). The engine only sees such a run again once something outside it has moved the run on.
-      if (setup && !done(STEP_ROLE.claim)) {
+      // A parent's feature merge run has no plan to approve; it is claimed straight away.
+      if (setup && !done(STEP_ROLE.claim) && !store.getRun(initial.id)!.featureBranch) {
         currentStep = STEP_ROLE.plan;
         if (!(await this.plan(initial.id, ctx))) return;
         if (store.getRun(initial.id)!.state === RUN_STATE.plan) {
@@ -972,6 +974,14 @@ export class RunEngine {
       runState: RUN_STATE.plan,
       session: async (step, s) => {
         const run = store.getRun(runId)!;
+        if (!this.runEvent(run, RUN_PLAN_STARTED_EVENT)) {
+          store.appendEvent({
+            projectId: run.projectId,
+            taskId: run.taskId,
+            kind: RUN_PLAN_STARTED_EVENT,
+            payload: { runId, taskActive: await this.taskIsActive(run.taskId, ctx) },
+          });
+        }
         const models = ctx.config.models ?? this.options.models;
         const model = models.plan ?? models.implement;
         store.updateStep(step.id, { model });
@@ -1015,7 +1025,9 @@ export class RunEngine {
       this.options.log?.(`could not comment the waiting plan on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
     // The operator may have moved the task to the active status while the plan was being made; that move approves the plan.
-    if (await this.taskIsActive(run.taskId, ctx)) {
+    // A task that was already active when planning began (a retried run) does not approve it.
+    const activeAtStart = this.runEvent(run, RUN_PLAN_STARTED_EVENT)?.payload.taskActive === true;
+    if (!activeAtStart && (await this.taskIsActive(run.taskId, ctx))) {
       try {
         await this.approvePlan(runId, BACKLOG_ACTOR);
       } catch (err) {

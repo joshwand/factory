@@ -170,7 +170,7 @@ to the active status, actor `backlog`: `applyTaskList` returns `planApprovals` (
 whose task is in the active status, found on every evaluation) and `ProjectWatcher` passes each to
 `onPlanApprovedByHand`, which factoryd wires to `approvePlan(run.id, "backlog")` (a `not-awaiting-plan` refusal
 from a repeat emission is ignored); when the move came before the run parked, `parkForPlanApproval` reads the
-task status and approves itself. The claim step runs after approval: it writes the approved plan with
+task status and approves itself. A task already in the active status when planning began (a retried run, whose task stayed In Progress) does not count: the plan step appends a `run.planStarted` event with `taskActive`, and both `parkForPlanApproval` and `runsApprovedByHand` skip a run whose event says true, so that run waits for the web app or `factory approve`. A parent's feature merge run (`run.featureBranch`) has no plan step and no base-sync; it is claimed at once. The claim step runs after approval: it writes the approved plan with
 `mergePlan` (implementation and verification plan under `### ` headings in the run's marked section; a rerun
 after a crash replaces it, a write held while main is off base is replayed), sets the active status only when
 the task is not already in it and comments `starting: implement`. Then a `base-sync` step (role
