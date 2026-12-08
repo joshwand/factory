@@ -410,6 +410,7 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   branch when its tip is in the merge. A conflict or blocking review in that run starts a fix
   round whose fix session starts fresh, since there is no implement session to resume.
   As built in TASK-72.2: the wait is the hold kind `subtasks-open`, the run is marked by `runs.feature_branch`, a feature branch that does not exist makes the run start from the target tip, a kept feature branch is reported in the merged task comment, and `findMergeCommit` returns the target tip for a deleted branch.
+  A parent whose subtasks are all archived still gets a feature merge run when `feature/<id>` exists (the engine checks the branch as well as the subtask list); the final summary lists only subtasks still listed.
   Membership comes from the Backlog parent link only; the plan step does not choose a branch.
 - **Operator questions**: any agent step can stop and ask the operator a
   question or raise an issue (user requirement, 2026-11-28), through a small

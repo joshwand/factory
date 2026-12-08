@@ -110,7 +110,7 @@ async function realpathOrSelf(p: string): Promise<string> {
   return realpath(p).catch(() => p);
 }
 
-async function branchExists(mainCheckout: string, branch: string): Promise<boolean> {
+export async function branchExists(mainCheckout: string, branch: string): Promise<boolean> {
   return (await gitRaw(mainCheckout, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).code === 0;
 }
 
@@ -528,7 +528,9 @@ export interface FindMergeCommitOptions extends MutexOption {
 
 /**
  * The commit on the target's first-parent line that merged the branch (its second parent is the branch tip),
- * or the branch tip when none does (a fast-forward or a rebase merged it).
+ * or the branch tip when none does (a fast-forward or a rebase merged it). When the branch itself no longer
+ * exists (deleted after its merge) the commit cannot be identified, so the target's current tip is returned;
+ * that is a stand-in, not the merge commit, and callers that have the merge sha recorded should use that.
  */
 export function findMergeCommit(options: FindMergeCommitOptions): Promise<string> {
   const { mainCheckout, targetBranch, branch, limit } = options;

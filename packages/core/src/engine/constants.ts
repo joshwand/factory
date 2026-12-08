@@ -446,7 +446,9 @@ export const FEATURE_UNMERGED_LIST_LIMIT = 20;
 export const featureBranchComment = (featureBranch: string, outcome: { status: string; unmerged?: readonly string[] }): string =>
   outcome.status === "kept"
     ? `feature branch ${featureBranch} kept: its tip is not in the merge; commits not merged:\n${(outcome.unmerged ?? []).map((l) => `- ${l}`).join("\n")}`
-    : `feature branch ${featureBranch} deleted`;
+    : outcome.status === "missing"
+      ? `feature branch ${featureBranch} was already gone`
+      : `feature branch ${featureBranch} deleted`;
 /** Error codes of RunEngine.resumeRun. */
 export const RESUME_ERROR_CODE = {
   notFound: "not-found",

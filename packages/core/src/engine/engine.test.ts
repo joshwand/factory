@@ -3532,6 +3532,52 @@ describe("sync step", () => {
       expect(await gitOut(repo, ["branch", "--list", FEATURE])).toContain(FEATURE);
       expect(backlog.comments.at(-1)!.text).toContain("kept");
       expect(backlog.comments.at(-1)!.text).toContain("late.txt");
+      expect(backlog.comments.at(-1)!.text).not.toContain("sub.txt");
+    });
+
+    it("gives a parent whose subtasks are all archived a feature merge run when its feature branch exists", async () => {
+      await makeFeature();
+      queue("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(finished!.featureBranch).toBe(FEATURE);
+      expect(runner.inputs).toHaveLength(0);
+      expect(await readFile(join(finished!.worktreePath!, "sub.txt"), "utf8")).toBe("sub\n");
+    });
+
+    it("starts a fresh fix session with the review text when the review blocks", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      queue("TASK-P");
+      let reviews = 0;
+      const runner = new FakeRunner(undefined, undefined, () => (++reviews === 1 ? okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review\nBlocking finding B.", blocking: true, summary: "B" } } }) : cleanReviewResult()), () => fixResult());
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.fixInputs).toHaveLength(1);
+      expect(runner.fixInputs[0]!.resumeSessionId).toBeUndefined();
+      expect(runner.fixInputs[0]!.prompt).toContain("TASK-P.1: Title TASK-P.1");
+      expect(runner.fixInputs[0]!.prompt).toContain("Do the thing");
+    });
+
+    it("does not delete the feature branch again when a restart finds the close-out event", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      const run = queue("TASK-P");
+      await engine(new FakeRunner()).processNext();
+      const done = await approve(run.id);
+      expect(done.state).toBe(RUN_STATE.done);
+      const events = () => store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.featureBranchFinished").length;
+      expect(events()).toBe(1);
+      // A branch recreated after the close-out stays: the stored event, not the branch, decides.
+      await gitIn(repo, "branch", FEATURE);
+      store.updateRun(run.id, { state: RUN_STATE.merging });
+      const e = engine(new FakeRunner());
+      e.start();
+      e.kick();
+      await e.idle();
+      await e.stop();
+      expect(events()).toBe(1);
+      expect(await gitOut(repo, ["branch", "--list", FEATURE])).toContain(FEATURE);
     });
 
     it("runs a parent with the opt-out label as an ordinary task", async () => {

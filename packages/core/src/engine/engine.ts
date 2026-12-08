@@ -6,7 +6,7 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import { DEFAULT_CONCURRENCY_LIMIT, DEFAULT_PROJECT_CONCURRENCY_LIMIT, sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
 import { git } from "../git/exec.js";
-import { finishFeatureBranch } from "../git/worktrees.js";
+import { branchExists, finishFeatureBranch } from "../git/worktrees.js";
 import { featureBranchName, resolveTargetBranch } from "./target-branch.js";
 import type { FeatureMergeContext } from "./feature-merge.js";
 import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
@@ -600,7 +600,9 @@ export class RunEngine {
   /** Whether the task is a parent that gets a feature merge run: it has subtasks and not the opt-out label. */
   private async isFeatureParent(taskId: string, ctx: EngineProject): Promise<boolean> {
     if ((await ctx.backlog.getTask(taskId)).labels.includes(ctx.config.featureBranch.optOutLabel)) return false;
-    return (await this.subtasksOf(taskId, ctx)).length > 0;
+    if ((await this.subtasksOf(taskId, ctx)).length > 0) return true;
+    // Archived subtasks are not listed, but the work they merged is still on the feature branch.
+    return branchExists(ctx.path, featureBranchName(taskId));
   }
 
   /** What the sessions of a feature merge run are told about the parent task and its subtasks; undefined for any other run. */
