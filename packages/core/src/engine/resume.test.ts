@@ -37,10 +37,15 @@ type Behavior = (input: SessionRunInput, call: number) => SessionResult;
 
 /** A runner whose sessions per step role follow the given behaviors and record their inputs. */
 class ScriptedRunner implements SessionRunner {
-  inputs: Record<string, SessionRunInput[]> = { implement: [], fix: [], verify: [], review: [] };
+  inputs: { implement: SessionRunInput[]; fix: SessionRunInput[]; verify: SessionRunInput[]; review: SessionRunInput[] } = {
+    implement: [],
+    fix: [],
+    verify: [],
+    review: [],
+  };
   constructor(private behaviors: Partial<Record<string, Behavior>> = {}) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    const list = this.inputs[input.step]!;
+    const list = this.inputs[input.step as keyof ScriptedRunner["inputs"]];
     list.push(input as SessionRunInput);
     const defaults: Record<string, Behavior> = { implement: () => ok({ sessionId: "sess-impl" }), verify: verifyOk, review: reviewOk, fix: () => ok() };
     const result = (this.behaviors[input.step] ?? defaults[input.step]!)(input as SessionRunInput, list.length);
