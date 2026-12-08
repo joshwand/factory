@@ -274,7 +274,9 @@ implements. Runs claimed before the plan step existed continue without a plan or
   `plan: waiting for approval` with the run id on the task.
 - **awaiting plan approval** (built, TASK-71.1 and TASK-71.2, decision-1; run state `awaiting-plan`, parked like
   `awaiting-human`): the run waits for the operator,
-  who reads the plan on the task page as evidence and approves it from the web app or
+  who reads the plan on the task page as evidence (built, TASK-71.3: plan, verdict, context list with
+  missing paths flagged, and a notice when the task changed after the plan was made, found by comparing a
+  digest of the task fields saved with the plan against the task now) and approves it from the web app or
   `factory approve`, or moves the task to `active` by hand (section 5), or aborts it
   (the task stays in `ready`). Like any waiting run it frees the engine's
   one-at-a-time slot. Missing context paths are reported but never refuse approval,
