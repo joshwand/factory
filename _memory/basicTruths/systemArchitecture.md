@@ -41,6 +41,27 @@ round with source `conflict` (not counted by `review.maxFixRounds`); the next sy
 the merge was resolved and committed. Because the branch contains the base tip, `mergeRun` sees no moved
 base and runs no merge-time tests; a base that moved after the sync still gets them.
 
+**Resume a blocked run** (TASK-59): `RunEngine.resumeRun(runId, actor, limits)` takes a `blocked` run back to
+the state of the step that blocked it (the `step` of the run's latest `run.blocked` event; `claim` through
+`evidence` can be resumed, `ResumeError` codes `not-found`, `not-blocked`, `stopping`, `not-resumable`,
+`invalid-limit`) and kicks the engine, which skips finished steps and reruns that one in the same worktree and
+branch. One transaction writes a `resumes` row (role, round, actor, turns, minutes, budget USD, and the id of
+the run's newest step then), adds a budget raise to `runs.budget_extra_usd`, clears the run outcome, appends
+`run.resumed` and sets the state. The step the resume starts carries `steps.resume_id` (`Store.pendingResume`
+finds a resume no step has started). Turns and minutes replace the configured limits for that step only
+(refused for steps that run no agent session); the budget is added to `perRunUsd` for every later step of the
+run (`runBudgetUsd`). An agent step whose last attempt failed resumes that step's stored session id with a note:
+`limitResumeNote` when its stored `exit_subtype` is a limit (`LIMIT_EXIT_NAMES`: max turns, wall clock, max
+budget), else `blockedResumeNote` with the error; with no session id it starts fresh. A resume also resets the
+attempt count (`MAX_STEP_ATTEMPTS`) for that step. `createRunWorktree` reuses a run branch that already exists
+(relinks it at the run's path, base sha from the merge base with the target), so a worktree step that crashed
+after creating the branch can be resumed. `POST /api/runs/:id/resume` takes an optional JSON body
+`{actor, turns, minutes, budgetUsd}` (actor `web` or `cli`); run detail steps carry `resume` and the run detail
+has `resumes`. `factory resume <task-id> [--run N] [--project slug] [--turns N] [--minutes N] [--budget USD]`
+finds the task's run in `GET /api/runs` (the only blocked run, or the run number given) and posts to that route.
+The web app's `BlockedActions.tsx` shows Resume next to Abort and Retry with optional limit fields, the step table
+has a Resume column, and the task page shows a live `Resumed by ...` line (`ResumeNotice`).
+
 **Approve and merge** (TASK-64): `RunEngine.approveRun(runId, actor)` accepts only an
 `awaiting-human` run with no open question (`ApproveError` codes `not-found`, `stopping`,
 `not-awaiting-human`, `open-question`). In one transaction it stores an `approve` decision, sets
