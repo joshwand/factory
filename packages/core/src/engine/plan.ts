@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { labelPreviousRunPlans } from "../backlog/plan.js";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { PLAN_VERDICT } from "./constants.js";
+import { PLAN_VERDICT, planRevisionNote } from "./constants.js";
 import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
 import { numberItems } from "./task-items.js";
 
@@ -126,8 +126,22 @@ export const PLAN_EXISTING_NOTE =
   "Sections headed \"Previous run N\" were written by earlier factory runs of this task; the rest was written by people. Judge whether this plan is enough for this run, and say why in `existingPlan`.";
 export const PLAN_NO_EXISTING_NOTE = "The task has no implementation plan yet; use the verdict `none`.";
 
-/** The plan prompt: the task as the implementer will see it, its existing plan with earlier factory runs labelled, and what to return. */
-export function buildPlanPrompt(task: TaskDetail, resumeNote?: string): string {
+/** A plan the operator sent back: the version that was read, its text and the operator's comment on it. */
+export interface PlanRevision {
+  version: number;
+  comment: string;
+  implementationPlan: string;
+  verificationPlan: string;
+}
+
+/** Headings of the earlier plan version in a revision prompt. */
+export const PLAN_REVISION_PREVIOUS_HEADING = "## Your previous plan";
+
+/**
+ * The plan prompt: the task as the implementer will see it, its existing plan with earlier factory runs labelled,
+ * and what to return. A revision adds the version the operator sent back and the comment on it.
+ */
+export function buildPlanPrompt(task: TaskDetail, resumeNote?: string, revision?: PlanRevision): string {
   const lines = [`Plan ${task.id}: ${task.title}`, "", PLAN_JOBS_INSTRUCTION, ""];
   if (task.description) lines.push("## Description", task.description, "");
   const criteria = numberItems("ac", task.acceptanceCriteria);
@@ -139,6 +153,19 @@ export function buildPlanPrompt(task: TaskDetail, resumeNote?: string): string {
   else lines.push(PLAN_NO_EXISTING_NOTE, "");
   const references = (task.references ?? []).filter((r) => r.length > 0);
   if (references.length) lines.push("## References", ...references.map((r) => `- ${r}`), "");
+  if (revision) {
+    lines.push(
+      PLAN_REVISION_PREVIOUS_HEADING,
+      "### Implementation plan",
+      revision.implementationPlan,
+      "",
+      "### Verification plan",
+      revision.verificationPlan,
+      "",
+      planRevisionNote(revision.version, revision.comment),
+      "",
+    );
+  }
   lines.push(
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     ASK_OPERATOR_INSTRUCTION,

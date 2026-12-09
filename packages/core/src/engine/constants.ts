@@ -572,3 +572,49 @@ export const blockedResumeNote = (reason: string): string =>
 /** Comment on the task saying a blocked run was resumed, and by whom. */
 export const resumedComment = (runId: number, actor: string, step: string, limits: string): string =>
   `executor: factory\nrun: ${runId}\nresumed by: ${actor}\nfrom step: ${step}${limits ? `\nlimits: ${limits}` : ""}`;
+
+/** Why RunEngine.sendBack refused. */
+export const SEND_BACK_ERROR_CODE = {
+  notFound: "not-found",
+  emptyComment: "empty-comment",
+  notSendable: "not-sendable",
+  openQuestion: "open-question",
+  stopping: "stopping",
+} as const;
+export type SendBackErrorCode = (typeof SEND_BACK_ERROR_CODE)[keyof typeof SEND_BACK_ERROR_CODE];
+
+/** Event kinds appended when the human sends a run back: with the plan waiting (a plan revision) or with the review waiting (a fix round starts as well). */
+export const RUN_SENT_BACK_EVENT = "run.sentBack";
+export const RUN_PLAN_REVISION_EVENT = "run.planRevision";
+
+/** Decision kind recorded for every send back, of a plan or of finished work. */
+export const SEND_BACK_DECISION_KIND = "send_back";
+
+/** Comment on the task saying the human sent a run's work back with a comment. */
+export const sentBackComment = (runId: number, actor: string, round: number, comment: string): string =>
+  `executor: factory\nrun: ${runId}\nsent back by: ${actor}\nfix round: ${round}\ncomment: ${comment}`;
+
+/** Comment on the task saying the human sent a run's plan back with a comment. */
+export const planSentBackComment = (runId: number, actor: string, version: number, comment: string): string =>
+  `executor: factory\nrun: ${runId}\nplan: sent back by ${actor}; revising to version ${version}\ncomment: ${comment}`;
+
+/** Decision comment of a send back: the human's own words. */
+export const sendBackDecisionComment = (comment: string): string => comment;
+
+/** Comment on the task saying a run with a live session was aborted and its session stopped. */
+export const liveAbortedComment = (runId: number, actor: string, state: string): string =>
+  `executor: factory\nrun: ${runId}\naborted by: ${actor}\nsession stopped in state: ${state}`;
+
+/** How long RunEngine.abortRun waits for a run's work to end after firing its abort signal. */
+export const ABORT_WAIT_MS = 30_000;
+
+/** Run states a live abort or retry accepts besides blocked: runs in flight (not merging), queued runs and runs that wait for the human. */
+export const LIVE_ABORT_RUN_STATES: readonly string[] = [
+  ...RESUMABLE_RUN_STATES.filter((s) => s !== RUN_STATE.merging),
+  RUN_STATE.queued,
+  RUN_STATE.awaitingHuman,
+];
+
+/** Prompt text of a plan revision: the human's comment on the plan's latest version. */
+export const planRevisionNote = (version: number, comment: string): string =>
+  `The operator read version ${version} of your plan and sent it back with this comment:\n\n${comment}\n\nMake a new version of the plan that answers the comment, and return the full plan again, not only the changes.`;
