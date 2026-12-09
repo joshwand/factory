@@ -253,7 +253,7 @@ export const NO_RESULT_NOTE = "no result reported";
 /** Text stored for a report entry that names an acceptance criterion or DoD item the task does not have. */
 export const UNMATCHED_ITEM_TEXT = "(no such item in the task)";
 /** Note on a report entry for an item the task does not have; keeps what the agent claimed. */
-export const UNMATCHED_ITEM_NOTE = (claimed: "pass" | "fail", note: string): string =>
+export const UNMATCHED_ITEM_NOTE = (claimed: string, note: string): string =>
   `the task has no such item (the report claimed ${claimed}${note ? `: ${note}` : ""})`;
 
 /** Host and URL pattern of the run page in the factory web app, used in links written to task notes. */
@@ -376,7 +376,38 @@ export const VERIFY_BLOCK = {
   testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
   testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
   devServer: (message: string): string => `the dev server did not start: ${message}`,
+  noDriveGuidance: (missing: string): string =>
+    `the repo gives verify no documented way to drive the real app: ${missing}. Add a verification skill under ${VERIFICATION_SKILL_DIR}, or instructions in CLAUDE.md or AGENTS.md, or set verify.app.instructions in the project config`,
+  agentFoundNoGuidance: (detail: string): string =>
+    `the verify agent found no documented way to drive the real app${detail ? `: ${detail}` : ""}. Add a verification skill under ${VERIFICATION_SKILL_DIR}, or instructions in CLAUDE.md or AGENTS.md`,
 } as const;
+
+/** Where the repo keeps skills that tell an agent how to verify its app. */
+export const VERIFICATION_SKILL_DIR = ".claude/skills";
+/** Name of a skill's definition file inside its folder. */
+export const SKILL_FILE = "SKILL.md";
+/** Repo files whose instructions can tell verify how to drive the app. */
+export const GUIDANCE_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
+
+/** The status vocabulary of a verify report entry (evidence-presentation.md, Coverage). */
+export const REQUIREMENT_STATUSES = ["pass", "fail", "not met", "not reported", "not applicable", "flaky", "reason wrong", "qualified pass"] as const;
+export type RequirementStatus = (typeof REQUIREMENT_STATUSES)[number];
+/** Statuses that claim the requirement is met and so need proof. */
+export const CLAIMS_MET: readonly RequirementStatus[] = ["pass", "qualified pass"];
+/** Statuses stored as a pass: a claim of met, or a requirement that does not apply. */
+export const STORED_AS_PASS: readonly RequirementStatus[] = ["pass", "qualified pass", "not applicable"];
+/** How a result was shown (evidence-presentation.md, Coverage). */
+export const PROOF_METHODS = ["observed", "test", "read", "none"] as const;
+export type ProofMethod = (typeof PROOF_METHODS)[number];
+/** Severity of an agent decision, on the design's three-level scale. */
+export const DECISION_SEVERITIES = ["red", "yellow", "green"] as const;
+export type DecisionSeverity = (typeof DECISION_SEVERITIES)[number];
+export const DECISION_DOT: Readonly<Record<DecisionSeverity, string>> = { red: "🔴", yellow: "🟡", green: "🟢" };
+/** Note added when a diff hunk cited as proof is checked. */
+export const HUNK_DROPPED_NOTE = (label: string, reason: string): string => `diff hunk ${label} dropped: ${reason}`;
+export const NO_PROOF_NOTE = "reported as pass but cites no valid artifact or diff hunk";
+/** What a walkthrough step with a missing frame file says it needed to show. */
+export const FRAME_DROPPED_NOTE = (cited: string, reason: string): string => `frame "${cited}" dropped: ${reason}`;
 
 /** Built-in tools the review session gets: read-only, so it cannot change the worktree. */
 export const REVIEW_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];

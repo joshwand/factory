@@ -40,7 +40,7 @@ const okResult: SessionResult = {
 /** What a verify session returns: a valid report with nothing in it. */
 const verifyResult: SessionResult = {
   ...okResult,
-  output: { ok: true, value: { writeUp: "verified", criteria: [], checks: [] } },
+  output: { ok: true, value: { writeUp: "verified", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] } },
 };
 
 /** What a review session returns: a valid review that blocks nothing. */
@@ -100,6 +100,7 @@ async function makeProject(dir: string): Promise<void> {
   await git(dir, "init", "-q", "-b", "main");
   await writeFile(path.join(dir, ".tool-versions"), `nodejs ${NODE_VERSION}\n`);
   await writeFile(path.join(dir, "factory.yml"), FACTORY_YML);
+  await writeFile(path.join(dir, "CLAUDE.md"), "Run the app with `pnpm dev` and drive it in a browser.\n");
   await git(dir, "add", "-A");
   await git(dir, "commit", "-q", "-m", "initial");
   const env = { ...process.env, BACKLOG_CWD: dir, ASDF_NODEJS_VERSION: NODE_VERSION };
