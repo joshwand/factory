@@ -5,7 +5,7 @@ import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { DEFAULT_CONCURRENCY_LIMIT, DEFAULT_PROJECT_CONCURRENCY_LIMIT, sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
-import { git } from "../git/exec.js";
+import { git, gitRaw } from "../git/exec.js";
 import { branchExists, finishFeatureBranch } from "../git/worktrees.js";
 import { featureBranchName, resolveTargetBranch } from "./target-branch.js";
 import type { FeatureMergeContext } from "./feature-merge.js";
@@ -1618,11 +1618,29 @@ export class RunEngine {
     } catch (err) {
       problems.push(describe(err));
     }
+    if (changed.length === 0 && problems.length === 0) await this.adoptFactoryCommits(runId, worktreePath, before);
     if (changed.length > 0) {
       const shown = changed.slice(0, MAX_REPORTED_CHANGED_PATHS);
       problems.unshift(VERIFY_BLOCK.worktreeChanged(shown, changed.length - shown.length));
     }
     return problems.length > 0 ? problems.join("; ") : undefined;
+  }
+
+  /**
+   * When the revert above added a commit although the session changed nothing, the commit is factory's
+   * own. The round's baseline then moves to the new HEAD, so a later attempt in the round (after a reply
+   * or a restart) does not count factory's commit as a change by the agent.
+   */
+  private async adoptFactoryCommits(runId: number, worktreePath: string, before: WorktreeSnapshot): Promise<void> {
+    const after = await snapshotWorktree(worktreePath);
+    if (after.head === before.head) return;
+    const run = this.options.store.getRun(runId)!;
+    this.options.store.appendEvent({
+      projectId: run.projectId,
+      taskId: run.taskId,
+      kind: ENGINE_EVENT.verifyBaseline,
+      payload: { runId, round: run.round, snapshot: after },
+    });
   }
 
   /** Saves the validated report on the verify step, then enforces the test rerun when the project configures one. */
@@ -2477,6 +2495,17 @@ export class RunEngine {
     return review && { blocking: review.blocking, summary: review.summary };
   }
 
+  /**
+   * The commit the backlog folder is compared with: the newest commit of the target branch the run branch
+   * contains. Backlog changes that came in by merging the target branch (by the agent or the sync step)
+   * are then not agent edits, whichever of them moved the run's diff base first.
+   */
+  private async backlogBaseRef(run: Run, ctx: EngineProject): Promise<string> {
+    const found = await gitRaw(run.worktreePath!, ["merge-base", "HEAD", `refs/heads/${this.targetOf(run, ctx)}`]);
+    const sha = found.stdout.trim();
+    return found.code === 0 && sha !== "" ? sha : run.baseSha!;
+  }
+
   /** Reverts agent edits under the backlog folder and comments on them; blocks the run when they cannot be reverted. */
   private async revertBacklogEdits(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
@@ -2484,7 +2513,7 @@ export class RunEngine {
 
     const check = await checkBacklogUntouched({
       worktreePath: run.worktreePath!,
-      baseRef: run.baseSha!,
+      baseRef: await this.backlogBaseRef(run, ctx),
       backlogDir: ctx.backlogDir,
     });
     if (!check.clean) {
