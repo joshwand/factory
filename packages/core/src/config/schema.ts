@@ -29,6 +29,8 @@ export const modelsSchema = z
     review: z.string().min(1).default("opus"),
     /** The verify step's model; the implement model when unset. */
     verify: z.string().min(1).optional(),
+    /** The plan step's model; the implement model when unset. */
+    plan: z.string().min(1).optional(),
   })
   .refine((models) => !sameModelName(models.implement, models.review), {
     message: REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE,

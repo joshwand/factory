@@ -320,6 +320,13 @@ describe("findings and decisions", () => {
       ["approve", null],
     ]);
   });
+
+  it("stores an approve-plan decision next to the others", () => {
+    const { run } = seedRun();
+    store.addDecision({ runId: run.id, kind: "approve-plan", comment: "plan approved by cli" });
+    store.addDecision({ runId: run.id, kind: "abort" });
+    expect(store.listDecisions(run.id).map((d) => d.kind)).toEqual(["approve-plan", "abort"]);
+  });
 });
 
 describe("events and held writes", () => {

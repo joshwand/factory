@@ -5,7 +5,9 @@ import {
   type Resume,
   type ResumeLimits,
   APPROVE_ERROR_CODE,
+  APPROVE_PLAN_ERROR_CODE,
   AbortError,
+  ApprovePlanError,
   ApproveError,
   BacklogAdapter,
   ExecTimeoutError,
@@ -16,17 +18,19 @@ import {
   type Run,
   type Store,
   REPLY_ERROR_CODE,
+  RUN_STATE,
   ReplyError,
   STEP_ROLE,
   STEP_STATE,
-  RUN_STATE,
   TERMINAL_RUN_STATES,
   queuePositions,
   diffRun,
   gitRaw,
   hasReplyableQuestion,
   loadProject,
+  planStepOutputSchema,
   replyableQuestions,
+  taskPlanDigest,
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
@@ -69,6 +73,8 @@ export interface TaskDetail {
   acceptanceCriteria: ChecklistItem[];
   definitionOfDone: ChecklistItem[];
   references: string[];
+  /** taskPlanDigest of the task as read; the run detail compares it with the digest stored with the plan. Not sent to the browser. */
+  planDigest?: string;
 }
 
 /** Reads a task's detail; throws when the project cannot load or Backlog cannot show the task. */
@@ -112,6 +118,7 @@ export function createTaskDetailReader(
       acceptanceCriteria: task.acceptanceCriteria,
       definitionOfDone: task.definitionOfDone,
       references: task.references,
+      planDigest: taskPlanDigest(task),
     };
   };
 }
@@ -130,6 +137,9 @@ export type ResumeFn = (runId: number, actor: string, limits: ResumeLimits) => P
 
 /** Approves an awaiting-human run (RunEngine.approveRun); resolves once the run is merging. */
 export type ApproveFn = (runId: number, actor: string) => Promise<void>;
+
+/** Approves the plan of an awaiting-plan run (RunEngine.approvePlan); resolves once the run is claimed. */
+export type ApprovePlanFn = (runId: number, actor: string) => Promise<void>;
 
 /** Recorded as the actor of an abort, retry or approve made from the web app. */
 export const WEB_ACTOR = "web";
@@ -170,6 +180,12 @@ const APPROVE_STATUS: Record<string, number> = {
   [APPROVE_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
+const APPROVE_PLAN_STATUS: Record<string, number> = {
+  [APPROVE_PLAN_ERROR_CODE.notFound]: STATUS.notFound,
+  [APPROVE_PLAN_ERROR_CODE.notAwaitingPlan]: STATUS.conflict,
+  [APPROVE_PLAN_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
 export interface ApiDeps {
   store: Store;
   /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
@@ -196,6 +212,8 @@ export interface ApiDeps {
   resume?: ResumeFn;
   /** Answers POST /api/runs/:id/approve; without it that route answers 503. */
   approve?: ApproveFn;
+  /** Answers POST /api/runs/:id/approve-plan; without it that route answers 503. */
+  approvePlan?: ApprovePlanFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -336,7 +354,8 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   /** Task detail, or a short message saying why it is unavailable. */
   const loadDetail = async (project: Project, taskId: string) => {
     try {
-      return { detail: await readTaskDetail(project, taskId), detailError: null };
+      const { planDigest: _planDigest, ...detail } = await readTaskDetail(project, taskId);
+      return { detail, detailError: null };
     } catch (err) {
       const message = err instanceof Error && err.message ? err.message : DETAIL_ERROR_READ;
       return { detail: null, detailError: message.replaceAll(project.mainPath, PROJECT_PATH_PLACEHOLDER) };
@@ -435,6 +454,26 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     return output?.status === "merged" ? output : undefined;
   };
 
+  /**
+   * The plan a run's plan step made, for the plan view. While the run waits for plan approval it adds
+   * `taskChanged`: whether the task differs from what the plan was made from (null when that cannot be told).
+   */
+  const planDetail = async (run: Run, project: Project | undefined) => {
+    const parsed = planStepOutputSchema.safeParse(store.latestStepOutput(run.id, STEP_ROLE.plan, STEP_STATE.done));
+    if (!parsed.success) return null;
+    const { taskDigest, ...plan } = parsed.data;
+    let taskChanged: boolean | null = null;
+    if (run.state === RUN_STATE.awaitingPlan && project && taskDigest !== undefined) {
+      try {
+        const current = (await readTaskDetail(project, run.taskId)).planDigest;
+        if (current !== undefined) taskChanged = current !== taskDigest;
+      } catch {
+        taskChanged = null;
+      }
+    }
+    return { ...plan, taskChanged };
+  };
+
   const runDetail = async (id: number) => {
     const run = store.getRun(id);
     if (!run) throw notFound("run", String(id));
@@ -451,6 +490,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       ),
       resumes: store.listResumes(id),
       merge: latestMergeOutput(id) ?? null,
+      plan: await planDetail(run, project),
       findings: store.listFindings(id),
       evidenceResults: store.listEvidenceResults(id),
       decisions: store.listDecisions(id),
@@ -529,6 +569,21 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       await approve(id, actor);
     } catch (err) {
       if (err instanceof ApproveError) throw new HttpError(APPROVE_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
+    return runDetail(id);
+  });
+
+  router.post(`${API_PREFIX}/runs/:id/approve-plan`, async ({ req, params }) => {
+    const id = validRunId(params.id!);
+    const body = await readOptionalJsonBody(req, MAX_REPLY_BODY_BYTES);
+    const actor = approveActor(body);
+    const approvePlan = deps.approvePlan;
+    if (!approvePlan) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    try {
+      await approvePlan(id, actor);
+    } catch (err) {
+      if (err instanceof ApprovePlanError) throw new HttpError(APPROVE_PLAN_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
       throw err;
     }
     return runDetail(id);

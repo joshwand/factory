@@ -272,6 +272,14 @@ describe("loadProject", () => {
     expect(withVerify.models).toMatchObject({ verify: "v", implement: "sonnet" });
   });
 
+  it("accepts models.plan in a project block and the global models, and leaves it unset by default", () => {
+    const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
+    expect(projectConfigSchema.parse({ statusMap, models: { plan: "p" } }).models?.plan).toBe("p");
+    expect(projectConfigSchema.parse({ statusMap, models: { implement: "x", review: "y" } }).models?.plan).toBeUndefined();
+    expect(globalConfigSchema.parse({ models: { plan: "p" } }).models.plan).toBe("p");
+    expect(globalConfigSchema.parse({}).models.plan).toBeUndefined();
+  });
+
   it("rejects a review model equal to the implement model, in a project block and the global models", () => {
     const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
     const project = projectConfigSchema.safeParse({ statusMap, models: { implement: "opus", review: "opus" } });

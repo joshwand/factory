@@ -766,3 +766,28 @@ table.runs {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.plan-actions {
+  margin: 0.5rem 0;
+}
+
+.plan-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0.25rem 0 0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: rgba(127, 127, 127, 0.08);
+  border-radius: 4px;
+  font-family: inherit;
+}
+
+.plan-context {
+  padding-left: 1.25rem;
+}
+
+.chip-missing {
+  margin-left: 0.4rem;
+  background: #b3261e;
+  border-color: #b3261e;
+  color: #ffffff;
+}

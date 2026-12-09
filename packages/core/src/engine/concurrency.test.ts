@@ -113,8 +113,12 @@ function newEngine(): RunEngine {
   });
 }
 
-const queue = (projectIndex: number, taskId: string) =>
-  store.createRun({ projectId: projects[projectIndex]!.id, taskId, state: RUN_STATE.queued, factoryVersion: VERSION });
+/** A queued run that factory had already claimed, so the engine runs no plan step. */
+const queue = (projectIndex: number, taskId: string) => {
+  const run = store.createRun({ projectId: projects[projectIndex]!.id, taskId, state: RUN_STATE.queued, factoryVersion: VERSION });
+  store.createStep({ runId: run.id, role: "claim", state: STEP_STATE.done, startedAt: Date.now() });
+  return run;
+};
 
 async function until(check: () => boolean, what: string): Promise<void> {
   const deadline = Date.now() + WAIT_MS;

@@ -34,12 +34,35 @@ export interface ProjectInfo {
   openRuns: { total: number; byState: Record<string, number> };
 }
 
+/** The run states the daemon reports as they are (RUN_STATE in packages/core/src/engine/constants.ts). */
+export const RUN_STATES = [
+  "queued",
+  "claimed",
+  "worktree",
+  "prepare",
+  "plan",
+  "awaiting-plan",
+  "implement",
+  "fix",
+  "sync",
+  "verify",
+  "review",
+  "evidence",
+  "merging",
+  "awaiting-human",
+  "blocked",
+  "aborted",
+  "done",
+] as const;
+export type RunState = (typeof RUN_STATES)[number];
+
 export interface RunSummary {
   id: number;
   projectSlug: string;
   taskId: string;
   runNumber: number;
-  state: string;
+  /** A RunState; typed wider so a state a newer daemon adds still parses. */
+  state: RunState | (string & {});
   outcome: string | null;
   branch: string | null;
   /** The branch the run merges into (a feature branch for a subtask); null before the worktree step stores it, and absent when the daemon predates the field. */
@@ -169,7 +192,7 @@ export interface ResumeRecord {
 export interface DecisionRecord {
   id: number;
   runId: number;
-  kind: "approve" | "send_back" | "abort";
+  kind: "approve" | "approve-plan" | "send_back" | "abort";
   comment: string | null;
   at: number;
 }
@@ -201,9 +224,25 @@ export type MergeOutput =
   | { status: "merged"; mergeSha: string; targetBranch?: string; closeSha: string | null; testsRan: boolean; testLog?: string; closeOutProblems?: string[] }
   | { status: "refused"; reason: MergeRefusalReason; detail: string; files?: string[]; testLog?: string };
 
+/** The plan the plan step made, as GET /api/runs/:id returns it. */
+export interface PlanDetail {
+  implementationPlan: string;
+  verificationPlan: string;
+  context: { path: string; why: string }[];
+  contextEmptyReason?: string;
+  /** The agent's verdict on the task's existing implementation plan. */
+  existingPlan: { verdict: "none" | "sufficient" | "insufficient"; reason: string };
+  /** Context paths that were not in the run worktree when the plan was made. */
+  missingContext: string[];
+  /** True when the task differs from what the plan was made from; null when that is unknown. Only set while the run waits for plan approval. */
+  taskChanged: boolean | null;
+}
+
 /** Response of GET /api/runs/:id. */
 export interface RunResponse {
   run: RunSummary;
+  /** The finished plan step's output; null when the run has none, absent when the daemon predates the field. */
+  plan?: PlanDetail | null;
   /** The latest merge step output; null before any merge attempt, absent when the daemon predates the field. */
   merge?: MergeOutput | null;
   steps: StepRecord[];

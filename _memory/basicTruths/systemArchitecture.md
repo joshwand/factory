@@ -7,7 +7,7 @@ This file records implemented behavior; keep approved plans in the design doc.
 Implemented so far: library modules in `packages/core` and the `factoryd` process
 with its `factory` CLI in `packages/daemon`. A running factoryd watches every valid
 project in `config.yml`, queues runs (state `queued`) for triggered tasks, and its
-run engine takes each run through claim, worktree, prepare, implement, verify, review and evidence
+run engine takes each run through worktree, prepare and plan to awaiting-plan, then (once something moves the run on) claim, implement, verify, review and evidence
 to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 POST routes for replies, abort, retry and approve) and the web app's board and runs views. The review step stores its
@@ -112,6 +112,74 @@ web app's `ApproveActions.tsx` shows Approve with a Confirm step on the task pag
 the merging state (or that it waits for the current run) and the outcome. The diff route shows a merged
 run whose branch was deleted from its merge commit's second parent.
 
+**Plan step** (TASK-71.1, decision-1): a run from the trigger starts as `queued` with no claim step. The
+engine runs `worktree`, `prepare`, then `plan`, and parks the run in `awaiting-plan`; claim no longer runs
+first, so the task keeps its ready status while factory plans. `RunEngine.plan` is an askable step (run state
+and role `plan`, `RUN_STATE_FOR_ROLE`): a read-only session (`PLAN_TOOLS`: Read, Grep, Glob; the guard hook
+still applies) in the run worktree on `models.plan` (project block, else global, else the implement model),
+limited by `perRunUsd` and the per-step limits like every agent step, rerun after a restart up to
+`MAX_STEP_ATTEMPTS`. Its prompt (`engine/plan.ts`, `buildPlanPrompt`) carries the task and its Implementation
+Plan with factory run sections relabelled "Previous run N" (`labelPreviousRunPlans` in `backlog/plan.ts`) and
+asks for a verdict on the existing plan. The structured output (`planOutputSchema`) is the implementation
+plan, the verification plan, `context` ({path, why}; each path relative to the worktree and inside it, an
+empty list needs `contextEmptyReason`) and `existingPlan` ({verdict: none|sufficient|insufficient, reason}).
+After the session factory saves it on the step row as a `PlanStepOutput` with `missingContext`: the context
+paths absent from the worktree or resolving outside it through a symlink (`missingContextPaths`). A session
+without a valid plan blocks the run. When the step finishes the engine sets `awaiting-plan` and comments
+`executor: factory / run: <id> / plan: waiting for approval` on the task, even when the agent judged the
+existing plan sufficient. `awaiting-plan` is not in `RESUMABLE_RUN_STATES` and `nextRun` ignores it, so the
+engine never picks the run up on its own; the watcher still closes it when its task moves to done. A run whose
+claim step is already done (claimed before this build) skips the plan step. After something moves a planned
+run on (plan approval, a later task) the next pass finds the plan step done and the claim step missing, and
+claims then implements. A question asked during plan puts the run in `awaiting-human` with an open question
+(`replyTarget` accepts the plan role), so the run summary shows `awaiting-human` with `openQuestion: true`,
+while a plan waiting for approval shows `awaiting-plan` with `openQuestion: false`; `RunEngine.reply` on an
+`awaiting-plan` run refuses with `not-waiting` and a message naming plan approval. The web app counts
+`awaiting-plan` as needing the human. A blocked run's comment (`blockedComment`) already names the executor
+and run, which covers blocks before the claim. Plan approval is described under "Plan approval" below; the web view of the plan is under "Plan view".
+
+**Plan view** (TASK-71.3, decision-1): the plan step saves `taskDigest` with its output (`taskPlanDigest` in
+`engine/plan.ts`: a sha256 of the task's title, description, acceptance criteria and definition of done texts,
+references and implementation plan; status, assignees and comments are left out because factory writes them).
+`GET /api/runs/:id` returns `plan` (the stored output without the digest, plus `taskChanged`) for any run with a
+finished plan step, else null. `taskChanged` is computed only while the run is `awaiting-plan`: the daemon's
+task reader (`createTaskDetailReader`) returns a `planDigest` of the task as it is now, and the run detail
+compares it with the stored one; it is null when the task cannot be read or the plan predates the digest
+(`/tasks/:id` strips `planDigest` from `detail`). The web task page shows, for an `awaiting-plan` run,
+a "Plan to approve" section (`PlanReview.tsx`: the agent's verdict on the existing plan with its reason, or a
+message that the task had no plan; the implementation plan and verification plan as preformatted text; the
+context list with a "missing" chip on paths in `missingContext`; a notice when `taskChanged` is true) and
+`PlanActions` in the Run section: Approve plan (first click shows Confirm approve plan and Cancel, as Approve
+does) posts `/approve-plan`, Abort posts `/abort`; each shows its outcome or the message for the error code
+(`not-awaiting-plan` and `not-blocked` read as no longer waiting for plan approval). The merge Approve and
+Retry never show for `awaiting-plan` (`canApprove` needs `awaiting-human`; Retry is blocked-only). `stateLabel`
+(`lib/runs.ts`) is what the board card and the Needs you strip print: `awaiting-plan` is "Plan to approve",
+`awaiting-human` is "Ready for review", other states show as they are (a queued run shows its queue place); the Runs view and task page use the same label.
+A question asked during plan shows as `awaiting-human` with an open question, so the task page shows the reply form.
+
+**Plan approval** (TASK-71.2, decision-1): `RunEngine.approvePlan(runId, actor)` accepts only an
+`awaiting-plan` run (`ApprovePlanError` codes `not-found`, `not-awaiting-plan`, `stopping`). In one
+transaction it stores a decision of kind `approve-plan` (the `decisions` table's kind check was widened by
+a migration), sets the run to `claimed` and appends `run.planApproved`; then it comments on the task
+(`plan: approved by <actor>`, plus the plan's `missingContext` paths, which never refuse an approval) and
+kicks the engine. Entry points: `POST /api/runs/:id/approve-plan` (body actor `web` or `cli`, 404/409/503
+for the three codes); `factory approve <run>`, which posts `/approve` first and, when that answers
+`not-awaiting-human` and the run is `awaiting-plan`, posts `/approve-plan` and prints that the plan was
+approved and the run moves to implement (an awaiting-human run keeps the merge flow); and a hand move of the task
+to the active status, actor `backlog`: `applyTaskList` returns `planApprovals` (open `awaiting-plan` runs
+whose task is in the active status, found on every evaluation) and `ProjectWatcher` passes each to
+`onPlanApprovedByHand`, which factoryd wires to `approvePlan(run.id, "backlog")` (a `not-awaiting-plan` refusal
+from a repeat emission is ignored); when the move came before the run parked, `parkForPlanApproval` reads the
+task status and approves itself. A task already in the active status when planning began (a retried run, whose task stayed In Progress) does not count: the plan step appends a `run.planStarted` event with `taskActive`, and both `parkForPlanApproval` and `runsApprovedByHand` skip a run whose event says true, so that run waits for the web app or `factory approve`. A parent's feature merge run (`run.featureBranch`) has no plan step and no base-sync; it is claimed at once. The claim step runs after approval: it writes the approved plan with
+`mergePlan` (implementation and verification plan under `### ` headings in the run's marked section; a rerun
+after a crash replaces it, a write held while main is off base is replayed), sets the active status only when
+the task is not already in it and comments `starting: implement`. Then a `base-sync` step (role
+`base-sync`, run state `sync`, only for runs that have a plan step and no implement step yet) merges the base
+branch into the run branch with `doSync`; a conflict blocks the run. `RunEngine.abortRun` also accepts an
+`awaiting-plan` run (decision `abort`, comment `plan: aborted by <actor>`, no status write, so the task
+stays ready); `retryRun` still needs `blocked`. A task moved to done closes an `awaiting-plan` run like an
+`awaiting-human` one. The web `RunSummary` state type lists `awaiting-plan` (`RUN_STATES`).
+
 **Concurrency** (TASK-23): `RunEngine.drain` starts runs while limits allow: global `concurrencyLimit` (config.yml,
 default 3, applied live through a config subscription) and per-project `concurrencyLimit` (factory.yml, default 1).
 Only runs the engine is processing occupy slots. The first pass after `start()` resumes every mid-flight run whatever the
@@ -139,7 +207,7 @@ notes say the review still blocks and quote it.
   `.backlog/config.yml` (honouring `backlog_directory`). Every `statusMap` value must
   be one of the project's statuses. An invalid project comes back disabled with typed
   errors naming file and field; other projects still load. Per-project `models` and
-  `budgets` are not merged with the global ones by the loader. `models.verify` is
+  `budgets` are not merged with the global ones by the loader. `models.verify` and `models.plan` are
   optional and the engine falls back to the same block's `implement` model. A `models`
   block whose `review` equals its `implement` (compared trimmed and case-insensitive,
   defaults included) is rejected with `REVIEW_MODEL_MATCHES_IMPLEMENT_MESSAGE`, in
@@ -256,7 +324,7 @@ notes say the review still blocks and quote it.
   `openDatabaseReadOnly` (never creates the file, never migrates, so a newer build on disk
   does not migrate the database under the running daemon) and polls every 2 s with
   `listActiveWork` until no step is in state `running` and no run is in a mid-flight state
-  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, implement, fix, verify, review, evidence), so a
+  (`RESUMABLE_RUN_STATES`: claimed, worktree, prepare, plan, implement, fix, verify, review, evidence), so a
   run between two steps is not interrupted. It prints the work it waits for (run id, task,
   and step role or `run state <state>`) once and a "still waiting" line each minute; if the
   factoryd it waits on exits meanwhile it says so and goes on to start the new instance; after
@@ -580,17 +648,21 @@ notes say the review still blocks and quote it.
   path relative to the factory home; event `run.prepareFinished`; a crash mid-setup
   reruns the whole prepare), `implement` (prompt `Implement <id>: <title>` with
   description, acceptance criteria, definition of done and references sections, the
-  task-ownership line, commit at checkpoints without pushing, the verification plan
-  guidance (write the plan before any code: how each acceptance criterion and DoD item
-  will be shown, expected edge cases, nearby features to re-check, evidence per check;
-  save it as `verification-plan.md` in the evidence folder before editing and never
-  rewrite it; ask the operator first for a material product, architecture or workflow
-  decision, with the draft plan in the question text; the task's existing
-  implementation plan, if any, is shown under its own heading),
+  task-ownership line, commit at checkpoints without pushing, and the approved plan from the run's
+  latest done plan step as the first block after the title: its context list first (each path with its
+  reason, an instruction to read them before anything else, a `(missing from the worktree)` mark on
+  paths `missingContextPaths` finds absent when the session starts, or the plan's
+  `contextEmptyReason` when the list is empty), then the implementation plan and the
+  verification plan, then the instruction to call `ask_operator` before departing
+  materially from the plan. A run without a stored plan output gets a note saying so. The
+  implement session is a fresh session (decision-1) and no longer writes or returns a
+  verification plan; the task's own Implementation Plan field is not repeated in the prompt,
+  because plan approval already wrote the approved plan into it. Missing context paths are also
+  appended to the task notes once, when the session starts fresh (not on a resume),
   the run's evidence folder (`<home>/runs/<run id>/evidence`, created before the step;
   the agent writes to it from the shell with `tee`, because the guard denies file tools
   outside the worktree) and a request for the structured summary
-  `{changed, verified, left, verificationPlan, evidence}` passed as `outputSchema`; limits from
+  `{changed, verified, left, evidence}` passed as `outputSchema` (the fix schema is the same); limits from
   project budgets over global ones, `maxBudgetUsd` = perRunUsd minus cost recorded so
   far; `extraEnvAllow` = `worktree.envAllow`; `preToolUseHooks` = the guard hook for
   the worktree and the project's `backlogDir`; `extraMcpServers` from `steps.implement.mcp`,
@@ -599,15 +671,9 @@ notes say the review still blocks and quote it.
   the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
-  `Session <id>:` with `Changed/Verified/Left/Evidence` lines and a `Plan file:` line
-  (`checkPlanFile`: `missing`, `saved before the first commit`, `written after the first
-  commit (file <time>, first commit <time>)` or `saved (no commits to compare)`; it
-  compares the mtime of `verification-plan.md` in the evidence folder, in whole seconds,
-  with the first commit after baseSha, found with `git log --reverse --first-parent`
-  by author time, so a merge of the base branch is not counted and an amended commit keeps
-  its time). The line is left out, and the failure logged, when the check itself fails; it
-  never blocks the run. The plan is written
-  with `BacklogAdapter.mergePlan` (write op `merge-plan {taskId, runId, text}`): when the
+  `Session <id>:` with `Changed/Verified/Left/Evidence` lines. Implement writes nothing to the task's
+  Implementation Plan field; that field gets the approved plan at plan approval
+  (`BacklogAdapter.mergePlan`, write op `merge-plan {taskId, runId, text}`): when the
   write is applied, under the checkout mutex and also when replayed from the held-write
   queue, it reads the task and `mergeRunPlan` (`backlog/plan.ts`) stores the plan as the
   heading `## Run <id> verification plan`, the body, then the end marker line
@@ -620,13 +686,10 @@ notes say the review still blocks and quote it.
   replacing it adds the marker. Otherwise a section is appended. A held merge whose task
   cannot be read (missing, archived, invalid view) is logged and dropped so it does not
   block the writes behind it. Text outside run sections
-  is the operator's and is kept unchanged; a plan is never skipped because its text
-  appears in the existing plan. Nothing is written for an asked step or an empty plan; a
-  failed write is logged. `setPlan` (full replacement) still exists on the adapter but the
+  is the operator's and is kept unchanged. `setPlan` (full replacement) still exists on the adapter but the
   engine does not use it. A missing-summary note carries the result text instead of the
-  summary lines (a failed notes write is logged). The prompt tells the agent to return only
-  its own run's plan and not restate the existing one; the interrupted-step note says
-  `verification-plan.md` may already exist and must not be overwritten (check with `test -e`). The guard check runs only after
+  summary lines (a failed notes write is logged). The interrupted-step note tells the agent to
+  run `git status` and to check for evidence files it already saved. The guard check runs only after
   a successful session, so a blocked run's branch can still carry task-file edits.
   A finished implement that asked nothing runs the `verify` step (run state `verify`, an agent
   session in the worktree; role `verify`, model `models.verify` or the implement model, the
@@ -637,8 +700,7 @@ notes say the review still blocks and quote it.
   allowlist (`worktree.envAllow` added), logging to `dev-server.log` in the evidence folder; a
   failure to start or become ready blocks the run (an engine stop during startup interrupts the
   step). The prompt (`buildVerifyPrompt`) has the task title, description, numbered acceptance
-  criteria and DoD (the numbers the evidence step stores), the task's implementation plan field
-  with a pointer to `verification-plan.md`, the diff against `baseSha` (capped at
+  criteria and DoD (the numbers the evidence step stores), the approved verification plan from the plan step's stored output (a note when the run has none), the diff against `baseSha` (capped at
   `VERIFY_DIFF_MAX_CHARS`, with a note when cut), the app URL, `verify.app.instructions`, the
   `verify.tests` command with the instruction to rerun it and report `testRun`, the evidence
   folder as the only place file tools may write (guard verify mode), the reserved names, the
@@ -664,7 +726,7 @@ notes say the review still blocks and quote it.
   `mcpServers: {}` and no guard hook, so it cannot change the worktree; the same worktree
   comparison as verify (against the stored baseline) still blocks the run if it did. The
   prompt (`buildReviewPrompt` in `engine/review.ts`) has the task, numbered acceptance criteria and
-  DoD, the task's implementation plan field with a pointer to `verification-plan.md`, the verify
+  DoD, the approved verification plan from the plan step's stored output (a note when the run has none), the verify
   results (`formatVerifyResults`: write-up capped at `REVIEW_VERIFY_WRITEUP_MAX_CHARS`, per-item
   results, checks, test rerun), the diff against `baseSha` (capped like verify's), and five jobs:
   check the diff against the task, check CLAUDE.md and AGENTS.md, call out unrequested changes,
@@ -721,7 +783,7 @@ notes say the review still blocks and quote it.
   `asked` with no reply is not rerun; the run stays `awaiting-human`.
   `RunEngine.reply(runId, text)` throws `ReplyError` with a code: `not-found`,
   `empty-reply` (blank text), `not-waiting` (run not `awaiting-human`),
-  `no-open-question` (the latest implement or verify step is not `asked`, or has no unanswered
+  `no-open-question` (the latest plan, implement, fix or verify step is not `asked`, or has no unanswered
   question) and `stopping` (the engine is shutting down). Otherwise, in one
   transaction, it stores the same reply on every open question of that latest asked
   step (`replyTarget`), sets the run state to that step's (`implement` or `verify`) and appends a `run.replied`

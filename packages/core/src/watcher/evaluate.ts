@@ -14,6 +14,11 @@ import {
 export const RUN_QUEUED_EVENT = "trigger.queued";
 export const QUEUED_RUN_STATE = "queued";
 export const AWAITING_HUMAN_RUN_STATE = "awaiting-human";
+export const AWAITING_PLAN_RUN_STATE = "awaiting-plan";
+/** Event kind the engine appends when a run starts planning (engine/constants.ts, RUN_PLAN_STARTED_EVENT). */
+const PLAN_STARTED_EVENT_KIND = "run.planStarted";
+/** Run states that wait on the operator and are closed when their task moves to done outside factory. */
+const CLOSABLE_WAITING_RUN_STATES: readonly string[] = [AWAITING_HUMAN_RUN_STATE, AWAITING_PLAN_RUN_STATE];
 export const DONE_RUN_STATE = "done";
 /** Event recorded when a run is closed because its task reached the done status outside factory. */
 export const RUN_CLOSED_EVENT = "run.closedTaskDone";
@@ -44,6 +49,8 @@ export interface ApplyTaskListResult {
   changes: TaskChange[];
   events: StoredEvent[];
   queuedRuns: Run[];
+  /** Open runs in awaiting-plan whose task is in the active status: the operator approved the plan by moving the task by hand. */
+  planApprovals: Run[];
 }
 
 /**
@@ -86,21 +93,41 @@ export function applyTaskList(input: ApplyTaskListInput): ApplyTaskListResult {
     for (const run of queuedRuns) {
       events.push(store.appendEvent({ projectId, kind: RUN_QUEUED_EVENT, taskId: run.taskId, payload: { runId: run.id } }));
     }
-    return { changes, events, queuedRuns };
+    return { changes, events, queuedRuns, planApprovals: runsApprovedByHand(store, projectId, config, tasks) };
   });
 }
 
 /**
- * Closes the open run of every task in the done status whose run still waits on the operator.
+ * The open runs whose plan waits for approval (awaiting-plan) while their task is in the active status.
+ * Moving a task to the active status by hand counts as approving its plan. The check looks at the
+ * current state, so it finds the move whether it came before or after the run reached awaiting-plan.
+ * Factory's own claim write cannot match: claim runs after approval, when the run is no longer awaiting-plan.
+ */
+function runsApprovedByHand(store: Store, projectId: number, config: ProjectConfig, tasks: readonly TaskSummary[]): Run[] {
+  const runs: Run[] = [];
+  for (const task of tasks) {
+    if (task.status !== config.statusMap.active) continue;
+    const run = store.getOpenRun(projectId, task.id);
+    if (run?.state !== AWAITING_PLAN_RUN_STATE) continue;
+    const started = store.listEvents({ projectId, taskId: task.id }).filter((e) => e.kind === PLAN_STARTED_EVENT_KIND && (e.payload as { runId?: number }).runId === run.id);
+    // A task that was already active when planning began (a retried run) is not a hand approval.
+    if ((started.at(-1)?.payload as { taskActive?: boolean } | undefined)?.taskActive === true) continue;
+    runs.push(run);
+  }
+  return runs;
+}
+
+/**
+ * Closes the open run of every task in the done status whose run still waits on the operator (for review or for plan approval).
  * The operator can move a task to done outside factory (a merge, a manual edit); without this the
- * run would stay awaiting-human forever. Runs in any other state are mid-flight or blocked and are left alone.
+ * run would stay waiting forever. Runs in any other state are mid-flight or blocked and are left alone.
  */
 function closeRunsOfDoneTasks(store: Store, projectId: number, config: ProjectConfig, tasks: readonly TaskSummary[]): StoredEvent[] {
   const events: StoredEvent[] = [];
   for (const task of tasks) {
     if (task.status !== config.statusMap.done) continue;
     const run = store.getOpenRun(projectId, task.id);
-    if (!run || run.state !== AWAITING_HUMAN_RUN_STATE) continue;
+    if (!run || !CLOSABLE_WAITING_RUN_STATES.includes(run.state)) continue;
     store.updateRun(run.id, { state: DONE_RUN_STATE });
     events.push(
       store.appendEvent({

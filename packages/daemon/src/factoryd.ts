@@ -1,5 +1,8 @@
 import path from "node:path";
 import {
+  APPROVE_PLAN_ERROR_CODE,
+  ApprovePlanError,
+  BACKLOG_ACTOR,
   DEFAULT_CONCURRENCY_LIMIT,
   DEFAULT_WEB_PORT,
   type RunEngine,
@@ -82,6 +85,13 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       onApplied: ({ queuedRuns }) => {
         if (queuedRuns.length > 0) engine?.kick();
       },
+      onPlanApprovedByHand: (run) => {
+        engine?.approvePlan(run.id, BACKLOG_ACTOR).catch((err: unknown) => {
+          // A repeat emission or a CLI approve can get there first; that run is already approved.
+          if (err instanceof ApprovePlanError && err.code === APPROVE_PLAN_ERROR_CODE.notAwaitingPlan) return;
+          log.error("could not approve the plan of a task moved by hand", { runId: run.id, error: err instanceof Error ? err.message : String(err) });
+        });
+      },
       onError: (err) => log.error("project watcher error", { error: err instanceof Error ? err.message : String(err) }),
     });
   try {
@@ -116,6 +126,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       retry: (runId, actor) => engine!.retryRun(runId, actor),
       resume: (runId, actor, limits) => engine!.resumeRun(runId, actor, limits),
       approve: (runId, actor) => engine!.approveRun(runId, actor),
+      approvePlan: (runId, actor) => engine!.approvePlan(runId, actor),
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
       log,
     });

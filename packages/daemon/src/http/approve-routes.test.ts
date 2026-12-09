@@ -1,5 +1,5 @@
 import path from "node:path";
-import { APPROVE_ERROR_CODE, ApproveError, Store } from "@factory/core";
+import { APPROVE_ERROR_CODE, APPROVE_PLAN_ERROR_CODE, ApproveError, ApprovePlanError, Store } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeTempHome, removeDir } from "../test-helpers.js";
 import { CLI_ACTOR, WEB_ACTOR } from "./api-routes.js";
@@ -12,6 +12,7 @@ let server: FactoryHttpServer | undefined;
 let token: string;
 let runId: number;
 let calls: Array<[number, string]>;
+let planCalls: Array<[number, string]>;
 let refuse: Error | undefined;
 
 async function post(reqPath: string, body?: string): Promise<{ status: number; json: any }> {
@@ -35,6 +36,7 @@ beforeEach(async () => {
   store = Store.open(path.join(home, "state.db"));
   token = generateToken();
   calls = [];
+  planCalls = [];
   refuse = undefined;
   const project = store.upsertProject({ mainPath: "/p/a", slug: "a", enabled: true });
   runId = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "awaiting-human", factoryVersion: "t" }).id;
@@ -47,6 +49,11 @@ beforeEach(async () => {
       calls.push([id, actor]);
       if (refuse) throw refuse;
       store.updateRun(id, { state: "merging" });
+    },
+    approvePlan: async (id, actor) => {
+      planCalls.push([id, actor]);
+      if (refuse) throw refuse;
+      store.updateRun(id, { state: "claimed" });
     },
   });
 });
@@ -121,6 +128,53 @@ describe("POST /api/runs/:id/approve", () => {
   });
 });
 
+describe("POST /api/runs/:id/approve-plan", () => {
+  beforeEach(() => {
+    store.updateRun(runId, { state: "awaiting-plan" });
+  });
+
+  it("calls the engine with the web actor and returns the run detail", async () => {
+    const res = await post(`/api/runs/${runId}/approve-plan`);
+    expect(res.status).toBe(200);
+    expect(planCalls).toEqual([[runId, WEB_ACTOR]]);
+    expect(calls).toEqual([]);
+    expect(res.json.run).toMatchObject({ id: runId, state: "claimed" });
+  });
+
+  it("records the cli actor when the body names it", async () => {
+    await post(`/api/runs/${runId}/approve-plan`, JSON.stringify({ actor: CLI_ACTOR }));
+    expect(planCalls).toEqual([[runId, CLI_ACTOR]]);
+  });
+
+  it("rejects a body that names another actor and approves nothing", async () => {
+    expect((await post(`/api/runs/${runId}/approve-plan`, JSON.stringify({ actor: "root" }))).status).toBe(400);
+    expect(planCalls).toEqual([]);
+  });
+
+  it.each([
+    [APPROVE_PLAN_ERROR_CODE.notAwaitingPlan, 409],
+    [APPROVE_PLAN_ERROR_CODE.notFound, 404],
+    [APPROVE_PLAN_ERROR_CODE.stopping, 503],
+  ])("maps the %s refusal to %i", async (code, status) => {
+    refuse = new ApprovePlanError(code, `refused: ${code}`);
+    const res = await post(`/api/runs/${runId}/approve-plan`);
+    expect(res.status).toBe(status);
+    expect(res.json).toEqual({ error: { code, message: `refused: ${code}` } });
+    expect(store.getRun(runId)!.state).toBe("awaiting-plan");
+  });
+
+  it("answers 500 for an error that is not an ApprovePlanError", async () => {
+    refuse = new Error("boom");
+    expect((await post(`/api/runs/${runId}/approve-plan`)).status).toBe(500);
+  });
+
+  it("answers 503 when no engine is wired", async () => {
+    await server!.close();
+    server = await startHttpServer({ store, token, home, port: 0 });
+    expect((await post(`/api/runs/${runId}/approve-plan`)).status).toBe(503);
+  });
+});
+
 describe("run summary openQuestion", () => {
   it("is false for an awaiting-human run without an asked step and true once the verify step asked", async () => {
     expect((await get(`/api/runs/${runId}`)).json.run.openQuestion).toBe(false);
@@ -128,6 +182,21 @@ describe("run summary openQuestion", () => {
     store.addQuestion({ runId, stepId: step.id, question: "Which database?" });
     expect((await get(`/api/runs/${runId}`)).json.run.openQuestion).toBe(true);
     expect((await get(`/api/runs`)).json.runs[0].openQuestion).toBe(true);
+  });
+});
+
+describe("run summary for a plan waiting for approval", () => {
+  it("has state awaiting-plan and no open question, apart from a question asked during the plan step", async () => {
+    const step = store.createStep({ runId, role: "plan", state: "done" });
+    store.updateRun(runId, { state: "awaiting-plan" });
+    const parked = (await get(`/api/runs/${runId}`)).json.run;
+    expect(parked).toMatchObject({ state: "awaiting-plan", openQuestion: false, currentStepRole: "plan" });
+
+    store.updateStep(step.id, { state: "asked" });
+    store.addQuestion({ runId, stepId: step.id, question: "Which database?" });
+    store.updateRun(runId, { state: "awaiting-human" });
+    const asked = (await get(`/api/runs/${runId}`)).json.run;
+    expect(asked).toMatchObject({ state: "awaiting-human", openQuestion: true });
   });
 });
 

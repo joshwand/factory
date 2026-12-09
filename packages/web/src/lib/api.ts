@@ -76,8 +76,8 @@ export async function postReply(runId: number, text: string, fetcher: Fetcher = 
   throw new ApiError(message, response.status, code);
 }
 
-/** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort, retry and resume for a blocked run, approve for an awaiting-human one. */
-export type RunAction = "abort" | "retry" | "resume" | "approve";
+/** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort, retry and resume for a blocked run, approve for an awaiting-human one, approve-plan (and abort) for an awaiting-plan one. */
+export type RunAction = "abort" | "retry" | "resume" | "approve" | "approve-plan";
 
 /** The limits a resume can give: turns and minutes for the resumed step only, USD added to the run budget. */
 export interface ResumeBody {

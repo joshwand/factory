@@ -4,6 +4,10 @@ export const RUN_STATE = {
   claimed: "claimed",
   worktree: "worktree",
   prepare: "prepare",
+  /** The plan agent is working in the run worktree; the task is not claimed yet. */
+  plan: "plan",
+  /** The plan is done and waits for the operator's approval; the engine does not pick the run up. */
+  awaitingPlan: "awaiting-plan",
   implement: "implement",
   fix: "fix",
   /** Merging the base branch into the run branch before verify. */
@@ -25,6 +29,7 @@ export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.claimed,
   RUN_STATE.worktree,
   RUN_STATE.prepare,
+  RUN_STATE.plan,
   RUN_STATE.implement,
   RUN_STATE.fix,
   RUN_STATE.sync,
@@ -49,11 +54,15 @@ export const STEP_ROLE = {
   claim: "claim",
   worktree: "worktree",
   prepare: "prepare",
+  /** The plan agent's step; it saves a PlanStepOutput on the step row. */
+  plan: "plan",
   implement: "implement",
   /** Resumes the implement session with a review's blocking findings or a human's comment. */
   fix: "fix",
   /** Merges the base branch into the run branch in the worktree before verify; it saves a SyncOutput on the step row. */
   sync: "sync",
+  /** Merges the base branch into the run branch after claim and before the first implement, so a plan approved long after it was made is implemented on the current base; it saves a SyncOutput on the step row. */
+  baseSync: "base-sync",
   /** The verify agent's step; it saves its report on the step row for the evidence step to read. */
   verify: "verify",
   /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
@@ -110,10 +119,11 @@ export type RoundErrorCode = (typeof ROUND_ERROR_CODE)[keyof typeof ROUND_ERROR_
 export const COMMENT_AUTHOR = "factory";
 
 /** The agent steps that can stop and ask the operator a question. */
-export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.implement, STEP_ROLE.fix, STEP_ROLE.verify];
+export const ASKABLE_STEP_ROLES: readonly string[] = [STEP_ROLE.plan, STEP_ROLE.implement, STEP_ROLE.fix, STEP_ROLE.verify];
 
 /** The run state a reply puts the run in, so the asked step resumes: the state named for the step's role. */
 export const RUN_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
+  [STEP_ROLE.plan]: RUN_STATE.plan,
   [STEP_ROLE.implement]: RUN_STATE.implement,
   [STEP_ROLE.fix]: RUN_STATE.fix,
   [STEP_ROLE.verify]: RUN_STATE.verify,
@@ -140,23 +150,75 @@ export const minutesToMs = (minutes: number): number => Math.round(minutes * MS_
 export const claimComment = (version: string, runId: number, startingStep: string): string =>
   `executor: factory ${version}\nrun: ${runId}\nstarting: ${startingStep}`;
 
+/** The plan agent's verdict on the task's existing implementation plan. */
+export const PLAN_VERDICT = { none: "none", sufficient: "sufficient", insufficient: "insufficient" } as const;
+export type PlanVerdict = (typeof PLAN_VERDICT)[keyof typeof PLAN_VERDICT];
+
+/** Built-in tools the plan session gets: read-only, so it cannot change the worktree. */
+export const PLAN_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];
+
+/** Why the plan step blocked the run. */
+export const PLAN_BLOCK = {
+  noPlan: (detail?: string): string => `the plan session did not return a valid plan${detail ? ` (${detail})` : ""}`,
+} as const;
+
+/** Why RunEngine.approvePlan refused. */
+export const APPROVE_PLAN_ERROR_CODE = {
+  notFound: "not-found",
+  notAwaitingPlan: "not-awaiting-plan",
+  stopping: "stopping",
+} as const;
+export type ApprovePlanErrorCode = (typeof APPROVE_PLAN_ERROR_CODE)[keyof typeof APPROVE_PLAN_ERROR_CODE];
+
+/** Event kind appended when an awaiting-plan run's plan is approved. */
+export const RUN_PLAN_APPROVED_EVENT = "run.planApproved";
+
+/**
+ * Event kind appended when a run's plan step first starts. Its payload records whether the task was already in the
+ * active status then (a retried run's task is), because an active task only counts as approving the plan when
+ * the operator moved it there after planning began.
+ */
+export const RUN_PLAN_STARTED_EVENT = "run.planStarted";
+
+/** The actor recorded when the operator approves a plan by moving the task to the active status in Backlog. */
+export const BACKLOG_ACTOR = "backlog";
+
+/** Decision kind recording who approved a plan. */
+export const APPROVE_PLAN_DECISION_KIND = "approve-plan";
+
+/** Decision comment recording who approved a plan. */
+export const approvePlanDecisionComment = (actor: string): string => `plan approved by ${actor}`;
+
+/** Comment on the task saying a plan was approved and by whom; lists the context paths the plan named that are missing from the worktree. */
+export const planApprovedComment = (runId: number, actor: string, missingContext: readonly string[]): string =>
+  [
+    "executor: factory",
+    `run: ${runId}`,
+    `plan: approved by ${actor}`,
+    ...(missingContext.length > 0 ? ["missing context paths:", ...missingContext.map((p) => `- ${p}`)] : []),
+  ].join("\n");
+
+/** The text factory writes into the task's Implementation Plan for an approved plan: the implementation plan and the verification plan under their own headings. */
+export const approvedPlanText = (implementationPlan: string, verificationPlan: string): string =>
+  `### Implementation plan\n\n${implementationPlan.trim()}\n\n### Verification plan\n\n${verificationPlan.trim()}`;
+
+/** Block reason when the sync before implement stops on conflicts. */
+export const baseSyncConflictReason = (files: readonly string[]): string =>
+  `merging the base branch into the run branch before implement stopped on conflicts: ${files.join(", ") || "no files listed"}`;
+
+/** Comment on the task when a run's plan is ready and waits for the operator's approval. */
+export const planAwaitingComment = (runId: number): string =>
+  `executor: factory\nrun: ${runId}\nplan: waiting for approval`;
+
 export const blockedComment = (runId: number, step: string, reason: string): string =>
   `executor: factory\nrun: ${runId}\nblocked: ${step}\nreason: ${reason}`;
 
 export const INTERRUPTED_NOTE =
-  "The previous turn of this step was interrupted. Run `git status` to check for partial edits before continuing. The verification plan file (verification-plan.md in the evidence folder) may already exist: check with `test -e` first and do not overwrite it.";
+  "The previous turn of this step was interrupted. Run `git status` to check for partial edits before continuing. Files you already saved in the evidence folder may exist: check before you write one again.";
 
-/** Lines the engine records in the notes about the saved verification plan file. */
-export const PLAN_FILE_NOTE = {
-  before: "Plan file: saved before the first commit",
-  missing: "Plan file: missing",
-  noCommits: "Plan file: saved (no commits to compare)",
-  after: (fileTime: string, commitTime: string): string =>
-    `Plan file: written after the first commit (file ${fileTime}, first commit ${commitTime})`,
-} as const;
-
-/** Seconds-to-milliseconds factor for git commit times. */
-export const MS_PER_SECOND = 1000;
+/** Notes block recording the approved plan's context paths that were missing from the worktree when implement started. */
+export const missingContextNotes = (runId: number, missing: readonly string[]): string =>
+  [`Implement, run ${runId}: context paths from the approved plan missing from the worktree:`, ...missing.map((p) => `- ${p}`)].join("\n");
 
 /** Per-run output layout under the factory home: `<home>/runs/<run id>/prepare/<NN>-setup.log`. */
 export const RUNS_DIR = "runs";
@@ -267,6 +329,10 @@ export const abortedComment = (runId: number, actor: string): string =>
 /** Comment on the task saying a blocked run was aborted and a fresh run was queued in its place. */
 export const retriedComment = (runId: number, actor: string, newRunNumber: number): string =>
   `executor: factory\nrun: ${runId}\naborted by: ${actor}\nretry: run ${newRunNumber} queued`;
+
+/** Comment on the task saying an awaiting-plan run was aborted; the task stays in its ready status. */
+export const planAbortedComment = (runId: number, actor: string): string =>
+  `executor: factory\nrun: ${runId}\nplan: aborted by ${actor}`;
 
 /** Decision comment recording who aborted a run. */
 export const abortDecisionComment = (actor: string): string => `aborted by ${actor}`;

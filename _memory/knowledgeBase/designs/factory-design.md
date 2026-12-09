@@ -121,7 +121,7 @@ trigger:
   status: ready
 baseBranch: main
 models: { implement: sonnet, review: opus }   # verify: model for the verify step, default the implement model
-# plan: model for the plan step (planned, decision-1), default the implement model
+# plan: model for the plan step (built, TASK-71.1), default the implement model
 # a fix step runs on the implement model (models.fix was removed, TASK-13)
 runners: { review: codex }       # default claude; see section 7
 budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
@@ -189,9 +189,11 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
     `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31. Resume of a
     blocked run (same run, same worktree and branch, from the blocking step, with optional higher limits) is
     built (TASK-59): see the Resume paragraph of the system architecture note.
-  - Planned (decision-1): while a run waits for plan approval the task stays in
+  - Built (TASK-71.2, decision-1): while a run waits for plan approval the task stays in
     `ready`. Moving it to `active` by hand at that point counts as approving the
-    plan (actor `backlog`), an exception to flow 5 in section 6.
+    plan (actor `backlog`), an exception to flow 5 in section 6. The watcher finds
+    such runs on every evaluation (`planApprovals`), and the engine checks the task's
+    status itself when it parks a run, so a move made before the park counts too.
 - **Provenance**: on claim factory sets status `active` and adds a comment in the
   vsagent format (`executor: factory <version>`, `run: <run-id>`, `starting: ...`).
   Step results are appended to Implementation Notes prefixed `[<session-id>]`.
@@ -238,11 +240,17 @@ stateDiagram-v2
   end note
 ```
 
-The plan step and plan approval are planned (decision-1, 2026-12-03); until they are
-built, a run goes queued, claimed, worktree, prepare, implement.
+The plan step is built (TASK-71.1): a run goes queued, worktree, prepare, plan, then parks in
+`awaiting-plan`. Plan approval is built (TASK-71.2, decision-1, 2026-12-03): `RunEngine.approvePlan` moves
+the run to `claimed`, and the engine then claims, merges base into the run branch (the `base-sync` step) and
+implements. Runs claimed before the plan step existed continue without a plan or a base-sync.
 
-- **claimed**: task set to `active`, provenance comment added. Planned (decision-1):
-  claim runs after plan approval, so the task stays in `ready` while factory plans.
+- **claimed**: task set to `active` (skipped when the task is already there, as after a
+  hand move), provenance comment added with `starting: implement`. Claim runs after plan
+  approval (TASK-71.1, TASK-71.2), so the task stays in `ready` while factory plans and waits.
+  Claim also writes the approved plan into the Implementation Plan field (see section 7).
+  After claim a `base-sync` step merges the base branch into the run branch, so a plan
+  approved days later is implemented on the current base; a conflict there blocks the run.
 - **worktree**: `git worktree add` of a new branch `factory/<task-id>-r<run>` from
   the base branch, under `~/.factory/worktrees/<project-slug>/<task-id>-r<run>`.
   A real linked worktree is required for vsagent to group the sessions under the
@@ -252,7 +260,7 @@ built, a run goes queued, claimed, worktree, prepare, implement.
 - **prepare**: a fresh worktree has no installed dependencies or untracked config.
   Factory copies the configured files from the main checkout and runs the setup
   commands in the worktree; a failing setup blocks the run.
-- **plan** (planned, decision-1): an agent session in the run worktree, on
+- **plan** (built, TASK-71.1): an agent session in the run worktree, on
   `models.plan` (default the implement model). It reads the task, its Implementation
   Plan field (factory's earlier run sections labelled as previous runs) and the repo,
   and decides whether the existing plan is enough for this run. Either way it returns
@@ -261,10 +269,16 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   source, tests, memory docs, design sections). When it judges the existing plan
   sufficient it says so and why. It can ask the operator a question like implement.
   Factory checks that each context path exists in the worktree and lists missing ones
-  on the approval page.
-- **awaiting plan approval** (planned, decision-1; run state `awaiting-plan`, parked like
+  on the approval page. Context paths must be relative to the worktree and inside it, and an empty list
+  needs the agent's reason (the schema rejects anything else). The session has read-only tools (Read, Grep,
+  Glob). A path that resolves outside the worktree through a symlink is reported as missing. The stored
+  output is the plan step's row output with a `missingContext` list. When the step ends factory comments
+  `plan: waiting for approval` with the run id on the task.
+- **awaiting plan approval** (built, TASK-71.1 and TASK-71.2, decision-1; run state `awaiting-plan`, parked like
   `awaiting-human`): the run waits for the operator,
-  who reads the plan on the task page as evidence and approves it from the web app or
+  who reads the plan on the task page as evidence (built, TASK-71.3: plan, verdict, context list with
+  missing paths flagged, and a notice when the task changed after the plan was made, found by comparing a
+  digest of the task fields saved with the plan against the task now) and approves it from the web app or
   `factory approve`, or moves the task to `active` by hand (section 5), or aborts it
   (the task stays in `ready`). Like any waiting run it frees the engine's
   one-at-a-time slot. Missing context paths are reported but never refuse approval,
@@ -301,10 +315,10 @@ built, a run goes queued, claimed, worktree, prepare, implement.
   saves their output to the run's evidence folder, commits at checkpoints and
   ends with a structured summary (what changed, what was verified, what is left,
   the plan).
-  Planned (decision-1): implement starts a fresh session (it does not resume the plan
-  session) whose prompt carries the approved plan, with its context list first; it no
-  longer writes its own verification plan, and factory checks the context paths again
-  before the session starts.
+  Built (TASK-71.4, decision-1): implement starts a fresh session (it does not resume
+  the plan session) whose prompt carries the approved plan, with its context list first;
+  it no longer writes its own verification plan, and factory checks the context paths
+  again before the session starts, marking missing ones in the prompt and the task notes.
   Until verify and review exist (m1), a finished implement step moves the task to
   `review`; afterwards the evidence step owns that transition.
 - **verify**: an agent session that reads the task's requirements and the repo,
@@ -440,9 +454,12 @@ built, a run goes queued, claimed, worktree, prepare, implement.
      the main checkout, with the result recorded as task edits through the
      backlog CLI. If a task changes while its run is open, the review page says
      so and the next fix step gets the new version. Factory writes the
-     Implementation Plan field only at the end of implement, so later user edits
-     are kept. Planned (decision-1): factory writes it at plan approval instead,
-     still only inside its own marked section.
+     Implementation Plan field only inside its own marked section, so later user edits
+     are kept. Built (TASK-71.2, decision-1): factory also writes the approved plan
+     (implementation plan and verification plan) at plan approval, in the claim step,
+     still only inside its own marked section. The section heading still reads
+     "Run N verification plan", and the section keeps the approved plan: the
+     implement step (TASK-71.4) no longer writes to the field.
   5. *Change a task's status by hand while its run is open*: treated as Abort;
      factory stops, comments, and leaves the worktree for pruning. Exception
      (decision-1): moving the task to `active` while its plan awaits approval
@@ -610,30 +627,22 @@ These depend on the task, so they cannot be a fixed list in `factory.yml`. The
 implementer runs the project's checks (test suite, lint, type check) as part of
 its work and saves their output as evidence, and the verify agent reruns the
 test suite as a backstop hard check (decision 2026-11-28). The rest comes from a
-**verification plan** the implementer writes before it starts
-coding: how each acceptance criterion and DoD item will be shown, which edge
+**verification plan** the plan step writes and the operator approves before
+coding starts: how each acceptance criterion and DoD item will be shown, which edge
 cases it expects, which nearby features to re-check, and what evidence each
-check should produce. If the plan involves a material product, architecture or
-workflow decision, the implementer asks the operator before coding (section 6,
-operator questions). The plan is part of the implement step's summary, and
-factory writes it into the task's Implementation Plan field when the step ends.
-Each run's plan is stored under its own `## Run <id> verification plan` heading:
-a rerun of the same run replaces only its own section, a new run appends one, and
-text outside those sections (the operator's) is never changed. The merge happens
-when the write is applied, so it also holds for writes queued while the main
-checkout was off its base branch. The agent also saves the plan as
-`verification-plan.md` in the run's evidence folder before editing; after the
-step factory notes whether that file exists and whether it is older than the first
-commit on the run branch (information only, it never blocks the run). The agent
-saves check output to the run's evidence folder from the shell. The verify step
-works through it; the reviewer judges the result against it, checks the
-standing rules (4) against the diff, and says what the plan missed.
-
-Planned (decision-1): the plan step writes the verification plan as part of the
-plan the operator approves, and implement works from it instead of writing its
-own. The `## Run <id>` section in the Implementation Plan field then holds the
-approved plan, written at approval. `verification-plan.md` and the `Plan file:`
-notes line change with the implement prompt (TASK-71.4).
+check should produce. The implementer works from the approved plan, and asks the
+operator before it departs from it materially (section 6, operator questions).
+Factory writes the approved plan into the task's Implementation Plan field at
+approval, under its own `## Run <id> verification plan` heading: a rerun of the same
+run replaces only its own section, a new run appends one, and text outside those
+sections (the operator's) is never changed. The merge happens when the write is
+applied, so it also holds for writes queued while the main checkout was off its base
+branch. The implementer saves check output to the run's evidence folder from the
+shell. Verify and review get the approved verification plan from the plan step's
+stored output. The verify step works through it; the reviewer judges the result
+against it, checks the standing rules (4) against the diff, and says what the plan
+missed. Built (TASK-71.4): implement no longer saves `verification-plan.md` or
+returns a plan, and the `Plan file:` notes line is gone.
 
 Planned (decision-3): the verification plan also lists the user scenarios the
 change affects, including error and empty cases, each with its steps. The

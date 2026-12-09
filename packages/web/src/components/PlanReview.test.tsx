@@ -1,0 +1,257 @@
+// @vitest-environment jsdom
+import { act, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../lib/api.js";
+import { run, task } from "../lib/fixtures.js";
+import { emptyState } from "../lib/state.js";
+import type { PlanDetail, RunResponse } from "../lib/types.js";
+import { NeedsYou } from "./NeedsYou.js";
+import {
+  NOT_AWAITING_PLAN_MESSAGE,
+  PLAN_ABORTED_MESSAGE,
+  PLAN_APPROVED_MESSAGE,
+  PlanActions,
+  PlanView,
+  TASK_CHANGED_MESSAGE,
+  NO_EXISTING_PLAN_MESSAGE,
+  type PostPlanAction,
+} from "./PlanReview.js";
+import { STOPPING_MESSAGE, SIGN_IN_MESSAGE, UNREACHABLE_MESSAGE, WORKING_LABEL } from "./BlockedActions.js";
+import { TaskCard } from "./TaskCard.js";
+import { TaskPage } from "./TaskPage.js";
+
+const plan: PlanDetail = {
+  implementationPlan: "1. Change <b>a.ts</b>",
+  verificationPlan: "### AC1\nI will run the tests",
+  context: [
+    { path: "src/a.ts", why: "the code" },
+    { path: "docs/gone.md", why: "the design" },
+  ],
+  existingPlan: { verdict: "insufficient", reason: "it names no files" },
+  missingContext: ["docs/gone.md"],
+  taskChanged: false,
+};
+const response = { run: { id: 7 }, steps: [], findings: [], decisions: [], questions: [] } as never;
+
+let root: Root | undefined;
+let container: HTMLElement;
+
+beforeAll(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
+  container?.remove();
+  vi.unstubAllGlobals();
+});
+
+function mount(element: ReactElement): void {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root!.render(element));
+}
+
+const buttons = (): HTMLButtonElement[] => [...container.querySelectorAll("button")];
+const labels = (): (string | null)[] => buttons().map((b) => b.textContent);
+const button = (label: string): HTMLButtonElement => buttons().find((b) => b.textContent === label)!;
+const click = async (b: HTMLButtonElement): Promise<void> => {
+  await act(async () => {
+    b.click();
+  });
+};
+
+describe("PlanView", () => {
+  it("shows both plans, the verdict with its reason and the context list with the missing path flagged", () => {
+    mount(<PlanView plan={plan} />);
+    const text = container.textContent!;
+    expect(text).toContain("1. Change <b>a.ts</b>");
+    expect(container.querySelector(".plan-text b")).toBeNull();
+    expect(text).toContain("I will run the tests");
+    expect(text).toContain("Existing plan judged insufficient");
+    expect(text).toContain("it names no files");
+    const items = [...container.querySelectorAll(".plan-context li")];
+    expect(items.map((li) => li.querySelector("code")!.textContent)).toEqual(["src/a.ts", "docs/gone.md"]);
+    expect(items[0]!.querySelector(".chip-missing")).toBeNull();
+    expect(items[1]!.querySelector(".chip-missing")!.textContent).toBe("missing");
+  });
+
+  it("says when the task had no plan", () => {
+    mount(<PlanView plan={{ ...plan, existingPlan: { verdict: "none", reason: "nothing there" } }} />);
+    expect(container.textContent).toContain("No existing plan");
+    expect(container.textContent).toContain(NO_EXISTING_PLAN_MESSAGE);
+  });
+
+  it("says when the task changed after the plan was made, and only then", () => {
+    mount(<PlanView plan={{ ...plan, taskChanged: true }} />);
+    expect(container.textContent).toContain(TASK_CHANGED_MESSAGE);
+    act(() => root!.render(<PlanView plan={{ ...plan, taskChanged: false }} />));
+    expect(container.textContent).not.toContain(TASK_CHANGED_MESSAGE);
+    act(() => root!.render(<PlanView plan={{ ...plan, taskChanged: null }} />));
+    expect(container.textContent).not.toContain(TASK_CHANGED_MESSAGE);
+  });
+
+  it("shows the reason an empty context list gives", () => {
+    mount(<PlanView plan={{ ...plan, context: [], missingContext: [], contextEmptyReason: "a one-line change" }} />);
+    expect(container.textContent).toContain("a one-line change");
+  });
+});
+
+describe("PlanActions", () => {
+  it("offers Approve plan and Abort for a run awaiting plan approval, and nothing for other states", () => {
+    mount(<PlanActions runId={7} state="awaiting-plan" />);
+    expect(labels()).toEqual(["Approve plan", "Abort"]);
+    for (const state of ["awaiting-human", "blocked", "implement", "done"]) {
+      act(() => root!.render(<PlanActions runId={7} state={state} />));
+      expect(container.innerHTML).toBe("");
+    }
+  });
+
+  it("sends nothing on the first click; Confirm approve plan posts approve-plan and shows the outcome", async () => {
+    const post = vi.fn<PostPlanAction>().mockResolvedValue(response);
+    const onDone = vi.fn();
+    mount(<PlanActions runId={7} state="awaiting-plan" post={post} onDone={onDone} />);
+    await click(button("Approve plan"));
+    expect(post).not.toHaveBeenCalled();
+    expect(labels()).toEqual(["Confirm approve plan", "Cancel", "Abort"]);
+    await click(button("Cancel"));
+    expect(labels()).toEqual(["Approve plan", "Abort"]);
+    await click(button("Approve plan"));
+    await click(button("Confirm approve plan"));
+    expect(post).toHaveBeenCalledExactlyOnceWith(7, "approve-plan");
+    expect(onDone).toHaveBeenCalledWith("approve-plan", response);
+    expect(container.querySelector("[role=status]")!.textContent).toBe(PLAN_APPROVED_MESSAGE);
+    act(() => root!.render(<PlanActions runId={7} state="claimed" post={post} />));
+    expect(container.textContent).toBe(PLAN_APPROVED_MESSAGE);
+  });
+
+  it("Abort posts abort and shows the outcome", async () => {
+    const post = vi.fn<PostPlanAction>().mockResolvedValue(response);
+    mount(<PlanActions runId={7} state="awaiting-plan" post={post} />);
+    await click(button("Abort"));
+    expect(post).toHaveBeenCalledExactlyOnceWith(7, "abort");
+    expect(container.textContent).toContain(PLAN_ABORTED_MESSAGE);
+  });
+
+  it("disables both buttons while a request is in flight", async () => {
+    let finish!: (r: RunResponse) => void;
+    const post = vi.fn<PostPlanAction>().mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    mount(<PlanActions runId={7} state="awaiting-plan" post={post} />);
+    await click(button("Abort"));
+    expect(button(WORKING_LABEL).disabled).toBe(true);
+    expect(button("Approve plan").disabled).toBe(true);
+    await act(async () => finish(response));
+  });
+
+  it.each([
+    ["approve-plan", new ApiError("x", 409, "not-awaiting-plan"), NOT_AWAITING_PLAN_MESSAGE],
+    ["abort", new ApiError("x", 409, "not-blocked"), NOT_AWAITING_PLAN_MESSAGE],
+    ["approve-plan", new ApiError("run 7 does not exist", 404, "not-found"), "The run no longer exists."],
+    ["abort", new ApiError("x", 503, "stopping"), STOPPING_MESSAGE],
+    ["approve-plan", new ApiError("x", 401), SIGN_IN_MESSAGE],
+    ["approve-plan", new ApiError("no route"), UNREACHABLE_MESSAGE],
+    ["abort", new ApiError("boom", 500, "internal"), "boom"],
+  ])("a failed %s shows the message for %j and leaves the buttons usable", async (action, error, message) => {
+    const post = vi.fn<PostPlanAction>().mockRejectedValue(error);
+    mount(<PlanActions runId={7} state="awaiting-plan" post={post} />);
+    if (action === "abort") await click(button("Abort"));
+    else {
+      await click(button("Approve plan"));
+      await click(button("Confirm approve plan"));
+    }
+    expect(container.querySelector("[role=alert]")!.textContent).toBe(message);
+    expect(buttons().every((b) => !b.disabled)).toBe(true);
+    expect(container.querySelector("[role=status]")).toBeNull();
+  });
+});
+
+describe("labels for runs that wait on the human", () => {
+  it("TaskCard says Plan to approve for awaiting-plan with no merge Approve, and Ready for review for awaiting-human", () => {
+    mount(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state: "awaiting-plan" }) })} />);
+    expect(container.querySelector(".chip-needs-you")!.textContent).toBe("Plan to approve");
+    expect(labels()).toEqual([]);
+    act(() => root!.render(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state: "awaiting-human" }) })} />));
+    expect(container.querySelector(".chip-needs-you")!.textContent).toBe("Ready for review");
+    expect(labels()).toEqual(["Approve"]);
+  });
+
+  it("the Needs you strip uses the same labels", () => {
+    const items = [
+      { projectSlug: "alpha", task: task({ taskId: "A-1" }), run: run({ state: "awaiting-plan" }) },
+      { projectSlug: "alpha", task: task({ taskId: "A-2" }), run: run({ state: "awaiting-human" }) },
+      { projectSlug: "alpha", task: task({ taskId: "A-3" }), run: run({ state: "blocked" }) },
+    ];
+    mount(<NeedsYou items={items} />);
+    expect([...container.querySelectorAll(".chip-needs-you")].map((c) => c.textContent)).toEqual(["Plan to approve", "Ready for review", "blocked"]);
+  });
+});
+
+describe("TaskPage for a run awaiting plan approval", () => {
+  const parked = run({ id: 1, state: "awaiting-plan" });
+  const json = (body: unknown): Response => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  let runBody: RunResponse;
+  let posts: string[];
+
+  beforeEach(() => {
+    posts = [];
+    runBody = { run: parked, steps: [], findings: [], decisions: [], questions: [], plan };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts.push(path);
+          return Promise.resolve(json(runBody));
+        }
+        if (path === "/api/runs/1") return Promise.resolve(json(runBody));
+        if (path.endsWith("/tasks/TASK-1")) {
+          return Promise.resolve(json({ project: { id: 1, slug: "alpha" }, task: { taskId: "TASK-1", title: "T", status: "Up Next" }, detail: null, detailError: null, hold: null, runs: [parked] }));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ error: { code: "not-found", message: "no" } }), { status: 404, headers: { "Content-Type": "application/json" } }));
+      }),
+    );
+  });
+
+  async function render(): Promise<void> {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => root!.render(<TaskPage route={{ page: "task", project: "alpha", taskId: "TASK-1" }} state={emptyState} now={2_000_000} />));
+  }
+
+  it("shows the plan, offers Approve plan and Abort, and never the merge Approve", async () => {
+    await render();
+    expect(container.textContent).toContain("I will run the tests");
+    expect(container.textContent).toContain("it names no files");
+    expect(labels()).toContain("Approve plan");
+    expect(labels()).toContain("Abort");
+    expect(labels()).not.toContain("Approve");
+    expect(labels()).not.toContain("Retry");
+  });
+
+  it("approves the plan through the approve-plan route after Confirm", async () => {
+    await render();
+    await click(button("Approve plan"));
+    expect(posts).toEqual([]);
+    await click(button("Confirm approve plan"));
+    expect(posts).toEqual(["/api/runs/1/approve-plan"]);
+    expect(container.textContent).toContain(PLAN_APPROVED_MESSAGE);
+  });
+
+  it("shows the reply box and no plan actions when the plan step asked a question", async () => {
+    const asked = { ...parked, state: "awaiting-human", openQuestion: true };
+    runBody = { run: asked, steps: [], findings: [], decisions: [], questions: [{ id: 1, stepId: 1, question: "Which database?", askedAt: 1, reply: null, repliedAt: null, open: true }], plan: null };
+    await act(async () => {});
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () =>
+      root!.render(<TaskPage route={{ page: "task", project: "alpha", taskId: "TASK-1" }} state={emptyState} now={2_000_000} />),
+    );
+    expect(container.textContent).toContain("Which database?");
+    expect(container.querySelector("textarea")).not.toBeNull();
+    expect(labels()).not.toContain("Approve plan");
+  });
+});

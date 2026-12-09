@@ -16,6 +16,7 @@ import {
   OPERATOR_QUESTION_RECORDED_TEXT,
   OPERATOR_QUESTION_SERVER,
   OPERATOR_QUESTION_TOOL,
+  RESUMABLE_RUN_STATES,
   RUN_STATE,
   STEP_STATE,
 } from "./constants.js";
@@ -30,7 +31,8 @@ import {
 } from "./engine.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
+import { fixSummarySchema } from "./fix.js";
+import { ASK_OPERATOR_INSTRUCTION, implementSummarySchema } from "./prompt.js";
 import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
@@ -72,6 +74,24 @@ function cleanFixResult(): SessionResult {
   });
 }
 
+/** A plan session's default result: a valid plan with no context paths. */
+function planResult(overrides: Record<string, unknown> = {}): SessionResult {
+  return okResult({
+    sessionId: "sess-plan",
+    output: {
+      ok: true,
+      value: {
+        implementationPlan: "1. Do the thing",
+        verificationPlan: "### AC1\nWill run the tests",
+        context: [],
+        contextEmptyReason: "the repo is empty",
+        existingPlan: { verdict: "none", reason: "the task has no plan" },
+        ...overrides,
+      },
+    },
+  });
+}
+
 class FakeRunner implements SessionRunner {
   /** Inputs of implement sessions. */
   inputs: SessionRunInput[] = [];
@@ -81,6 +101,8 @@ class FakeRunner implements SessionRunner {
   reviewInputs: SessionRunInput[] = [];
   /** Inputs of fix sessions. */
   fixInputs: SessionRunInput[] = [];
+  /** Inputs of plan sessions. */
+  planInputs: SessionRunInput[] = [];
   active = 0;
   maxActive = 0;
   /** Sessions with step "implement" use `behavior`; sessions with step "verify" use `verifyBehavior`. */
@@ -89,15 +111,16 @@ class FakeRunner implements SessionRunner {
     private verifyBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = emptyVerifyResult,
     private reviewBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = cleanReviewResult,
     private fixBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = cleanFixResult,
+    private planBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = () => planResult(),
   ) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    const inputsByStep: Record<string, SessionRunInput[]> = { review: this.reviewInputs, verify: this.verifyInputs, fix: this.fixInputs };
+    const inputsByStep: Record<string, SessionRunInput[]> = { review: this.reviewInputs, verify: this.verifyInputs, fix: this.fixInputs, plan: this.planInputs };
     (inputsByStep[input.step] ?? this.inputs).push(input as SessionRunInput);
     this.active++;
     this.maxActive = Math.max(this.maxActive, this.active);
     try {
       await new Promise((r) => setTimeout(r, 1));
-      const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior };
+      const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior, plan: this.planBehavior };
       const behavior = behaviors[input.step] ?? this.behavior;
       const result = await behavior(input as SessionRunInput);
       if (result.sessionId) store.recordSessionMetrics(input.stepId, { sessionId: result.sessionId });
@@ -119,6 +142,8 @@ class FakeBacklog implements EngineBacklog {
   /** Parent and labels per task id; tasks not listed have no parent and no labels. */
   taskLinks: Record<string, { parentTaskId?: string; labels?: string[] }> = {};
   implementationPlan: string | null = null;
+  /** The task's status as getTask reports it. */
+  taskStatus: string = TEST_STATUSES.ready;
   plans: Array<{ taskId: string; text: string }> = [];
   async mergePlan(taskId: string, runId: number, text: string) {
     this.plans.push({ taskId, text: mergeRunPlan(this.implementationPlan, runId, text) });
@@ -140,7 +165,7 @@ class FakeBacklog implements EngineBacklog {
     return {
       id: taskId,
       title: `Title ${taskId}`,
-      status: TEST_STATUSES.active,
+      status: this.taskStatus,
       assignees: [],
       labels: this.taskLinks[taskId]?.labels ?? [],
       parentTaskId: this.taskLinks[taskId]?.parentTaskId,
@@ -226,12 +251,41 @@ function engine(
   });
 }
 
-const queue = (taskId: string) =>
+/** A queued run that factory had already claimed before the plan step existed: it runs no plan step. */
+const queue = (taskId: string) => {
+  const run = queueUnclaimed(taskId);
+  store.createStep({ runId: run.id, role: "claim", state: STEP_STATE.done, startedAt: Date.now() });
+  return run;
+};
+
+/** A queued run whose plan was approved and not yet claimed: the engine claims it and goes on to implement. */
+const queueApproved = (taskId: string) => {
+  const run = queueUnclaimed(taskId);
+  store.createStep({ runId: run.id, role: "plan", state: STEP_STATE.done, startedAt: Date.now() });
+  return run;
+};
+
+/** Replaces the run's done plan step with one that stores an approved plan with the given verification plan. */
+const savePlanOutput = (runId: number, verificationPlan: string) => {
+  const existing = store.listSteps(runId).find((s) => s.role === "plan");
+  const step = existing ?? store.createStep({ runId, role: "plan", state: STEP_STATE.done, startedAt: Date.now() });
+  store.saveStepOutput(step.id, {
+    implementationPlan: "1. Do it",
+    verificationPlan,
+    context: [],
+    contextEmptyReason: "none needed",
+    existingPlan: { verdict: "none", reason: "no plan" },
+    missingContext: [],
+  });
+};
+
+/** A queued run as the trigger makes it: not claimed, so the engine plans it first. */
+const queueUnclaimed = (taskId: string) =>
   store.createRun({ projectId: project.id, taskId, state: RUN_STATE.queued, factoryVersion: VERSION });
 
 describe("RunEngine", () => {
   it("moves a queued run through claimed, worktree and implement to awaiting-human", async () => {
-    const run = queue("TASK-1");
+    const run = queueApproved("TASK-1");
     const runner = new FakeRunner((input) => {
       // State and step row are persisted before the session starts.
       expect(store.getRun(run.id)!.state).toBe(RUN_STATE.implement);
@@ -250,9 +304,11 @@ describe("RunEngine", () => {
 
     const steps = store.listSteps(run.id);
     expect(steps.map((s) => [s.role, s.state])).toEqual([
-      ["claim", "done"],
+      ["plan", "done"],
       ["worktree", "done"],
       ["prepare", "done"],
+      ["claim", "done"],
+      ["base-sync", "done"],
       ["implement", "done"],
       ["sync", "done"],
       ["verify", "done"],
@@ -264,32 +320,35 @@ describe("RunEngine", () => {
       .reverse()
       .filter((e) => e.kind === "run.stateChanged")
       .map((e) => (e.payload as { to: string }).to);
-    expect(transitions).toEqual(["claimed", "worktree", "prepare", "implement", "sync", "verify", "review", "evidence", "awaiting-human"]);
+    expect(transitions).toEqual(["worktree", "prepare", "claimed", "sync", "implement", "sync", "verify", "review", "evidence", "awaiting-human"]);
 
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
     expect(backlog.comments).toHaveLength(1);
-    expect(backlog.comments[0]!.text).toBe(`executor: factory ${VERSION}\nrun: ${run.id}\nstarting: worktree`);
+    expect(backlog.comments[0]!.text).toBe(`executor: factory ${VERSION}\nrun: ${run.id}\nstarting: implement`);
     // The ready status is the trigger; factory must never write it.
     expect(backlog.statuses.some((s) => s.status === TEST_STATUSES.ready)).toBe(false);
   });
 
   describe("transition log", () => {
     it("logs every state change and step start and end for a run from queued to awaiting-human", async () => {
-      const run = queue("TASK-30");
+      const run = queueApproved("TASK-30");
       const { logger, lines } = recordingLogger();
       const runner = new FakeRunner(() => okResult({ sessionId: "sess-log" }));
       await engine(runner, {}, undefined, undefined, { logger }).processNext();
 
       expect(lines.map((l) => `${l.level} ${l.message} ${l.fields.step ?? l.fields.to}`)).toEqual([
-        `info ${ENGINE_LOG.runState} claimed`,
-        `info ${ENGINE_LOG.stepStarted} claim`,
-        `info ${ENGINE_LOG.stepEnded} claim`,
         `info ${ENGINE_LOG.runState} worktree`,
         `info ${ENGINE_LOG.stepStarted} worktree`,
         `info ${ENGINE_LOG.stepEnded} worktree`,
         `info ${ENGINE_LOG.runState} prepare`,
         `info ${ENGINE_LOG.stepStarted} prepare`,
         `info ${ENGINE_LOG.stepEnded} prepare`,
+        `info ${ENGINE_LOG.runState} claimed`,
+        `info ${ENGINE_LOG.stepStarted} claim`,
+        `info ${ENGINE_LOG.stepEnded} claim`,
+        `info ${ENGINE_LOG.runState} sync`,
+        `info ${ENGINE_LOG.stepStarted} base-sync`,
+        `info ${ENGINE_LOG.stepEnded} base-sync`,
         `info ${ENGINE_LOG.runState} implement`,
         `info ${ENGINE_LOG.stepStarted} implement`,
         `info ${ENGINE_LOG.stepEnded} implement`,
@@ -308,7 +367,7 @@ describe("RunEngine", () => {
         `info ${ENGINE_LOG.runState} awaiting-human`,
       ]);
       for (const l of lines) expect(l.fields).toMatchObject({ project: "proj", taskId: "TASK-30", runId: run.id });
-      expect(lines[0]!.fields).toMatchObject({ from: "queued", to: "claimed" });
+      expect(lines[0]!.fields).toMatchObject({ from: "queued", to: "worktree" });
       const implementEnd = lines.find((l) => l.message === ENGINE_LOG.stepEnded && l.fields.step === "implement")!;
       expect(implementEnd.fields).toMatchObject({
         state: "done",
@@ -612,178 +671,110 @@ describe("RunEngine", () => {
       expect(runner.inputs[0]!.outputSchema).toBeDefined();
     });
 
-    it("asks for a verification plan before coding and for the checks' output in the run's evidence folder", async () => {
+    /** A queued run, claimed, with a done plan step that stores the given plan output. */
+    const queueWithPlan = (taskId: string, overrides: Record<string, unknown> = {}) => {
+      const run = queue(taskId);
+      const step = store.createStep({ runId: run.id, role: "plan", state: STEP_STATE.done, startedAt: Date.now() });
+      store.saveStepOutput(step.id, {
+        implementationPlan: "1. Change a.ts",
+        verificationPlan: "### AC1\nWill run the tests",
+        context: [{ path: "src/a.ts", why: "the file to change" }],
+        existingPlan: { verdict: "none", reason: "no plan" },
+        missingContext: [],
+        ...overrides,
+      });
+      return run;
+    };
+
+    it("asks for the checks' output in the run's evidence folder and no longer asks for a verification plan", async () => {
       queue("TASK-34");
       const runner = new FakeRunner();
       const finished = await engine(runner).processNext();
       const prompt = runner.inputs[0]!.prompt;
-      expect(prompt).toContain("Before you write any code, write a verification plan");
-      expect(prompt).toContain("how each acceptance criterion and each definition of done item will be shown");
-      expect(prompt).toContain("the edge cases you expect");
-      expect(prompt).toContain("nearby features to re-check");
-      expect(prompt).toContain("the evidence each check should produce");
-      expect(prompt).toContain("material product, architecture or workflow decision, call the `ask_operator` tool");
       const evidenceDir = join(home, "runs", String(finished!.id), "evidence");
       expect(prompt).toContain(`in the evidence folder: ${evidenceDir}`);
       expect((await stat(evidenceDir)).isDirectory()).toBe(true);
-      expect(prompt).toContain("`verificationPlan`");
       expect(prompt).toContain("`evidence`");
+      expect(prompt).not.toContain("write a verification plan");
+      expect(prompt).not.toContain("verification-plan.md");
+      expect(prompt).not.toContain("`verificationPlan`");
+      expect(prompt).not.toContain("factory keeps the existing text");
+      expect(prompt).not.toContain("## Existing implementation plan");
+      expect(prompt).toContain("No approved plan is stored for this run");
     });
 
-    it("tells the agent to save the plan before coding, never rewrite it, and put the draft plan in a question", async () => {
-      queue("TASK-34B");
+    it("carries the approved plan with the context list first, then the implementation and verification plans", async () => {
+      queueWithPlan("TASK-34B", { context: [{ path: "src/a.ts", why: "the file to change" }] });
       const runner = new FakeRunner();
       await engine(runner).processNext();
       const prompt = runner.inputs[0]!.prompt;
-      expect(prompt).toContain("Save it as verification-plan.md in the evidence folder");
-      expect(prompt).toContain("before you edit any file in the worktree");
-      expect(prompt).toContain("Do not rewrite or edit that saved file afterwards");
-      expect(prompt).toContain("Put the draft plan, or the part of it the decision affects, in the question text");
-      expect(prompt).not.toContain("## Existing implementation plan");
+      const iContext = prompt.indexOf("### Read these first");
+      const iImpl = prompt.indexOf("### Implementation plan\n1. Change a.ts");
+      const iVerify = prompt.indexOf("### Verification plan\n### AC1\nWill run the tests");
+      expect(iContext).toBeGreaterThan(-1);
+      expect(iContext).toBeLessThan(iImpl);
+      expect(iImpl).toBeLessThan(iVerify);
+      expect(prompt).toContain("Before anything else, read each of these files and folders");
+      expect(prompt).toContain("- src/a.ts");
+      expect(prompt.indexOf("## Approved plan")).toBeLessThan(prompt.indexOf("## Description"));
     });
 
-    it("shows an existing plan under its own heading and keeps its text when the run's plan is recorded", async () => {
-      backlog.implementationPlan = "1. Operator step: check the CLI";
-      queue("TASK-34C");
-      const runner = new FakeRunner(() =>
-        okResult({
-          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "- Run tests", evidence: "" } },
-        }),
-      );
-      const finished = await engine(runner).processNext();
+    it("tells the agent to ask the operator before departing materially from the approved plan", async () => {
+      queueWithPlan("TASK-34C");
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
       const prompt = runner.inputs[0]!.prompt;
-      expect(prompt).toContain("## Existing implementation plan\n1. Operator step: check the CLI");
-      expect(prompt).toContain("Build your verification plan on it");
-      expect(prompt).toContain("do not restate the existing plan");
-      expect(backlog.plans).toEqual([
-        {
-          taskId: "TASK-34C",
-          text: `1. Operator step: check the CLI\n\n${runPlanHeading(finished!.id)}\n\n- Run tests\n\n${runPlanEndMarker(finished!.id)}`,
-        },
-      ]);
+      expect(prompt).toContain("depart from it materially");
+      expect(prompt).toContain("call the `ask_operator` tool before you go ahead");
     });
 
-    it("records a plan whose text is a substring of the existing plan", async () => {
-      backlog.implementationPlan = "intro\n\n- Run tests";
-      queue("TASK-34D");
-      const runner = new FakeRunner(() =>
-        okResult({
-          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "- Run tests", evidence: "" } },
-        }),
-      );
-      const finished = await engine(runner).processNext();
-      expect(backlog.plans).toEqual([
-        { taskId: "TASK-34D", text: `intro\n\n- Run tests\n\n${runPlanHeading(finished!.id)}\n\n- Run tests\n\n${runPlanEndMarker(finished!.id)}` },
-      ]);
+    it("checks the context paths again before the session and reports a missing one in the prompt and the task notes", async () => {
+      await writeFile(join(repo, "README.md"), "readme\n");
+      await gitIn(repo, "add", "README.md");
+      await gitIn(repo, "commit", "-q", "-m", "add readme");
+      queueWithPlan("TASK-34D", {
+        context: [
+          { path: "src/a.ts", why: "the file to change" },
+          { path: "README.md", why: "the project readme" },
+        ],
+      });
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      const prompt = runner.inputs[0]!.prompt;
+      expect(prompt).toContain("- src/a.ts (missing from the worktree): the file to change");
+      expect(prompt).not.toContain("README.md (missing");
+      expect(backlog.notes[0]!.text).toContain("context paths from the approved plan missing from the worktree:\n- src/a.ts");
+      expect(backlog.notes[0]!.text).not.toContain("README.md");
     });
 
-    describe("plan file check", () => {
-      const planFileBehavior = (setup: (cwd: string, planFile: string) => Promise<void>) => (input: SessionRunInput) => {
-        const evidenceDir = /in the evidence folder: (\S+)/.exec(input.prompt)![1]!;
-        return setup(input.cwd, join(evidenceDir, "verification-plan.md")).then(() => okResult());
-      };
-      const planLine = () => backlog.notes[0]!.text.split("\n").find((l) => l.startsWith("Plan file:"));
-      const commit = (cwd: string) => gitIn(cwd, "commit", "-q", "--allow-empty", "-m", "work");
-      const SECONDS_OFFSET = 100;
-      const shifted = (seconds: number) => new Date(Date.now() + seconds * 1000);
-
-      it("notes a missing plan file", async () => {
-        queue("TASK-34E");
-        await engine(new FakeRunner()).processNext();
-        expect(planLine()).toBe("Plan file: missing");
-      });
-
-      it("notes a plan file saved before the first commit", async () => {
-        queue("TASK-34F");
-        const runner = new FakeRunner(
-          planFileBehavior(async (cwd, file) => {
-            await writeFile(file, "plan");
-            await utimes(file, shifted(-SECONDS_OFFSET), shifted(-SECONDS_OFFSET));
-            await commit(cwd);
-          }),
-        );
-        await engine(runner).processNext();
-        expect(planLine()).toBe("Plan file: saved before the first commit");
-      });
-
-      it("notes a plan file written after the first commit with both times", async () => {
-        queue("TASK-34G");
-        const runner = new FakeRunner(
-          planFileBehavior(async (cwd, file) => {
-            await commit(cwd);
-            await writeFile(file, "plan");
-            await utimes(file, shifted(SECONDS_OFFSET), shifted(SECONDS_OFFSET));
-          }),
-        );
-        await engine(runner).processNext();
-        expect(planLine()).toMatch(/^Plan file: written after the first commit \(file \S+, first commit \S+\)$/);
-      });
-
-      it("notes that there is nothing to compare when the run made no commits", async () => {
-        queue("TASK-34H");
-        const runner = new FakeRunner(planFileBehavior((_cwd, file) => writeFile(file, "plan")));
-        await engine(runner).processNext();
-        expect(planLine()).toBe("Plan file: saved (no commits to compare)");
-      });
-
-      it("leaves the plan file line out and logs when the check cannot run", async () => {
-        queue("TASK-34I");
-        const logged: string[] = [];
-        // A file where the evidence folder should be makes the plan file path fail with ENOTDIR, not ENOENT.
-        const runner = new FakeRunner(
-          planFileBehavior(async (_cwd, file) => {
-            const folder = dirname(file);
-            await rm(folder, { recursive: true, force: true });
-            await writeFile(folder, "not a folder");
-          }),
-        );
-        await engine(runner, {}, undefined, (message) => logged.push(message)).processNext();
-        expect(backlog.notes).toHaveLength(1);
-        expect(planLine()).toBeUndefined();
-        expect(logged.some((m) => m.startsWith("could not check the plan file for run"))).toBe(true);
-      });
-
-      it("tells a resumed step that the plan file may exist", () => {
-        expect(INTERRUPTED_NOTE).toContain("verification-plan.md");
-        expect(INTERRUPTED_NOTE).toContain("`test -e`");
-        expect(INTERRUPTED_NOTE).toContain("do not overwrite it");
-      });
+    it("adds no missing-context note when every context path exists", async () => {
+      await writeFile(join(repo, "README.md"), "readme\n");
+      await gitIn(repo, "add", "README.md");
+      await gitIn(repo, "commit", "-q", "-m", "add readme");
+      queueWithPlan("TASK-34E", { context: [{ path: "README.md", why: "the project readme" }] });
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      expect(runner.inputs[0]!.prompt).not.toContain("(missing from the worktree)");
+      expect(backlog.notes.some((n) => n.text.includes("missing from the worktree"))).toBe(false);
     });
 
-    it("writes the verification plan to the task's Implementation Plan and lists the evidence in the notes", async () => {
+    it("does not write the Implementation Plan field or a plan file note when implement ends", async () => {
       queue("TASK-35");
       const runner = new FakeRunner(() =>
         okResult({
           sessionId: "sess-plan",
-          output: {
-            ok: true,
-            value: { changed: "c", verified: "v", left: "", verificationPlan: "1. AC1: run tests", evidence: "tests.log: test run" },
-          },
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", evidence: "tests.log: test run" } },
         }),
       );
-      const finished = await engine(runner).processNext();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-35", text: `${runPlanHeading(finished!.id)}\n\n1. AC1: run tests\n\n${runPlanEndMarker(finished!.id)}` }]);
+      await engine(runner).processNext();
+      expect(backlog.plans).toEqual([]);
       expect(backlog.notes[0]!.text).toContain("Evidence: tests.log: test run");
+      expect(backlog.notes[0]!.text).not.toContain("Plan file");
     });
 
-    it("does not write an empty plan, and a failed plan write does not block the run", async () => {
-      queue("TASK-36");
-      const empty = new FakeRunner(() =>
-        okResult({ output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "  ", evidence: "" } } }),
-      );
-      await engine(empty).processNext();
-      expect(backlog.plans).toEqual([]);
-      expect(backlog.notes[0]!.text).toContain("Evidence: (none saved)");
-
-      queue("TASK-37");
-      backlog.mergePlan = async () => {
-        throw new Error("lock");
-      };
-      const runner = new FakeRunner(() =>
-        okResult({ output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "plan", evidence: "" } } }),
-      );
-      const finished = await engine(runner).processNext();
-      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    it("drops verificationPlan from the implement and fix summary schemas", () => {
+      expect(Object.keys(implementSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence"]);
+      expect(Object.keys(fixSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence"]);
     });
 
     it("appends the structured summary to the notes, prefixed with the session id", async () => {
@@ -791,13 +782,13 @@ describe("RunEngine", () => {
       const runner = new FakeRunner(() =>
         okResult({
           sessionId: "sess-xyz",
-          output: { ok: true, value: { changed: "added X", verified: "ran tests", left: "nothing", verificationPlan: "plan", evidence: "tests.log: tests" } },
+          output: { ok: true, value: { changed: "added X", verified: "ran tests", left: "nothing", evidence: "tests.log: tests" } },
         }),
       );
       const finished = await engine(runner).processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(backlog.notes.slice(0, 1)).toEqual([
-        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests\nPlan file: missing" },
+        { taskId: "TASK-31", text: "Session sess-xyz:\nChanged: added X\nVerified: ran tests\nLeft: nothing\nEvidence: tests.log: tests" },
       ]);
     });
 
@@ -832,7 +823,7 @@ describe("RunEngine", () => {
       expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
       expect(backlog.notes).toHaveLength(3);
       expect(backlog.notes[0]!.text).toBe(
-        "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff\nPlan file: missing",
+        "Session sess-abc:\nStructured summary was missing (no structured output).\nResult: I did stuff",
       );
     });
 
@@ -873,7 +864,7 @@ describe("RunEngine", () => {
   });
 
   it("blocks the run and comments when the session throws", async () => {
-    const run = queue("TASK-2");
+    const run = queueApproved("TASK-2");
     const finished = await engine(
       new FakeRunner(() => {
         throw new Error("boom");
@@ -895,7 +886,7 @@ describe("RunEngine", () => {
     [{ exitSubtype: "factory_wall_clock", limitHit: "wall_clock", isError: true }, "wall-clock"],
     [{ exitSubtype: "factory_max_turns", limitHit: "turns", isError: true }, "turn limit"],
   ] as const)("blocks on limit result %j", async (overrides, text) => {
-    const run = queue("TASK-3");
+    const run = queueApproved("TASK-3");
     const finished = await engine(new FakeRunner(() => okResult(overrides as Partial<SessionResult>))).processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
     expect(backlog.comments.at(-1)!.text).toContain(text);
@@ -913,18 +904,22 @@ describe("RunEngine", () => {
   });
 
   it("blocks when the claim write fails", async () => {
-    const run = queue("TASK-5");
+    const run = queueApproved("TASK-5");
     backlog.setStatus = async () => {
       throw new Error("backlog down");
     };
     const finished = await engine(new FakeRunner()).processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
-    expect(store.listSteps(run.id)).toHaveLength(1);
-    expect(store.listSteps(run.id)[0]!.state).toBe(STEP_STATE.failed);
+    expect(store.listSteps(run.id).map((st) => [st.role, st.state])).toEqual([
+      ["plan", "done"],
+      ["worktree", "done"],
+      ["prepare", "done"],
+      ["claim", "failed"],
+    ]);
   });
 
   it("still blocks when the blocked comment cannot be written", async () => {
-    queue("TASK-6");
+    queueApproved("TASK-6");
     backlog.failComment = true;
     const finished = await engine(new FakeRunner()).processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
@@ -952,8 +947,7 @@ describe("RunEngine", () => {
     expect(runner.inputs).toHaveLength(1);
     expect(runner.inputs[0]!.resumeSessionId).toBe("sess-prev");
     expect(runner.inputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
-    expect(runner.inputs[0]!.prompt).toContain("verification-plan.md");
-    expect(runner.inputs[0]!.prompt).toContain("do not overwrite it");
+    expect(runner.inputs[0]!.prompt).toContain("check before you write one again");
     const implement = store.listSteps(run.id).filter((s) => s.role === "implement");
     expect(implement.map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
     // Claim and worktree are not repeated.
@@ -1114,7 +1108,7 @@ describe("operator questions", () => {
   });
 
   it("marks the step asked, waits for the operator, stores and comments the question", async () => {
-    const run = queue("TASK-31");
+    const run = queueApproved("TASK-31");
     const finished = await engine(askingRunner("Use sqlite or files?")).processNext();
 
     expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
@@ -1349,7 +1343,7 @@ describe("operator questions", () => {
       expect(backlog.statuses).toEqual([{ taskId: "TASK-37", status: TEST_STATUSES.review }]);
     });
 
-    it("writes no plan for an asked step and writes the plan once after the reply resumes the session", async () => {
+    it("writes no notes for an asked step and no plan field after the reply resumes the session", async () => {
       const run = await askedRun("TASK-70", "Which API?");
       expect(backlog.plans).toEqual([]);
       expect(backlog.notes).toEqual([]);
@@ -1357,14 +1351,14 @@ describe("operator questions", () => {
       const runner = new FakeRunner(() =>
         okResult({
           sessionId: "sess-ask",
-          output: { ok: true, value: { changed: "c", verified: "v", left: "", verificationPlan: "final plan", evidence: "" } },
+          output: { ok: true, value: { changed: "c", verified: "v", left: "", evidence: "" } },
         }),
       );
       const eng = engine(runner);
       await eng.reply(run.id, "Use v2.");
       eng.start();
       await eng.idle();
-      expect(backlog.plans).toEqual([{ taskId: "TASK-70", text: `${runPlanHeading(run.id)}\n\nfinal plan\n\n${runPlanEndMarker(run.id)}` }]);
+      expect(backlog.plans).toEqual([]);
       expect(backlog.notes).toHaveLength(3);
     });
 
@@ -1680,7 +1674,7 @@ describe("evidence step", () => {
   });
 
   it("blocks the run and leaves the task active when the evidence folder is a symlink", async () => {
-    const run = queue("TASK-96");
+    const run = queueApproved("TASK-96");
     const outside = await mkdtemp(join(tmpdir(), "factory-outside-"));
     try {
       const finished = await engine(
@@ -2011,8 +2005,8 @@ describe("verify step", () => {
   const lastComment = () => backlog.comments.at(-1)!.text;
 
   it("runs a verify session in the worktree after implement and hands its report to the evidence step", async () => {
-    backlog.implementationPlan = "### Verification plan\n- check the thing";
-    const run = queue("TASK-V1");
+    const run = queueApproved("TASK-V1");
+    savePlanOutput(run.id, "- check the thing");
     const runner = new FakeRunner(implementWithCommit, verifySession());
     const finished = await engine(runner, {}).processNext();
 
@@ -2033,7 +2027,7 @@ describe("verify step", () => {
     expect(input.prompt).toContain("+v1");
     expect(input.prompt).toContain(`The evidence folder is: ${evidenceOutputDir(home, run.id)}`);
 
-    expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["claim", "worktree", "prepare", "implement", "sync", "verify", "review", "evidence"]);
+    expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["plan", "worktree", "prepare", "claim", "base-sync", "implement", "sync", "verify", "review", "evidence"]);
     const verify = stepsOf(run.id, "verify")[0]!;
     expect(verify).toMatchObject({ state: STEP_STATE.done, costUsd: 0.25, sessionId: "sess-verify" });
     expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ writeUp: "# Verified\n\nChecked it." });
@@ -2184,7 +2178,7 @@ describe("verify step", () => {
 
   describe("worktree must not change", () => {
     const blockedBy = async (act: (cwd: string) => Promise<void>, taskId: string) => {
-      const run = queue(taskId);
+      const run = queueApproved(taskId);
       const runner = new FakeRunner(implementWithCommit, verifySession(report(), { act: (input) => act(input.cwd) }));
       const finished = await engine(runner).processNext();
       return { run, finished: finished! };
@@ -2346,7 +2340,7 @@ describe("verify step", () => {
     };
 
     it("stops at an asked verify step, takes a reply for it and resumes the same session", async () => {
-      const run = queue("TASK-V9");
+      const run = queueApproved("TASK-V9");
       const runner = new FakeRunner(undefined, askThenReport());
       const eng = engine(runner);
       const waiting = await eng.processNext();
@@ -2701,8 +2695,7 @@ describe("review step", () => {
   const stepsOf = (runId: number, role: string) => store.listSteps(runId).filter((s) => s.role === role);
 
   it("gives the reviewer the task, plan, diff and verify results, and only read-only tools with no MCP servers", async () => {
-    backlog.implementationPlan = "### Verification plan\n- check the thing";
-    queue("TASK-R1");
+    savePlanOutput(queue("TASK-R1").id, "- check the thing");
     const runner = new FakeRunner(implementWithCommit);
     await engine(runner).processNext();
 
@@ -3498,6 +3491,18 @@ describe("sync step", () => {
       expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === "run.featureBranchFinished")).toBe(true);
     });
 
+    it("runs no plan step for a parent's feature merge run started by the trigger", async () => {
+      backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
+      await makeFeature();
+      const run = queueUnclaimed("TASK-P");
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.planInputs).toHaveLength(0);
+      expect(rolesOf(run.id, 1)).toEqual(["worktree", "prepare", "claim", "sync", "verify", "review", "evidence"]);
+    });
+
     it("starts a fresh fix session with the conflict text, the parent task and the subtasks", async () => {
       backlog.taskLinks = { "TASK-P.1": { parentTaskId: "TASK-P" } };
       await makeFeature("shared.txt", "theirs\n");
@@ -3657,7 +3662,7 @@ describe("sync step", () => {
   });
 
   it("makes no second merge commit when a restart interrupts the sync after the merge, and repairs the diff base", async () => {
-    const run = queue("TASK-S4");
+    const run = queueApproved("TASK-S4");
     // The setup log sits outside the worktree: the seeded interruption comes after verify took its baseline.
     const setupLog = join(home, "s4-setup.log");
     const outsideSetup = { worktree: { setup: [`echo setup >> ${setupLog}`] } };
@@ -3798,3 +3803,426 @@ describe("sync step", () => {
     });
   });
 });
+
+describe("plan step", () => {
+  const planSteps = (runId: number) => store.listSteps(runId).filter((s) => s.role === "plan");
+  const transitionsOf = (runId: number) =>
+    store
+      .listEvents({ projectId: project.id })
+      .reverse()
+      .filter((e) => e.kind === "run.stateChanged" && (e.payload as { runId: number }).runId === runId)
+      .map((e) => (e.payload as { to: string }).to);
+
+  it("plans in the run worktree after prepare, parks in awaiting-plan and leaves the task unclaimed", async () => {
+    const run = queueUnclaimed("TASK-P1");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, (input) => {
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.plan);
+      expect(store.getStep(input.stepId)!.state).toBe(STEP_STATE.running);
+      return planResult();
+    });
+    const finished = await engine(runner).processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.awaitingPlan);
+    expect(store.listSteps(run.id).map((s) => [s.role, s.state])).toEqual([
+      ["worktree", "done"],
+      ["prepare", "done"],
+      ["plan", "done"],
+    ]);
+    expect(transitionsOf(run.id)).toEqual(["worktree", "prepare", "plan", "awaiting-plan"]);
+    expect(runner.inputs).toHaveLength(0);
+    expect(runner.planInputs).toHaveLength(1);
+    expect(runner.planInputs[0]!.cwd).toBe(finished!.worktreePath);
+    expect(runner.planInputs[0]!.tools).toEqual(["Read", "Grep", "Glob"]);
+    expect(runner.planInputs[0]!.prompt).toContain("Plan TASK-P1");
+    expect(backlog.statuses).toEqual([]);
+    expect(backlog.comments).toEqual([
+      { taskId: "TASK-P1", text: `executor: factory\nrun: ${run.id}\nplan: waiting for approval`, author: "factory" },
+    ]);
+  });
+
+  it("is not picked up again while it waits for approval", async () => {
+    queueUnclaimed("TASK-P2");
+    const eng = engine(new FakeRunner());
+    await eng.processNext();
+    expect(eng.nextRun()).toBeUndefined();
+    expect(await eng.processNext()).toBeNull();
+  });
+
+  it("stores the plan output with the context paths that are missing from the worktree", async () => {
+    const run = queueUnclaimed("TASK-P3");
+    const created = await engine(
+      new FakeRunner(() => okResult(), undefined, undefined, undefined, async (input) => {
+        await writeFile(join(input.cwd, "present.md"), "x\n");
+        await symlink("/etc", join(input.cwd, "outside"));
+        return planResult({
+          context: [
+            { path: "present.md", why: "it exists" },
+            { path: "gone/file.ts", why: "does not exist" },
+            { path: "outside/hosts", why: "reaches outside through a link" },
+          ],
+        });
+      }),
+    ).processNext();
+    expect(created!.state).toBe(RUN_STATE.awaitingPlan);
+    expect(store.latestStepOutput(run.id, "plan", STEP_STATE.done)).toMatchObject({
+      implementationPlan: "1. Do the thing",
+      verificationPlan: "### AC1\nWill run the tests",
+      existingPlan: { verdict: "none", reason: "the task has no plan" },
+      context: [
+        { path: "present.md", why: "it exists" },
+        { path: "gone/file.ts", why: "does not exist" },
+        { path: "outside/hosts", why: "reaches outside through a link" },
+      ],
+      missingContext: ["gone/file.ts", "outside/hosts"],
+    });
+  });
+
+  it("still parks in awaiting-plan when the agent judges the existing plan sufficient", async () => {
+    backlog.implementationPlan = "## Run 3 verification plan\n\nold plan\n\n<!-- factory:end run 3 plan -->";
+    const run = queueUnclaimed("TASK-P4");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () =>
+      planResult({ existingPlan: { verdict: "sufficient", reason: "it covers every criterion" } }),
+    );
+    const finished = await engine(runner).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingPlan);
+    expect(store.latestStepOutput(run.id, "plan", STEP_STATE.done)).toMatchObject({ existingPlan: { verdict: "sufficient" } });
+    expect(runner.inputs).toHaveLength(0);
+    expect(backlog.statuses).toEqual([]);
+    const prompt = runner.planInputs[0]!.prompt;
+    expect(prompt).toContain("## Previous run 3: plan written by an earlier factory run");
+    expect(prompt).not.toContain("## Run 3 verification plan");
+  });
+
+  it("uses models.plan, falling back to the implement model, and the run's budgets and limits", async () => {
+    const withPlan = new FakeRunner();
+    queueUnclaimed("TASK-P5");
+    await engine(withPlan, { models: { implement: "m-impl", review: "m-rev", plan: "m-plan" }, budgets: { perRunUsd: 3, perStepTurns: 7, perStepMinutes: 2 } }).processNext();
+    expect(withPlan.planInputs[0]!.model).toBe("m-plan");
+    expect(withPlan.planInputs[0]!.limits).toMatchObject({ maxTurns: 7, maxBudgetUsd: 3, wallClockMs: 120_000 });
+    const fallback = new FakeRunner();
+    queueUnclaimed("TASK-P5B");
+    await engine(fallback, { models: { implement: "m-impl", review: "m-rev" } }).processNext();
+    expect(fallback.planInputs[0]!.model).toBe("m-impl");
+  });
+
+  it("counts the plan step's cost against the run budget and blocks when it is spent", async () => {
+    const run = queueUnclaimed("TASK-P6");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, (input) => {
+      store.updateStep(input.stepId, { costUsd: 0.7 });
+      return planResult();
+    });
+    await engine(runner).processNext();
+    expect(store.getRunCostUsd(run.id)).toBeCloseTo(0.7);
+
+    const spent = queueUnclaimed("TASK-P6B");
+    const spentRunner = new FakeRunner();
+    const finished = await engine(spentRunner, { budgets: { perRunUsd: 0.5 } }, undefined, undefined, {
+      createWorktree: async (options) => {
+        const wt = await (await import("../git/worktrees.js")).createRunWorktree(options);
+        store.updateStep(store.createStep({ runId: spent.id, role: "worktree", state: STEP_STATE.done }).id, { costUsd: 0.6 });
+        return wt;
+      },
+    }).processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(finished!.outcome).toContain("run budget");
+    expect(spentRunner.planInputs).toHaveLength(0);
+  });
+
+  it("blocks without a claim when the plan session returns no valid plan", async () => {
+    const run = queueUnclaimed("TASK-P7");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () =>
+      okResult({ output: { ok: false, kind: "schema_mismatch", message: "missing verificationPlan" } }),
+    );
+    const finished = await engine(runner).processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(finished!.outcome).toContain("did not return a valid plan");
+    expect(backlog.statuses).toEqual([]);
+    expect(backlog.comments.at(-1)!.text).toBe(
+      `executor: factory\nrun: ${run.id}\nblocked: plan\nreason: the plan session did not return a valid plan (missing verificationPlan)`,
+    );
+  });
+
+  it("comments the run id and executor when the run blocks before the claim", async () => {
+    const run = queueUnclaimed("TASK-P8");
+    const finished = await engine(new FakeRunner(), { worktree: { setup: ["exit 3"] } }).processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(backlog.statuses).toEqual([]);
+    expect(backlog.comments).toHaveLength(1);
+    expect(backlog.comments[0]!.text).toContain("executor: factory");
+    expect(backlog.comments[0]!.text).toContain(`run: ${run.id}`);
+    expect(backlog.comments[0]!.text).toContain("blocked: prepare");
+  });
+
+  describe("questions", () => {
+    const askThenPlan = () => {
+      let calls = 0;
+      return new FakeRunner(() => okResult(), undefined, undefined, undefined, async (input) => {
+        calls++;
+        if (calls === 1) {
+          await askOperator(input, "Which database?");
+          return okResult({ sessionId: "sess-plan-ask", resultText: "waiting" });
+        }
+        return planResult();
+      });
+    };
+
+    it("tells a question during the plan step apart from a plan waiting for approval, and resumes after the reply", async () => {
+      const run = queueUnclaimed("TASK-P9");
+      const runner = askThenPlan();
+      const eng = engine(runner);
+      const asked = await eng.processNext();
+
+      expect(asked!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(planSteps(run.id).map((s) => s.state)).toEqual([STEP_STATE.asked]);
+      expect(replyableQuestions(store, asked!)).toHaveLength(1);
+      expect(backlog.comments.at(-1)!.text).toBe(`executor: factory\nrun: ${run.id}\nquestion: Which database?`);
+      expect(backlog.statuses).toEqual([]);
+
+      await eng.reply(run.id, "sqlite");
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.plan);
+      eng.start();
+      await eng.idle();
+      await eng.stop();
+
+      const parked = store.getRun(run.id)!;
+      expect(parked.state).toBe(RUN_STATE.awaitingPlan);
+      expect(replyableQuestions(store, parked)).toEqual([]);
+      expect(runner.planInputs).toHaveLength(2);
+      expect(runner.planInputs[1]!.resumeSessionId).toBe("sess-plan-ask");
+      expect(runner.planInputs[1]!.prompt).toContain("sqlite");
+      const later = engine(new FakeRunner());
+      await expect(later.reply(run.id, "more")).rejects.toThrow(/waiting for plan approval/);
+      await expect(later.reply(run.id, "more")).rejects.toMatchObject({ code: "not-waiting" });
+      expect(backlog.comments.filter((c) => c.text.includes("plan: waiting for approval"))).toHaveLength(1);
+    });
+  });
+
+  describe("restarts", () => {
+    it("reruns an interrupted plan step, resuming its session with a note", async () => {
+      const run = queueUnclaimed("TASK-P10");
+      let first = true;
+      let eng: RunEngine;
+      const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, async () => {
+        if (first) {
+          first = false;
+          await eng.stop();
+          return okResult({ sessionId: "sess-plan-1", exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+        }
+        return planResult();
+      });
+      eng = engine(runner);
+      await eng.processNext();
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.plan);
+      expect(planSteps(run.id).map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+
+      const second = engine(runner);
+      const finished = await second.processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingPlan);
+      expect(planSteps(run.id).map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
+      expect(runner.planInputs[1]!.resumeSessionId).toBe("sess-plan-1");
+      expect(runner.planInputs[1]!.prompt).toContain(INTERRUPTED_NOTE);
+    });
+
+    it("blocks a run whose plan step was interrupted too many times", async () => {
+      const run = queueUnclaimed("TASK-P11");
+      store.updateRun(run.id, { state: RUN_STATE.plan });
+      for (let i = 0; i < MAX_STEP_ATTEMPTS; i++) {
+        store.createStep({ runId: run.id, role: "plan", state: STEP_STATE.interrupted });
+      }
+      store.updateRun(run.id, { worktreePath: "/unused" });
+      for (const role of ["worktree", "prepare"]) store.createStep({ runId: run.id, role, state: STEP_STATE.done });
+      const runner = new FakeRunner();
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("plan was interrupted");
+      expect(runner.planInputs).toHaveLength(0);
+    });
+
+    it("parks a run left in the plan state after its plan step finished, without a second plan session", async () => {
+      const run = queueUnclaimed("TASK-P12");
+      const runner = new FakeRunner();
+      const eng = engine(runner);
+      await eng.processNext();
+      store.updateRun(run.id, { state: RUN_STATE.plan });
+      backlog.comments.length = 0;
+      const finished = await engine(runner).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingPlan);
+      expect(runner.planInputs).toHaveLength(1);
+      expect(backlog.comments).toHaveLength(1);
+    });
+  });
+
+  it("claims and implements a run whose plan was approved (moved out of awaiting-plan)", async () => {
+    const run = queueUnclaimed("TASK-P13");
+    const runner = new FakeRunner();
+    const eng = engine(runner);
+    await eng.processNext();
+    store.updateRun(run.id, { state: RUN_STATE.claimed });
+    const finished = await eng.processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(runner.planInputs).toHaveLength(1);
+    expect(store.listSteps(run.id).map((s) => s.role).slice(0, 6)).toEqual(["worktree", "prepare", "plan", "claim", "base-sync", "implement"]);
+    expect(backlog.statuses[0]).toEqual({ taskId: "TASK-P13", status: TEST_STATUSES.active });
+  });
+
+  it("runs no plan step for a run that was already claimed", async () => {
+    queue("TASK-P14");
+    const runner = new FakeRunner();
+    const finished = await engine(runner).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(runner.planInputs).toHaveLength(0);
+    expect(store.listSteps(finished!.id).some((s) => s.role === "plan")).toBe(false);
+  });
+
+  it("lists plan among the states the engine resumes after a restart", () => {
+    expect(RESUMABLE_RUN_STATES).toContain(RUN_STATE.plan);
+    expect(RESUMABLE_RUN_STATES).not.toContain(RUN_STATE.awaitingPlan);
+  });
+});
+
+describe("approvePlan", () => {
+  /** Runs a queued run to awaiting-plan with the plan session naming one context path that is missing. */
+  async function parked(taskId: string, runnerArg?: FakeRunner) {
+    const run = queueUnclaimed(taskId);
+    const runner = runnerArg ?? new FakeRunner(() => okResult(), undefined, undefined, undefined, () =>
+      planResult({ context: [{ path: "gone/file.ts", why: "does not exist" }] }),
+    );
+    const eng = engine(runner);
+    await eng.processNext();
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingPlan);
+    backlog.comments.length = 0;
+    return { run, eng, runner };
+  }
+
+  it("records the decision, moves the run to claimed and lists the missing context paths in the comment", async () => {
+    const { run, eng } = await parked("TASK-A1");
+    await eng.approvePlan(run.id, "cli");
+
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.claimed);
+    expect(store.listDecisions(run.id)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by cli" }]);
+    expect(store.listDecisions(run.id)[0]!.at).toBeGreaterThan(0);
+    expect(backlog.comments).toEqual([
+      {
+        taskId: "TASK-A1",
+        text: `executor: factory\nrun: ${run.id}\nplan: approved by cli\nmissing context paths:\n- gone/file.ts`,
+        author: "factory",
+      },
+    ]);
+    expect(store.listEvents({ projectId: project.id }).some((e) => e.kind === "run.planApproved")).toBe(true);
+    await eng.stop();
+  });
+
+  it("claims, writes the approved plan, syncs with the current base and implements", async () => {
+    const { run, eng, runner } = await parked("TASK-A2");
+    // Base moves on while the plan waits.
+    await writeFile(join(repo, "later.txt"), "later\n");
+    await gitIn(repo, "add", "later.txt");
+    await gitIn(repo, "commit", "-q", "-m", "later base commit");
+    await eng.approvePlan(run.id, "web");
+    const finished = await eng.processNext();
+
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(await readFile(join(finished!.worktreePath!, "later.txt"), "utf8")).toBe("later\n");
+    expect(runner.inputs).toHaveLength(1);
+    expect(store.listSteps(run.id).map((s) => s.role).slice(0, 6)).toEqual(["worktree", "prepare", "plan", "claim", "base-sync", "implement"]);
+    expect(backlog.statuses[0]).toEqual({ taskId: "TASK-A2", status: TEST_STATUSES.active });
+    expect(backlog.comments.at(-1)!.text).toContain("starting: implement");
+    expect(backlog.plans.length).toBeGreaterThanOrEqual(1);
+    expect(backlog.plans[0]!.text).toContain(`## Run ${run.id} verification plan`);
+    expect(backlog.plans[0]!.text).toContain("### Implementation plan\n\n1. Do the thing");
+    expect(backlog.plans[0]!.text).toContain("### Verification plan\n\n### AC1\nWill run the tests");
+  });
+
+  it("does not set the active status again when the task is already in it", async () => {
+    const { run, eng } = await parked("TASK-A3");
+    backlog.taskStatus = TEST_STATUSES.active;
+    await eng.approvePlan(run.id, "backlog");
+    const finished = await eng.processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.review]);
+    expect(backlog.comments.some((c) => c.text.includes("starting: implement"))).toBe(true);
+  });
+
+  it("approves by itself, as backlog, when the task was moved to the active status while the plan was being made", async () => {
+    const run = queueUnclaimed("TASK-A4");
+    const eng = engine(
+      new FakeRunner(undefined, undefined, undefined, undefined, () => {
+        backlog.taskStatus = TEST_STATUSES.active;
+        return planResult();
+      }),
+    );
+    const first = await eng.processNext();
+    expect(first!.state).toBe(RUN_STATE.claimed);
+    expect(store.listDecisions(run.id)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by backlog" }]);
+    const finished = await eng.processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.review]);
+  });
+
+  it("does not approve the plan of a retried run whose task is still in the active status", async () => {
+    const run = queueUnclaimed("TASK-A6");
+    backlog.taskStatus = TEST_STATUSES.active;
+    const eng = engine(new FakeRunner());
+    const first = await eng.processNext();
+    expect(first!.state).toBe(RUN_STATE.awaitingPlan);
+    expect(store.listDecisions(run.id)).toEqual([]);
+    expect(store.listSteps(run.id).some((s) => s.role === "claim")).toBe(false);
+  });
+
+  it("refuses an unknown run, a run in another state and a stopping engine, and changes nothing", async () => {
+    const { run, eng } = await parked("TASK-A5");
+    await expect(eng.approvePlan(9999, "cli")).rejects.toMatchObject({ name: "ApprovePlanError", code: "not-found" });
+    store.updateRun(run.id, { state: RUN_STATE.awaitingHuman });
+    await expect(eng.approvePlan(run.id, "cli")).rejects.toMatchObject({ code: "not-awaiting-plan" });
+    store.updateRun(run.id, { state: RUN_STATE.blocked });
+    await expect(eng.approvePlan(run.id, "cli")).rejects.toMatchObject({ code: "not-awaiting-plan" });
+    expect(store.listDecisions(run.id)).toEqual([]);
+    expect(backlog.comments).toEqual([]);
+    store.updateRun(run.id, { state: RUN_STATE.awaitingPlan });
+    await eng.stop();
+    await expect(eng.approvePlan(run.id, "cli")).rejects.toMatchObject({ code: "stopping" });
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingPlan);
+  });
+
+  it("refuses a second approval of the same plan", async () => {
+    const { run, eng } = await parked("TASK-A6");
+    await eng.approvePlan(run.id, "cli");
+    await expect(eng.approvePlan(run.id, "cli")).rejects.toMatchObject({ code: "not-awaiting-plan" });
+    expect(store.listDecisions(run.id)).toHaveLength(1);
+    await eng.stop();
+  });
+
+  it("aborts a run in awaiting-plan: a decision, a comment and no status write", async () => {
+    const { run, eng } = await parked("TASK-A7");
+    await eng.abortRun(run.id, "web");
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    expect(store.listDecisions(run.id)).toMatchObject([{ kind: "abort", comment: "aborted by web" }]);
+    expect(backlog.comments).toEqual([
+      { taskId: "TASK-A7", text: `executor: factory\nrun: ${run.id}\nplan: aborted by web`, author: "factory" },
+    ]);
+    expect(backlog.statuses).toEqual([]);
+  });
+
+  it("does not retry a run in awaiting-plan", async () => {
+    const { run, eng } = await parked("TASK-A8");
+    await expect(eng.retryRun(run.id, "web")).rejects.toMatchObject({ code: "not-blocked" });
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingPlan);
+  });
+
+  it("blocks the run when the sync before implement stops on a conflict", async () => {
+    const run = queueUnclaimed("TASK-A9");
+    const eng = engine(new FakeRunner());
+    await eng.processNext();
+    store.updateRun(run.id, { state: RUN_STATE.claimed });
+    // An untracked file in the worktree that base now tracks makes the merge refuse.
+    const wt = store.getRun(run.id)!.worktreePath!;
+    await writeFile(join(wt, "clash.txt"), "mine\n");
+    await writeFile(join(repo, "clash.txt"), "theirs\n");
+    await gitIn(repo, "add", "clash.txt");
+    await gitIn(repo, "commit", "-q", "-m", "base adds clash");
+    const finished = await eng.processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(store.listSteps(run.id).some((s) => s.role === "implement")).toBe(false);
+  });
+});
+

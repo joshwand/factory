@@ -27,7 +27,6 @@ const task = {
     { index: 3, text: "Third criterion", checked: false },
   ],
   definitionOfDone: [{ index: 2, text: "Docs updated", checked: false }],
-  implementationPlan: "### Run 7 plan\n- exercise the page",
 } as unknown as TaskDetail;
 
 const input = (overrides: Partial<VerifyPromptInput> = {}): VerifyPromptInput => ({
@@ -35,6 +34,7 @@ const input = (overrides: Partial<VerifyPromptInput> = {}): VerifyPromptInput =>
   evidenceDir: EVIDENCE_DIR,
   baseSha: BASE_SHA,
   diff: "diff --git a/x b/x\n+added line",
+  verificationPlan: "### Run 7 plan\n- exercise the page",
   ...overrides,
 });
 
@@ -48,10 +48,11 @@ describe("buildVerifyPrompt", () => {
     for (const item of taskItems(task)) expect(prompt).toContain(`${item.number}. ${item.text}`);
   });
 
-  it("includes the run's plan, a pointer to the saved plan file and the diff", () => {
+  it("includes the approved verification plan and the diff, and says so when there is no plan", () => {
     const prompt = buildVerifyPrompt(input());
-    expect(prompt).toContain(`as ${VERIFICATION_PLAN_FILE} in the evidence folder`);
-    expect(prompt).toContain("### Run 7 plan\n- exercise the page");
+    expect(prompt).toContain("## Verification plan\n### Run 7 plan\n- exercise the page");
+    expect(prompt).not.toContain(VERIFICATION_PLAN_FILE);
+    expect(buildVerifyPrompt(input({ verificationPlan: undefined }))).toContain("No approved verification plan is stored for this run");
     expect(prompt).toContain(`## Diff against the base commit ${BASE_SHA}\ndiff --git a/x b/x\n+added line`);
     expect(buildVerifyPrompt(input({ diff: "  \n" }))).toContain(`## Diff against the base commit ${BASE_SHA}\n(no changes)`);
   });
@@ -100,7 +101,7 @@ describe("buildVerifyPrompt", () => {
 
   it("tells the agent not to change files the implementer saved, and that it may add new ones", () => {
     const prompt = buildVerifyPrompt(input());
-    expect(prompt).toContain(`do not change a file the implementer saved (such as ${VERIFICATION_PLAN_FILE}); add new files instead`);
+    expect(prompt).toContain(`do not change a file the implementer saved; add new files instead`);
   });
 
   it("ends with the interruption note when given one", () => {

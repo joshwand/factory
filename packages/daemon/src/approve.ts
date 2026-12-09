@@ -1,4 +1,4 @@
-import { type MergeStepOutput, RUN_STATE } from "@factory/core";
+import { APPROVE_ERROR_CODE, type MergeStepOutput, RUN_STATE } from "@factory/core";
 import { FactorydConnectError, callFactoryd, findFactorydEndpoint, responseErrorMessage } from "./factoryd-client.js";
 import { CLI_ACTOR } from "./http/api-routes.js";
 import type { InstanceInfo } from "./instance.js";
@@ -11,15 +11,24 @@ export const DEFAULT_APPROVE_WAIT_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 export const DEFAULT_APPROVE_POLL_MS = 1000;
 /** How long the CLI keeps polling through connection errors (such as a factoryd restart) before it fails. */
 export const APPROVE_CONNECT_RETRY_WINDOW_MS = 60 * 1000;
+/** Route action that approves the plan of an awaiting-plan run. */
+const APPROVE_PLAN_ACTION = "approve-plan";
 const RUN_ID_PATTERN = /^[1-9]\d*$/;
 export const APPROVE_USAGE = `usage: factory approve <run-id> [--${APPROVE_NO_WAIT_FLAG}] [--${APPROVE_WAIT_TIMEOUT_FLAG} <duration>]`;
 
 export class ApproveCommandError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** The error code factoryd answered with, when it answered with one. */
+    readonly code?: string,
+  ) {
     super(message);
     this.name = "ApproveCommandError";
   }
 }
+
+/** What `factory approve` prints once the plan of an awaiting-plan run is approved. */
+export const describePlanApproved = (runId: number): string => `approved the plan of run ${runId}; the run moves to implement`;
 
 interface RunDetailBody {
   run: { id: number; state: string; taskId?: string; outcome?: string | null };
@@ -85,19 +94,30 @@ export async function runApproveCommand(options: ApproveCommandOptions): Promise
   const now = options.now ?? Date.now;
   const fetchOption = options.fetchFn ? { fetchFn: options.fetchFn } : {};
 
-  const request = async (method: "GET" | "POST"): Promise<RunDetailBody> => {
+  const request = async (method: "GET" | "POST", action = "approve"): Promise<RunDetailBody> => {
     const endpoint = await findFactorydEndpoint(options.home, options.isLive);
-    const response = await callFactoryd(endpoint, method, `/api/runs/${runId}${method === "POST" ? "/approve" : ""}`, {
+    const response = await callFactoryd(endpoint, method, `/api/runs/${runId}${method === "POST" ? `/${action}` : ""}`, {
       ...fetchOption,
       ...(method === "POST" ? { body: { actor: CLI_ACTOR } } : {}),
     });
-    if (!response.ok) throw new ApproveCommandError(await responseErrorMessage(response));
+    if (!response.ok) {
+      const code = ((await response.clone().json().catch(() => undefined)) as { error?: { code?: string } } | undefined)?.error?.code;
+      throw new ApproveCommandError(await responseErrorMessage(response), code);
+    }
     return readDetail(response);
   };
 
   let detail: RunDetailBody;
   try {
-    detail = await request("POST");
+    try {
+      detail = await request("POST");
+    } catch (err) {
+      if (!(err instanceof ApproveCommandError) || err.code !== APPROVE_ERROR_CODE.notAwaitingHuman) throw err;
+      // The merge approval refused the run's state; a run that waits for its plan to be approved takes the plan approval instead.
+      if ((await request("GET")).run.state !== RUN_STATE.awaitingPlan) throw err;
+      await request("POST", APPROVE_PLAN_ACTION);
+      return describePlanApproved(runId);
+    }
   } catch (err) {
     if (err instanceof FactorydConnectError) throw new ApproveCommandError(err.message);
     throw err;

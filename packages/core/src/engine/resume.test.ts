@@ -140,7 +140,12 @@ function engine(runner: SessionRunner, config: Record<string, unknown> = {}, ext
   });
 }
 
-const queue = (taskId: string) => store.createRun({ projectId: project.id, taskId, state: RUN_STATE.queued, factoryVersion: VERSION });
+/** A queued run that factory had already claimed, so the engine runs no plan step. */
+const queue = (taskId: string) => {
+  const run = store.createRun({ projectId: project.id, taskId, state: RUN_STATE.queued, factoryVersion: VERSION });
+  store.createStep({ runId: run.id, role: "claim", state: STEP_STATE.done, startedAt: Date.now() });
+  return run;
+};
 const steps = (runId: number, role: string) => store.listSteps(runId).filter((s) => s.role === role);
 const codeOf = async (promise: Promise<unknown>) => {
   const err = await promise.then(

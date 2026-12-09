@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { ApiError, getJson, withProject } from "./api.js";
 import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
+import { RUN_STATES, type RunSummary } from "./types.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
-import { canApprove, filterRuns, isActive, needsHuman, needsYou, sortRuns } from "./runs.js";
+import { canApprove, canApprovePlan, filterRuns, isActive, needsHuman, needsYou, sortRuns, stateLabel } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
@@ -43,10 +44,22 @@ describe("route", () => {
   });
 });
 
+describe("run state awaiting-plan", () => {
+  it("is a known run state and a run summary can carry it", () => {
+    expect(RUN_STATES).toContain("awaiting-plan");
+    const parked: RunSummary = { ...run(), state: "awaiting-plan" };
+    expect(needsHuman(parked.state)).toBe(true);
+    expect(isActive(parked.state)).toBe(true);
+    expect(canApprove(parked)).toBe(false);
+  });
+});
+
 describe("needs-human classification", () => {
   it("covers awaiting-human and blocked only", () => {
     expect(needsHuman("awaiting-human")).toBe(true);
     expect(needsHuman("blocked")).toBe(true);
+    expect(needsHuman("awaiting-plan")).toBe(true);
+    expect(needsHuman("plan")).toBe(false);
     expect(needsHuman("implement")).toBe(false);
     expect(needsHuman("evidence")).toBe(false);
     expect(needsHuman("fix")).toBe(false);
@@ -330,5 +343,19 @@ describe("event stream reconnect", () => {
     sources[2]!.fire("error");
     expect(timeouts).toEqual([2000, 4000, 2000]);
     expect(events).toContain("open");
+  });
+});
+
+describe("stateLabel", () => {
+  it("names the two waiting states for the human and leaves other states as they are", () => {
+    expect(stateLabel("awaiting-plan")).toBe("Plan to approve");
+    expect(stateLabel("awaiting-human")).toBe("Ready for review");
+    expect(stateLabel("blocked")).toBe("blocked");
+    expect(stateLabel("implement")).toBe("implement");
+  });
+
+  it("offers plan approval only to awaiting-plan runs", () => {
+    expect(canApprovePlan({ state: "awaiting-plan" })).toBe(true);
+    expect(canApprovePlan({ state: "awaiting-human" })).toBe(false);
   });
 });

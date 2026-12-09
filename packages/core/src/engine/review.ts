@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { REVIEW_VERIFY_WRITEUP_MAX_CHARS, VERIFICATION_PLAN_FILE, reviewNotesHeading } from "./constants.js";
-import { capDiff } from "./prompt.js";
+import { REVIEW_VERIFY_WRITEUP_MAX_CHARS, reviewNotesHeading } from "./constants.js";
+import { NO_VERIFICATION_PLAN_NOTE, capDiff } from "./prompt.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
@@ -35,6 +35,8 @@ export interface ReviewPromptInput {
   baseSha: string;
   /** Output of `git diff` against the base commit. */
   diff: string;
+  /** The verification plan the operator approved at the plan step. */
+  verificationPlan?: string;
   /** The saved verify report, when there is a valid one. */
   verifyReport?: VerifyReport;
   /** The review of the round before, when this is a later round: the reviewer says whether each blocking finding was addressed. */
@@ -73,13 +75,9 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
   if (criteria.length) lines.push("## Acceptance criteria", ...criteria.map((c) => `${c.number}. ${c.text}`), "");
   const dod = numberItems("dod", task.definitionOfDone);
   if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
-  const plan = task.implementationPlan?.trim();
   lines.push(
     "## Verification plan",
-    plan
-      ? `The implementer's plan from before coding is saved as ${VERIFICATION_PLAN_FILE} in the run's evidence folder. The task's implementation plan field follows.`
-      : "The task has no implementation plan field. Judge the plan from what the verify results say.",
-    ...(plan ? ["", plan] : []),
+    input.verificationPlan?.trim() || NO_VERIFICATION_PLAN_NOTE,
     "",
     ...(input.previousReview
       ? [
