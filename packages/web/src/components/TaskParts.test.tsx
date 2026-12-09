@@ -208,6 +208,15 @@ describe("DecisionHistory", () => {
     expect(html).toContain("send_back");
     expect(html).toContain("Fix the tests");
   });
+
+  it("shows how long the run had waited for the human, when it was known", () => {
+    const waited: DecisionRecord[] = [{ id: 1, runId: 1, kind: "approve", comment: null, at: 1_000_000, waitedMs: 125_000 }];
+    const html = renderToString(<DecisionHistory decisions={waited} />);
+    expect(html).toContain("after waiting");
+    expect(html).toContain("2m 05s");
+    const unknown: DecisionRecord[] = [{ id: 2, runId: 1, kind: "abort", comment: null, at: 1_000_000, waitedMs: null }];
+    expect(renderToString(<DecisionHistory decisions={unknown} />)).not.toContain("after waiting");
+  });
 });
 
 describe("QuestionList", () => {

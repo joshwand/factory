@@ -195,6 +195,8 @@ export interface DecisionRecord {
   kind: "approve" | "approve-plan" | "send_back" | "abort";
   comment: string | null;
   at: number;
+  /** How long the run had waited for the human when this was decided, in milliseconds; null when it was not waiting. Absent when the daemon predates the field. */
+  waitedMs?: number | null;
 }
 
 /** A question an agent asked the operator, and the reply once given. */
@@ -236,6 +238,20 @@ export interface PlanDetail {
   missingContext: string[];
   /** True when the task differs from what the plan was made from; null when that is unknown. Only set while the run waits for plan approval. */
   taskChanged: boolean | null;
+  /** The plan version shown (1 for the first plan; each send back with a comment adds one). Absent when the daemon predates plan versions. */
+  version?: number;
+  /** Every version of the plan, oldest first, with the comment that asked for it (null for version 1). */
+  versions?: PlanVersion[];
+}
+
+/** One version of a run's plan. */
+export interface PlanVersion {
+  version: number;
+  stepId: number;
+  madeAt: number | null;
+  comment: string | null;
+  implementationPlan: string;
+  verificationPlan: string;
 }
 
 /** Response of GET /api/runs/:id. */

@@ -303,6 +303,7 @@ export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
       {props.decisions.map((d) => (
         <li key={d.id}>
           <span className="chip chip-run">{d.kind}</span> <span className="muted">{formatTime(d.at)}</span>
+          {d.waitedMs !== undefined && d.waitedMs !== null ? <span className="muted"> after waiting {formatDuration(d.waitedMs)}</span> : null}
           {d.comment ? <p className="decision-comment">{d.comment}</p> : null}
         </li>
       ))}
