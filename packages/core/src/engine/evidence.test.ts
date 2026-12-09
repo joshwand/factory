@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { checkArtifact, formatEvidenceNotes, renderEvidenceMarkdown, trustedEvidenceFolder } from "./evidence.js";
+import { buildEvidenceResults, checkArtifact, checkWalkthrough, formatEvidenceNotes, renderEvidenceMarkdown, trustedEvidenceFolder } from "./evidence.js";
 import { BlockRun } from "./prepare.js";
 
 let dir: string;
@@ -216,5 +216,56 @@ describe("renderEvidenceMarkdown", () => {
     expect(row).toContain("`a\\|b`");
     expect(row).toContain("\\| extra \\| cells \\| \\<b\\>x\\</b\\>");
     expect(md.split("\n").filter((l) => l.includes("HELLO WORLD"))).toHaveLength(1);
+  });
+});
+
+const entry = { status: "pass" as const, method: "read" as const, proof: "", artifacts: [] as string[], note: "n" };
+const reportOf = (over: Record<string, unknown>) =>
+  ({ writeUp: "w", driveGuidance: { found: true, source: "CLAUDE.md" }, criteria: [], checks: [], walkthrough: [], decisions: [], ...over }) as never;
+
+describe("buildEvidenceResults without a worktree to check hunks against", () => {
+  it("drops a cited hunk and fails the pass", async () => {
+    const report = reportOf({ criteria: [{ kind: "dod", number: 1, ...entry, diffHunks: [{ path: "a.md", startLine: 1, endLine: 2 }] }] });
+    const [result] = await buildEvidenceResults(root, [{ kind: "dod", number: 1, text: "Docs" }], report);
+    expect(result).toMatchObject({ result: "fail" });
+    expect(result!.note).toContain("diff hunk a.md:1-2 dropped: there is no worktree to check it against");
+  });
+
+  it("clips a long proof excerpt to one line in the note", async () => {
+    const report = reportOf({ criteria: [{ kind: "ac", number: 1, ...entry, artifacts: ["sub/a.log"], proof: `line1\n${"x".repeat(900)}` }] });
+    const [result] = await buildEvidenceResults(root, [{ kind: "ac", number: 1, text: "A" }], report);
+    expect(result!.result).toBe("pass");
+    expect(result!.note).toMatch(/proof: "line1 x{490,500}\.\.\."/);
+  });
+});
+
+describe("checkWalkthrough", () => {
+  it("keeps a frame that exists and turns a missing, escaping or reserved one into Not observed", async () => {
+    const report = reportOf({
+      walkthrough: [
+        {
+          scenario: "S",
+          spec: "spec",
+          steps: [
+            { step: "ok", frame: "sub/a.log", caption: "shown" },
+            { step: "gone", frame: "sub/none.png", caption: "missing" },
+            { step: "escape", frame: "../x.png", caption: "escaping" },
+            { step: "reserved", frame: "evidence.md", caption: "reserved" },
+            { step: "none", caption: "", notObserved: "the banner" },
+          ],
+        },
+      ],
+    });
+    const [scenario] = await checkWalkthrough(root, report);
+    const [ok, gone, escape, reserved, none] = scenario!.steps;
+    expect(ok).toEqual({ step: "ok", caption: "shown", frame: "sub/a.log" });
+    expect(gone!.notObserved).toContain("the file does not exist");
+    expect(escape!.notObserved).toContain("leaves the evidence folder");
+    expect(reserved!.notObserved).toContain("evidence.md");
+    expect(none!.notObserved).toBe("the banner");
+  });
+
+  it("returns nothing for no report", async () => {
+    expect(await checkWalkthrough(root, undefined)).toEqual([]);
   });
 });

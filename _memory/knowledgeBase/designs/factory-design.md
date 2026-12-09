@@ -710,11 +710,15 @@ browser, a VM, a terminal, API only) or how the related features and state are
 tracked. That is the repo's responsibility, stated in a verification skill or
 its own agent guidance (CLAUDE.md, AGENTS.md). The verify agent reads the task
 and the repo to decide what evidence to produce and how. When the repo has no
-such guidance, the agent does its best from the code and says in its write-up
-that the repo would benefit from a verification skill. Planned (decision-3): a
+such guidance, verify blocks the run and says what is missing (TASK-82.3): a
 repo that gives verify no documented way to drive the real app (a verification
 skill, or instructions in CLAUDE.md or AGENTS.md) cannot produce the walkthrough of
-user scenarios, so verify blocks the run and says what is missing; that guidance
+user scenarios. Factory checks this twice. Before the session it looks for
+`verify.app.instructions`, a non-empty `SKILL.md` under `.claude/skills/<name>/`, or a
+non-empty CLAUDE.md or AGENTS.md in the worktree (it cannot tell which skill is a
+verification skill, so any skill passes). After the session it blocks when the report's
+`driveGuidance.found` is false, which is how the agent says the guidance it found did not
+tell it how to drive the app. That guidance
 also decides how each scenario is captured (screenshot, recording, terminal
 session, log excerpt). The project's config
 supplies only what factory itself has to act on: the test command, under
@@ -724,10 +728,21 @@ MCP servers the session gets.
 
 The verify agent reruns the test suite as a backstop and cites an artifact
 (screenshot, recording, transcript, test output) for each result; a result
-without one is `fail`. Planned (decision-3): a diff hunk (file and line range at
-the run's commit) counts as proof for a requirement about docs, config or code
-structure (TASK-63), and factory reruns failing tests on the base commit to report
-them as old or new. The rerun is reported in the report's `testRun` (command,
+without one is `fail`. A diff hunk (file and line range at the run's commit) also
+counts as proof (TASK-63, resolved in TASK-82.3): factory accepts it when the path is a plain
+repo-relative path, the file exists at HEAD and the cited lines include a line changed since
+the base commit (`git diff -U0 base HEAD`); an uncited pass, or one whose hunks do not check
+out, is a `fail` with the reason in the note. Factory does not decide which requirements are
+about docs, config or code structure; the verify prompt says so and the reviewer judges it.
+Each report entry carries a status (pass, fail, not met, not reported, not applicable, flaky,
+reason wrong, qualified pass with a qualifier), a method (observed, test, read, none), a
+quoted proof excerpt and a note. The stored result stays pass or fail (pass, qualified pass
+and not applicable are stored as pass; every other status as fail), with status, method and
+proof in the note, so no database migration was needed. The report also carries the
+walkthrough (per scenario, a frame per step or a Not observed text) and the agent's
+decisions; factory checks each frame file like an artifact, turns a bad one into Not observed
+and writes both into evidence.md. Planned (decision-3): factory reruns failing tests on the
+base commit to report them as old or new. The rerun is reported in the report's `testRun` (command,
 exit code and the transcript's path in the evidence folder). When `verify.tests`
 is set, factory blocks the run if `testRun` is missing, the exit code is not 0
 or the transcript is not a real file in the evidence folder, regardless of
