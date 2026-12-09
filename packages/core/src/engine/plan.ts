@@ -30,6 +30,22 @@ const contextPathSchema = z
   .refine(isWorktreeRelativePath, "must be a path relative to the worktree that stays inside it")
   .describe("Path of a file or folder, relative to the worktree root");
 
+/** Methods a verification plan may name for a requirement, from weakest to strongest evidence of user-visible behavior. */
+export const VERIFICATION_METHODS = ["observed", "test", "read"] as const;
+
+/** Headings the verification plan uses for its scenario list and its per-requirement methods. */
+export const VERIFICATION_SCENARIOS_HEADING = "Scenarios";
+export const VERIFICATION_METHODS_HEADING = "Expected methods";
+
+/**
+ * What the verification plan must contain beyond the checks themselves. The scenarios feed the evidence
+ * page's walkthrough and the methods set the coverage colors, so the operator approves both before coding.
+ */
+export const VERIFICATION_PLAN_CONTENT_INSTRUCTION = [
+  `Under a \`### ${VERIFICATION_SCENARIOS_HEADING}\` heading, list the user scenarios the change affects: each user flow, including error cases and empty cases, as its own entry with a one-line spec and its numbered steps. The "user" is whoever meets the change (for a prompt change, the agent that receives the prompt).`,
+  `Under a \`### ${VERIFICATION_METHODS_HEADING}\` heading, name the expected method for every acceptance criterion and every definition of done item by its number: ${VERIFICATION_METHODS.join(", ")} (observed: watched in the real app; test: an automated test assertion; read: code or diff reading).`,
+].join(" ");
+
 /** The structured result of a plan session. */
 export const planOutputSchema = z
   .object({
@@ -38,7 +54,7 @@ export const planOutputSchema = z
       .string()
       .min(1)
       .describe(
-        "This run's verification plan as markdown, in the future tense. It covers every acceptance criterion and every definition of done item by number, the edge cases, the nearby features to re-check and the evidence each check should produce. Use headings of level 3 or deeper inside it",
+        `This run's verification plan as markdown, in the future tense. It covers every acceptance criterion and every definition of done item by number, the edge cases, the nearby features to re-check and the evidence each check should produce. ${VERIFICATION_PLAN_CONTENT_INSTRUCTION} Use headings of level 3 or deeper inside it`,
       ),
     context: z
       .array(z.object({ path: contextPathSchema, why: z.string().min(1).describe("Why the implementer should read it first") }))
@@ -118,7 +134,7 @@ export const PLAN_JOBS_INSTRUCTION = [
 ].join("\n");
 
 export const PLAN_OUTPUT_INSTRUCTION =
-  "Finish with the structured result: `implementationPlan` (what to change and where, in order), `verificationPlan` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce), `context` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root, inside it), `contextEmptyReason` (only when `context` is empty: why none is needed) and `existingPlan` ({verdict: none, sufficient or insufficient; reason}).";
+  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root, inside it), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed) and \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}).`;
 
 /** Heading of the task's existing plan in the plan prompt. */
 export const PLAN_EXISTING_HEADING = "## Existing implementation plan";
