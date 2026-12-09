@@ -33,7 +33,8 @@ import {
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { fixSummarySchema } from "./fix.js";
-import { ASK_OPERATOR_INSTRUCTION, implementSummarySchema } from "./prompt.js";
+import { planStepOutputSchema } from "./plan.js";
+import { ASK_OPERATOR_INSTRUCTION, buildVerifyPrompt, implementSummarySchema } from "./prompt.js";
 import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
@@ -3959,6 +3960,19 @@ describe("plan step", () => {
       ],
       missingContext: ["gone/file.ts", "outside/hosts"],
     });
+  });
+
+  it("stores the scenarios and methods of the verification plan and gives them to the verify prompt", async () => {
+    const verificationPlan = "### Scenarios\n1. Empty list: open the page, see the empty message\n### Expected methods\n- AC1: observed\n- DoD1: read";
+    const run = queueUnclaimed("TASK-P3B");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult({ verificationPlan }));
+    await engine(runner).processNext();
+    expect(runner.planInputs[0]!.prompt).toContain("### Expected methods");
+    const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { verificationPlan: string };
+    expect(stored.verificationPlan).toBe(verificationPlan);
+    expect(planStepOutputSchema.parse(stored).verificationPlan).toBe(verificationPlan);
+    const verifyPrompt = buildVerifyPrompt({ task: { id: "TASK-P3B", title: "t", acceptanceCriteria: [], definitionOfDone: [] } as never, evidenceDir: "/e", baseSha: "abc", diff: "", verificationPlan: stored.verificationPlan });
+    expect(verifyPrompt).toContain(`## Verification plan\n${verificationPlan}`);
   });
 
   it("still parks in awaiting-plan when the agent judges the existing plan sufficient", async () => {
