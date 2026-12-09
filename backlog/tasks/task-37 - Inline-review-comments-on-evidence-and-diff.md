@@ -4,12 +4,13 @@ title: Inline review comments on evidence and diff
 status: To Do
 assignee: []
 created_date: '2026-11-29T06:10:31Z'
+updated_date: '2026-12-09T14:38:50Z'
 labels:
   - later
   - web
 dependencies:
   - TASK-20
-  - TASK-29
+  - TASK-82.6
 references:
   - _memory/knowledgeBase/designs/factory-design.md
 ordinal: 37000

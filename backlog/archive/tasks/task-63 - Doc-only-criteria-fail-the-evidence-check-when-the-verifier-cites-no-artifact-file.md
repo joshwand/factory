@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-03T06:25:56Z'
+updated_date: '2026-12-09T14:38:41Z'
 labels:
   - engine
   - evidence
@@ -36,3 +37,9 @@ TASK-61 run 15 showed "16 pass, 2 fail" on the review page, but both fails were 
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Superseded by TASK-82.3 (decision-3): a cited diff hunk counts as proof for docs, config and code-structure requirements, and an uncited pass the diff does not support stays a fail. Archived 2026-12-09.
+<!-- SECTION:NOTES:END -->
