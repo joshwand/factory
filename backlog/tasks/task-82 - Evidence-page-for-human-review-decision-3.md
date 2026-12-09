@@ -1,16 +1,17 @@
 ---
 id: TASK-82
 title: Evidence page for human review (decision-3)
-status: To Do
+status: Up Next
 assignee: []
 created_date: '2026-12-09T05:13:44Z'
+updated_date: '2026-12-09 15:22'
 labels:
   - evidence
 dependencies: []
 references:
   - _memory/knowledgeBase/designs/evidence-presentation.md
   - spikes/evidence-format/run-37-mockup.md
-ordinal: 76000
+ordinal: 1000
 ---
 
 ## Description
