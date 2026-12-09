@@ -635,6 +635,11 @@ own. The `## Run <id>` section in the Implementation Plan field then holds the
 approved plan, written at approval. `verification-plan.md` and the `Plan file:`
 notes line change with the implement prompt (TASK-71.4).
 
+Planned (decision-3): the verification plan also lists the user scenarios the
+change affects, including error and empty cases, each with its steps. The
+operator approves them with the plan, and the verify step captures one frame per
+step for the evidence page's walkthrough (`evidence-presentation.md`).
+
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and
 DoD item, and on Approve factory checks the ones shown as passed in the task.
@@ -662,6 +667,14 @@ correction cheap.
 The run's review page in the web app (section 9) is the only presentation
 surface for now.
 
+Planned (decision-3): the evidence page follows
+`_memory/knowledgeBase/designs/evidence-presentation.md`, which serves four
+reviewer goals: confirm the checks covered the whole of the requirements, surface
+what needs human judgment, show the user flows, and compare the result with what
+the operator meant. The design assumes the operator approves 90% or more of runs
+as-is, so a clean run must read in seconds; later, an auto-merge score with an
+operator-set threshold may merge such runs without review (user, 2026-12-08).
+
 ### 8.3 Mechanisms (initial design)
 
 There is no separate command verifier (decision 2026-11-28): running the checks
@@ -681,7 +694,12 @@ tracked. That is the repo's responsibility, stated in a verification skill or
 its own agent guidance (CLAUDE.md, AGENTS.md). The verify agent reads the task
 and the repo to decide what evidence to produce and how. When the repo has no
 such guidance, the agent does its best from the code and says in its write-up
-that the repo would benefit from a verification skill. The project's config
+that the repo would benefit from a verification skill. Planned (decision-3): a
+repo that gives verify no documented way to drive the real app (a verification
+skill, or instructions in CLAUDE.md or AGENTS.md) cannot produce the walkthrough of
+user scenarios, so verify blocks the run and says what is missing; that guidance
+also decides how each scenario is captured (screenshot, recording, terminal
+session, log excerpt). The project's config
 supplies only what factory itself has to act on: the test command, under
 `verify.app` an optional dev server command that factory starts first (with its
 URL) and a pointer to the repo's guidance, and, under `steps.verify.mcp`, which
@@ -689,7 +707,10 @@ MCP servers the session gets.
 
 The verify agent reruns the test suite as a backstop and cites an artifact
 (screenshot, recording, transcript, test output) for each result; a result
-without one is `fail`. The rerun is reported in the report's `testRun` (command,
+without one is `fail`. Planned (decision-3): a diff hunk (file and line range at
+the run's commit) counts as proof for a requirement about docs, config or code
+structure (TASK-63), and factory reruns failing tests on the base commit to report
+them as old or new. The rerun is reported in the report's `testRun` (command,
 exit code and the transcript's path in the evidence folder). When `verify.tests`
 is set, factory blocks the run if `testRun` is missing, the exit code is not 0
 or the transcript is not a real file in the evidence folder, regardless of
@@ -801,6 +822,10 @@ checked, so other pages open in the browser cannot trigger a merge.
   evidence (the plan, the agent's verdict on any existing plan and why, the context
   list with missing paths flagged) with Approve plan and Abort. The board marks it
   as waiting for plan approval, apart from runs ready for merge review.
+  Planned (decision-3): the evidence part of the review page takes the order in
+  `evidence-presentation.md`: scorecard, problems, check after merge, decisions the agent made,
+  walkthrough, coverage, then the narrative and costs collapsed. It is read-only;
+  per-item replies arrive with the batched inline comments below.
 - No notifications outside the app for now (decisions in this section: user,
   2026-11-28).
 - **Metrics**: per-step and per-run time and cost, grouped by factory version and
