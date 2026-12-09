@@ -2240,6 +2240,27 @@ describe("verify step", () => {
         expect(stepsOf(run.id, "evidence")).toHaveLength(1);
       });
 
+      it("does not count factory's own revert commit during verify as a verify change, in verify or review", async () => {
+        await advanceMainBacklog("v1\n");
+        const older = (await gitIn(repo, "rev-parse", "HEAD")) as { stdout: string };
+        queue("TASK-V11");
+        const runner = new FakeRunner(
+          async (input) => {
+            await advanceMainBacklog("v2 from main\n");
+            await gitIn(input.cwd, "merge", "-q", "--no-edit", "main");
+            return okResult();
+          },
+          // Moving main back shifts the merge base, so the revert after verify has to commit.
+          verifySession(report(), { act: (input) => gitIn(input.cwd, "update-ref", "refs/heads/main", older.stdout.trim()).then(() => undefined) }),
+        );
+        const finished = await engine(runner).processNext();
+        expect(finished!.outcome).toBeNull();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(revertEvents()).toHaveLength(1);
+        const baselines = store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.verifyBaseline");
+        expect(baselines).toHaveLength(2);
+      });
+
       it("still reverts the agent's own backlog edit when it also merged main", async () => {
         await advanceMainBacklog("v1\n");
         queue("TASK-V10");

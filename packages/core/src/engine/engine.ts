@@ -1585,14 +1585,16 @@ export class RunEngine {
    * The worktree state the verify step compares against. The round's first verify attempt takes it, after
    * the dev server is ready, and stores it as an event; every later attempt in that round (after an
    * interruption, a restart or a reply) reuses it, so an edit made before the interruption is still
-   * caught. A new round takes its own, since the earlier round's fixes changed the worktree.
+   * caught. The one exception is adoptFactoryCommits, which stores a newer snapshot when factory's own
+   * revert commit moved HEAD. A new round takes its own, since the earlier round's fixes changed the worktree.
    */
   private async verifyBaseline(run: Run, worktreePath: string): Promise<WorktreeSnapshot> {
     const { store } = this.options;
     const stored = store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      // Newest first, so the first match is the latest baseline of the round.
       .filter((e) => e.kind === ENGINE_EVENT.verifyBaseline && isEventOfRound(e.payload, run))
-      .at(-1);
+      .at(0);
     if (stored) return (stored.payload as { snapshot: WorktreeSnapshot }).snapshot;
     const snapshot = await snapshotWorktree(worktreePath);
     store.appendEvent({
