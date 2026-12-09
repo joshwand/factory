@@ -3,7 +3,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { labelPreviousRunPlans, mergeRunPlan } from "../backlog/plan.js";
-import { buildPlanPrompt, isWorktreeRelativePath, missingContextPaths, planOutputSchema, taskPlanDigest } from "./plan.js";
+import {
+  buildPlanPrompt,
+  isWorktreeRelativePath,
+  PLAN_OUTPUT_INSTRUCTION,
+  VERIFICATION_METHODS,
+  VERIFICATION_METHODS_HEADING,
+  VERIFICATION_SCENARIOS_HEADING,
+  missingContextPaths,
+  planOutputSchema,
+  taskPlanDigest,
+} from "./plan.js";
 
 const validPlan = {
   implementationPlan: "1. change it",
@@ -112,6 +122,52 @@ describe("buildPlanPrompt", () => {
     expect(prompt).toContain("## Previous run 2: plan written by an earlier factory run");
     expect(prompt).not.toContain("## Run 2 verification plan");
     expect(prompt).toContain("Judge whether this plan is enough for this run");
+  });
+});
+
+describe("verification plan content asked of the plan step", () => {
+  const task = {
+    id: "TASK-1",
+    title: "Do it",
+    description: "d",
+    acceptanceCriteria: [{ index: 1, text: "It works" }],
+    definitionOfDone: [{ index: 1, text: "Docs" }],
+    references: [],
+    implementationPlan: null as string | null,
+  };
+
+  const expectAsksForScenariosAndMethods = (text: string) => {
+    expect(text).toContain(`### ${VERIFICATION_SCENARIOS_HEADING}`);
+    expect(text).toContain("error cases and empty cases");
+    expect(text).toContain("numbered steps");
+    expect(text).toContain(`### ${VERIFICATION_METHODS_HEADING}`);
+    expect(text).toContain("every acceptance criterion and every definition of done item");
+    for (const method of VERIFICATION_METHODS) expect(text).toContain(method);
+  };
+
+  it("names the three methods in the order observed, test, read", () => {
+    expect(VERIFICATION_METHODS).toEqual(["observed", "test", "read"]);
+  });
+
+  it("asks for scenarios and a method per requirement in the plan prompt", () => {
+    expectAsksForScenariosAndMethods(buildPlanPrompt(task as never));
+    expectAsksForScenariosAndMethods(PLAN_OUTPUT_INSTRUCTION);
+  });
+
+  it("keeps the request in a revision prompt", () => {
+    const revision = { version: 1, comment: "add an empty case", implementationPlan: "i", verificationPlan: "v" };
+    expectAsksForScenariosAndMethods(buildPlanPrompt(task as never, undefined, revision));
+  });
+
+  it("describes the scenarios and methods in the verificationPlan schema field", () => {
+    const description = planOutputSchema.shape.verificationPlan.description ?? "";
+    expectAsksForScenariosAndMethods(description);
+  });
+
+  it("keeps the scenarios and methods text in the plan the schema returns", () => {
+    const verificationPlan = `### ${VERIFICATION_SCENARIOS_HEADING}\n1. Empty list\n### ${VERIFICATION_METHODS_HEADING}\n- AC1: test`;
+    const parsed = planOutputSchema.parse({ ...validPlan, verificationPlan });
+    expect(parsed.verificationPlan).toBe(verificationPlan);
   });
 });
 

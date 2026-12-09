@@ -647,10 +647,15 @@ against it, checks the standing rules (4) against the diff, and says what the pl
 missed. Built (TASK-71.4): implement no longer saves `verification-plan.md` or
 returns a plan, and the `Plan file:` notes line is gone.
 
-Planned (decision-3): the verification plan also lists the user scenarios the
-change affects, including error and empty cases, each with its steps. The
-operator approves them with the plan, and the verify step captures one frame per
-step for the evidence page's walkthrough (`evidence-presentation.md`).
+Built (TASK-82.1, decision-3): the plan step's prompt and output schema
+(`VERIFICATION_PLAN_CONTENT_INSTRUCTION` in `engine/plan.ts`) require the verification
+plan to hold a `### Scenarios` list (user flows including error and empty cases, each with
+its steps) and a `### Expected methods` list naming observed, test or read for every
+acceptance criterion and DoD item. The plan stays one markdown field, so the operator
+sees and approves it as before and verify and the evidence step read it from the stored
+plan output. Factory does not parse the sections yet: the verify step capturing one frame
+per scenario step and the coverage colors reading the methods
+(`evidence-presentation.md`) are later tasks.
 
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and
