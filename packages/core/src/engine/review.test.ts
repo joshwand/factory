@@ -1,7 +1,8 @@
+import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { REVIEW_TOOLS, VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS } from "./constants.js";
-import { buildReviewPrompt, formatReviewNotes, formatVerifyResults, reviewReportSchema } from "./review.js";
+import { buildReviewPrompt, formatReviewNotes, formatVerifyResults, PROBLEM_GROUPS, reviewReportSchema } from "./review.js";
 import type { VerifyReport } from "./verify-report.js";
 
 const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -123,6 +124,13 @@ describe("reviewReportSchema problems and decisions", () => {
     expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, proposedFix: undefined }] }).success).toBe(false);
     expect(reviewReportSchema.safeParse({ ...base, decisions: [{ ...decision, severity: "blue" }] }).success).toBe(false);
     expect(reviewReportSchema.safeParse({ ...base, decisions: [{ ...decision, requirement: "" }] }).success).toBe(false);
+  });
+});
+
+describe("reviewReportSchema as JSON schema", () => {
+  it("gives the SDK the problems and decisions fields with their enums", () => {
+    const shape = JSON.stringify(z.toJSONSchema(reviewReportSchema, { target: "draft-7" }));
+    for (const word of ["problems", "decisions", "proposedFix", "requirements", "context", ...PROBLEM_GROUPS, "red", "yellow", "green"]) expect(shape).toContain(word);
   });
 });
 
