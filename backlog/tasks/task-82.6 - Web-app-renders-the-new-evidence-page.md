@@ -2,9 +2,10 @@
 id: TASK-82.6
 title: Web app renders the new evidence page
 status: Up Next
-assignee: []
+assignee:
+  - '@factory'
 created_date: '2026-12-09T05:14:06Z'
-updated_date: '2026-12-09 15:23'
+updated_date: '2026-12-09 22:00'
 labels:
   - evidence
   - web

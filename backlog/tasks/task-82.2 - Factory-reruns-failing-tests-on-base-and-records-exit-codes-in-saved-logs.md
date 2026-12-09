@@ -5,7 +5,7 @@ status: Pending Review
 assignee:
   - '@factory'
 created_date: '2026-12-09T05:14:05Z'
-updated_date: '2026-12-09T16:40:43Z'
+updated_date: '2026-12-09T21:58:02Z'
 labels:
   - evidence
   - engine
@@ -210,6 +210,24 @@ created: 2026-12-09T16:14:06Z
 executor: factory
 run: 44
 reply: 1a 2 none of the above, i think we need a small agent here that can read context to know how to run tests. trying to come up with a sufficiently flexible parameter substitution scheme is not worth the effort.  3 as recommended.
+
+---
+
+author: factory
+created: 2026-12-09T21:58:02Z
+
+---
+
+executor: factory
+run: 44
+merge refused: conflict
+detail: merge conflict in: _memory/basicTruths/repoStructure.md, _memory/knowledgeBase/designs/factory-design.md, packages/core/src/engine/evidence.test.ts, packages/core/src/engine/evidence.ts, packages/core/src/engine/prompt.ts
+files:
+- _memory/basicTruths/repoStructure.md
+- _memory/knowledgeBase/designs/factory-design.md
+- packages/core/src/engine/evidence.test.ts
+- packages/core/src/engine/evidence.ts
+- packages/core/src/engine/prompt.ts
 
 ---
 <!-- COMMENTS:END -->
