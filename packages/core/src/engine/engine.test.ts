@@ -24,6 +24,7 @@ import {
   ENGINE_LOG,
   ReplyError,
   RoundError,
+  SendBackError,
   RunEngine,
   type EngineBacklog,
   type EngineLogger,
@@ -4226,3 +4227,332 @@ describe("approvePlan", () => {
   });
 });
 
+
+describe("sendBack", () => {
+  const codeOf = async (promise: Promise<unknown>) => {
+    const err = await promise.then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(SendBackError);
+    return (err as SendBackError).code;
+  };
+  const implementSession = () => okResult({ sessionId: "sess-impl" });
+
+  /** Runs a queued, approved run to awaiting-human. */
+  async function awaiting(taskId: string, config: Record<string, unknown> = { review: { maxFixRounds: 0 } }, runner?: FakeRunner) {
+    const run = queueApproved(taskId);
+    const fake = runner ?? new FakeRunner(implementSession);
+    const eng = engine(fake, config);
+    await eng.processNext();
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+    backlog.comments.length = 0;
+    return { run, eng, fake };
+  }
+
+  describe("a run waiting for review", () => {
+    it("records the comment as a timed decision and starts a human fix round that resumes the implement session", async () => {
+      const { run, eng, fake } = await awaiting("TASK-S1");
+      const before = Date.now();
+      await eng.sendBack(run.id, "  Rename the helper.  ", "web");
+
+      const decisions = store.listDecisions(run.id);
+      expect(decisions).toMatchObject([{ kind: "send_back", comment: "Rename the helper." }]);
+      expect(decisions[0]!.at).toBeGreaterThanOrEqual(before);
+      expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.fix });
+      expect(backlog.comments.at(-1)!.text).toBe(`executor: factory\nrun: ${run.id}\nsent back by: web\nfix round: 2\ncomment: Rename the helper.`);
+
+      const finished = await eng.processNext();
+      // review.maxFixRounds is 0: a human send back still runs the fix step.
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(fake.fixInputs).toHaveLength(1);
+      expect(fake.fixInputs[0]!.prompt).toContain("Rename the helper.");
+      expect(fake.fixInputs[0]!.resumeSessionId).toBe("sess-impl");
+      expect(store.listSteps(run.id, 2).map((s) => s.role)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
+    });
+
+    it("can be repeated: each send back adds a decision and a round", async () => {
+      const { run, eng } = await awaiting("TASK-S2");
+      await eng.sendBack(run.id, "first", "web");
+      await eng.processNext();
+      await eng.sendBack(run.id, "second", "cli");
+      await eng.processNext();
+      expect(store.getRun(run.id)!.round).toBe(3);
+      expect(store.listDecisions(run.id).map((d) => d.comment)).toEqual(["first", "second"]);
+    });
+
+    it("refuses an empty comment, an unknown run, a run in another state and a repeat, and changes nothing", async () => {
+      const { run, eng } = await awaiting("TASK-S3");
+      expect(await codeOf(eng.sendBack(run.id, "   ", "web"))).toBe("empty-comment");
+      expect(await codeOf(eng.sendBack(9999, "x", "web"))).toBe("not-found");
+      expect(store.listDecisions(run.id)).toEqual([]);
+      expect(store.getRun(run.id)!.round).toBe(1);
+
+      await eng.sendBack(run.id, "go", "web");
+      // The run is in a fix round now, no longer waiting for review.
+      expect(await codeOf(eng.sendBack(run.id, "again", "web"))).toBe("not-sendable");
+      expect(store.listDecisions(run.id)).toHaveLength(1);
+
+      const queued = queueUnclaimed("TASK-S3b");
+      expect(await codeOf(eng.sendBack(queued.id, "x", "web"))).toBe("not-sendable");
+      store.updateRun(queued.id, { state: RUN_STATE.blocked });
+      expect(await codeOf(eng.sendBack(queued.id, "x", "web"))).toBe("not-sendable");
+      expect(store.listDecisions(queued.id)).toEqual([]);
+    });
+
+    it("refuses a run that waits for an answer to an agent question", async () => {
+      const run = await askedRun("TASK-S4", "Which one?");
+      const eng = engine(new FakeRunner());
+      expect(await codeOf(eng.sendBack(run.id, "x", "web"))).toBe("open-question");
+      expect(store.listDecisions(run.id)).toEqual([]);
+      expect(store.getRun(run.id)!.round).toBe(1);
+    });
+
+    it("refuses while the engine is stopping", async () => {
+      const { run, eng } = await awaiting("TASK-S5");
+      await eng.stop();
+      expect(await codeOf(eng.sendBack(run.id, "x", "web"))).toBe("stopping");
+      expect(store.listDecisions(run.id)).toEqual([]);
+    });
+
+    it("still sends back when the comment write fails", async () => {
+      const { run, eng } = await awaiting("TASK-S6");
+      backlog.failComment = true;
+      await eng.sendBack(run.id, "x", "web");
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.fix);
+    });
+
+    it("does not use up the automatic fix rounds", async () => {
+      const blockingReview = () =>
+        okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review\nBroken", blocking: true, summary: "blocks" } } });
+      const { run, eng, fake } = await awaiting(
+        "TASK-S7",
+        { review: { maxFixRounds: 1 } },
+        new FakeRunner(implementSession, undefined, blockingReview),
+      );
+      // One automatic round ran (round 2); a human send back adds a round 3 on top of it.
+      expect(store.getRun(run.id)!.round).toBe(2);
+      await eng.sendBack(run.id, "also this", "web");
+      await eng.processNext();
+      expect(store.getRun(run.id)!.round).toBe(3);
+      expect(fake.fixInputs).toHaveLength(2);
+      expect(fake.fixInputs[1]!.prompt).toContain("also this");
+    });
+  });
+
+  describe("a run waiting for plan approval", () => {
+    const revisedPlans = (planInputs: () => SessionRunInput[]) => () => {
+      const version = planInputs().length;
+      return planResult({ implementationPlan: `plan version ${version}`, verificationPlan: `verify version ${version}` });
+    };
+
+    async function parkedPlan(taskId: string) {
+      const run = queueUnclaimed(taskId);
+      const runner: FakeRunner = new FakeRunner(implementSession, undefined, undefined, undefined, revisedPlans(() => runner.planInputs));
+      const eng = engine(runner, { review: { maxFixRounds: 0 } });
+      await eng.processNext();
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingPlan);
+      backlog.comments.length = 0;
+      return { run, eng, runner };
+    }
+
+    it("records the comment, reruns the plan step with it and parks in awaiting-plan again without a fix round", async () => {
+      const { run, eng, runner } = await parkedPlan("TASK-S10");
+      await eng.sendBack(run.id, "Also cover the CLI.", "web");
+      expect(store.listDecisions(run.id)).toMatchObject([{ kind: "send_back", comment: "Also cover the CLI." }]);
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.plan);
+      expect(backlog.comments[0]!.text).toContain("plan: sent back by web; revising to version 2");
+
+      const parked = await eng.processNext();
+      expect(parked).toMatchObject({ state: RUN_STATE.awaitingPlan, round: 1 });
+      expect(runner.planInputs).toHaveLength(2);
+      const prompt = runner.planInputs[1]!.prompt;
+      expect(prompt).toContain("Also cover the CLI.");
+      expect(prompt).toContain("plan version 1");
+      expect(prompt).toContain("verify version 1");
+      expect(runner.planInputs[1]!.resumeSessionId).toBeUndefined();
+      expect(store.listSteps(run.id).map((s) => [s.role, s.state])).toEqual([
+        ["worktree", "done"],
+        ["prepare", "done"],
+        ["plan", "done"],
+        ["plan", "done"],
+      ]);
+      expect(eng.planVersions(run.id)).toHaveLength(2);
+      expect(backlog.statuses).toEqual([]);
+      expect(runner.inputs).toHaveLength(0);
+      expect(store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.roundStarted")).toEqual([]);
+    });
+
+    it("implements from the latest version once it is approved, and counts a second revision as version 3", async () => {
+      const { run, eng, runner } = await parkedPlan("TASK-S11");
+      await eng.sendBack(run.id, "one", "web");
+      await eng.processNext();
+      await eng.sendBack(run.id, "two", "web");
+      await eng.processNext();
+      expect(runner.planInputs[2]!.prompt).toContain("plan version 2");
+      expect(runner.planInputs[2]!.prompt).toContain("read version 2 of your plan");
+      expect(eng.planVersions(run.id)).toHaveLength(3);
+
+      await eng.approvePlan(run.id, "web");
+      const finished = await eng.processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.inputs[0]!.prompt).toContain("plan version 3");
+      expect(backlog.plans[0]!.text).toContain("plan version 3");
+      expect(store.listDecisions(run.id).map((d) => d.kind)).toEqual(["send_back", "send_back", "approve-plan"]);
+    });
+
+    it("lets the revision ask a question and resumes only the revision's session on the reply", async () => {
+      const run = queueUnclaimed("TASK-S12");
+      let asked = false;
+      const runner: FakeRunner = new FakeRunner(implementSession, undefined, undefined, undefined, async (input) => {
+        if (runner.planInputs.length === 2 && !asked) {
+          asked = true;
+          await askOperator(input, "Which CLI?");
+          return okResult({ sessionId: "sess-plan-2" });
+        }
+        return planResult({ implementationPlan: `plan ${runner.planInputs.length}` });
+      });
+      const eng = engine(runner);
+      await eng.processNext();
+      await eng.sendBack(run.id, "revise", "web");
+      await eng.processNext();
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+      await eng.reply(run.id, "The factory CLI");
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.plan);
+      const parked = await eng.processNext();
+      expect(parked!.state).toBe(RUN_STATE.awaitingPlan);
+      expect(runner.planInputs).toHaveLength(3);
+      expect(runner.planInputs[2]!.resumeSessionId).toBe("sess-plan-2");
+      expect(runner.planInputs[2]!.prompt).toContain("The factory CLI");
+      expect(eng.planVersions(run.id)).toHaveLength(2);
+    });
+
+    it("resumes the revision after a restart instead of approving the earlier version", async () => {
+      const { run, eng } = await parkedPlan("TASK-S13");
+      await eng.sendBack(run.id, "revise", "web");
+      let again: RunEngine | undefined;
+      const stopping = new FakeRunner(undefined, undefined, undefined, undefined, async () => {
+        await again!.stop();
+        return okResult({ exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+      });
+      again = engine(stopping);
+      await again.processNext();
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.plan);
+      const plans = store.listSteps(run.id).filter((s) => s.role === "plan");
+      expect(plans.map((s) => s.state)).toEqual([STEP_STATE.done, STEP_STATE.interrupted]);
+
+      const resumed = new FakeRunner(undefined, undefined, undefined, undefined, () => planResult({ implementationPlan: "revised" }));
+      const parked = await engine(resumed).processNext();
+      expect(parked!.state).toBe(RUN_STATE.awaitingPlan);
+      expect(resumed.planInputs[0]!.prompt).toContain("revise");
+    });
+  });
+});
+
+describe("abort of a run with a live session", () => {
+  /** An implement session that waits until the engine fires the run's abort signal. */
+  const hangingImplement = () => {
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const behavior = (input: SessionRunInput) =>
+      new Promise<SessionResult>((resolve) => {
+        started();
+        const finish = () => resolve(okResult({ sessionId: "sess-live", exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true }));
+        if (input.signal?.aborted) finish();
+        input.signal?.addEventListener("abort", finish, { once: true });
+      });
+    return { behavior, running };
+  };
+
+  it("stops the session, ends its step interrupted, marks the run aborted, records the decision and comments", async () => {
+    const run = queueApproved("TASK-L1");
+    const { behavior, running } = hangingImplement();
+    const runner = new FakeRunner(behavior);
+    const eng = engine(runner);
+    const working = eng.processNext();
+    await running;
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.implement);
+    const before = Date.now();
+    await eng.abortRun(run.id, "web");
+    await working;
+
+    expect(runner.inputs[0]!.signal?.aborted).toBe(true);
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    const implement = store.listSteps(run.id).filter((s) => s.role === "implement");
+    expect(implement.map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+    expect(store.listSteps(run.id).some((s) => s.role === "verify")).toBe(false);
+    const decisions = store.listDecisions(run.id);
+    expect(decisions).toMatchObject([{ kind: "abort", comment: "aborted by web" }]);
+    expect(decisions[0]!.at).toBeGreaterThanOrEqual(before);
+    expect(backlog.comments.at(-1)!.text).toBe(`executor: factory\nrun: ${run.id}\naborted by: web\nsession stopped in state: implement`);
+    expect(store.getOpenRun(project.id, "TASK-L1")).toBeUndefined();
+    // Nothing starts the aborted run again.
+    expect(await eng.processNext()).toBeNull();
+  });
+
+  it("retries a run with a live session: the session stops and a fresh run is queued", async () => {
+    const run = queueApproved("TASK-L2");
+    const { behavior, running } = hangingImplement();
+    const eng = engine(new FakeRunner(behavior));
+    const working = eng.processNext();
+    await running;
+    const fresh = await eng.retryRun(run.id, "web");
+    await working;
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    expect(fresh).toMatchObject({ state: RUN_STATE.queued, taskId: "TASK-L2" });
+  });
+
+  it("aborts a run that waits for review", async () => {
+    const run = queueApproved("TASK-L3");
+    const eng = engine(new FakeRunner());
+    await eng.processNext();
+    await eng.abortRun(run.id, "cli");
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+  });
+
+  it("aborts anyway when the work does not end within the abort wait, and logs it", async () => {
+    const run = queueApproved("TASK-L4");
+    const logs: string[] = [];
+    let release!: () => void;
+    const stuck = new Promise<void>((resolve) => (release = resolve));
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    const runner = new FakeRunner(async () => {
+      started();
+      await stuck;
+      return okResult({ exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
+    });
+    const eng = engine(runner, {}, undefined, (m) => logs.push(m), { abortWaitMs: 20 });
+    const working = eng.processNext();
+    await running;
+    await eng.abortRun(run.id, "web");
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    expect(logs.join("\n")).toContain("did not stop within the abort wait");
+    release();
+    await working;
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+  });
+});
+
+describe("decisions carry their time", () => {
+  it("stamps approve, send back, plan approval and abort, so the wait for the human can be measured", async () => {
+    const run = queueUnclaimed("TASK-D1");
+    const eng = engine(new FakeRunner(), { review: { maxFixRounds: 0 } });
+    await eng.processNext();
+    const parkedAt = store.getRun(run.id)!.updatedAt ?? 0;
+    await new Promise((r) => setTimeout(r, 5));
+    await eng.sendBack(run.id, "revise", "web");
+    await eng.processNext();
+    await eng.approvePlan(run.id, "web");
+    await eng.processNext();
+    await eng.sendBack(run.id, "fix it", "web");
+    await eng.processNext();
+    await eng.approveRun(run.id, "web");
+    const decisions = store.listDecisions(run.id);
+    expect(decisions.map((d) => d.kind)).toEqual(["send_back", "approve-plan", "send_back", "approve"]);
+    for (const d of decisions) expect(d.at).toBeGreaterThan(0);
+    for (let i = 1; i < decisions.length; i++) expect(decisions[i]!.at).toBeGreaterThanOrEqual(decisions[i - 1]!.at);
+    expect(decisions[0]!.at).toBeGreaterThanOrEqual(parkedAt);
+    await eng.stop();
+  });
+});

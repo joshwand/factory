@@ -79,6 +79,26 @@ describe("PlanView", () => {
     expect(items[1]!.querySelector(".chip-missing")!.textContent).toBe("missing");
   });
 
+  it("tells plan versions apart: the version shown, its send-back comment and the earlier versions with theirs", () => {
+    const versions = [
+      { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "first implementation", verificationPlan: "first verification" },
+      { version: 2, stepId: 9, madeAt: 2, comment: "Cover the CLI too", implementationPlan: "1. Change <b>a.ts</b>", verificationPlan: "I will run the tests" },
+    ];
+    mount(<PlanView plan={{ ...plan, version: 2, versions }} />);
+    expect(container.querySelector(".plan-version")!.textContent).toBe("Version 2 Sent back with: Cover the CLI too");
+    const earlier = [...container.querySelectorAll(".plan-earlier")];
+    expect(earlier).toHaveLength(1);
+    expect(earlier[0]!.querySelector("summary")!.textContent).toBe("Version 1");
+    expect(earlier[0]!.textContent).toContain("first implementation");
+    expect(container.textContent).toContain("Earlier versions");
+  });
+
+  it("shows no version line for a daemon that predates plan versions", () => {
+    mount(<PlanView plan={plan} />);
+    expect(container.querySelector(".plan-version")).toBeNull();
+    expect(container.querySelector(".plan-earlier")).toBeNull();
+  });
+
   it("says when the task had no plan", () => {
     mount(<PlanView plan={{ ...plan, existingPlan: { verdict: "none", reason: "nothing there" } }} />);
     expect(container.textContent).toContain("No existing plan");

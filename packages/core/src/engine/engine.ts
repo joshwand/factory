@@ -55,6 +55,17 @@ import {
   MAX_STEP_ATTEMPTS,
   NOT_A_TRANSCRIPT,
   ABORT_ERROR_CODE,
+  ABORT_WAIT_MS,
+  LIVE_ABORT_RUN_STATES,
+  liveAbortedComment,
+  RUN_PLAN_REVISION_EVENT,
+  RUN_SENT_BACK_EVENT,
+  SEND_BACK_DECISION_KIND,
+  SEND_BACK_ERROR_CODE,
+  type SendBackErrorCode,
+  planSentBackComment,
+  sendBackDecisionComment,
+  sentBackComment,
   PLAN_BLOCK,
   PLAN_TOOLS,
   planAwaitingComment,
@@ -157,7 +168,7 @@ import {
 } from "./fix.js";
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -236,6 +247,8 @@ export interface RunEngineOptions {
   createWorktree?: CreateWorktreeFn;
   /** Per-command timeout for worktree.setup; defaults to SETUP_COMMAND_TIMEOUT_MS. */
   setupTimeoutMs?: number;
+  /** How long an abort waits for the run's work to stop after firing its signal; defaults to ABORT_WAIT_MS. */
+  abortWaitMs?: number;
   /** Environment the setup commands' allowlist is applied to; defaults to process.env. */
   env?: NodeJS.ProcessEnv;
   /** The port the web app listens on, for the run page link written to task notes; read when the link is built. */
@@ -990,7 +1003,7 @@ export class RunEngine {
           taskId: run.taskId,
           role: STEP_ROLE.plan,
           title: s.task.title,
-          prompt: s.composePrompt((resumeNote) => buildPlanPrompt(s.task, resumeNote)),
+          prompt: s.composePrompt((resumeNote) => buildPlanPrompt(s.task, resumeNote, this.pendingPlanRevision(run))),
           cwd: worktreePath,
           model,
           resumeSessionId: s.resumeSessionId,
@@ -1264,7 +1277,9 @@ export class RunEngine {
     const { store } = this.options;
     const { role } = spec;
     const run = store.getRun(runId)!;
-    const previous = store.listSteps(runId, run.round).filter((s) => s.role === role);
+    // Plan steps that belong to a version the operator sent back are history; only the revision's own steps count.
+    const planBoundary = role === STEP_ROLE.plan ? this.planBoundary(run) : 0;
+    const previous = store.listSteps(runId, run.round).filter((s) => s.role === role && s.id > planBoundary);
     if (previous.some((s) => s.state === STEP_STATE.done)) {
       // A finished session is never rerun; only a later step was cut short.
       return true;
@@ -1742,16 +1757,16 @@ export class RunEngine {
   }
 
   /**
-   * Aborts a blocked run: the run moves to aborted, the abort is recorded as a decision (time and actor)
-   * and the task gets a comment when its project is available. Refuses a run in any other state and
-   * changes nothing then. Throws AbortError.
+   * Aborts a run that is not finished: a run with a live agent session has the session stopped first. The
+   * run moves to aborted, the abort is recorded as a decision (time and actor) and the task gets a comment
+   * when its project is available. Refuses a finished or merging run and changes nothing then. Throws AbortError.
    */
   async abortRun(runId: number, actor: string): Promise<void> {
     await this.abortBlocked(runId, actor, false);
   }
 
   /**
-   * Aborts a blocked run and queues a fresh run for the same task in the same transaction, so the task
+   * Aborts a run like abortRun (not one waiting for plan approval) and queues a fresh run for the same task in the same transaction, so the task
    * never has a gap with no open run. Returns the new run. Throws AbortError like abortRun.
    */
   async retryRun(runId: number, actor: string): Promise<Run> {
@@ -1830,26 +1845,55 @@ export class RunEngine {
     return typeof step === "string" ? step : undefined;
   }
 
+  /** How an abort treats a run: a blocked run, a run waiting for plan approval, or a live one (its work is stopped first); undefined when it cannot be aborted. */
+  private abortKind(run: Run, retry: boolean): "blocked" | "plan" | "live" | undefined {
+    if (run.state === RUN_STATE.blocked) return "blocked";
+    // A run whose plan waits for approval can be aborted but not retried: nothing was claimed, so the task stays ready.
+    if (run.state === RUN_STATE.awaitingPlan) return retry ? undefined : "plan";
+    return LIVE_ABORT_RUN_STATES.includes(run.state) ? "live" : undefined;
+  }
+
+  private notAbortable(run: Run): AbortError {
+    return new AbortError(ABORT_ERROR_CODE.notBlocked, `run ${run.id} is ${run.state}; only a blocked, queued, waiting or in-flight run can be aborted (a merging run cannot)`);
+  }
+
+  /**
+   * Aborts a run that is not finished. A run with live work first has its abort signal fired, which stops its
+   * agent session, and the engine waits (at most ABORT_WAIT_MS) for that work to end; the state is then checked
+   * again and the run moves to aborted in one transaction with the decision and, for a retry, the fresh run.
+   */
   private async abortBlocked(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
     const { store } = this.options;
     if (this.stopping) throw new AbortError(ABORT_ERROR_CODE.stopping, "the engine is shutting down");
-    let planWasWaiting = false;
+    const first = store.getRun(runId);
+    if (!first) throw new AbortError(ABORT_ERROR_CODE.notFound, `run ${runId} does not exist`);
+    if (!this.abortKind(first, retry)) throw this.notAbortable(first);
+    const working = this.active.get(runId);
+    if (working) {
+      working.abort.abort();
+      let timer: NodeJS.Timeout | undefined;
+      const timedOut = new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => resolve("timeout"), this.options.abortWaitMs ?? ABORT_WAIT_MS);
+      });
+      const ended = await Promise.race([working.done.then(() => "ended" as const), timedOut]);
+      clearTimeout(timer);
+      if (ended === "timeout") this.options.log?.(`run ${runId} did not stop within the abort wait; aborting it anyway`);
+    }
+    let kind = "blocked" as "blocked" | "plan" | "live";
+    let stateWas = first.state;
     const fresh = store.transaction(() => {
-      const run = store.getRun(runId);
-      if (!run) throw new AbortError(ABORT_ERROR_CODE.notFound, `run ${runId} does not exist`);
-      // A run whose plan waits for approval can be aborted but not retried: nothing was claimed, so the task stays ready.
-      const abortable = run.state === RUN_STATE.blocked || (!retry && run.state === RUN_STATE.awaitingPlan);
-      if (!abortable) {
-        throw new AbortError(ABORT_ERROR_CODE.notBlocked, `run ${runId} is ${run.state}, not ${RUN_STATE.blocked}`);
-      }
-      planWasWaiting = run.state === RUN_STATE.awaitingPlan;
+      const run = store.getRun(runId)!;
+      const found = this.abortKind(run, retry);
+      if (!found) throw this.notAbortable(run);
+      kind = found;
+      stateWas = run.state;
       this.setRunState(runId, RUN_STATE.aborted);
       store.addDecision({ runId, kind: "abort", comment: abortDecisionComment(actor) });
       store.appendEvent({
         projectId: run.projectId,
         taskId: run.taskId,
         kind: RUN_ABORTED_EVENT,
-        payload: { runId, actor },
+        payload: { runId, actor, from: run.state, sessionStopped: working !== undefined },
       });
       if (!retry) return undefined;
       const next = store.createRun({
@@ -1870,12 +1914,114 @@ export class RunEngine {
     try {
       const project = store.getProject(run.projectId);
       const ctx = project && (await this.options.resolveProject(project));
-      const text = fresh ? retriedComment(runId, actor, fresh.runNumber) : planWasWaiting ? planAbortedComment(runId, actor) : abortedComment(runId, actor);
+      const text = fresh
+        ? retriedComment(runId, actor, fresh.runNumber)
+        : kind === "plan"
+          ? planAbortedComment(runId, actor)
+          : kind === "live"
+            ? liveAbortedComment(runId, actor, stateWas)
+            : abortedComment(runId, actor);
       await ctx?.backlog.addComment(run.taskId, text, COMMENT_AUTHOR);
     } catch (err) {
       this.options.log?.(`could not comment the abort on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
     return fresh;
+  }
+
+  /**
+   * Sends a run back to the agent with the human's comment. A run that waits for review (awaiting-human,
+   * no open question) gets a fix round that acts on the comment; a run that waits for plan approval gets a
+   * new version of its plan made from the comment and parks in awaiting-plan again. The comment is
+   * recorded as a `send_back` decision (time and actor) and as a comment on the task. A send back never
+   * counts against review.maxFixRounds. Refuses any other state, an empty comment and a run with an open
+   * question (answer it with reply), and changes nothing then. Throws SendBackError.
+   */
+  async sendBack(runId: number, comment: string, actor: string): Promise<void> {
+    const { store } = this.options;
+    if (this.stopping) throw new SendBackError(SEND_BACK_ERROR_CODE.stopping, "the engine is shutting down");
+    const text = comment.trim();
+    let planVersion: number | undefined;
+    let round: number | undefined;
+    store.transaction(() => {
+      const run = store.getRun(runId);
+      if (!run) throw new SendBackError(SEND_BACK_ERROR_CODE.notFound, `run ${runId} does not exist`);
+      if (text.length === 0) throw new SendBackError(SEND_BACK_ERROR_CODE.emptyComment, "the comment is empty");
+      if (run.state === RUN_STATE.awaitingPlan) {
+        planVersion = this.planVersions(runId).length + 1;
+        store.addDecision({ runId, kind: SEND_BACK_DECISION_KIND, comment: sendBackDecisionComment(text) });
+        store.appendEvent({
+          projectId: run.projectId,
+          taskId: run.taskId,
+          kind: RUN_PLAN_REVISION_EVENT,
+          payload: { runId, actor, version: planVersion, comment: text, lastStepId: store.listSteps(runId).at(-1)?.id ?? 0 },
+        });
+        this.setRunState(runId, RUN_STATE.plan);
+      } else if (run.state === RUN_STATE.awaitingHuman) {
+        if (hasReplyableQuestion(store, run)) {
+          throw new SendBackError(SEND_BACK_ERROR_CODE.openQuestion, `run ${runId} is waiting for a reply to an agent question`);
+        }
+        store.addDecision({ runId, kind: SEND_BACK_DECISION_KIND, comment: sendBackDecisionComment(text) });
+        try {
+          round = this.startRound(runId, STEP_ROLE.fix, { text, source: FIX_SOURCE.human });
+        } catch (err) {
+          if (err instanceof RoundError) throw new SendBackError(SEND_BACK_ERROR_CODE.notSendable, err.message);
+          throw err;
+        }
+      } else {
+        throw new SendBackError(
+          SEND_BACK_ERROR_CODE.notSendable,
+          `run ${runId} is ${run.state}; only a run waiting for plan approval or for review can be sent back`,
+        );
+      }
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_SENT_BACK_EVENT,
+        payload: { runId, actor, comment: text, ...(planVersion === undefined ? { round } : { planVersion }) },
+      });
+    });
+    const run = store.getRun(runId)!;
+    try {
+      const project = store.getProject(run.projectId);
+      const ctx = project && (await this.options.resolveProject(project));
+      await ctx?.backlog.addComment(
+        run.taskId,
+        planVersion === undefined ? sentBackComment(runId, actor, round!, text) : planSentBackComment(runId, actor, planVersion, text),
+        COMMENT_AUTHOR,
+      );
+    } catch (err) {
+      this.options.log?.(`could not comment the send back on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+    this.kick();
+  }
+
+  /** The finished plan steps of the run, oldest first; the Nth is plan version N. */
+  planVersions(runId: number): Step[] {
+    return this.options.store.listSteps(runId).filter((s) => s.role === STEP_ROLE.plan && s.state === STEP_STATE.done);
+  }
+
+  /** The id of the last step that existed when the run's plan was last sent back, or 0 when it never was: plan steps up to it belong to earlier versions. */
+  private planBoundary(run: Run): number {
+    const last = this.latestRunEvent(run, RUN_PLAN_REVISION_EVENT)?.payload as { lastStepId?: number } | undefined;
+    return last?.lastStepId ?? 0;
+  }
+
+  /** The send back the run's plan step is revising for, with the version it replaces; undefined for the first version. */
+  private pendingPlanRevision(run: Run): PlanRevision | undefined {
+    const event = this.latestRunEvent(run, RUN_PLAN_REVISION_EVENT)?.payload as { version?: number; comment?: string } | undefined;
+    if (event?.version === undefined || event.comment === undefined) return undefined;
+    const previous = this.options.store
+      .listSteps(run.id)
+      .filter((s) => s.role === STEP_ROLE.plan && s.state === STEP_STATE.done && s.id <= this.planBoundary(run))
+      .at(-1);
+    const plan = previous ? planStepOutputSchema.safeParse(this.options.store.getStepOutput(previous.id)) : undefined;
+    if (!plan?.success) return undefined;
+    return {
+      version: event.version - 1,
+      comment: event.comment,
+      implementationPlan: plan.data.implementationPlan,
+      verificationPlan: plan.data.verificationPlan,
+    };
   }
 
   /**
@@ -1944,7 +2090,7 @@ export class RunEngine {
     this.kick();
   }
 
-  /** Every event of this kind written for the run, oldest first. */
+  /** Every event of this kind written for the run, newest first (the order the store lists them in). */
   private runEvents(run: Run, kind: string): { payload: Record<string, unknown> }[] {
     return this.options.store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
@@ -1952,7 +2098,12 @@ export class RunEngine {
       .map((e) => ({ payload: e.payload as Record<string, unknown> }));
   }
 
-  /** The newest event of this kind written for the run, if any. */
+  /** The newest event of this kind written for the run, if any. The store lists events newest first. */
+  private latestRunEvent(run: Run, kind: string): { payload: Record<string, unknown> } | undefined {
+    return this.runEvents(run, kind).at(0);
+  }
+
+  /** The first event of this kind written for the run, if any (the store lists events newest first, so this is the last in the list). */
   private runEvent(run: Run, kind: string): { payload: Record<string, unknown> } | undefined {
     return this.runEvents(run, kind).at(-1);
   }
@@ -2635,6 +2786,17 @@ export class AbortError extends Error {
   ) {
     super(message);
     this.name = "AbortError";
+  }
+}
+
+/** Thrown by RunEngine.sendBack when the run cannot be sent back. */
+export class SendBackError extends Error {
+  constructor(
+    readonly code: SendBackErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "SendBackError";
   }
 }
 

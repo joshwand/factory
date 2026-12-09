@@ -121,7 +121,7 @@ describe("abortRun", () => {
     expect(await codeOf(engine().abortRun(9999, ACTOR))).toBe(ABORT_ERROR_CODE.notFound);
   });
 
-  it.each([QUEUED_RUN_STATE, RUN_STATE.implement, RUN_STATE.awaitingHuman, RUN_STATE.aborted, "done"])(
+  it.each([RUN_STATE.aborted, RUN_STATE.merging, "done"])(
     "refuses a %s run and changes nothing",
     async (state) => {
       const run = runIn(state);
@@ -151,6 +151,16 @@ describe("abortRun", () => {
   });
 });
 
+describe("abortRun on a run that is not blocked and has no live session", () => {
+  it.each([QUEUED_RUN_STATE, RUN_STATE.awaitingHuman, RUN_STATE.implement])("aborts a %s run, records the decision and comments", async (state) => {
+    const run = runIn(state);
+    await engine().abortRun(run.id, ACTOR);
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    expect(store.listDecisions(run.id)).toMatchObject([{ kind: "abort", comment: "aborted by web" }]);
+    expect(backlog.comments[0]!.text).toBe(`executor: factory\nrun: ${run.id}\naborted by: web\nsession stopped in state: ${state}`);
+  });
+});
+
 describe("retryRun", () => {
   it("aborts the blocked run and queues a fresh run for the same task in one action", async () => {
     const run = runIn(RUN_STATE.blocked);
@@ -167,11 +177,18 @@ describe("retryRun", () => {
     expect(backlog.statuses).toEqual([]);
   });
 
-  it("refuses a run that is not blocked and queues nothing", async () => {
+  it("retries a run waiting for the human by aborting it and queueing a fresh one", async () => {
     const run = runIn(RUN_STATE.awaitingHuman);
+    const fresh = await engine().retryRun(run.id, ACTOR);
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    expect(fresh.state).toBe(RUN_STATE.queued);
+  });
+
+  it("refuses a run that is merging and queues nothing", async () => {
+    const run = runIn(RUN_STATE.merging);
     expect(await codeOf(engine().retryRun(run.id, ACTOR))).toBe(ABORT_ERROR_CODE.notBlocked);
     expect(store.listRunsForTask(project.id, "TASK-1")).toHaveLength(1);
-    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.merging);
   });
 
   it("refuses an unknown run", async () => {

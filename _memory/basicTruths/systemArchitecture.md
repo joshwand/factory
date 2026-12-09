@@ -16,7 +16,7 @@ review and flag, and a blocking review starts a fix loop (below). Steps can repe
 evidence; `startRound(runId, "fix", {text, source})` starts at the fix step. The finished-step
 checks, latest verify report, verify baseline, evidence-notes guard and attempt limit use the
 current round, and a restart resumes it. Round 1 keeps its evidence in the run's evidence folder,
-later rounds in `evidence/round-<n>/`. The fix loop and the sync step's conflict handling call `startRound`; send-back will, in a later task. The evidence folder's `evidence.md` (the file the web app shows) is the
+later rounds in `evidence/round-<n>/`. The fix loop, the sync step's conflict handling and `RunEngine.sendBack` call `startRound`. The evidence folder's `evidence.md` (the file the web app shows) is the
 final round's bundle and links the earlier rounds.
 
 **Target branch** (TASK-72.1, decision-2): the worktree step resolves the run's target with
@@ -77,6 +77,25 @@ has `resumes`. `factory resume <task-id> [--run N] [--project slug] [--turns N] 
 finds the task's run in `GET /api/runs` (the only blocked run, or the run number given) and posts to that route.
 The web app's `BlockedActions.tsx` shows Resume next to Abort and Retry with optional limit fields, the step table
 has a Resume column, and the task page shows a live `Resumed by ...` line (`ResumeNotice`).
+
+**Send back, live abort and plan versions** (TASK-31): `RunEngine.sendBack(runId, comment, actor)` (`SendBackError` codes
+`not-found`, `empty-comment`, `not-sendable`, `open-question`, `stopping`) handles both waits. For an `awaiting-human` run
+with no open question it stores a `send_back` decision (the trimmed comment, with its `at` time), calls
+`startRound(runId, "fix", {text, source: "human"})` in the same transaction and comments on the task; human rounds are
+not counted against `review.maxFixRounds` (only `source: "review"` rounds are). For an `awaiting-plan` run it stores the
+`send_back` decision, appends `run.planRevision` ({version, comment, lastStepId}) and sets the run to `plan`: the plan
+step reruns as a new step row (`runAskableStep` ignores plan steps up to the event's `lastStepId`), its prompt carries
+the previous version and the comment (`PlanRevision` in `plan.ts`, a fresh session), the run parks in `awaiting-plan`
+again and the round stays 1. Plan version N is the Nth finished plan step (`RunEngine.planVersions`); the latest one is the
+approved plan. `abortRun` and `retryRun` accept blocked, awaiting-human, queued and in-flight runs (`LIVE_ABORT_RUN_STATES`;
+retry not awaiting-plan; `merging` is refused): for a run the engine is processing they fire the run's abort
+signal, wait up to `ABORT_WAIT_MS` (option `abortWaitMs`) for its work to end, then in one transaction set `aborted`, store
+the `abort` decision and add the task comment (`session stopped in state: ...`). `humanWaitMs` (`engine/human-wait.ts`) gives
+each decision's wait: its time minus the entry into `awaiting-human` or `awaiting-plan` (null when the run was not waiting).
+HTTP: `POST /api/runs/:id/send-back` with `{text, actor?}` (400 empty or malformed, 404, 409, 503); the run detail has
+`decisions[].waitedMs`, `plan.version` and `plan.versions` (version, stepId, madeAt, comment, both plan texts). The web
+plan view shows the version, the comment that asked for it and earlier versions; there is no send-back box yet (TASK-20).
+`RunEngine.runEvents` lists events newest first (the store's order).
 
 **Approve and merge** (TASK-64): `RunEngine.approveRun(runId, actor)` accepts only an
 `awaiting-human` run with no open question (`ApproveError` codes `not-found`, `stopping`,

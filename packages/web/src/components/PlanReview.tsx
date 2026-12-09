@@ -19,6 +19,9 @@ export const VERDICT_LABELS: Record<PlanDetail["existingPlan"]["verdict"], strin
   sufficient: "Existing plan judged sufficient",
   insufficient: "Existing plan judged insufficient",
 };
+export const PLAN_VERSION_LABEL = (version: number): string => `Version ${version}`;
+export const EARLIER_VERSIONS_HEADING = "Earlier versions";
+export const SENT_BACK_WITH_LABEL = "Sent back with:";
 export const APPROVE_PLAN_LABEL = "Approve plan";
 export const CONFIRM_APPROVE_PLAN_LABEL = "Confirm approve plan";
 export const APPROVE_PLAN_PROMPT = "Approve this plan? The run then claims the task and starts implementing.";
@@ -125,8 +128,23 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
 export function PlanView(props: { plan: PlanDetail }) {
   const { plan } = props;
   const missing = new Set(plan.missingContext);
+  const earlier = (plan.versions ?? []).filter((v) => v.version !== plan.version);
+  const latestComment = plan.versions?.find((v) => v.version === plan.version)?.comment ?? null;
   return (
     <div className="plan-view">
+      {plan.version !== undefined ? (
+        <p className="plan-version">
+          <span className="chip chip-run">{PLAN_VERSION_LABEL(plan.version)}</span>
+          {latestComment !== null ? (
+            <>
+              {" "}
+              <span className="muted">
+                {SENT_BACK_WITH_LABEL} {latestComment}
+              </span>
+            </>
+          ) : null}
+        </p>
+      ) : null}
       {plan.taskChanged === true ? (
         <p className="admonition admonition-attention" role="status">
           {TASK_CHANGED_MESSAGE}
@@ -158,6 +176,23 @@ export function PlanView(props: { plan: PlanDetail }) {
           ))}
         </ul>
       )}
+      {earlier.length > 0 ? (
+        <>
+          <h4>{EARLIER_VERSIONS_HEADING}</h4>
+          {earlier.map((v) => (
+            <details key={v.version} className="plan-earlier">
+              <summary>
+                {PLAN_VERSION_LABEL(v.version)}
+                {v.comment !== null ? ` (${SENT_BACK_WITH_LABEL} ${v.comment})` : ""}
+              </summary>
+              <h5>{IMPLEMENTATION_PLAN_HEADING}</h5>
+              <pre className="plan-text">{v.implementationPlan}</pre>
+              <h5>{VERIFICATION_PLAN_HEADING}</h5>
+              <pre className="plan-text">{v.verificationPlan}</pre>
+            </details>
+          ))}
+        </>
+      ) : null}
     </div>
   );
 }
