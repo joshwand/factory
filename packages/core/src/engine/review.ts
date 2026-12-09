@@ -1,14 +1,53 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { REVIEW_VERIFY_WRITEUP_MAX_CHARS, reviewNotesHeading } from "./constants.js";
+import { DECISION_SEVERITIES, REVIEW_VERIFY_WRITEUP_MAX_CHARS, reviewNotesHeading } from "./constants.js";
 import { NO_VERIFICATION_PLAN_NOTE, capDiff } from "./prompt.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
 
-/** The structured result of a review session: a markdown review, one flag and a short summary for the task notes. */
+/** The three groups a problem falls in, most serious first (evidence-presentation.md, Problems). */
+export const PROBLEM_GROUPS = ["wrong or missing", "incomplete", "unobserved or weakly checked"] as const;
+export type ProblemGroup = (typeof PROBLEM_GROUPS)[number];
+
+/** The text a decision carries in `requirement` when no requirement asked for it. */
+export const NOT_ASKED_FOR = "not asked for";
+
+const severitySchema = z.enum(DECISION_SEVERITIES).describe("red: blocks the merge or changes what was built; yellow: should be settled, may become a follow-up; green: minor");
+
+/** One problem in the expected, actual, comments and proposed fix shape. */
+export const reviewProblemSchema = z.object({
+  title: z.string().min(1).describe("A sentence with a subject saying what is wrong"),
+  severity: severitySchema,
+  group: z
+    .enum(PROBLEM_GROUPS)
+    .describe("wrong or missing: a bug, or a required item not done; incomplete: done in part, or met in wording but not in intent; unobserved or weakly checked: not shown, shown only by reading where more is needed, or proved by a test that could not fail"),
+  requirements: z.array(z.string().min(1)).describe("The requirements it touches, each as an id and short name; an empty list when the problem is a defect the spec did not anticipate"),
+  expected: z.string().describe("What the requirement or plan called for; empty when there is nothing to compare against"),
+  actual: z.string().min(1).describe("What the run did or showed"),
+  comments: z.string().describe("Only when it adds something, including where you disagree with the verify report or the evidence shows verify was wrong; otherwise empty"),
+  proposedFix: z.string().min(1).describe("What would resolve it"),
+});
+export type ReviewProblem = z.infer<typeof reviewProblemSchema>;
+
+/** A choice the agent made in the change that the reviewer may overrule. */
+export const reviewDecisionSchema = z.object({
+  text: z.string().min(1).describe("The decision, as a sentence"),
+  severity: severitySchema,
+  requirement: z.string().min(1).describe(`The requirement it belongs to, as an id and short name, or "${NOT_ASKED_FOR}"`),
+  context: z.string().describe("One line of context"),
+});
+export type ReviewDecision = z.infer<typeof reviewDecisionSchema>;
+
+/**
+ * The structured result of a review session: problems and agent decisions in the evidence page's shape,
+ * a markdown review, one flag and a short summary for the task notes. A report stored before problems and
+ * decisions existed still parses, with both empty.
+ */
 export const reviewReportSchema = z.object({
-  review: z.string().min(1).describe("The full review as markdown, for the human who reads the change next"),
+  problems: z.array(reviewProblemSchema).default([]).describe("Every problem the review found, most serious first; an empty list when there are none"),
+  decisions: z.array(reviewDecisionSchema).default([]).describe("The choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats, changes the task did not ask for. Not plain bugs, and not keeping existing behavior"),
+  review: z.string().min(1).describe("The review as markdown for the human who reads the change next: what you found beyond the problems list, and any disagreement with the verify report"),
   blocking: z
     .boolean()
     .describe("True when anything in the review should stop the change from being merged as it is, false when it can merge"),
@@ -18,7 +57,7 @@ export type ReviewReport = z.infer<typeof reviewReportSchema>;
 
 export const REVIEW_JOBS_INSTRUCTION = [
   "You are the review step: an adversarial reviewer on a different model from the implementer. You have read-only tools (Read, Grep, Glob) and cannot change anything; the diff is below. Your jobs:",
-  "1. Check the diff against the task: each acceptance criterion and each definition of done item. Say which are met, which are not and which the diff does not show.",
+  "1. Check the diff against the task's acceptance criteria and definition of done items, looking for gaps only: report each one the diff does not meet, meets in wording but not in intent, or does not show. Verify already reports a result for every criterion, so do not give a verdict for each one. Where you disagree with the verify report, or the evidence shows it was wrong, say so in that problem's comments.",
   "2. Read the project's CLAUDE.md and AGENTS.md (from the worktree root; if neither exists, say so) and check the diff against their rules. Name each rule the diff breaks.",
   "3. Call out every change the task did not ask for: files, behaviour, refactors, deleted code or comments, new dependencies. Say whether each is harmless or should come out.",
   "4. Note what the verification plan missed: edge cases, entry points, regressions or evidence the plan did not cover.",
@@ -26,8 +65,14 @@ export const REVIEW_JOBS_INSTRUCTION = [
   "Treat the implementer's own claims and the verify results as claims to test, not as facts.",
 ].join("\n");
 
-export const REVIEW_REPORT_INSTRUCTION =
-  "Finish with the structured result: `review` (the full review as markdown, with a heading for each of the five jobs above), `blocking` (true when anything in the review blocks merging: an unmet criterion, a broken rule, a bug, an unrequested change that must come out; false otherwise) and `summary` (one to three sentences for the task notes).";
+export const REVIEW_REPORT_INSTRUCTION = [
+  "Finish with the structured result:",
+  "- `problems`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (wrong or missing; incomplete; unobserved or weakly checked), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it.",
+  "- `decisions`: the choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for (use \"not asked for\" as the requirement then). Each has a severity, a requirement and one line of context. Leave out plain bugs, which are problems, and unchanged behavior.",
+  "- `review`: markdown with a heading for each of the five jobs above, covering what the problems list does not, and stating each disagreement with the verify report.",
+  "- `blocking`: true when anything in the review blocks merging: an unmet criterion, a broken rule, a bug, an unrequested change that must come out; false otherwise.",
+  "- `summary`: one to three sentences for the task notes.",
+].join("\n");
 
 export interface ReviewPromptInput {
   task: TaskDetail;

@@ -657,6 +657,15 @@ plan output. Factory does not parse the sections yet: the verify step capturing 
 per scenario step and the coverage colors reading the methods
 (`evidence-presentation.md`) are later tasks.
 
+Built (TASK-82.4): the review step's output schema (`reviewReportSchema` in `engine/review.ts`)
+adds `problems` (title, severity, group, requirements, expected, actual, comments, proposed
+fix) and `decisions` (sentence, severity, requirement or "not asked for", context). The review
+prompt no longer asks for a verdict per criterion and asks the reviewer to state any
+disagreement with the verify report in that problem's comments. `review` (markdown),
+`blocking` and `summary` stay, since the fix loop and notes read them; both new arrays
+default to empty so reports stored earlier still parse. Merging verify and review output
+into the page is a later task.
+
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and
 DoD item, and on Approve factory checks the ones shown as passed in the task.

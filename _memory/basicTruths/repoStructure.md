@@ -32,7 +32,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `devserver/`: per-run port allocation and dev server process-group lifecycle.
   - `engine/evidence.ts` (evidence step helpers: artifact checks, results, evidence.md, notes
     summary) and `engine/verify-report.ts` (the verify report schema: status, method, proof, diff hunks, walkthrough, decisions, `driveGuidance`) live in `engine/`, with `engine/diff-hunks.ts` (checks a cited hunk against `git diff -U0 base HEAD`) and `engine/drive-guidance.ts` (the pre-session check for repo guidance), tested beside them; `engine/review.ts` holds the review
-    prompt, report schema and notes text, and the review step is `RunEngine.review`;
+    prompt, report schema (problems and agent decisions in the evidence page's shape, plus the markdown review, `blocking` and `summary`) and notes text, and the review step is `RunEngine.review`;
     rounds are the run's `round` column plus `RunEngine.startRound` (`RoundError`, `ROUND_START_ROLES` in
     `engine/constants.ts`), and `evidenceOutputDir(home, runId, round)` gives a round's evidence folder;
     the verify step itself is `RunEngine.verify` in `engine/engine.ts`, with its prompt in
