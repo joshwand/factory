@@ -3,6 +3,8 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
+  OPERATOR_QUESTION_SERVER,
+  OPERATOR_QUESTION_TOOL,
   REPLY_ERROR_CODE,
   ReplyError,
   type SessionResult,
@@ -10,8 +12,10 @@ import {
   type SessionRunner,
   resolveBacklogExecutable,
 } from "@factory/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { callFactoryd, findFactorydEndpoint } from "./factoryd-client.js";
 import { startFactoryd } from "./factoryd.js";
+import { runReplyCommand } from "./reply.js";
 import { silentLogger, type Logger } from "./logger.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
 
@@ -240,6 +244,203 @@ describe("factoryd run engine", () => {
         expect.arrayContaining(["plan", "claim", "base-sync", "implement"]),
       );
       expect(runner.inputs).toHaveLength(1);
+    } finally {
+      await daemon.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+});
+
+/** A runner for the human-decision flows: the implement and fix sessions commit a file, each plan names its version. */
+class ScriptedRunner implements SessionRunner {
+  /** Set once factoryd is up; sessions record their session id on their step as the real runner does. */
+  store: { recordSessionMetrics: (stepId: number, metrics: { sessionId: string }) => void } | undefined;
+  planInputs: SessionRunInput[] = [];
+  inputs: SessionRunInput[] = [];
+  fixInputs: SessionRunInput[] = [];
+  /** Replaces the implement session when set. */
+  implement: ((input: SessionRunInput) => Promise<SessionResult>) | undefined;
+  async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
+    const result = await this.session(input);
+    if (result.sessionId) this.store?.recordSessionMetrics(input.stepId, { sessionId: result.sessionId });
+    return result as SessionResult<T>;
+  }
+  private async session<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
+    if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "review") return reviewResult as SessionResult<T>;
+    if (input.step === "plan") {
+      this.planInputs.push(input as SessionRunInput);
+      const version = this.planInputs.length;
+      const value = { ...(planResult.output as { value: object }).value, implementationPlan: `1. plan version ${version}` };
+      return { ...planResult, output: { ok: true, value } } as SessionResult<T>;
+    }
+    if (input.step === "fix") {
+      this.fixInputs.push(input as SessionRunInput);
+      await commitFile(input.cwd, `fix-${this.fixInputs.length}.txt`);
+      return {
+        ...okResult,
+        sessionId: "sess-fix",
+        output: { ok: true, value: { changed: "fixed", verified: "checked", left: "", evidence: "none" } },
+      } as SessionResult<T>;
+    }
+    this.inputs.push(input as SessionRunInput);
+    if (this.implement) return (await this.implement(input as SessionRunInput)) as SessionResult<T>;
+    await commitFile(input.cwd, "feature.txt");
+    return okResult as SessionResult<T>;
+  }
+}
+
+async function commitFile(cwd: string, name: string): Promise<void> {
+  await writeFile(path.join(cwd, name), `${name}\n`);
+  await git(cwd, "add", name);
+  await git(cwd, "commit", "-q", "-m", `add ${name}`);
+}
+
+describe("human decisions through the HTTP API on a scratch repo", () => {
+  type Daemon = Awaited<ReturnType<typeof startFactoryd>>;
+  const post = async (daemon: Daemon, apiPath: string, body?: unknown) => {
+    const endpoint = await findFactorydEndpoint(daemon.home, async () => true);
+    const res = await callFactoryd(endpoint, "POST", apiPath, body === undefined ? {} : { body });
+    return { status: res.status, json: (await res.json()) as any };
+  };
+  const detail = async (daemon: Daemon, runId: number) => {
+    const endpoint = await findFactorydEndpoint(daemon.home, async () => true);
+    return (await (await callFactoryd(endpoint, "GET", `/api/runs/${runId}`)).json()) as any;
+  };
+  const stateIs = (daemon: Daemon, runId: number, state: string) => () => daemon.store.getRun(runId)!.state === state;
+
+  async function start(runner: SessionRunner): Promise<{ daemon: Daemon; runId: number }> {
+    await makeProject(projectDir);
+    await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
+    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    if (runner instanceof ScriptedRunner) runner.store = daemon.store;
+    await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
+    return { daemon, runId: daemon.store.listRuns({})[0]!.id };
+  }
+
+  it("revises the plan, approves it, sends the work back for a fix round, then approves and merges", async () => {
+    const runner = new ScriptedRunner();
+    const { daemon, runId } = await start(runner);
+    try {
+      // Plan send back: the plan step reruns with the comment and parks again.
+      const sentBackPlan = await post(daemon, `/api/runs/${runId}/send-back`, { text: "Add a second step", actor: "web" });
+      expect(sentBackPlan.status).toBe(200);
+      await waitFor(stateIs(daemon, runId, "awaiting-plan"));
+      expect(runner.planInputs).toHaveLength(2);
+      expect(runner.planInputs[1]!.prompt).toContain("Add a second step");
+      const revised = await detail(daemon, runId);
+      expect(revised.plan).toMatchObject({ version: 2, implementationPlan: "1. plan version 2" });
+      expect(revised.plan.versions.map((v: any) => [v.version, v.comment])).toEqual([[1, null], [2, "Add a second step"]]);
+      expect(revised.run.round).toBe(1);
+
+      expect((await post(daemon, `/api/runs/${runId}/approve-plan`)).status).toBe(200);
+      await waitFor(stateIs(daemon, runId, "awaiting-human"));
+
+      // Review send back: a human fix round resumes the implement session with the comment.
+      const sentBack = await post(daemon, `/api/runs/${runId}/send-back`, { text: "Rename feature.txt", actor: "cli" });
+      expect(sentBack.status).toBe(200);
+      await waitFor(() => daemon.store.getRun(runId)!.round === 2 && daemon.store.getRun(runId)!.state === "awaiting-human");
+      expect(runner.fixInputs).toHaveLength(1);
+      expect(runner.fixInputs[0]!.prompt).toContain("Rename feature.txt");
+      expect(runner.fixInputs[0]!.resumeSessionId).toBe("sess-fake");
+
+      const afterFix = await detail(daemon, runId);
+      expect(afterFix.decisions.map((d: any) => [d.kind, d.comment])).toEqual([
+        ["send_back", "Add a second step"],
+        ["approve-plan", "plan approved by web"],
+        ["send_back", "Rename feature.txt"],
+      ]);
+      for (const d of afterFix.decisions) {
+        expect(d.at).toBeGreaterThan(0);
+        expect(d.waitedMs).toBeGreaterThanOrEqual(0);
+      }
+
+      // Approve: the run merges and the task closes.
+      expect((await post(daemon, `/api/runs/${runId}/approve`)).status).toBe(200);
+      await waitFor(stateIs(daemon, runId, "done"));
+      const files = (await git(projectDir, "ls-files")).stdout;
+      expect(files).toContain("feature.txt");
+      expect(files).toContain("fix-1.txt");
+      expect(daemon.store.listDecisions(runId).map((d) => d.kind)).toEqual(["send_back", "approve-plan", "send_back", "approve"]);
+    } finally {
+      await daemon.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("aborts a run with a live implement session: the session stops and the run is aborted", async () => {
+    const runner = new ScriptedRunner();
+    let markStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    runner.implement = (input) =>
+      new Promise<SessionResult>((resolve) => {
+        markStarted();
+        input.signal!.addEventListener("abort", () => resolve({ ...okResult, exitSubtype: "factory_aborted", isError: true, error: "aborted" }));
+      });
+    const { daemon, runId } = await start(runner);
+    try {
+      await post(daemon, `/api/runs/${runId}/approve-plan`);
+      await started;
+      expect(daemon.store.getRun(runId)!.state).toBe("implement");
+
+      const aborted = await post(daemon, `/api/runs/${runId}/abort`);
+      expect(aborted.status).toBe(200);
+      expect(aborted.json.run.state).toBe("aborted");
+      expect(runner.inputs[0]!.signal!.aborted).toBe(true);
+      expect(daemon.store.listSteps(runId).find((s) => s.role === "implement")!.state).toBe("interrupted");
+      expect(aborted.json.decisions.at(-1)).toMatchObject({ kind: "abort", comment: "aborted by web", waitedMs: null });
+      expect(daemon.store.getOpenRun(daemon.store.getRun(runId)!.projectId, "TASK-1")).toBeUndefined();
+    } finally {
+      await daemon.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("resumes the asking session for a reply from the HTTP route and from the `factory reply` command, both through RunEngine.reply", async () => {
+    const runner = new ScriptedRunner();
+    // The implement session asks a question on each of its first two runs, as the agent does through the ask_operator tool.
+    const questions = ["Which name?", "And the folder?"];
+    runner.implement = async (input) => {
+      const question = questions.shift();
+      if (question === undefined) return okResult;
+      const server = input.mcpServers?.[OPERATOR_QUESTION_SERVER] as unknown as {
+        instance: { _registeredTools: Record<string, { handler: (args: unknown, extra: unknown) => Promise<unknown> }> };
+      };
+      await server.instance._registeredTools[OPERATOR_QUESTION_TOOL]!.handler({ question }, {});
+      return okResult;
+    };
+    const { daemon, runId } = await start(runner);
+    const reply = vi.spyOn(daemon.engine, "reply");
+    try {
+      await post(daemon, `/api/runs/${runId}/approve-plan`);
+      await waitFor(() => daemon.store.openQuestions(runId).length === 1 && stateIs(daemon, runId, "awaiting-human")());
+      expect((await post(daemon, `/api/runs/${runId}/reply`, { text: "Use alpha" })).status).toBe(200);
+      await waitFor(() => runner.inputs.length === 2 && daemon.store.openQuestions(runId).length === 1 && stateIs(daemon, runId, "awaiting-human")());
+      expect(reply).toHaveBeenLastCalledWith(runId, "Use alpha");
+      expect(runner.inputs[1]!.resumeSessionId).toBe("sess-fake");
+      expect(runner.inputs[1]!.prompt).toContain("Use alpha");
+
+      const line = await runReplyCommand({ home: daemon.home, args: [String(runId), "Use", "src"], isLive: async () => true });
+      expect(line).toContain(`replied to run ${runId}`);
+      await waitFor(() => runner.inputs.length === 3 && stateIs(daemon, runId, "awaiting-human")());
+      expect(reply).toHaveBeenLastCalledWith(runId, "Use src");
+      expect(reply).toHaveBeenCalledTimes(2);
+      expect(runner.inputs[2]!.resumeSessionId).toBe("sess-fake");
+      expect(runner.inputs[2]!.prompt).toContain("Use src");
+    } finally {
+      await daemon.shutdown();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  it("refuses a send back with an empty comment and one that arrives for a run in another state", async () => {
+    const { daemon, runId } = await start(new ScriptedRunner());
+    try {
+      expect((await post(daemon, `/api/runs/${runId}/send-back`, { text: "  " })).json.error.code).toBe("empty-comment");
+      expect((await post(daemon, `/api/runs/${runId}/send-back`, {})).status).toBe(400);
+      expect((await post(daemon, `/api/runs/9999/send-back`, { text: "x" })).status).toBe(404);
+      await post(daemon, `/api/runs/${runId}/approve-plan`);
+      await waitFor(stateIs(daemon, runId, "awaiting-human"));
+      await post(daemon, `/api/runs/${runId}/approve`);
+      const late = await post(daemon, `/api/runs/${runId}/send-back`, { text: "too late" });
+      expect(late.status).toBe(409);
+      expect(late.json.error.code).toBe("not-sendable");
     } finally {
       await daemon.shutdown();
     }

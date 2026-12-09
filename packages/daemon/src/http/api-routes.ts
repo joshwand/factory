@@ -6,6 +6,10 @@ import {
   type ResumeLimits,
   APPROVE_ERROR_CODE,
   APPROVE_PLAN_ERROR_CODE,
+  RUN_PLAN_REVISION_EVENT,
+  SEND_BACK_ERROR_CODE,
+  SendBackError,
+  humanWaitMs,
   AbortError,
   ApprovePlanError,
   ApproveError,
@@ -141,6 +145,9 @@ export type ApproveFn = (runId: number, actor: string) => Promise<void>;
 /** Approves the plan of an awaiting-plan run (RunEngine.approvePlan); resolves once the run is claimed. */
 export type ApprovePlanFn = (runId: number, actor: string) => Promise<void>;
 
+/** Sends back a run waiting for review or for plan approval with the human's comment (RunEngine.sendBack). */
+export type SendBackFn = (runId: number, comment: string, actor: string) => Promise<void>;
+
 /** Recorded as the actor of an abort, retry or approve made from the web app. */
 export const WEB_ACTOR = "web";
 /** Recorded as the actor of an approve made with `factory approve`. */
@@ -163,6 +170,14 @@ const ABORT_STATUS: Record<string, number> = {
   [ABORT_ERROR_CODE.notFound]: STATUS.notFound,
   [ABORT_ERROR_CODE.notBlocked]: STATUS.conflict,
   [ABORT_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
+const SEND_BACK_STATUS: Record<string, number> = {
+  [SEND_BACK_ERROR_CODE.notFound]: STATUS.notFound,
+  [SEND_BACK_ERROR_CODE.emptyComment]: STATUS.badRequest,
+  [SEND_BACK_ERROR_CODE.notSendable]: STATUS.conflict,
+  [SEND_BACK_ERROR_CODE.openQuestion]: STATUS.conflict,
+  [SEND_BACK_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
 const RESUME_STATUS: Record<string, number> = {
@@ -214,6 +229,8 @@ export interface ApiDeps {
   approve?: ApproveFn;
   /** Answers POST /api/runs/:id/approve-plan; without it that route answers 503. */
   approvePlan?: ApprovePlanFn;
+  /** Answers POST /api/runs/:id/send-back; without it that route answers 503. */
+  sendBack?: SendBackFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -459,6 +476,28 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
    * `taskChanged`: whether the task differs from what the plan was made from (null when that cannot be told).
    */
   const planDetail = async (run: Run, project: Project | undefined) => {
+    const done = store.listSteps(run.id).filter((s) => s.role === STEP_ROLE.plan && s.state === STEP_STATE.done);
+    const revisionComments = new Map<number, string>();
+    for (const e of store.listEvents({ projectId: run.projectId, taskId: run.taskId })) {
+      const p = e.payload as { runId?: number; version?: number; comment?: string };
+      if (e.kind === RUN_PLAN_REVISION_EVENT && p.runId === run.id && p.version !== undefined && p.comment !== undefined) revisionComments.set(p.version, p.comment);
+    }
+    // Version N is the Nth finished plan step; the comment is the send back that asked for it (none for version 1).
+    const versions = done.flatMap((step, index) => {
+      const output = planStepOutputSchema.safeParse(store.getStepOutput(step.id));
+      if (!output.success) return [];
+      const version = index + 1;
+      return [
+        {
+          version,
+          stepId: step.id,
+          madeAt: step.endedAt,
+          comment: revisionComments.get(version) ?? null,
+          implementationPlan: output.data.implementationPlan,
+          verificationPlan: output.data.verificationPlan,
+        },
+      ];
+    });
     const parsed = planStepOutputSchema.safeParse(store.latestStepOutput(run.id, STEP_ROLE.plan, STEP_STATE.done));
     if (!parsed.success) return null;
     const { taskDigest, ...plan } = parsed.data;
@@ -471,7 +510,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
         taskChanged = null;
       }
     }
-    return { ...plan, taskChanged };
+    return { ...plan, taskChanged, version: done.length, versions };
   };
 
   const runDetail = async (id: number) => {
@@ -479,6 +518,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!run) throw notFound("run", String(id));
     const project = store.getProject(run.projectId);
     const openIds = new Set(replyableQuestions(store, run).map((q) => q.id));
+    const waits = humanWaitMs(store, run);
     return {
       run: { ...run, ...summarizeRun(store, run, project?.slug ?? "", now()) },
       steps: await Promise.all(
@@ -493,7 +533,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       plan: await planDetail(run, project),
       findings: store.listFindings(id),
       evidenceResults: store.listEvidenceResults(id),
-      decisions: store.listDecisions(id),
+      decisions: store.listDecisions(id).map((d) => ({ ...d, waitedMs: waits.get(d.id) ?? null })),
       questions: store.listQuestions(id).map((q) => ({
         id: q.id,
         stepId: q.stepId,
@@ -569,6 +609,25 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       await approve(id, actor);
     } catch (err) {
       if (err instanceof ApproveError) throw new HttpError(APPROVE_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
+    return runDetail(id);
+  });
+
+  router.post(`${API_PREFIX}/runs/:id/send-back`, async ({ req, params }) => {
+    const id = validRunId(params.id!);
+    const body = await readJsonBody(req, MAX_REPLY_BODY_BYTES);
+    const fields = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as { text?: unknown; actor?: unknown }) : undefined;
+    if (typeof fields?.text !== "string") {
+      throw new HttpError(STATUS.badRequest, "bad-request", `body must be JSON {"text": string, "actor"?: ${APPROVE_ACTORS.map((a) => `"${a}"`).join(" | ")}}`);
+    }
+    const actor = approveActor(fields.actor === undefined ? undefined : { actor: fields.actor });
+    const sendBack = deps.sendBack;
+    if (!sendBack) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    try {
+      await sendBack(id, fields.text, actor);
+    } catch (err) {
+      if (err instanceof SendBackError) throw new HttpError(SEND_BACK_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
       throw err;
     }
     return runDetail(id);

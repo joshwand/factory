@@ -2,7 +2,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
-import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type ReplyFn, type AbortFn, type RetryFn, type ResumeFn, type ApproveFn, type ApprovePlanFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
+import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type ReplyFn, type AbortFn, type RetryFn, type ResumeFn, type ApproveFn, type ApprovePlanFn, type SendBackFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
 import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, generateToken, isRequestAuthorized, sessionCookie, tokensMatch } from "./auth.js";
 import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
 import { defaultWebDistDir, serveWebApp } from "./static.js";
@@ -48,6 +48,8 @@ export interface HttpServerOptions {
   approve?: ApproveFn;
   /** Answers POST /api/runs/:id/approve-plan, normally `(id, actor) => engine.approvePlan(id, actor)`; without it the route answers 503. */
   approvePlan?: ApprovePlanFn;
+  /** Answers POST /api/runs/:id/send-back, normally `(id, comment, actor) => engine.sendBack(id, comment, actor)`; without it the route answers 503. */
+  sendBack?: SendBackFn;
   /** Interval between SSE heartbeat comments; defaults to SSE_HEARTBEAT_MS. */
   sseHeartbeatMs?: number;
   log?: Logger;
@@ -85,6 +87,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     ...(options.resume ? { resume: options.resume } : {}),
     ...(options.approve ? { approve: options.approve } : {}),
     ...(options.approvePlan ? { approvePlan: options.approvePlan } : {}),
+    ...(options.sendBack ? { sendBack: options.sendBack } : {}),
     ...(options.now ? { now: options.now } : {}),
     log,
   });
