@@ -160,7 +160,7 @@ export function verifyWriteInstruction(evidenceDir: string): string {
   return [
     `The evidence folder is: ${evidenceDir}`,
     `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved; add new files instead.`,
-    `Save the output of each check by running it through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name in the evidence folder): factory writes the command first and the exit code last. Other captured output can go into the evidence folder from the shell, for example with \`tee\`. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run \`backlog\` commands.`,
+    `Save the output of each check by running it through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name in the evidence folder): factory writes the command first and the exit code last. Other captured output can go into the evidence folder from the shell; a log written that way carries no exit code. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run \`backlog\` commands.`,
     `${RESERVED_NAMES_DESCRIPTION}.`,
   ].join("\n");
 }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BASE_LOG_PREFIX, FAILURE_STATUS, RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, type FailureStatus } from "./constants.js";
+import { BASE_LOG_PREFIX, BASE_TESTS_NO_REPORT_NOTE, FAILURE_STATUS, RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, type FailureStatus } from "./constants.js";
 
 /** What the base-tests agent reports for each test it was asked about. */
 export const baseTestsReportSchema = z.object({
@@ -42,7 +42,7 @@ export function classifyFailures(failures: readonly string[], report: BaseTestsR
   const unique = [...new Set(failures.map((f) => f.trim()).filter((f) => f !== ""))];
   return unique.map((test) => {
     const found = report?.results.find((r) => r.test.trim() === test);
-    if (!found) return { test, status: FAILURE_STATUS.notChecked, note: "the base-tests agent reported nothing for this test" };
+    if (!found) return { test, status: FAILURE_STATUS.notChecked, note: BASE_TESTS_NO_REPORT_NOTE };
     return {
       test,
       status: found.failsOnBase ? FAILURE_STATUS.alreadyFailing : FAILURE_STATUS.new,

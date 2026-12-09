@@ -57,6 +57,18 @@ describe("saveCheck", () => {
     await expect(saveCheck("true", name, { cwd: work, evidenceDir: evidence })).rejects.toBeInstanceOf(SaveCheckError);
   });
 
+  it("enforces a required log prefix and refuses an existing file when asked", async () => {
+    await expect(saveCheck("true", "tests.log", { cwd: work, evidenceDir: evidence, logPrefix: "base-" })).rejects.toBeInstanceOf(SaveCheckError);
+    await saveCheck("true", "base-a.log", { cwd: work, evidenceDir: evidence, logPrefix: "base-", refuseExisting: true });
+    await expect(saveCheck("true", "base-a.log", { cwd: work, evidenceDir: evidence, refuseExisting: true })).rejects.toBeInstanceOf(SaveCheckError);
+  });
+
+  it("runs a command with spaces and quotes", async () => {
+    const result = await saveCheck("echo 'a  b' \"c\"", "q.log", { cwd: work, evidenceDir: evidence });
+    expect(result.exitCode).toBe(0);
+    expect(await readFile(join(evidence, "q.log"), "utf8")).toContain("a  b c");
+  });
+
   it("refuses to write through a symlink", async () => {
     await writeFile(join(dir, "target"), "keep");
     await symlink(join(dir, "target"), join(evidence, "link.log"));

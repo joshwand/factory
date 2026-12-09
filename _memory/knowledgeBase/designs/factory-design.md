@@ -736,7 +736,7 @@ reruns the listed failures on the run's base commit (TASK-82.2, operator decisio
 2026-12-09): a small `base-tests` agent works in a detached worktree at the base commit,
 reads the repo's own files to learn how to run a subset of tests and reports which still
 fail, and factory records each failure as "already failing on base" or "new" (a test the
-agent did not report counts as new). The run blocks only for new failures; failures that
+agent did not report is "not checked on base" and blocks like a new one). The run blocks only for new failures; failures that
 already fail on base show in a "Test failures compared with base" section of evidence.md.
 When `verify.tests` is set, factory also blocks the run if `testRun` is missing, the
 failures are not listed or not in the transcript, or the transcript is not a real file

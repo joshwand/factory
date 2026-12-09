@@ -785,12 +785,9 @@ notes say the review still blocks and quote it.
   `mcpServers` holding an in-process MCP server named `factory` (`operator-question.ts`)
   whose one tool, `ask_operator` (argument `question`; the server is created with
   `alwaysLoad: true`, so the tool is in the first prompt and not deferred behind
-  tool search; implement, fix and verify sessions also get a second tool, `save_check`
-  (arguments `command`, `log`), which runs the command in the step's worktree through
-  `runSetupCommand` and writes the log in the evidence folder as `$ command`, the output
-  and `[exit code: N]`, so an empty log still proves the command ran; `check-log.ts`), stores the text in a per-step
+  tool search), stores the text in a per-step
   collector and answers that the question was recorded and the agent should end its
-  turn. The step prompt also tells the agent to ask rather than guess, narrow scope
+  turn. Implement, fix and verify sessions also get a second tool on that server, `save_check` (arguments `command`, `log`): it runs the command in the step's worktree through `runSetupCommand` and writes the log in the evidence folder as `$ command`, the output and `[exit code: N]`, so an empty log still proves the command ran (`check-log.ts`; verify refuses to overwrite an existing file, and the base-tests session must name logs with the `base-` prefix). The step prompt also tells the agent to ask rather than guess, narrow scope
   or substitute an easier task. After the session, the collected questions are
   written to `questions`. If there are any, the step ends `asked` (not `done`), the run goes to
   `awaiting-human` first and then the task gets a comment (a failed comment write is

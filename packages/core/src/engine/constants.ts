@@ -305,6 +305,10 @@ export const EMPTY_LOG_NOTE = "not reported: the log is empty and records neithe
 export const BASE_WORKTREE_DIR = "base-worktree";
 /** Prefix of the evidence-folder logs the base-tests agent saves. */
 export const BASE_LOG_PREFIX = "base-";
+/** The base-tests session is a small agent: it gets at most this many turns and this long. */
+export const BASE_TESTS_MAX_TURNS = 40;
+export const BASE_TESTS_WALL_CLOCK_MS = 20 * 60_000;
+export const BASE_TESTS_NO_REPORT_NOTE = "the base-tests agent reported nothing for this test";
 
 /** How a failing test of the verify rerun compares with the run's base commit. */
 export const FAILURE_STATUS = { alreadyFailing: "already failing on base", new: "new", notChecked: "not checked on base" } as const;
@@ -404,6 +408,10 @@ export const VERIFY_BLOCK = {
     `failing tests listed in testRun.failures do not appear in the transcript: ${names.join(", ")}`,
   newTestFailures: (command: string, exitCode: number, newFailures: readonly string[]): string =>
     `the test rerun \`${command}\` exited with code ${exitCode}; failing now and not shown to fail on the base commit: ${newFailures.join(", ")}`,
+  testExitCodeMismatch: (reported: number, logged: number | null): string =>
+    `the verify report says the test rerun exited ${reported}, but its transcript records ${logged === null ? "no exit code" : `exit code ${logged}`}`,
+  baseTestsNoReport: (failure: string | undefined): string => `the base-tests session did not return a valid report${failure ? ` (${failure})` : ""}`,
+  baseTestsAsked: (questions: readonly string[]): string => `the base-tests agent asked a question instead of checking the tests: ${questions.join(" / ")}`,
   baseTestsFailed: (message: string): string => `could not rerun the failing tests on the base commit: ${message}`,
   testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
   testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,

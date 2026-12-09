@@ -45,6 +45,9 @@ import {
   SYNC_SETUP_DIR,
   BASE_TESTS_SETUP_DIR,
   BASE_WORKTREE_DIR,
+  BASE_LOG_PREFIX,
+  BASE_TESTS_MAX_TURNS,
+  BASE_TESTS_WALL_CLOCK_MS,
   RUNS_DIR,
   DEV_SERVER_LOG_FILE,
   ENGINE_EVENT,
@@ -171,7 +174,7 @@ import {
 } from "./fix.js";
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
-import type { SaveCheckOptions } from "./check-log.js";
+import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
@@ -1430,7 +1433,7 @@ export class RunEngine {
               resumeSessionId: s.resumeSessionId,
               extraEnvAllow: config.worktree.envAllow,
               outputSchema: verifyReportSchema,
-          saveCheck: this.saveCheckOptions(worktreePath, s.evidenceDir, ctx),
+              saveCheck: { ...this.saveCheckOptions(worktreePath, s.evidenceDir, ctx), refuseExisting: true },
               preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: s.evidenceDir })],
               extraMcpServers,
               limits: s.limits,
@@ -1663,6 +1666,10 @@ export class RunEngine {
         transcriptText = await readFile(path.join(root, transcript.path), "utf8");
       }
     }
+    if (transcript.ok) {
+      const logged = await readCheckLog(path.join(root, transcript.path));
+      if (logged && logged.exitCode !== testRun.exitCode) problems.push(VERIFY_BLOCK.testExitCodeMismatch(testRun.exitCode, logged.exitCode));
+    }
     if (testRun.exitCode !== 0) {
       const failures = [...new Set((testRun.failures ?? []).map((f) => f.trim()).filter((f) => f !== ""))];
       if (failures.length === 0) {
@@ -1700,6 +1707,14 @@ export class RunEngine {
     const basePath = path.join(factoryHome, RUNS_DIR, String(run.id), BASE_WORKTREE_DIR);
     const models = ctx.config.models ?? this.options.models;
     const model = models.verify ?? models.implement;
+    const budgets = { ...this.options.budgets, ...ctx.config.budgets };
+    const remainingUsd = this.runBudgetUsd(run, budgets) - store.getRunCostUsd(run.id);
+    if (remainingUsd <= 0) throw new BlockRun(VERIFY_BLOCK.baseTestsFailed(`run budget of $${this.runBudgetUsd(run, budgets)} is spent`));
+    const limits: SessionLimits = {
+      maxTurns: Math.min(budgets.perStepTurns, BASE_TESTS_MAX_TURNS),
+      maxBudgetUsd: remainingUsd,
+      wallClockMs: Math.min(minutesToMs(budgets.perStepMinutes), BASE_TESTS_WALL_CLOCK_MS),
+    };
     const step = store.createStep({ runId: run.id, role: STEP_ROLE.baseTests, state: STEP_STATE.running, startedAt: Date.now() });
     store.updateStep(step.id, { model });
     let state: string = STEP_STATE.failed;
@@ -1726,6 +1741,8 @@ export class RunEngine {
           env: this.options.env,
           envAllow: ctx.config.worktree.envAllow,
           signal: this.abort?.signal,
+          logPrefix: BASE_LOG_PREFIX,
+          refuseExisting: true,
         });
         const result = await this.options.runner.run({
           onMessage: this.credentialWatcher(step),
@@ -1746,14 +1763,15 @@ export class RunEngine {
           outputSchema: baseTestsReportSchema,
           preToolUseHooks: [buildGuardHook({ worktreePath: basePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: session.evidenceDir })],
           mcpServers: collector.mcpServers,
-          limits: session.limits,
+          limits,
           signal: this.abort?.signal,
         });
         if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
         const reason = failureReason(result);
+        if (collector.questions.length > 0) throw new BlockRun(VERIFY_BLOCK.baseTestsAsked(collector.questions));
         if (reason) throw new BlockRun(reason);
         const reported = result.output;
-        if (reported?.ok !== true) throw new BlockRun(`the base-tests session did not return a valid report${reported && !reported.ok ? ` (${reported.message})` : ""}`);
+        if (reported?.ok !== true) throw new BlockRun(VERIFY_BLOCK.baseTestsNoReport(reported && !reported.ok ? reported.message : undefined));
         const comparison: BaseComparison = {
           command: rerun.command,
           exitCode: rerun.exitCode,
@@ -2794,6 +2812,10 @@ export class RunEngine {
 
   /** The comparison of the round's failing tests with the base commit, when the verify rerun failed and was compared. */
   private latestBaseComparison(runId: number, round: number): BaseComparison | undefined {
+    const steps = this.options.store.listSteps(runId, round);
+    const verifyId = steps.filter((st) => st.role === STEP_ROLE.verify && st.state === STEP_STATE.done).at(-1)?.id ?? 0;
+    const base = steps.filter((st) => st.role === STEP_ROLE.baseTests && st.state === STEP_STATE.done && st.id > verifyId).at(-1);
+    if (!base) return undefined;
     const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.baseTests, STEP_STATE.done, round);
     return stored === undefined ? undefined : (stored as BaseComparison);
   }
@@ -2822,13 +2844,13 @@ export class RunEngine {
   }
 }
 
-/** What differs between the agent steps that may ask the operator a question. */
 /** What the verify session hands to the check of its test rerun. */
 interface VerifySession {
   evidenceDir: string;
   limits: SessionLimits;
 }
 
+/** What differs between the agent steps that may ask the operator a question. */
 interface AskableStepSpec<T> {
   role: string;
   /** Run state while the step runs. */

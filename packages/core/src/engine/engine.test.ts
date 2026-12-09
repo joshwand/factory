@@ -2350,6 +2350,38 @@ describe("verify step", () => {
         expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
       });
 
+      it("blocks when the base agent asked a question instead of reporting", async () => {
+        queue("TASK-V6J");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        runner.baseBehavior = () => okResult({ output: { ok: true, value: { results: [], summary: "" } } });
+        const orig = runner.run.bind(runner);
+        runner.run = (async (input: SessionRunInput) => {
+          if (input.step === "base-tests") await (input.mcpServers as never as Record<string, { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<unknown> }> } }>).factory!.instance._registeredTools.ask_operator!.handler({ question: "which runner?" }, {});
+          return orig(input);
+        }) as never;
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("asked a question");
+      });
+
+      it("gives the base session limits no larger than the small-agent caps", async () => {
+        queue("TASK-V6K");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        runner.baseBehavior = baseReport([{ test: FAILED, failsOnBase: true }]);
+        await engine(runner, { verify: tests }).processNext();
+        expect(runner.baseInputs[0]!.limits.maxTurns).toBeLessThanOrEqual(40);
+        expect(runner.baseInputs[0]!.limits.wallClockMs).toBeLessThanOrEqual(20 * 60_000);
+      });
+
+      it("blocks when the reported exit code differs from the one the transcript records", async () => {
+        queue("TASK-V6L");
+        const files = { [PROOF]: "proof\n", "tests.log": "$ pnpm -r test\nok\n\n[exit code: 0] [duration: 5 ms]\n" };
+        const runner = new FakeRunner(undefined, verifySession(report(testRun({ exitCode: 1, failures: ["ok"] })), { files }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("transcript records exit code 0");
+      });
+
       it("blocks and records the failed step when the base session fails", async () => {
         const run = queue("TASK-V6I");
         const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));

@@ -40,6 +40,10 @@ export interface SaveCheckOptions {
   envAllow?: readonly string[];
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** When set, every log name must start with this. */
+  logPrefix?: string;
+  /** Refuse a log name that already exists, so saved evidence is never overwritten. */
+  refuseExisting?: boolean;
 }
 
 export interface SaveCheckResult {
@@ -53,7 +57,10 @@ export interface SaveCheckResult {
 export class SaveCheckError extends Error {}
 
 /** Resolves a log name to a path inside the evidence folder, or throws SaveCheckError. */
-async function logTarget(evidenceDir: string, name: string): Promise<string> {
+async function logTarget(evidenceDir: string, name: string, options: Pick<SaveCheckOptions, "logPrefix" | "refuseExisting">): Promise<string> {
+  if (options.logPrefix && !name.startsWith(options.logPrefix)) {
+    throw new SaveCheckError(`the log name must start with ${options.logPrefix}`);
+  }
   if (!isRelativeEvidencePath(name)) throw new SaveCheckError("the log name must be a path relative to the evidence folder");
   const root = await realpath(evidenceDir);
   const target = path.resolve(root, name);
@@ -63,13 +70,14 @@ async function logTarget(evidenceDir: string, name: string): Promise<string> {
   if (!(await realpath(path.dirname(target))).startsWith(root)) throw new SaveCheckError("the log name leaves the evidence folder");
   const existing = await lstat(target).catch(() => undefined);
   if (existing?.isSymbolicLink()) throw new SaveCheckError("the log name is a symlink");
+  if (existing && options.refuseExisting) throw new SaveCheckError("a file with that name already exists; choose another log name");
   if (existing && !existing.isFile()) throw new SaveCheckError("the log name is not a regular file");
   return target;
 }
 
 /** Runs a check command in the worktree and saves `$ command`, its output and `[exit code: N]` as a log in the evidence folder. */
 export async function saveCheck(command: string, logName: string, options: SaveCheckOptions): Promise<SaveCheckResult> {
-  const target = await logTarget(options.evidenceDir, logName);
+  const target = await logTarget(options.evidenceDir, logName, options);
   const env = buildChildEnv(options.env ?? process.env, options.envAllow ?? []);
   const result = await runSetupCommand(command, options.cwd, env, target, options.timeoutMs ?? SAVE_CHECK_TIMEOUT_MS, options.signal);
   return { exitCode: result.exitCode, timedOut: result.timedOut, log: path.relative(await realpath(options.evidenceDir), target) };
