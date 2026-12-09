@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -2206,6 +2206,81 @@ describe("verify step", () => {
       expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
       expect(stepsOf(run.id, "evidence")).toHaveLength(0);
       expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active]);
+    });
+
+    describe("a base that moves during the run", () => {
+      const BACKLOG_FILE = join("backlog", "tasks", "task-1 - x.md");
+      /** Commits a change to a backlog file on main, as factory does when it moves a task's status. */
+      const advanceMainBacklog = async (text: string) => {
+        await mkdir(join(repo, "backlog", "tasks"), { recursive: true });
+        await writeFile(join(repo, BACKLOG_FILE), text);
+        await gitIn(repo, "add", "-A");
+        await gitIn(repo, "commit", "-q", "-m", "backlog on main");
+      };
+      const revertEvents = () => store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.backlogReverted");
+
+      it("keeps backlog changes that arrive by an agent merge of main and reaches review without blocking", async () => {
+        await advanceMainBacklog("v1\n");
+        const run = queue("TASK-V9");
+        const runner = new FakeRunner(
+          async (input) => {
+            await advanceMainBacklog("v2 from main\n");
+            await implementWithCommit(input);
+            await gitIn(input.cwd, "merge", "-q", "--no-edit", "main");
+            return okResult();
+          },
+          verifySession(report()),
+        );
+        const finished = await engine(runner).processNext();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(readFileSync(join(finished!.worktreePath!, BACKLOG_FILE), "utf8")).toBe("v2 from main\n");
+        expect(revertEvents()).toHaveLength(0);
+        expect(backlog.comments.some((c) => c.text.includes("reverted"))).toBe(false);
+        expect(stepsOf(run.id, "review")).toHaveLength(1);
+        expect(stepsOf(run.id, "evidence")).toHaveLength(1);
+      });
+
+      it("does not count factory's own revert commit during verify as a verify change, in verify or review", async () => {
+        await advanceMainBacklog("v1\n");
+        const older = (await gitIn(repo, "rev-parse", "HEAD")) as { stdout: string };
+        queue("TASK-V11");
+        const runner = new FakeRunner(
+          async (input) => {
+            await advanceMainBacklog("v2 from main\n");
+            await gitIn(input.cwd, "merge", "-q", "--no-edit", "main");
+            return okResult();
+          },
+          // Moving main back shifts the merge base, so the revert after verify has to commit.
+          verifySession(report(), { act: (input) => gitIn(input.cwd, "update-ref", "refs/heads/main", older.stdout.trim()).then(() => undefined) }),
+        );
+        const finished = await engine(runner).processNext();
+        expect(finished!.outcome).toBeNull();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(revertEvents()).toHaveLength(1);
+        const baselines = store.listEvents({ projectId: project.id }).filter((e) => e.kind === "run.verifyBaseline");
+        expect(baselines).toHaveLength(2);
+      });
+
+      it("still reverts the agent's own backlog edit when it also merged main", async () => {
+        await advanceMainBacklog("v1\n");
+        queue("TASK-V10");
+        const runner = new FakeRunner(
+          async (input) => {
+            await advanceMainBacklog("v2 from main\n");
+            await gitIn(input.cwd, "merge", "-q", "--no-edit", "main");
+            await writeFile(join(input.cwd, "backlog", "tasks", "task-9 - agent.md"), "agent\n");
+            return okResult();
+          },
+          verifySession(report()),
+        );
+        const finished = await engine(runner).processNext();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(existsSync(join(finished!.worktreePath!, "backlog", "tasks", "task-9 - agent.md"))).toBe(false);
+        expect(readFileSync(join(finished!.worktreePath!, BACKLOG_FILE), "utf8")).toBe("v2 from main\n");
+        const events = revertEvents();
+        expect(events).toHaveLength(1);
+        expect((events[0]!.payload as { paths: string[] }).paths).toEqual(["backlog/tasks/task-9 - agent.md"]);
+      });
     });
 
     it("lets a git-ignored file through", async () => {

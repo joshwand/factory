@@ -166,7 +166,12 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
   notes; a PreToolUse hook denies Write/Edit outside the worktree or under its
   backlog folder, and `git push`, as an early warning; and the real check runs after
   every step: the run branch's diff against base under the backlog folder must be
-  empty, otherwise factory reverts that path and flags the run.
+  empty, otherwise factory reverts that path and flags the run. "Base" here is the
+  newest commit of the target branch the run branch contains (the merge base), so
+  backlog changes that arrive by merging the target branch, by the agent or the sync
+  step, are not agent edits. When the verify step's revert adds a commit although
+  verify changed nothing, the round's verify baseline moves to the new HEAD so later
+  attempts and the review step do not count factory's own commit as a change.
 - **Main-checkout mutex**: all git and backlog CLI operations against a project's
   main checkout go through one per-project mutex, so factory's own task edits,
   auto_commit commits and merges never race each other.

@@ -687,7 +687,7 @@ notes say the review still blocks and quote it.
   the worktree and the project's `backlogDir`; `extraMcpServers` from `steps.implement.mcp`,
   none by default). The ask, reply and resume logic is one helper (`runAskableStep`)
   parameterised by role, used by implement and verify. After a successful session, inside
-  the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
+  the implement step: `checkBacklogUntouched` against the merge base of HEAD and the target branch (`backlogBaseRef`; falls back to the run's baseSha), so backlog changes merged in from the target are not agent edits; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
   `Session <id>:` with `Changed/Verified/Left/Evidence` lines. Implement writes nothing to the task's
@@ -728,7 +728,7 @@ notes say the review still blocks and quote it.
   structured output is `verifyReportSchema` (write-up, criteria, checks, optional `testRun
   {command, exitCode, transcript}`). After the session, in the step: the worktree is compared
   with the run's baseline snapshot (taken after the dev server is ready by the first verify attempt and stored as
-  the event `run.verifyBaseline`, then reused by every later attempt; the comparison also runs when the session
+  the event `run.verifyBaseline`, then reused by every later attempt, except that when factory's own backlog revert commit is the only change, `adoptFactoryCommits` stores a newer baseline at the new HEAD; the comparison also runs when the session
   fails, hits a limit or returns no valid report, and its paths are added to that reason; any change blocks the run, listing up to 20 paths; the check runs before the
   backlog revert so the revert cannot hide it), `checkBacklogUntouched` runs as after implement,
   a result without a valid structured report blocks the run, the valid report is saved on the
@@ -743,7 +743,7 @@ notes say the review still blocks and quote it.
   server, so it cannot ask; it is not an askable step). It is a session in the worktree with
   `tools: REVIEW_TOOLS` (Read, Grep, Glob; the SDK `tools` option removes every other built-in),
   `mcpServers: {}` and no guard hook, so it cannot change the worktree; the same worktree
-  comparison as verify (against the stored baseline) still blocks the run if it did. The
+  comparison as verify (against the stored, possibly adopted, baseline) still blocks the run if it did. The
   prompt (`buildReviewPrompt` in `engine/review.ts`) has the task, numbered acceptance criteria and
   DoD, the approved verification plan from the plan step's stored output (a note when the run has none), the verify
   results (`formatVerifyResults`: write-up capped at `REVIEW_VERIFY_WRITEUP_MAX_CHARS`, per-item
