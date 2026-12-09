@@ -785,7 +785,10 @@ notes say the review still blocks and quote it.
   `mcpServers` holding an in-process MCP server named `factory` (`operator-question.ts`)
   whose one tool, `ask_operator` (argument `question`; the server is created with
   `alwaysLoad: true`, so the tool is in the first prompt and not deferred behind
-  tool search), stores the text in a per-step
+  tool search; implement, fix and verify sessions also get a second tool, `save_check`
+  (arguments `command`, `log`), which runs the command in the step's worktree through
+  `runSetupCommand` and writes the log in the evidence folder as `$ command`, the output
+  and `[exit code: N]`, so an empty log still proves the command ran; `check-log.ts`), stores the text in a per-step
   collector and answers that the question was recorded and the agent should end its
   turn. The step prompt also tells the agent to ask rather than guess, narrow scope
   or substitute an easier task. After the session, the collected questions are
@@ -846,3 +849,17 @@ notes say the review still blocks and quote it.
   the operator's wording in the result. A run cost about $0.09 to $0.13. factoryd
   started from a directory without a `.tool-versions` file needs `ASDF_NODEJS_VERSION`
   set, or the backlog watcher fails with "No version is set for command backlog".
+
+**Failing tests compared with base** (TASK-82.2): when `verify.tests` is set and the verify
+report's `testRun.exitCode` is not 0, `RunEngine.recordVerifyOutcome` needs
+`testRun.failures` (each name must appear in the transcript), then
+`compareFailuresWithBase` makes a detached worktree at `run.baseSha`
+(`addDetachedWorktree`, under `runs/<id>/base-worktree`), runs the project's setup commands
+there and starts a small `base-tests` agent session (prompt in `base-tests.ts`, guard in
+verify mode, `save_check` tool, no run-worktree access) that works out how to run those
+tests and reports which still fail. `classifyFailures` marks each "already failing on
+base", "new" or "not checked on base" (a test the agent did not report); the result is the
+output of a `base-tests` step row and a "Test failures compared with base" section of
+evidence.md. The run continues only when every failure already fails on base; otherwise it
+blocks naming the new failures. Check results whose only cited logs are empty fail with
+"not reported" (`judge` in `evidence.ts`).

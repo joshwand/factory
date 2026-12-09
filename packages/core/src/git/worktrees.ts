@@ -667,3 +667,31 @@ export function finishFeatureBranch(options: FinishFeatureBranchOptions): Promis
     return { status: "kept", unmerged: listing.split("\n").filter((l) => l !== "") };
   });
 }
+
+// ---- temporary worktree at a commit ----
+
+export interface DetachedWorktreeOptions extends MutexOption {
+  mainCheckout: string;
+  worktreePath: string;
+}
+
+/** Checks the commit out, detached, in a new linked worktree at worktreePath; an old worktree at that path is replaced. */
+export function addDetachedWorktree(options: DetachedWorktreeOptions & { sha: string }): Promise<void> {
+  const { mainCheckout, worktreePath, sha } = options;
+  return withMainCheckout(mainCheckout, options.mutex, async () => {
+    await removeDetachedWorktreeLocked(mainCheckout, worktreePath);
+    await mkdir(path.dirname(worktreePath), { recursive: true });
+    await git(mainCheckout, ["worktree", "add", "--detach", worktreePath, sha]);
+  });
+}
+
+async function removeDetachedWorktreeLocked(mainCheckout: string, worktreePath: string): Promise<void> {
+  await gitRaw(mainCheckout, ["worktree", "remove", "--force", worktreePath]);
+  await rm(worktreePath, { recursive: true, force: true });
+  await gitRaw(mainCheckout, ["worktree", "prune"]);
+}
+
+/** Removes a worktree made by addDetachedWorktree. Missing pieces are ignored. */
+export function removeDetachedWorktree(options: DetachedWorktreeOptions): Promise<void> {
+  return withMainCheckout(options.mainCheckout, options.mutex, () => removeDetachedWorktreeLocked(options.mainCheckout, options.worktreePath));
+}

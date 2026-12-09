@@ -104,6 +104,10 @@ class FakeRunner implements SessionRunner {
   fixInputs: SessionRunInput[] = [];
   /** Inputs of plan sessions. */
   planInputs: SessionRunInput[] = [];
+  /** Inputs of the base-tests sessions. */
+  baseInputs: SessionRunInput[] = [];
+  /** What a base-tests session returns; the default reports nothing. */
+  baseBehavior: FakeRunner["behavior"] = () => okResult({ output: { ok: true, value: { results: [], summary: "" } } });
   active = 0;
   maxActive = 0;
   /** Sessions with step "implement" use `behavior`; sessions with step "verify" use `verifyBehavior`. */
@@ -115,13 +119,13 @@ class FakeRunner implements SessionRunner {
     private planBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = () => planResult(),
   ) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    const inputsByStep: Record<string, SessionRunInput[]> = { review: this.reviewInputs, verify: this.verifyInputs, fix: this.fixInputs, plan: this.planInputs };
+    const inputsByStep: Record<string, SessionRunInput[]> = { review: this.reviewInputs, verify: this.verifyInputs, fix: this.fixInputs, plan: this.planInputs, "base-tests": this.baseInputs };
     (inputsByStep[input.step] ?? this.inputs).push(input as SessionRunInput);
     this.active++;
     this.maxActive = Math.max(this.maxActive, this.active);
     try {
       await new Promise((r) => setTimeout(r, 1));
-      const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior, plan: this.planBehavior };
+      const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior, plan: this.planBehavior, "base-tests": this.baseBehavior };
       const behavior = behaviors[input.step] ?? this.behavior;
       const result = await behavior(input as SessionRunInput);
       if (result.sessionId) store.recordSessionMetrics(input.stepId, { sessionId: result.sessionId });
@@ -2275,6 +2279,85 @@ describe("verify step", () => {
       expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
       expect(stepsOf(run.id, "evidence")).toHaveLength(0);
       expect(store.listEvidenceResults(run.id)).toHaveLength(0);
+    });
+
+    describe("failing tests compared with the base commit", () => {
+      const FAILED = "src/a.test.ts > adds numbers";
+      const FAIL_FILES = { [PROOF]: "proof\n", "tests.log": `FAIL ${FAILED}\nFAIL src/b.test.ts > subtracts\n` };
+      const failing = (failures: string[]) => report(testRun({ exitCode: 1, failures }));
+      const baseReport = (results: Array<{ test: string; failsOnBase: boolean }>) => () =>
+        okResult({ output: { ok: true, value: { results: results.map((r) => ({ ...r, note: "ran it" })), summary: "ran on base" } } });
+
+      it("lets the run continue and records the failures when every one also fails on base", async () => {
+        const run = queue("TASK-V6D");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, "src/b.test.ts > subtracts"]), { files: FAIL_FILES }));
+        runner.baseBehavior = baseReport([
+          { test: FAILED, failsOnBase: true },
+          { test: "src/b.test.ts > subtracts", failsOnBase: true },
+        ]);
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        const baseStep = stepsOf(run.id, "base-tests");
+        expect(baseStep).toHaveLength(1);
+        expect(baseStep[0]!.state).toBe(STEP_STATE.done);
+        expect(runner.baseInputs[0]!.cwd).not.toBe(store.getRun(run.id)!.worktreePath);
+        expect(runner.baseInputs[0]!.prompt).toContain(FAILED);
+        expect(runner.baseInputs[0]!.prompt).toContain(store.getRun(run.id)!.baseSha!);
+        expect(existsSync(runner.baseInputs[0]!.cwd)).toBe(false);
+        const markdown = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+        expect(markdown).toContain("## Test failures compared with base");
+        expect(markdown).toContain("| src/a.test.ts \\> adds numbers | already failing on base |");
+      });
+
+      it("blocks the run for a failure that does not fail on base and names it", async () => {
+        const run = queue("TASK-V6E");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, "src/b.test.ts > subtracts"]), { files: FAIL_FILES }));
+        runner.baseBehavior = baseReport([
+          { test: FAILED, failsOnBase: true },
+          { test: "src/b.test.ts > subtracts", failsOnBase: false },
+        ]);
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("not shown to fail on the base commit: src/b.test.ts > subtracts");
+        expect(finished!.outcome).not.toContain(`commit: ${FAILED}`);
+        expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+      });
+
+      it("treats a test the base agent did not report on as not checked, which blocks", async () => {
+        queue("TASK-V6F");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain(FAILED);
+      });
+
+      it("blocks without a base check when a listed failure is not in the transcript", async () => {
+        const run = queue("TASK-V6G");
+        const runner = new FakeRunner(undefined, verifySession(failing(["src/zzz.test.ts > invented"]), { files: FAIL_FILES }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("do not appear in the transcript: src/zzz.test.ts > invented");
+        expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
+      });
+
+      it("blocks when the report lists no failing tests for a failed rerun", async () => {
+        const run = queue("TASK-V6H");
+        const runner = new FakeRunner(undefined, verifySession(failing([]), { files: FAIL_FILES }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("lists no failing tests");
+        expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
+      });
+
+      it("blocks and records the failed step when the base session fails", async () => {
+        const run = queue("TASK-V6I");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        runner.baseBehavior = () => okResult({ output: { ok: false, kind: "missing", message: "no output" } });
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("could not rerun the failing tests on the base commit");
+        expect(stepsOf(run.id, "base-tests")[0]!.state).toBe(STEP_STATE.failed);
+      });
     });
 
     it("does not look at a rerun when the project configures no test command", async () => {

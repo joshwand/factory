@@ -721,13 +721,22 @@ The verify agent reruns the test suite as a backstop and cites an artifact
 (screenshot, recording, transcript, test output) for each result; a result
 without one is `fail`. Planned (decision-3): a diff hunk (file and line range at
 the run's commit) counts as proof for a requirement about docs, config or code
-structure (TASK-63), and factory reruns failing tests on the base commit to report
-them as old or new. The rerun is reported in the report's `testRun` (command,
-exit code and the transcript's path in the evidence folder). When `verify.tests`
-is set, factory blocks the run if `testRun` is missing, the exit code is not 0
-or the transcript is not a real file in the evidence folder, regardless of
-anything else; factory running the command itself may come later (user,
-2026-12-01). The agent may write only to the run's evidence folder, never to the
+structure (TASK-63). The rerun is reported in the report's `testRun` (command,
+exit code, the transcript's path in the evidence folder and, when the exit code is
+not 0, `failures`: each failing test as named in the transcript). Agents run checks
+through the factory `save_check` tool, which writes the command first and the exit
+code last into the log, so an empty typecheck log still shows the check ran; a check
+whose only logs are empty is reported "not reported". When the rerun failed, factory
+reruns the listed failures on the run's base commit (TASK-82.2, operator decision
+2026-12-09): a small `base-tests` agent works in a detached worktree at the base commit,
+reads the repo's own files to learn how to run a subset of tests and reports which still
+fail, and factory records each failure as "already failing on base" or "new" (a test the
+agent did not report counts as new). The run blocks only for new failures; failures that
+already fail on base show in a "Test failures compared with base" section of evidence.md.
+When `verify.tests` is set, factory also blocks the run if `testRun` is missing, the
+failures are not listed or not in the transcript, or the transcript is not a real file
+in the evidence folder, regardless of anything else; factory running the command itself
+for the verify rerun may come later (user, 2026-12-01). The agent may write only to the run's evidence folder, never to the
 worktree: the guard hook limits its file tools to that folder, and because Bash
 cannot be limited by pattern, factory compares the worktree before and after the
 session (HEAD, and every changed or untracked file that git does not ignore) and

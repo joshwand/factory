@@ -30,7 +30,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   - `mcp/`: discovery of MCP server definitions by name from the project's `.mcp.json` and the user's
     `~/.claude.json` (read only), and the per-step allow and deny selection.
   - `devserver/`: per-run port allocation and dev server process-group lifecycle.
-  - `engine/evidence.ts` (evidence step helpers: artifact checks, results, evidence.md, notes
+  - `engine/check-log.ts` (the `save_check` command runner and log parser) and `engine/base-tests.ts` (the base-commit test comparison: report schema, prompt, classification, evidence section; tests in `check-log.test.ts` and `base-tests.test.ts`); `engine/evidence.ts` (evidence step helpers: artifact checks, results, evidence.md, notes
     summary) and `engine/verify-report.ts` (the verify report schema) live in `engine/`; `engine/review.ts` holds the review
     prompt, report schema and notes text, and the review step is `RunEngine.review`;
     rounds are the run's `round` column plus `RunEngine.startRound` (`RoundError`, `ROUND_START_ROLES` in
