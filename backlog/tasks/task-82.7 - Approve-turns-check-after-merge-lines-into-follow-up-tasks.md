@@ -1,9 +1,10 @@
 ---
 id: TASK-82.7
 title: Approve turns check-after-merge lines into follow-up tasks
-status: To Do
+status: Up Next
 assignee: []
 created_date: '2026-12-09T05:14:07Z'
+updated_date: '2026-12-09 15:23'
 labels:
   - evidence
   - engine

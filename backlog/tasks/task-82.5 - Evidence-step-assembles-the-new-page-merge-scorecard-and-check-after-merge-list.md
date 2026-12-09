@@ -3,9 +3,10 @@ id: TASK-82.5
 title: >-
   Evidence step assembles the new page: merge, scorecard and check-after-merge
   list
-status: To Do
+status: Up Next
 assignee: []
 created_date: '2026-12-09T05:14:06Z'
+updated_date: '2026-12-09 15:23'
 labels:
   - evidence
   - engine
