@@ -186,7 +186,7 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
     blocked run is aborted from the web app), a new run starts only when the task
     newly enters `ready` with the trigger assignee. Abort of a blocked run and Retry (abort plus a
     fresh queued run for the same task, task status untouched) are built (TASK-58); the abort is a
-    `decisions` row of kind `abort`. Abort of a run with a live session stays with TASK-31. Resume of a
+    `decisions` row of kind `abort`. Abort of a run with a live session, a queued run or one waiting for review is built (TASK-31): the run's abort signal stops the session, then the run moves to `aborted`. Resume of a
     blocked run (same run, same worktree and branch, from the blocking step, with optional higher limits) is
     built (TASK-59): see the Resume paragraph of the system architecture note.
   - Built (TASK-71.2, decision-1): while a run waits for plan approval the task stays in
@@ -287,8 +287,11 @@ implements. Runs claimed before the plan step existed continue without a plan or
   the operator, even when the agent found the existing plan sufficient. On approval
   factory writes the plan into the task's Implementation Plan field in its own marked
   section and runs claim, then syncs the run branch with base before implement,
-  because the worktree was cut at plan time. Revising a plan with comments joins send back (TASK-31,
-  TASK-20); until then the choices are approve or abort.
+  because the worktree was cut at plan time. Send back with a comment is built (TASK-31): the plan step reruns
+  with the comment and the previous version, and the run parks in `awaiting-plan` again. A plan revision is not a
+  round and does not count against `review.maxFixRounds`; each version is a plan step row, the task page tells them apart
+  (version number, the comment that asked for it, earlier versions) and the latest version is the one approved. The
+  choices at the wait are approve, send back or abort. The comment box in the web app is TASK-20.
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
@@ -357,7 +360,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   resumed within `MAX_STEP_ATTEMPTS`, and counts against `perRunUsd` and the per-step limits; a
   spent budget blocks the run before the fix with the usual reason. The step takes the text it
   acts on and its source (`review` or `human`) as inputs, stored in the round-start event
-  (`RunEngine.startRound(runId, "fix", {text, source})`), so the human send-back (TASK-31) feeds
+  (`RunEngine.startRound(runId, "fix", {text, source})`), so the human send-back (`RunEngine.sendBack`, TASK-31, source `human`) feeds
   it a comment without changing the step. After a blocking review the engine starts a fix round
   while the run's automatic rounds (round starts with source `review`, counted from the stored
   events so a restart does not reset the count) are fewer than `review.maxFixRounds`; `0` means no
@@ -826,7 +829,8 @@ checked, so other pages open in the browser cannot trigger a merge.
   prove, and open full size in a viewer. An open agent question, with a reply
   box, sits at the top. Task description, step timeline (session ids, model,
   duration, cost) and decision history follow below. Actions: Approve (merge),
-  Send back (comment, starts a fix round), Abort.
+  Send back (comment, starts a fix round), Abort. The engine side and `POST /api/runs/:id/send-back` are built
+  (TASK-31); the comment box is TASK-20. Each decision shows how long the run had waited for the human.
   Planned (decision-1): a run waiting for plan approval shows the plan as
   evidence (the plan, the agent's verdict on any existing plan and why, the context
   list with missing paths flagged) with Approve plan and Abort. The board marks it
