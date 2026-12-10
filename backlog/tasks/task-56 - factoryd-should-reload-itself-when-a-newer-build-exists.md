@@ -1,10 +1,10 @@
 ---
 id: TASK-56
-title: factoryd reloads itself when a newer build exists
+title: factoryd should reload itself when a newer build exists
 status: To Do
 assignee: []
 created_date: '2026-12-02T05:40:07Z'
-updated_date: '2026-12-02T08:08:58Z'
+updated_date: '2026-12-10T04:12:21Z'
 labels:
   - daemon
 dependencies:

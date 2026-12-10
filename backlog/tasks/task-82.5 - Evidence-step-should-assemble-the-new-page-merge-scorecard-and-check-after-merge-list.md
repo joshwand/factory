@@ -1,0 +1,173 @@
+---
+id: TASK-82.5
+title: >-
+  Evidence step should assemble the new page: merge, scorecard and
+  check-after-merge list
+status: In Progress
+assignee:
+  - '@factory'
+created_date: '2026-12-09T05:14:06Z'
+updated_date: '2026-12-10T05:04:16Z'
+labels:
+  - evidence
+  - engine
+dependencies:
+  - TASK-82.2
+  - TASK-82.3
+  - TASK-82.4
+references:
+  - _memory/knowledgeBase/designs/evidence-presentation.md
+  - packages/core/src/engine/evidence.ts
+parent_task_id: TASK-82
+ordinal: 81000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+The evidence step must merge verify and review output without attributing it, de-duplicate, place each item in its most serious group, compute the scorecard, and write evidence.md in the new order (_memory/knowledgeBase/designs/evidence-presentation.md, Page order, Severity, Scorecard, Problems, Check after merge).
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 evidence.md follows the page order in _memory/knowledgeBase/designs/evidence-presentation.md, leaving out empty problem groups and the Problems heading when there are none
+- [ ] #2 Each scorecard cell takes the worst severity of its items, names the worst item, and adds a count when several share it
+- [ ] #3 Requirements that can only be checked after merge appear as yellow unobserved problems and in the Check after merge list
+- [ ] #4 Disagreements between verify and review appear in the affected item's comments
+- [ ] #5 Rendering run 37's stored data, or a fixture built from it, produces a page equivalent to spikes/evidence-format/run-37-mockup.md
+<!-- AC:END -->
+
+## Definition of Done
+<!-- DOD:BEGIN -->
+- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+<!-- DOD:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+## Run 52 verification plan
+
+### Implementation plan
+
+Background: `renderEvidenceMarkdown` in `packages/core/src/engine/evidence.ts` still emits the old page (Factory facts, Verify write-up, Results table and so on). Verify's report (`verify-report.ts`) already carries status, method, proof, decisions and walkthrough. Review's report (`review.ts`) already carries structured `problems` and `decisions`. Review runs before the evidence step, and `engine.ts` `runEvidence` already reads it through `roundReview`. So the work is pure assembly inside core. It adds no new agent step and no schema change. The web app's rendering is TASK-82.6, and Approve making follow-up tasks is TASK-82.7. Both are out of scope.
+
+1. New module `packages/core/src/engine/evidence-page.ts` (pure functions, no I/O), with its constants in `constants.ts` (NoMagicValues):
+   - Severity helpers: an ordering red > yellow > green, and a `worse(a, b)` function. Reuse `DECISION_DOT` and `DECISION_SEVERITIES`.
+   - A `PageProblem` model: `{severity, group, title, requirements[], expected, actual, comments[], proposedFix, scorecardCell, afterMerge?}`. Its source is not kept, so the page never attributes anything.
+   - `buildProblems(report, review, checkedResults, baseComparison)` collects problems from two places.
+     - Review problems pass through as they are.
+     - Verify-derived problems are made from report entries and from facts factory has already judged (the `NewEvidenceResult` notes):
+       - status `fail` or `not met` is 🔴 or 🟡 under Wrong or missing;
+       - `not reported` is 🟡 under Unobserved or weakly checked;
+       - a pass whose proof was dropped (`NO_PROOF_NOTE`, `EMPTY_LOG_NOTE`) is 🟡 under Unobserved or weakly checked;
+       - `qualified pass` with "not observed" and walkthrough steps with `notObserved` are Unobserved or weakly checked, 🔴 when they cover the main flow and 🟡 otherwise, as the mockup shows;
+       - base-comparison entries with status `new` or `not checked` are 🟡 under Unobserved or weakly checked;
+       - method weaker than the approved plan names is 🟡 (Coverage rules).
+   - De-duplicate: key a verify-derived problem by requirement id (for example "AC 5"). If a review problem names the same requirement, merge the two into one. Keep the more serious severity and group (`PROBLEM_GROUPS` order) and join the text. An item that fits several groups goes only to the most serious one (design, Scorecard).
+   - Disagreement (AC4): when the verify status for a requirement is a pass and a review problem touches it, or when review `comments` or the evidence contradict verify, add a Comments line to that item, for example "Verify reported pass for AC 5; review found this bug." Never name which agent said it first beyond the disagreement itself. Review's own comments pass through unchanged.
+   - Check after merge (AC3): a requirement that can only be checked after merge becomes a 🟡 Unobserved or weakly checked problem and a line in the Check after merge list. Decide the detection mechanism before coding (see the question below). The least invasive route is an optional `checkAfterMerge` text field (what to check, and when or where) on the verify report entries and on review problems. The evidence step reads it, raises the 🟡 problem and adds the list line. Adding this optional field needs a small prompt line and schema field in `verify-report.ts` and `review.ts`; the stored reports stay parseable because the field is optional.
+   - `computeScorecard(problems, decisions)` returns five cells. A cell takes the worst severity of its items, names the worst item (short title) and adds `, +N more` when several share that severity. A clean cell reads "all criteria pass" or similar. Cell mapping: Correctness is bugs. Completeness is the Incomplete group and unmet or incomplete ACs and description items. Verification is Unobserved or weakly checked. Compliance is DoD items and CLAUDE.md or AGENTS.md rules. The cell is chosen by each problem's `scorecardCell`, which is set from group, requirement kind (`dod` goes to Compliance) and the review's text. If review does not say which cell, derive it from group plus requirement kind: Wrong or missing is Correctness, Incomplete is Completeness, Unobserved or weakly checked is Verification, and any `dod` or "no requirement / standing rule" item goes to Compliance. Agent decisions cell is a count by severity such as `🟡 2 · 🟢 5`. Decisions come from both reports. De-duplicate them by normalized text.
+2. `renderEvidenceMarkdown` rewritten in `evidence.ts` to follow the page order in `evidence-presentation.md`:
+   1. Header: `# <id>: <title>`, then `Run N · project · branch · commits · files, +a / -d`. This needs `runId`, `projectSlug` and diff stats added to `EvidenceMarkdownInput`. `engine.ts` must pass them; diff stats can be parsed from the captured `git diff --stat` output (`captureFactoryFiles` already writes it) or from a `git diff --shortstat` call.
+   2. Scorecard table (one row, five cells).
+   3. `## Problems`, with the line "Proposed fixes have not been made. Adopt them in a send-back, or leave them." Then `### Wrong or missing`, `### Incomplete`, `### Unobserved or weakly checked`. Each group is left out when empty, and the whole heading is left out when there are no problems (AC1). Each problem is the block from the design: dot, bold sentence, middle dot, requirements, then Expected (left out when empty), Actual, Comments (only when present), Proposed fix.
+   4. `## Check after merge` (only when non-empty).
+   5. `## Decisions the agent made` using the existing format, plus "Not asked for." when there is no requirement.
+   6. `## Walkthrough`, reusing `walkthroughLines`.
+   7. `## Coverage`: one row per requirement (Requirement, Status as dot plus word, Method, Proof quoted, Review). Edge cases from the plan share one row.
+   8. One `<details>` block holding the verify write-up, test rerun and base comparison sections, the review markdown, the step durations and cost table, the captured files, the full file list and Earlier rounds. Keep escaping through `cell` and `linkTarget`.
+   The `results` table stays as stored data (`replaceEvidenceResults` is unchanged, so `evidence-results.test.ts` and the daemon routes are unaffected). Only the markdown changes.
+3. `engine.ts` `runEvidence` and `writeBundleEvidence`: pass the full review report (`roundReview`, not only `markdown`) and the new header fields into `renderEvidenceMarkdown`. `ReviewStanding` gains `problems` and `decisions` (or the whole report). `formatEvidenceNotes` is unchanged.
+4. Tests, in the order written:
+   - `evidence-page.test.ts`: severity ordering, de-duplication, cell worst-item and "+N more", disagreement comment, check-after-merge raising a yellow problem and a list line, empty groups and no Problems heading on a clean run.
+   - `evidence.test.ts`: update the old render assertions to the new order.
+   - Run 37 fixture (AC5): add `packages/core/src/engine/__fixtures__/run-37/` with a verify report, a review report and a base comparison reconstructed from run 37's stored data. Read the actual stored steps with `sqlite3 -readonly` on the real `state.db` for run 37 or from `spikes/evidence-format/`. If the stored data is not in the repo, build the fixture by hand from the mockup's facts and say so. A test renders it and compares it with `spikes/evidence-format/run-37-mockup.md` section by section: scorecard row, the Problems groups and their dot and title lines, the Decisions list and the Coverage rows. Define "equivalent" as the same headings, same dots and same item titles. Wording from the real agents will not match exactly, and the mockup's italic note and invented rows are not compared. Write that definition into the test.
+5. Docs (DoD items 1 and 2): update `_memory/basicTruths/systemArchitecture.md` (the evidence step now builds the page from merged verify and review output) and check `repoStructure.md` for the new module. Note in `factory-design.md` sections 8.2 and 9 that the evidence step now follows `evidence-presentation.md`, or explain why none is needed. The worktree may bar memory edits (AGENTS.md); check it and record a reason if so.
+
+### Verification plan
+
+### Acceptance criteria
+
+- AC1 (page order and empty groups). Test evidence: a unit test on `renderEvidenceMarkdown` asserts the heading order is Header, Scorecard, Problems, Check after merge, Decisions, Walkthrough, Coverage, then one collapsed `<details>`. A clean-run case asserts there is no `## Problems` heading and no group headings. A one-problem case asserts that only its group heading appears. Evidence: the vitest output naming the tests. Real-app check: render a page through the real daemon (below) and show its headings with `grep '^#'`.
+- AC2 (scorecard). Unit tests for three cases: one item per cell, several items at the same severity (expects the worst item named and ", +2 more"), and mixed severities where the worst wins. They also cover a green cell reading as what was shown, and the Agent decisions cell formatted `🟡 2 · 🟢 5`. Evidence: the test names and assertions.
+- AC3 (check after merge). Test: a requirement flagged as checkable only after merge yields both a 🟡 problem under Unobserved or weakly checked and a line in `## Check after merge`. When none is flagged, the section is absent.
+- AC4 (disagreements). Test: verify reports pass and review lists a bug on the same requirement (and the reverse, review wrong and verify right). The problem's Comments line states the disagreement, and nothing in the page says "verify said" or "reviewer said" except through that comment. Also grep the full rendered page for "verify agent" or "reviewer" outside the collapsed narrative.
+- AC5 (run 37 fixture). Test: render the run 37 fixture and compare it with `spikes/evidence-format/run-37-mockup.md` on the scorecard row, the Problems groups with dots and titles, the Decisions list and the Coverage rows. Evidence: the test output plus a diff of the rendered page against the mockup, pasted into the task notes, with every difference explained.
+
+### Definition of done
+
+- DoD1 (architecture docs): show the diff of `systemArchitecture.md` and `repoStructure.md`, or the recorded reason for no update.
+- DoD2 (design reconciliation): show the `factory-design.md` diff, or the note saying why none is needed.
+- DoD3 (tests): first run `pnpm --filter @factory/core exec vitest run src/engine/evidence src/engine/review src/engine/verify-report src/engine/base-tests` (use the real package name from `packages/core/package.json`). Then run `pnpm -r test` once at the end and paste the summary line. Run `pnpm -r typecheck` and the lint script too. Run these with `export PATH="$HOME/.asdf/shims:$PATH"`.
+
+### Edge cases
+
+- No verify report (missing or invalid): scorecard and problems still render, and Verification gets a 🔴 or 🟡 item.
+- No review: no review-derived problems and no crash.
+- A problem with no requirements prints "no requirement".
+- Empty `expected` is left out, and empty `comments` is left out.
+- Markdown specials in titles are escaped.
+- A round-2 bundle (`writeBundleEvidence`) keeps its `Earlier rounds` links, now inside the collapsed block.
+- Zero commits and a missing base SHA.
+- A very long proof is cut by `quoteProof`.
+- An old stored review without problems and decisions parses and renders.
+
+### Nearby features to re-check
+
+- The `evidence_results` rows and notes (`formatEvidenceNotes`) must not change. Rerun the `engine.test.ts` evidence tests and `packages/daemon/src/http/evidence-results.test.ts`.
+- The web app's current evidence view (`packages/web/src/lib/evidence.test.ts`, `TaskParts.test.tsx`) should still pass. Check whether it parses evidence.md; TASK-82.6 owns any changes there.
+- Artifact links, frame links and the reserved names under `factory/` still resolve.
+
+### Check in the running app
+
+The repo's skill is `.claude/skills/verify-factory/SKILL.md`, which launches a scratch factoryd with its own home and port and never touches port 4747.
+
+1. Run `launch.sh`, then `doctor.sh`.
+2. Seed an agent run. `seed-agent-task.sh question` costs about $0.2 and carries the run through implement, verify, review and evidence with haiku. If the cost is not approved, say so and use the fallback. The fallback is to render the stored run 37 fixture through the engine's evidence step in an engine integration test (`engine.test.ts` style, fake runner). That fallback exercises `runEvidence` but not the daemon.
+3. After the run reaches awaiting-human, fetch the evidence file with `drive.py api` (the HTTP response) and with `drive.py snap /p/vf-demo/t/<TASK> ...` (screenshot and ARIA snapshot of the task page). Save `evidence.md` from the run's evidence folder under the scratch home. Show `grep '^#'` of it for the order.
+4. Because the web view is not yet updated (TASK-82.6), the screenshot may show the markdown unstyled. Say so.
+5. Run `cleanup.sh`, then confirm that nothing is listening on the scratch port and that pid and port 4747 are unchanged.
+
+Because this task changes a markdown renderer in core, the daemon check needs a real agent spend, and I will not run it without the operator's approval.
+
+<!-- factory:end run 52 plan -->
+<!-- SECTION:PLAN:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: factory
+created: 2026-12-10T04:52:56Z
+
+---
+
+executor: factory
+run: 52
+plan: waiting for approval
+
+---
+
+author: factory
+created: 2026-12-10T05:04:15Z
+
+---
+
+executor: factory
+run: 52
+plan: approved by web
+
+---
+
+author: factory
+created: 2026-12-10T05:04:16Z
+
+---
+
+executor: factory ab97c79-dirty
+run: 52
+starting: implement
+
+---
+<!-- COMMENTS:END -->

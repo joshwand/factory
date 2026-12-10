@@ -1,11 +1,11 @@
 ---
 id: TASK-82.7
-title: Approve turns check-after-merge lines into follow-up tasks
+title: Approve should turn check-after-merge lines into follow-up tasks
 status: Up Next
 assignee:
   - '@factory'
 created_date: '2026-12-09T05:14:07Z'
-updated_date: '2026-12-09 22:00'
+updated_date: '2026-12-10T04:12:21Z'
 labels:
   - evidence
   - engine

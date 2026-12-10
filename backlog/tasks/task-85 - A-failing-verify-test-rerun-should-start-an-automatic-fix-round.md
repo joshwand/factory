@@ -1,9 +1,10 @@
 ---
 id: TASK-85
-title: A failing verify test rerun starts an automatic fix round
+title: A failing verify test rerun should start an automatic fix round
 status: To Do
 assignee: []
 created_date: '2026-12-09T20:39:18Z'
+updated_date: '2026-12-10T04:12:21Z'
 labels:
   - engine
   - verify

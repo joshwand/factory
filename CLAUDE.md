@@ -23,6 +23,8 @@ Do not edit Backlog task, draft, document, decision, or milestone markdown files
 </CRITICAL_INSTRUCTION>
 <!-- BACKLOG.MD GUIDELINES END -->
 
+When writing tasks (and especially task titles), use "should" phrasing rather than present tense declarations, e.g. "agent should do X" not "agent does X". Such phrasing should be reserved for  escribing bugs--a reader seeing "agent does X" doesn't know if it's describing a bug or a feature.
+
 # Project context
 
 Read `_memory/basicTruths/` before other exploration. The design is

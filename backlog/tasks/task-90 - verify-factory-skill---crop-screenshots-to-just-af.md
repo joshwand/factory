@@ -1,10 +1,10 @@
 ---
 id: TASK-90
 title: verify-factory skill - crop screenshots to just affected/changed areas on page
-status: To Do
+status: Up Next
 assignee: []
 created_date: '2026-12-09 22:05'
-updated_date: '2026-12-09 22:05'
+updated_date: '2026-12-10 02:47'
 labels: []
 dependencies: []
 ---

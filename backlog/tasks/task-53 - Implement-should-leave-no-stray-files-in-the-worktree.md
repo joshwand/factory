@@ -1,9 +1,10 @@
 ---
 id: TASK-53
-title: Implement leaves no stray files in the worktree
+title: Implement should leave no stray files in the worktree
 status: To Do
 assignee: []
 created_date: '2026-12-02T05:31:44Z'
+updated_date: '2026-12-10T04:12:21Z'
 labels:
   - m2
   - engine
