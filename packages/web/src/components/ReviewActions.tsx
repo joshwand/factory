@@ -148,6 +148,7 @@ export function ReviewActions(props: {
     setConfirming(false);
     setError(null);
     setOutcome(null);
+    setWorking(null);
   }, [props.runId]);
   useEffect(() => {
     if (!canAbort) setConfirming(false);

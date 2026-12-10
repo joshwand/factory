@@ -216,5 +216,6 @@ describe("ReviewActions run switch", () => {
     expect(onDone).not.toHaveBeenCalled();
     expect(labels()).toEqual(["Abort"]);
     expect(container.textContent).not.toContain(ABORTED_MESSAGE);
+    expect(button("Abort").disabled).toBe(false);
   });
 });
