@@ -198,13 +198,19 @@ export const APPROVE_PLAN_DECISION_KIND = "approve-plan";
 /** Decision comment recording who approved a plan. */
 export const approvePlanDecisionComment = (actor: string): string => `plan approved by ${actor}`;
 
-/** Comment on the task saying a plan was approved and by whom; lists the context paths the plan named that are missing from the worktree. */
-export const planApprovedComment = (runId: number, actor: string, missingContext: readonly string[]): string =>
+/** Comment on the task saying a plan was approved and by whom; lists the context paths the plan named that are missing from the worktree and those that were left out as unusable. */
+export const planApprovedComment = (
+  runId: number,
+  actor: string,
+  missingContext: readonly string[],
+  rejectedContext: readonly { path: string; reason: string }[] = [],
+): string =>
   [
     "executor: factory",
     `run: ${runId}`,
     `plan: approved by ${actor}`,
     ...(missingContext.length > 0 ? ["missing context paths:", ...missingContext.map((p) => `- ${p}`)] : []),
+    ...(rejectedContext.length > 0 ? ["rejected context paths:", ...rejectedContext.map((r) => `- ${r.path} (${r.reason})`)] : []),
   ].join("\n");
 
 /** The text factory writes into the task's Implementation Plan for an approved plan: the implementation plan and the verification plan under their own headings. */

@@ -3,7 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { labelPreviousRunPlans, mergeRunPlan } from "../backlog/plan.js";
-import { buildPlanPrompt, isWorktreeRelativePath, PLAN_PROOF_INSTRUCTION, missingContextPaths, planOutputSchema, taskPlanDigest } from "./plan.js";
+import {
+  buildPlanPrompt,
+  CONTEXT_REJECTED,
+  isEvidenceContextPath,
+  isWorktreeRelativePath,
+  PLAN_OUTPUT_INSTRUCTION,
+  PLAN_PROOF_INSTRUCTION,
+  missingContextPaths,
+  planOutputSchema,
+  planStepOutputSchema,
+  splitContextEntries,
+  taskPlanDigest,
+} from "./plan.js";
 
 const validPlan = {
   implementationPlan: "1. change it",
@@ -33,12 +45,77 @@ describe("planOutputSchema", () => {
     expect(planOutputSchema.safeParse({ ...validPlan, context: [], contextEmptyReason: "a new file only" }).success).toBe(true);
   });
 
-  it.each(["/etc/passwd", "../outside", "a/../../outside", "..", ".", "", "~/x", "C:\\x", "a\\b", "C:/x"])("rejects the context path %j", (bad) => {
-    expect(planOutputSchema.safeParse({ ...validPlan, context: [{ path: bad, why: "x" }] }).success).toBe(false);
+  it.each(["/etc/passwd", "../outside", "a/../../outside", "..", ".", "", "~/x", "C:\\x", "a\\b", "C:/x"])(
+    "accepts a plan whose context list mixes src/a.ts with the path %j",
+    (bad) => {
+      const context = [{ path: "src/a.ts", why: "x" }, { path: bad, why: "x" }];
+      expect(planOutputSchema.safeParse({ ...validPlan, context }).success).toBe(true);
+    },
+  );
+
+  it.each(["/etc/passwd", "../outside", "a/../../outside", "..", ".", "", "~/x", "C:\\x", "a\\b", "C:/x"])("isWorktreeRelativePath rejects %j", (bad) => {
+    expect(isWorktreeRelativePath(bad)).toBe(false);
   });
 
   it.each(["src/a.ts", "a/../b.ts", "./a.ts", "docs", "~name/x"])("accepts the context path %j", (good) => {
     expect(isWorktreeRelativePath(good)).toBe(true);
+  });
+});
+
+const FAKE_HOME = "/tmp/h";
+
+describe("isEvidenceContextPath", () => {
+  it.each(["/tmp/h/runs/48/evidence/live-review/x.md", "/tmp/h/runs/48/evidence", "/tmp/h/runs/48/evidence/"])("accepts %j", (good) => {
+    expect(isEvidenceContextPath(good, FAKE_HOME)).toBe(true);
+  });
+
+  it.each([
+    "/tmp/h/runs/48/evidence/../../x",
+    "/tmp/h/runs/48/state/x",
+    "/tmp/h/runs/abc/evidence/x",
+    "/tmp/h/runs/48/evidencex/x",
+    "/tmp/other/runs/48/evidence/x",
+    "/tmp/h/runs/48/work/../evidence/x",
+    "runs/48/evidence/x",
+    "/tmp/h/runs/48/evidence/a\\b",
+    "/tmp/h/runs//evidence/x",
+  ])("rejects %j", (bad) => {
+    expect(isEvidenceContextPath(bad, FAKE_HOME)).toBe(false);
+  });
+});
+
+describe("splitContextEntries", () => {
+  it("keeps usable entries in order and gives each rejected one its reason", () => {
+    const evidence = "/tmp/h/runs/48/evidence/x.md";
+    const entries = ["src/a.ts", "/etc/passwd", evidence, "../out", "~/x", "", "src/a.ts", "C:\\x", "a/../../b"].map((p) => ({ path: p, why: "w" }));
+    const { valid, rejected } = splitContextEntries(entries, FAKE_HOME);
+    expect(valid.map((e) => e.path)).toEqual(["src/a.ts", evidence, "src/a.ts"]);
+    expect(rejected).toEqual([
+      { path: "/etc/passwd", reason: CONTEXT_REJECTED.absolute },
+      { path: "../out", reason: CONTEXT_REJECTED.escapes },
+      { path: "~/x", reason: CONTEXT_REJECTED.home },
+      { path: "", reason: CONTEXT_REJECTED.empty },
+      { path: "C:\\x", reason: CONTEXT_REJECTED.absolute },
+      { path: "a/../../b", reason: CONTEXT_REJECTED.escapes },
+    ]);
+  });
+
+  it("handles an empty list", () => {
+    expect(splitContextEntries([], FAKE_HOME)).toEqual({ valid: [], rejected: [] });
+  });
+});
+
+describe("planStepOutputSchema", () => {
+  it("defaults rejectedContext to an empty list for a row stored without it", () => {
+    const parsed = planStepOutputSchema.parse({ ...validPlan, missingContext: [] });
+    expect(parsed.rejectedContext).toEqual([]);
+  });
+});
+
+describe("PLAN_OUTPUT_INSTRUCTION", () => {
+  it("tells the agent about evidence paths and that other paths are dropped", () => {
+    expect(PLAN_OUTPUT_INSTRUCTION).toContain("<factory home>/runs/<run id>/evidence/...");
+    expect(PLAN_OUTPUT_INSTRUCTION).toContain("dropped and shown to the operator");
   });
 });
 
@@ -60,12 +137,24 @@ describe("missingContextPaths", () => {
     await writeFile(join(outside, "secret"), "x");
     await symlink(outside, join(dir, "link"));
     await symlink(join(dir, "src/a.ts"), join(dir, "inner-link"));
-    expect(await missingContextPaths(dir, ["src/a.ts", "src", "inner-link", "nope.md", "link/secret", "src/missing.ts"])).toEqual([
+    expect(await missingContextPaths(dir, ["src/a.ts", "src", "inner-link", "nope.md", "link/secret", "src/missing.ts"], FAKE_HOME)).toEqual([
       "nope.md",
       "link/secret",
       "src/missing.ts",
     ]);
-    expect(await missingContextPaths(dir, [])).toEqual([]);
+    expect(await missingContextPaths(dir, [], FAKE_HOME)).toEqual([]);
+  });
+
+  it("checks an evidence path against the real evidence folder", async () => {
+    const home = join(outside, "home");
+    const evidence = join(home, "runs", "48", "evidence");
+    await mkdir(join(evidence, "sub"), { recursive: true });
+    await writeFile(join(evidence, "sub", "x.md"), "x");
+    await writeFile(join(home, "secret"), "x");
+    await symlink(join(home, "secret"), join(evidence, "leak"));
+    await symlink(evidence, join(dir, "link"));
+    const paths = [join(evidence, "sub", "x.md"), join(evidence, "sub", "nope.md"), join(evidence, "leak"), "link/sub/x.md"];
+    expect(await missingContextPaths(dir, paths, home)).toEqual([join(evidence, "sub", "nope.md"), join(evidence, "leak"), "link/sub/x.md"]);
   });
 });
 

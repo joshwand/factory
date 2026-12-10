@@ -171,7 +171,7 @@ import {
 } from "./fix.js";
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -1023,11 +1023,16 @@ export class RunEngine {
         if (result.kind === "result") {
           const output = result.result.output;
           if (output?.ok !== true) throw new BlockRun(PLAN_BLOCK.noPlan(output && !output.ok ? output.message : undefined));
+          const { valid, rejected } = splitContextEntries(output.value.context, this.options.factoryHome);
+          if (rejected.length > 0) {
+            this.options.log?.(`plan of run ${runId} named context paths that were left out: ${rejected.map((r) => `${r.path} (${r.reason})`).join("; ")}`);
+          }
           const missingContext = await missingContextPaths(
             worktreePath,
-            output.value.context.map((c) => c.path),
+            valid.map((c) => c.path),
+            this.options.factoryHome,
           );
-          const stored: PlanStepOutput = { ...output.value, missingContext, taskDigest: taskPlanDigest(s.task) };
+          const stored: PlanStepOutput = { ...output.value, context: valid, rejectedContext: rejected, missingContext, taskDigest: taskPlanDigest(s.task) };
           store.saveStepOutput(step.id, stored);
         }
         return result;
@@ -1148,6 +1153,7 @@ export class RunEngine {
     const missingContext = await missingContextPaths(
       worktreePath,
       plan.context.map((c) => c.path),
+      this.options.factoryHome,
     );
     if (fresh && missingContext.length > 0) {
       const run = this.options.store.getRun(runId)!;
@@ -2121,7 +2127,7 @@ export class RunEngine {
       const project = store.getProject(run.projectId);
       const ctx = project && (await this.options.resolveProject(project));
       const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
-      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : []), COMMENT_AUTHOR);
+      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : [], plan.success ? plan.data.rejectedContext : []), COMMENT_AUTHOR);
     } catch (err) {
       this.options.log?.(`could not comment the plan approval on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }

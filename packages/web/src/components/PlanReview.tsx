@@ -12,6 +12,8 @@ export const VERIFICATION_PLAN_HEADING = "Verification plan";
 export const EXISTING_PLAN_HEADING = "The task's existing plan";
 export const CONTEXT_HEADING = "Context to load first";
 export const MISSING_PATH_LABEL = "missing";
+export const REJECTED_PATH_LABEL = "rejected";
+export const REJECTED_CONTEXT_LEAD = "Left out of the context (not usable):";
 export const NO_CONTEXT_MESSAGE = "The plan lists no context files.";
 export const NO_EXISTING_PLAN_MESSAGE = "The task had no implementation plan when this plan was made.";
 export const TASK_CHANGED_MESSAGE = "The task changed after this plan was made (title, description, criteria, definition of done, references or implementation plan). Check that the plan still fits before approving.";
@@ -136,6 +138,7 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
 export function PlanView(props: { plan: PlanDetail }) {
   const { plan } = props;
   const missing = new Set(plan.missingContext);
+  const rejected = plan.rejectedContext ?? [];
   const earlier = (plan.versions ?? []).filter((v) => v.version !== plan.version);
   const latestComment = plan.versions?.find((v) => v.version === plan.version)?.comment ?? null;
   return (
@@ -184,6 +187,20 @@ export function PlanView(props: { plan: PlanDetail }) {
           ))}
         </ul>
       )}
+      {rejected.length > 0 ? (
+        <>
+          <p className="muted">{REJECTED_CONTEXT_LEAD}</p>
+          <ul className="plan-context plan-context-rejected">
+            {rejected.map((entry, index) => (
+              <li key={`${index}:${entry.path}`}>
+                <code>{entry.path}</code>
+                <span className="chip chip-missing">{REJECTED_PATH_LABEL}</span>
+                <span className="muted"> {entry.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
       {earlier.length > 0 ? (
         <>
           <h4>{EARLIER_VERSIONS_HEADING}</h4>

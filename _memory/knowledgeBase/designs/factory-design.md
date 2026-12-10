@@ -284,8 +284,11 @@ implements. Runs claimed before the plan step existed continue without a plan or
   source, tests, memory docs, design sections). When it judges the existing plan
   sufficient it says so and why. It can ask the operator a question like implement.
   Factory checks that each context path exists in the worktree and lists missing ones
-  on the approval page. Context paths must be relative to the worktree and inside it, and an empty list
-  needs the agent's reason (the schema rejects anything else). The session has read-only tools (Read, Grep,
+  on the approval page. Context paths should be relative to the worktree and inside it, or absolute inside a run evidence
+  folder (`<home>/runs/<id>/evidence`; implement and verify can read those, since they run with
+  bypassPermissions and a guard that blocks only writes). A path that is neither no longer fails the plan (TASK-104):
+  factory drops it from the context, stores it as `rejectedContext` with a reason and shows it on the
+  approval page. An empty list needs the agent's reason (the schema rejects anything else). The session has read-only tools (Read, Grep,
   Glob). A path that resolves outside the worktree through a symlink is reported as missing. The stored
   output is the plan step's row output with a `missingContext` list. When the step ends factory comments
   `plan: waiting for approval` with the run id on the task.
