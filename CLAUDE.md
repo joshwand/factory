@@ -25,6 +25,8 @@ Do not edit Backlog task, draft, document, decision, or milestone markdown files
 
 When writing tasks (and especially task titles), use "should" phrasing rather than present tense declarations, e.g. "agent should do X" not "agent does X". Such phrasing should be reserved for  escribing bugs--a reader seeing "agent does X" doesn't know if it's describing a bug or a feature.
 
+**WaitLoopsNeedExitConditions**: when doing things like `for i in $(seq 1 32); do sleep 15; run_some_check.sh` always make sure that once the check condition is satisfied, you exit the loop early rather than continuing to the end of the loop.
+
 # Project context
 
 Read `_memory/basicTruths/` before other exploration. The design is
