@@ -19,8 +19,11 @@ const task = {
 
 const verifyReport: VerifyReport = {
   writeUp: "Verified by running the suite.",
-  criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: ["a.log"], note: "worked" }],
-  checks: [{ name: "regression", result: "fail", artifacts: [], note: "broke the board" }],
+  driveGuidance: { found: true, source: "CLAUDE.md" },
+  walkthrough: [],
+  decisions: [],
+  criteria: [{ kind: "ac", number: 1, status: "pass", method: "test", proof: "it passes", artifacts: ["a.log"], note: "worked" }],
+  checks: [{ name: "regression", status: "fail", method: "observed", proof: "", artifacts: [], note: "broke the board" }],
   testRun: { command: "pnpm test", exitCode: 0, transcript: "t.log" },
 };
 
@@ -40,8 +43,8 @@ describe("buildReviewPrompt", () => {
     expect(prompt).toContain(`Diff against the base commit ${BASE_SHA}`);
     expect(prompt).toContain("+added line");
     expect(prompt).toContain("Verified by running the suite.");
-    expect(prompt).toContain("Acceptance criterion 1: pass. worked");
-    expect(prompt).toContain("regression: fail. broke the board");
+    expect(prompt).toContain("Acceptance criterion 1: pass, method test. worked");
+    expect(prompt).toContain("regression: fail, method observed. broke the board");
     expect(prompt).toContain("`pnpm test` exited 0");
   });
 
@@ -72,7 +75,7 @@ describe("buildReviewPrompt", () => {
 
 describe("formatVerifyResults", () => {
   it("lists a missing test rerun and empty checks", () => {
-    const text = formatVerifyResults({ writeUp: "w", criteria: [], checks: [] });
+    const text = formatVerifyResults({ writeUp: "w", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] });
     expect(text).toContain("No test rerun was reported.");
     expect(text).toContain("- (none)");
   });

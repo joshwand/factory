@@ -5,6 +5,12 @@ import type { EvidenceResult, NewEvidenceResult, Step } from "../store/index.js"
 import { isRelativeEvidencePath } from "./artifact-path.js";
 import {
   CAPTURED_PREPARE_DIR,
+  CLAIMS_MET,
+  DECISION_DOT,
+  FRAME_DROPPED_NOTE,
+  HUNK_DROPPED_NOTE,
+  NO_PROOF_NOTE,
+  STORED_AS_PASS,
   DIFF_STAT_FILE,
   EMPTY_LOG_NOTE,
   EVIDENCE_DIR,
@@ -27,7 +33,8 @@ import {
 import { renderBaseComparison, type BaseComparison } from "./base-tests.js";
 import { BlockRun, prepareOutputDir } from "./prepare.js";
 import type { NumberedItem } from "./task-items.js";
-import type { VerifyReport } from "./verify-report.js";
+import { checkDiffHunk, hunkLabel } from "./diff-hunks.js";
+import type { ReportedEntry, VerifyReport } from "./verify-report.js";
 
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
 const LINE_BREAKS = /\r?\n|\r/g;
@@ -94,18 +101,50 @@ export async function checkArtifact(root: string, cited: string): Promise<Artifa
   return { ok: true, path: path.relative(root, resolved).split(path.sep).join("/") };
 }
 
-interface Reported {
-  result: "pass" | "fail";
-  artifacts: readonly string[];
-  note: string;
+/** What a report entry (a requirement or a check) says, for the judge. */
+type Reported = Pick<ReportedEntry, "status" | "method" | "proof" | "artifacts" | "note"> & {
+  qualifier?: string;
+  diffHunks?: ReportedEntry["diffHunks"];
+};
+
+/** The run's worktree and base commit, which diff-hunk citations are checked against. */
+export interface HunkContext {
+  worktreePath: string;
+  baseSha: string;
 }
 
-/** Applies the artifact rules to one reported verdict: invalid artifacts are dropped with the reason, a pass with none left is a fail. */
+const NO_HUNK_CONTEXT_REASON = "there is no worktree to check it against";
+const QUOTE_MAX_CHARS = 500;
+
+/** The proof excerpt as one quoted line, cut to a length the note can carry. */
+const quoteProof = (proof: string): string => {
+  const flat = proof.trim().replace(LINE_BREAKS, " ");
+  return flat.length > QUOTE_MAX_CHARS ? `${flat.slice(0, QUOTE_MAX_CHARS)}...` : flat;
+};
+
+/** The status, method and proof excerpt as note text; the stored result keeps only pass or fail. */
+function detailNotes(reported: Reported): string[] {
+  const notes: string[] = [];
+  if (reported.status !== "pass" && reported.status !== "fail") {
+    notes.push(`status: ${reported.status}${reported.qualifier?.trim() ? ` (${reported.qualifier.trim()})` : ""}`);
+  }
+  notes.push(`method: ${reported.method}`);
+  if (reported.proof.trim()) notes.push(`proof: "${quoteProof(reported.proof)}"`);
+  return notes;
+}
+
+/**
+ * Applies the proof rules to one reported entry: invalid artifacts and diff hunks are dropped with the
+ * reason, and a claim of met with neither a valid artifact nor a valid hunk is a fail. A status other than
+ * pass, qualified pass or not applicable is a fail; the status itself stays in the note. A check claimed
+ * as met whose valid logs are all empty is a fail too, because it does not show the command ran.
+ */
 async function judge(
   root: string,
   reported: Reported,
   extraNotes: readonly string[] = [],
   artifactPrefix = "",
+  hunks?: HunkContext,
   isCheck = false,
 ): Promise<Pick<NewEvidenceResult, "result" | "artifacts" | "note">> {
   const valid: string[] = [];
@@ -121,16 +160,23 @@ async function judge(
       notes.push(`artifact "${cited}" dropped: ${checked.reason}`);
     }
   }
-  let result = reported.result;
-  if (result === "pass" && valid.length === 0) {
+  const validHunks: string[] = [];
+  for (const hunk of reported.diffHunks ?? []) {
+    const checked = hunks ? await checkDiffHunk(hunks.worktreePath, hunks.baseSha, hunk) : { ok: false as const, reason: NO_HUNK_CONTEXT_REASON };
+    if (checked.ok) validHunks.push(hunkLabel(hunk));
+    else notes.push(HUNK_DROPPED_NOTE(hunkLabel(hunk), checked.reason));
+  }
+  if (validHunks.length > 0) notes.push(`diff hunk accepted: ${validHunks.join(", ")}`);
+  let result: NewEvidenceResult["result"] = STORED_AS_PASS.includes(reported.status) ? "pass" : "fail";
+  if (CLAIMS_MET.includes(reported.status) && valid.length === 0 && validHunks.length === 0) {
     result = "fail";
-    notes.push("reported as pass but cites no valid artifact");
-  } else if (result === "pass" && isCheck && allEmpty) {
+    notes.push(NO_PROOF_NOTE);
+  } else if (CLAIMS_MET.includes(reported.status) && isCheck && valid.length > 0 && allEmpty) {
     // An empty log does not tell a clean run from no run: logs saved through factory always carry the command and exit code.
     result = "fail";
     notes.push(EMPTY_LOG_NOTE);
   }
-  return { result, artifacts: valid, note: [...notes, ...extraNotes].join("; ") };
+  return { result, artifacts: valid, note: [...notes, ...detailNotes(reported), ...extraNotes].join("; ") };
 }
 
 /**
@@ -138,12 +184,14 @@ async function judge(
  * (matched to the report by kind and number; the first entry wins and a duplicate is noted), one per
  * check in the report, and a fail for any report entry that names an item the task does not have. An
  * item the report leaves out, or every item when there is no report, fails with "no result reported".
+ * Diff hunks the report cites are checked against `hunks`.
  */
 export async function buildEvidenceResults(
   root: string,
   items: readonly NumberedItem[],
   report: VerifyReport | undefined,
   artifactPrefix = "",
+  hunks?: HunkContext,
 ): Promise<NewEvidenceResult[]> {
   const results: NewEvidenceResult[] = [];
   const claimed = new Set<string>();
@@ -158,7 +206,7 @@ export async function buildEvidenceResults(
       number: item.number,
       name: null,
       text: item.text,
-      ...(reported ? await judge(root, reported, duplicates, artifactPrefix) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
+      ...(reported ? await judge(root, reported, duplicates, artifactPrefix, hunks) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
     });
   }
   for (const entry of report?.criteria ?? []) {
@@ -171,13 +219,50 @@ export async function buildEvidenceResults(
       text: UNMATCHED_ITEM_TEXT,
       result: "fail",
       artifacts: [],
-      note: UNMATCHED_ITEM_NOTE(entry.result, entry.note.trim()),
+      note: UNMATCHED_ITEM_NOTE(entry.status, entry.note.trim()),
     });
   }
   for (const check of report?.checks ?? []) {
-    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check, [], artifactPrefix, true)) });
+    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check, [], artifactPrefix, hunks, true)) });
   }
   return results;
+}
+
+/** A walkthrough step after factory checked its frame file: a frame that exists, or what was not observed. */
+export interface CheckedStep {
+  step: string;
+  caption: string;
+  /** Path relative to the evidence folder, for a frame that exists. */
+  frame?: string;
+  /** What the frame needed to show, for a step with no usable frame. */
+  notObserved?: string;
+}
+export interface CheckedScenario {
+  scenario: string;
+  spec: string;
+  steps: CheckedStep[];
+}
+
+/**
+ * Checks each frame the report cites the way artifacts are checked. A frame that is missing or not allowed
+ * becomes Not observed, keeping the caption as what the frame needed to show and the reason it was dropped.
+ */
+export async function checkWalkthrough(root: string, report: VerifyReport | undefined): Promise<CheckedScenario[]> {
+  const scenarios: CheckedScenario[] = [];
+  for (const scenario of report?.walkthrough ?? []) {
+    const steps: CheckedStep[] = [];
+    for (const s of scenario.steps) {
+      if (s.frame === undefined) {
+        steps.push({ step: s.step, caption: s.caption, notObserved: s.notObserved ?? s.caption });
+        continue;
+      }
+      const checked = await checkArtifact(root, s.frame);
+      if (checked.ok) steps.push({ step: s.step, caption: s.caption, frame: checked.path });
+      else steps.push({ step: s.step, caption: s.caption, notObserved: `${s.caption || s.step} (${FRAME_DROPPED_NOTE(s.frame, checked.reason)})` });
+    }
+    scenarios.push({ scenario: scenario.scenario, spec: scenario.spec, steps });
+  }
+  return scenarios;
 }
 
 /** Label of a result in the evidence.md table, such as "AC 2", "DoD 1" or `check "lint"`. */
@@ -305,6 +390,8 @@ export interface EvidenceMarkdownInput {
   gitLog: string;
   steps: readonly Pick<Step, "role" | "state" | "costUsd" | "durationMs" | "startedAt" | "endedAt">[];
   report: VerifyReport | undefined;
+  /** The report's walkthrough with each frame checked. */
+  walkthrough?: readonly CheckedScenario[];
   verify: VerifyStatus;
   results: readonly Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note">[];
   capturedFiles: readonly string[];
@@ -328,6 +415,42 @@ const WRITE_UP_FALLBACK: Readonly<Record<VerifyStatus, string>> = {
   [VERIFY_STATUS.missing]: "Verify has not run, so there is no write-up.",
   [VERIFY_STATUS.invalid]: "The verify report was invalid, so there is no write-up.",
 };
+
+const DECISION_NOT_ASKED_FOR = "Not asked for.";
+
+/** The "Decisions the agent made" section, one bullet each, or nothing when the report lists none. */
+function decisionLines(report: VerifyReport | undefined): string[] {
+  const decisions = report?.decisions ?? [];
+  if (decisions.length === 0) return [];
+  return [
+    "## Decisions the agent made",
+    "",
+    ...decisions.map((d) => `- ${DECISION_DOT[d.severity]} **${cell(d.text)}** · ${d.requirement?.trim() ? cell(d.requirement) : DECISION_NOT_ASKED_FOR}`),
+    "",
+  ];
+}
+
+/** The walkthrough section: one table per scenario with a frame link or Not observed for each step. */
+function walkthroughLines(scenarios: readonly CheckedScenario[], prefix: string): string[] {
+  if (scenarios.length === 0) return [];
+  return [
+    "## Walkthrough",
+    "",
+    ...scenarios.flatMap((sc) => [
+      `### ${cell(sc.scenario)}`,
+      "",
+      cell(sc.spec),
+      "",
+      "| Step | Frame | Caption |",
+      "| --- | --- | --- |",
+      ...sc.steps.map((s) => {
+        const frame = s.frame !== undefined ? `[${cell(prefix + s.frame)}](${linkTarget(prefix + s.frame)})` : `**Not observed**: ${cell(s.notObserved ?? "")}`;
+        return `| ${cell(s.step)} | ${frame} | ${cell(s.caption) || "-"} |`;
+      }),
+      "",
+    ]),
+  ];
+}
 
 /** The evidence.md the web app renders: factory facts, the verify write-up, a results table with artifact links, then the captured files. Links are relative to the evidence folder. */
 export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
@@ -362,6 +485,8 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
         ]
       : []),
     ...renderBaseComparison(input.baseComparison, prefix),
+    ...decisionLines(input.report),
+    ...walkthroughLines(input.walkthrough ?? [], prefix),
     ...(input.review
       ? ["## Review", "", reviewStandingLine(input.review), "", input.review.markdown.trim() || "(the review is empty)", ""]
       : []),

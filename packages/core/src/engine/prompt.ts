@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 
@@ -142,18 +142,22 @@ export function formatMissingSummaryNotes(
   ].join("\n");
 }
 
-/** Where the repo keeps skills that tell an agent how to verify its app. */
-export const VERIFICATION_SKILL_DIR = ".claude/skills";
-
 export const VERIFY_JOBS_INSTRUCTION = [
   "You are the verify step. You have three jobs:",
   "1. Prove the task's requirements were met: each acceptance criterion and each definition of done item, worked through from the verification plan.",
   "2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md were followed. If the repo has neither file, say so in your write-up and do not report a working-agreement check: there is nothing to check against.",
   "3. Package that proof as evidence for the operator, who will compare it with what they meant.",
-  "Every result you report must cite an artifact you captured in the evidence folder (a screenshot, a recording, a transcript, test output). A result without an artifact counts as fail.",
+  "Every result you report as a pass must cite an artifact you captured in the evidence folder (a screenshot, a recording, a transcript, test output) or, for a requirement about docs, config or code structure, a diff hunk (file and line range at the run's commit) that factory can find in the diff. A pass with neither counts as fail.",
 ].join("\n");
 
-export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If the repo has no such guidance, do your best from the code, say so in your write-up, and suggest adding a verification skill.`;
+export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If that guidance does not tell you how to drive the real app, set \`driveGuidance.found\` to false and say what is missing in \`driveGuidance.source\`: factory then blocks the run so the repo can add it.`;
+
+/** Tells the verify agent how to report each requirement, the walkthrough and its decisions. */
+export const VERIFY_REPORT_INSTRUCTION = [
+  "For each requirement report a status (pass, fail, not met, not reported, not applicable, flaky, reason wrong, or qualified pass with its qualifier), the method that showed it (observed in the real app, test, read, or none), a proof excerpt quoted in the report (the test name and assertion, the diff lines, the log lines; \"71 passed\" alone shows only that tests ran) and a note.",
+  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.",
+  "In `decisions`, list the choices visible in the diff that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for. Leave out plain bugs and unchanged behavior.",
+].join("\n");
 
 /** Tells the verify agent where it may write. */
 export function verifyWriteInstruction(evidenceDir: string): string {
@@ -232,7 +236,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     );
   }
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
-  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "");
+  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "");
   if (input.testCommand) lines.push(verifyTestInstruction(input.testCommand), "");
   lines.push(
     verifyWriteInstruction(input.evidenceDir),

@@ -57,8 +57,8 @@ export function formatVerifyResults(report: VerifyReport | undefined): string {
     report.writeUp.length > REVIEW_VERIFY_WRITEUP_MAX_CHARS
       ? `${report.writeUp.slice(0, REVIEW_VERIFY_WRITEUP_MAX_CHARS)}\n\n[write-up truncated]`
       : report.writeUp;
-  const criteria = report.criteria.map((c) => `- ${c.kind === "ac" ? "Acceptance criterion" : "Definition of done item"} ${c.number}: ${c.result}. ${c.note}`);
-  const checks = report.checks.map((c) => `- ${c.name}: ${c.result}. ${c.note}`);
+  const criteria = report.criteria.map((c) => `- ${c.kind === "ac" ? "Acceptance criterion" : "Definition of done item"} ${c.number}: ${c.status}, method ${c.method}. ${c.note}${c.proof.trim() ? ` Proof: "${c.proof.trim()}"` : ""}`);
+  const checks = report.checks.map((c) => `- ${c.name}: ${c.status}, method ${c.method}. ${c.note}`);
   const testRun = report.testRun ? `Test rerun: \`${report.testRun.command}\` exited ${report.testRun.exitCode}.` : "No test rerun was reported.";
   return [writeUp, "", "Results by item:", ...criteria, "", "Checks:", ...(checks.length ? checks : ["- (none)"]), "", testRun].join("\n");
 }

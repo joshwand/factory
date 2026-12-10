@@ -156,6 +156,7 @@ import {
 } from "./constants.js";
 import {
   buildEvidenceResults,
+  checkWalkthrough,
   checkArtifact,
   captureFactoryFiles,
   formatEvidenceNotes,
@@ -199,6 +200,7 @@ import {
 } from "./prompt.js";
 import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, type ReviewReport } from "./review.js";
 import { taskItems } from "./task-items.js";
+import { checkDriveGuidance } from "./drive-guidance.js";
 import { storedVerifyReportSchema, verifyReportSchema, type VerifyReport } from "./verify-report.js";
 
 /** Fields attached to a log line. */
@@ -1397,6 +1399,8 @@ export class RunEngine {
         const worktreePath = run.worktreePath!;
         const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.verify);
         const app = config.verify.app;
+        const guidance = await checkDriveGuidance(worktreePath, app?.instructions);
+        if (!guidance.found) throw new BlockRun(VERIFY_BLOCK.noDriveGuidance(guidance.missing));
         let devServer: DevServerHandle | undefined;
         try {
           if (app?.start) devServer = await this.startVerifyDevServer(ctx, app.start, app.url, worktreePath, s.evidenceDir);
@@ -1666,6 +1670,7 @@ export class RunEngine {
     const output = result.output;
     if (output?.ok !== true) throw new BlockRun(VERIFY_BLOCK.noReport(output && !output.ok ? output.message : undefined));
     store.saveStepOutput(step.id, output.value);
+    if (!output.value.driveGuidance.found) throw new BlockRun(VERIFY_BLOCK.agentFoundNoGuidance(output.value.driveGuidance.source.trim()));
     const command = ctx.config.verify.tests;
     if (command === undefined) return;
     const { testRun } = output.value;
@@ -2737,7 +2742,8 @@ export class RunEngine {
       });
       const { report, status: verify } = this.latestVerifyReport(runId, run.round);
       const prefix = evidencePrefix(run.round);
-      const results = await buildEvidenceResults(root, taskItems(task), report, prefix);
+      const results = await buildEvidenceResults(root, taskItems(task), report, prefix, { worktreePath: run.worktreePath!, baseSha: run.baseSha! });
+      const walkthrough = await checkWalkthrough(root, report);
       store.replaceEvidenceResults(runId, results);
       const fixRounds = this.automaticFixRounds(run);
       const finalReview = this.roundReview(runId, run.round);
@@ -2749,6 +2755,7 @@ export class RunEngine {
         gitLog: captured.gitLog,
         steps: store.listSteps(runId).filter((s) => s.id !== step.id),
         report,
+        walkthrough,
         verify,
         capturedFiles: captured.files,
         review,

@@ -724,15 +724,21 @@ notes say the review still blocks and quote it.
   `verify.tests` command with the instruction to rerun it and report `testRun`, the evidence
   folder as the only place file tools may write (guard verify mode), the reserved names, the
   ask instruction, the three jobs, and the instruction to work out how to exercise the app from
-  the repo's guidance and to say so and suggest a verification skill when there is none. The
-  structured output is `verifyReportSchema` (write-up, criteria, checks, optional `testRun
-  {command, exitCode, transcript}`). After the session, in the step: the worktree is compared
+  the repo's guidance, and to set `driveGuidance.found` false when it gives no documented way to drive the real app. The
+  structured output is `verifyReportSchema`: write-up, `driveGuidance {found, source}`, criteria and checks (each with a
+  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a `qualifier`,
+  a method of observed, test, read or none, a quoted `proof`, `artifacts`, `diffHunks` {path, startLine, endLine} and a note),
+  `walkthrough` (per scenario, steps each with exactly one of `frame` and `notObserved`), `decisions` (severity red,
+  yellow or green, text, optional requirement) and an optional `testRun
+  {command, exitCode, transcript}`. Before the session (before the dev server starts) `checkDriveGuidance`
+  (`engine/drive-guidance.ts`) blocks the run with `VERIFY_BLOCK.noDriveGuidance` when the worktree has no
+  `verify.app.instructions`, no non-empty `.claude/skills/<name>/SKILL.md` and no non-empty CLAUDE.md or AGENTS.md. After the session, in the step: the worktree is compared
   with the run's baseline snapshot (taken after the dev server is ready by the first verify attempt and stored as
   the event `run.verifyBaseline`, then reused by every later attempt, except that when factory's own backlog revert commit is the only change, `adoptFactoryCommits` stores a newer baseline at the new HEAD; the comparison also runs when the session
   fails, hits a limit or returns no valid report, and its paths are added to that reason; any change blocks the run, listing up to 20 paths; the check runs before the
   backlog revert so the revert cannot hide it), `checkBacklogUntouched` runs as after implement,
   a result without a valid structured report blocks the run, the valid report is saved on the
-  step (`saveStepOutput`), and when `verify.tests` is set a missing `testRun`, a non-zero exit
+  step (`saveStepOutput`), a report with `driveGuidance.found` false blocks the run (`VERIFY_BLOCK.agentFoundNoGuidance`), and when `verify.tests` is set a missing `testRun`, a non-zero exit
   code, a `testRun.command` that differs from `verify.tests` (after trimming), or a transcript that is
   not a real file inside the evidence folder (`checkArtifact`), is empty, was last written before the
   first verify attempt started, or is `dev-server.log` or `verification-plan.md`, blocks the run. In verify
@@ -763,8 +769,11 @@ notes say the review still blocks and quote it.
   evidence folder that is itself a symlink, or sits below one, blocks the run); (2) reads the
   newest finished `verify` step's `output` (`verifyReportSchema`, read back with
   `storedVerifyReportSchema`; a `testRun` is shown in `evidence.md` under "Test rerun"), checks each cited artifact (relative, real path
-  inside the evidence folder, regular file), drops bad ones with the reason in the note and turns
-  a pass without a valid artifact into a fail, and adds a fail "no result reported" for every
+  inside the evidence folder, regular file) and each cited diff hunk (`checkDiffHunk` in `engine/diff-hunks.ts`: plain
+  repo-relative path, file exists at HEAD, cited lines include a line changed in `git diff -U0 <base> HEAD`), drops bad ones with the reason in the note and turns
+  a pass or qualified pass with neither a valid artifact nor a valid hunk into a fail. Only pass, qualified pass and not applicable are stored as `pass`;
+  the status (when not plain pass or fail), method and a proof excerpt (cut at 500 characters) are appended to the stored note. Frames of the walkthrough
+  are checked like artifacts (`checkWalkthrough`; a bad one becomes Not observed) and `evidence.md` gets "Decisions the agent made" and "Walkthrough" sections. It also adds a fail "no result reported" for every
   acceptance criterion and DoD item the report omits (matched by kind and 1-based number, text
   taken from the task at that moment); (3) replaces the run's `evidence_results` rows; (4) writes
   `evidence.md` (facts, write-up, results table, links to captured files; all links relative to
