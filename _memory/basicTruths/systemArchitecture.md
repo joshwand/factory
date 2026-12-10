@@ -165,6 +165,23 @@ while a plan waiting for approval shows `awaiting-plan` with `openQuestion: fals
 `awaiting-plan` as needing the human. A blocked run's comment (`blockedComment`) already names the executor
 and run, which covers blocks before the claim. Plan approval is described under "Plan approval" below; the web view of the plan is under "Plan view".
 
+**Run labels** (TASK-100): while a task has an open run its Backlog task file carries one label,
+`factory:<run state>` (`RUN_LABEL_PREFIX`, for example `factory:queued`, `factory:plan`,
+`factory:awaiting-human`, `factory:blocked`), so `backlog task list -l factory:blocked`, the TUI and the board
+show factory's state. `RunLabelSync` (`engine/run-labels.ts`) subscribes to `Store.onChange`, so the runs the
+watcher creates and closes are covered as well as the engine's own transitions. Per task it takes one pass at
+a time and each pass reads the newest state, so a quick series of states makes few writes. It reads the task's
+labels (10 s timeout), then calls `BacklogAdapter.setLabels`, which adds the wanted label and removes any other
+`factory:` label; labels without the prefix (operator labels, `no-feature-branch`) are never touched. The label
+comes from the task's newest open run; with no open run (`done`, `aborted`, see `RUN_LABEL_TERMINAL_STATES`)
+the `factory:` labels are removed. `closeTask` removes the label itself before the `Close <task>` commit, so
+history never has a stale label. A failed write is logged at warn level and dropped; it never changes a run.
+factoryd (`engine-host.ts` shares the engine's adapters, so label writes queue behind the engine's and are
+held with them while the main checkout is off base) calls `reconcile` once at startup, which labels the tasks
+of open runs (parked ones produce no store change) and clears `factory:` labels on tasks with no open run.
+Labels are not part of `taskPlanDigest` and not an input to the watcher trigger, so a label write re-triggers
+nothing.
+
 **Plan view** (TASK-71.3, decision-1): the plan step saves `taskDigest` with its output (`taskPlanDigest` in
 `engine/plan.ts`: a sha256 of the task's title, description, acceptance criteria and definition of done texts,
 references and implementation plan; status, assignees and comments are left out because factory writes them).
@@ -270,7 +287,7 @@ notes say the review still blocks and quote it.
   `mainCheckoutMutex` keyed by the checkout's realpath (the same key as the git
   module). Reads parse `task list --json` and `task view --json` (schemaVersion 1,
   extra fields tolerated). Writes (status, assignees, comment, append notes, final
-  summary) go through `task edit`, which has no JSON output. A lock collision is
+  summary, labels via `setLabels` with `--add-label` and `--remove-label`) go through `task edit`, which has no JSON output. A lock collision is
   recognised by a non-zero exit plus the CLI's documented "is being modified by
   another process" text, because the CLI offers no structured signal, and retried
   with exponential backoff and jitter (8 attempts). Before each write the adapter

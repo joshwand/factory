@@ -118,6 +118,7 @@ import {
   RUN_ABORTED_EVENT,
   RUN_REPLIED_EVENT,
   RUN_RETRIED_EVENT,
+  RUN_LABEL_PREFIX,
   RUN_STATE,
   RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
@@ -220,7 +221,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary" | "setLabels"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -2464,6 +2465,10 @@ export class RunEngine {
           COMMENT_AUTHOR,
         ),
       );
+      const runLabels = task.labels.filter((label) => label.startsWith(RUN_LABEL_PREFIX));
+      if (runLabels.length > 0) {
+        await attempt("clearing the run label", () => ctx.backlog.setLabels(run.taskId, { add: [], remove: runLabels }));
+      }
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));
       }

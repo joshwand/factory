@@ -218,3 +218,41 @@ describe("checkItems", () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe("setLabels", () => {
+  it("adds and removes labels with the add and remove flags in one edit", async () => {
+    const { adapter, calls } = scripted([]);
+    expect(await adapter.setLabels("TASK-1", { add: ["factory:plan"], remove: ["factory:queued", "factory:blocked"] })).toEqual({ status: "applied" });
+    const edit = calls.find((c) => c.file === "backlog")!;
+    expect(edit.args).toEqual(["task", "edit", "TASK-1", "--add-label", "factory:plan", "--remove-label", "factory:queued,factory:blocked"]);
+  });
+
+  it("passes only the flag that has labels, and never the replace-all flag", async () => {
+    const { adapter, calls } = scripted([]);
+    await adapter.setLabels("TASK-1", { add: [], remove: ["factory:queued"] });
+    const edit = calls.find((c) => c.file === "backlog")!;
+    expect(edit.args).toEqual(["task", "edit", "TASK-1", "--remove-label", "factory:queued"]);
+    expect(edit.args).not.toContain("--label");
+  });
+
+  it("makes no call when there is nothing to add or remove", async () => {
+    const { adapter, calls } = scripted([]);
+    expect(await adapter.setLabels("TASK-1", { add: [], remove: [] })).toEqual({ status: "applied" });
+    expect(calls).toEqual([]);
+  });
+
+  it("retries after a lock collision", async () => {
+    const { adapter, calls, sleeps } = scripted([lockFailure]);
+    expect(await adapter.setLabels("TASK-1", { add: ["factory:plan"], remove: [] })).toEqual({ status: "applied" });
+    expect(calls.filter((c) => c.file === "backlog")).toHaveLength(2);
+    expect(sleeps).toHaveLength(1);
+  });
+
+  it("holds the write while the main checkout is off its base branch and replays it later", async () => {
+    const { adapter, calls } = scripted([], { exitCode: 0, stdout: "feature\n", stderr: "" });
+    const result = await adapter.setLabels("TASK-1", { add: ["factory:plan"], remove: [] });
+    expect(result.status).toBe("held");
+    expect(calls.filter((c) => c.file === "backlog")).toEqual([]);
+    expect((await adapter.queue.list()).map((q) => q.op)).toEqual([{ kind: "set-labels", taskId: "TASK-1", add: ["factory:plan"], remove: [] }]);
+  });
+});
