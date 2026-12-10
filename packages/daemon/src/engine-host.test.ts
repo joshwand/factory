@@ -11,6 +11,7 @@ import {
   type SessionRunInput,
   type SessionRunner,
   resolveBacklogExecutable,
+  type Store,
 } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callFactoryd, findFactorydEndpoint } from "./factoryd-client.js";
@@ -24,6 +25,7 @@ const NODE_VERSION = "25.2.1";
 const STATUSES = ["To Do", "In Progress", "In Review", "Done"];
 const FACTORY_YML = `statusMap: { ready: "To Do", active: "In Progress", review: "In Review", done: "Done" }\n`;
 const WAIT_MS = 30_000;
+const WAIT_POLL_MS = 50;
 const TEST_TIMEOUT_MS = 90_000;
 
 const okResult: SessionResult = {
@@ -77,11 +79,51 @@ class FakeRunner implements SessionRunner {
   }
 }
 
-async function waitFor(check: () => boolean, timeoutMs = WAIT_MS): Promise<void> {
+/** Run states a waiting test treats as a dead end: the run will not move on by itself. */
+const DEAD_END_RUN_STATES: readonly string[] = ["blocked", "failed"];
+
+/** Stores of the daemons the current test started; waitFor watches their runs. */
+const watchedStores: Store[] = [];
+
+/** Starts a factoryd for a test and registers its store so waitFor can see runs that block or fail. */
+async function startTestDaemon(options: Parameters<typeof startFactoryd>[0]): Promise<Awaited<ReturnType<typeof startFactoryd>>> {
+  const daemon = await startFactoryd(options);
+  watchedStores.push(daemon.store);
+  const shutdown = daemon.shutdown.bind(daemon);
+  daemon.shutdown = async () => {
+    const at = watchedStores.indexOf(daemon.store);
+    if (at >= 0) watchedStores.splice(at, 1);
+    await shutdown();
+  };
+  return daemon;
+}
+
+interface WaitForOptions {
+  timeoutMs?: number;
+  /** Dead-end run states the test drives a run into on purpose, so reaching them is not a failure. */
+  allowStates?: readonly string[];
+}
+
+/** Describes the first watched run in a dead-end state that the caller did not allow, or undefined when there is none. */
+function findDeadEndRun(allowStates: readonly string[]): string | undefined {
+  for (const store of watchedStores) {
+    for (const r of store.listRuns({})) {
+      if (DEAD_END_RUN_STATES.includes(r.state) && !allowStates.includes(r.state)) {
+        return `run ${r.id} (${r.taskId}) is ${r.state}: ${r.outcome ?? "no reason recorded"}`;
+      }
+    }
+  }
+  return undefined;
+}
+
+async function waitFor(check: () => boolean, options: WaitForOptions = {}): Promise<void> {
+  const { timeoutMs = WAIT_MS, allowStates = [] } = options;
   const start = Date.now();
   while (!check()) {
+    const deadEnd = findDeadEndRun(allowStates);
+    if (deadEnd !== undefined) throw new Error(`waiting for a run state, but ${deadEnd}`);
     if (Date.now() - start > timeoutMs) throw new Error("condition not met in time");
-    await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, WAIT_POLL_MS));
   }
 }
 
@@ -120,6 +162,7 @@ beforeEach(async () => {
   projectDir = await makeTempHome();
 });
 afterEach(async () => {
+  watchedStores.length = 0;
   await removeDir(home);
   await removeDir(projectDir);
 });
@@ -129,7 +172,7 @@ describe("factoryd run engine", () => {
     await makeProject(projectDir);
     await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
     const runner = new FakeRunner();
-    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    const daemon = await startTestDaemon({ home, webPort: 0, version: "test", log: silentLogger, runner });
     try {
       await approvePlan(daemon);
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
@@ -151,7 +194,7 @@ describe("factoryd run engine", () => {
       lines.push(`${level} ${message} ${JSON.stringify(fields ?? {})}`);
     };
     const log: Logger = { debug: record("debug"), info: record("info"), warn: record("warn"), error: record("error") };
-    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log, runner: new FakeRunner() });
+    const daemon = await startTestDaemon({ home, webPort: 0, version: "test", log, runner: new FakeRunner() });
     try {
       await approvePlan(daemon);
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-human"));
@@ -181,13 +224,13 @@ describe("factoryd run engine", () => {
           );
         }),
     );
-    const daemon1 = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner: first });
+    const daemon1 = await startTestDaemon({ home, webPort: 0, version: "test", log: silentLogger, runner: first });
     await approvePlan(daemon1);
     await started;
     await daemon1.shutdown();
 
     const second = new FakeRunner();
-    const daemon2 = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner: second });
+    const daemon2 = await startTestDaemon({ home, webPort: 0, version: "test", log: silentLogger, runner: second });
     try {
       await waitFor(() => daemon2.store.listRuns({}).some((r) => r.state === "awaiting-human"));
       const runId = daemon2.store.listRuns({})[0]!.id;
@@ -203,7 +246,7 @@ describe("factoryd run engine", () => {
     await makeProject(projectDir);
     await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
     const runner = new FakeRunner();
-    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    const daemon = await startTestDaemon({ home, webPort: 0, version: "test", log: silentLogger, runner });
     let shutdown: Promise<void> | undefined;
     try {
       await approvePlan(daemon);
@@ -232,7 +275,7 @@ describe("factoryd run engine", () => {
     await makeProject(projectDir);
     await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
     const runner = new FakeRunner();
-    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    const daemon = await startTestDaemon({ home, webPort: 0, version: "test", log: silentLogger, runner });
     try {
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
       const runId = daemon.store.listRuns({})[0]!.id;
@@ -311,7 +354,7 @@ describe("human decisions through the HTTP API on a scratch repo", () => {
   async function start(runner: SessionRunner): Promise<{ daemon: Daemon; runId: number }> {
     await makeProject(projectDir);
     await writeFile(path.join(home, "config.yml"), `projects:\n  - ${projectDir}\n`);
-    const daemon = await startFactoryd({ home, webPort: 0, version: "test", log: silentLogger, runner });
+    const daemon = await startTestDaemon({ home, webPort: 0, version: "test", log: silentLogger, runner });
     if (runner instanceof ScriptedRunner) runner.store = daemon.store;
     await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
     return { daemon, runId: daemon.store.listRuns({})[0]!.id };
@@ -428,6 +471,46 @@ describe("human decisions through the HTTP API on a scratch repo", () => {
       await daemon.shutdown();
     }
   }, TEST_TIMEOUT_MS);
+
+  describe("waitFor on a run that cannot reach the awaited state", () => {
+    const IMPLEMENT_ERROR = "implement exploded on purpose";
+    const FAST_FAIL_MS = 5_000;
+    const failingImplement = async (): Promise<SessionResult> => ({ ...okResult, exitSubtype: "error_during_execution", isError: true, error: IMPLEMENT_ERROR });
+
+    it("fails within seconds, naming the run, its state and the reason, when the run blocks", async () => {
+      const runner = new ScriptedRunner();
+      runner.implement = failingImplement;
+      const { daemon, runId } = await start(runner);
+      try {
+        await post(daemon, `/api/runs/${runId}/approve-plan`);
+        const startedAt = Date.now();
+        const error = await waitFor(stateIs(daemon, runId, "awaiting-human")).then(
+          () => undefined,
+          (e: Error) => e,
+        );
+        expect(error).toBeDefined();
+        expect(Date.now() - startedAt).toBeLessThan(FAST_FAIL_MS);
+        expect(error!.message).toContain(`run ${runId}`);
+        expect(error!.message).toContain("blocked");
+        expect(error!.message).toContain(IMPLEMENT_ERROR);
+      } finally {
+        await daemon.shutdown();
+      }
+    }, TEST_TIMEOUT_MS);
+
+    it("lets a test that expects the block wait for it", async () => {
+      const runner = new ScriptedRunner();
+      runner.implement = failingImplement;
+      const { daemon, runId } = await start(runner);
+      try {
+        await post(daemon, `/api/runs/${runId}/approve-plan`);
+        await waitFor(stateIs(daemon, runId, "blocked"), { allowStates: ["blocked"] });
+        expect(daemon.store.getRun(runId)!.outcome).toContain(IMPLEMENT_ERROR);
+      } finally {
+        await daemon.shutdown();
+      }
+    }, TEST_TIMEOUT_MS);
+  });
 
   it("refuses a send back with an empty comment and one that arrives for a run in another state", async () => {
     const { daemon, runId } = await start(new ScriptedRunner());
