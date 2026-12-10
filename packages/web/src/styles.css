@@ -692,6 +692,91 @@ table.runs {
   font-size: 0.9rem;
 }
 
+/* Evidence page layout (shaped by presentEvidenceHtml in lib/evidence.ts). */
+.sev-dot {
+  --sev-color: var(--muted);
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  background: var(--sev-color);
+  overflow: hidden;
+  color: transparent;
+  font-size: 1em;
+  line-height: 1;
+  margin-right: 0.35em;
+  vertical-align: baseline;
+}
+
+.sev-dot-red {
+  --sev-color: #d64545;
+}
+
+.sev-dot-yellow {
+  --sev-color: #e0a100;
+}
+
+.sev-dot-green {
+  --sev-color: #2f9e5a;
+}
+
+.problem-block {
+  --sev-color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--sev-color);
+  border-radius: 4px;
+  padding: 4px 12px;
+  margin: 12px 0;
+}
+
+.problem-block[data-severity="red"] {
+  --sev-color: #d64545;
+}
+
+.problem-block[data-severity="yellow"] {
+  --sev-color: #e0a100;
+}
+
+.problem-block[data-severity="green"] {
+  --sev-color: #2f9e5a;
+}
+
+.problem-reply-slot:empty {
+  display: none;
+}
+
+.walkthrough-frame {
+  margin: 0;
+}
+
+.walkthrough-frame img {
+  display: block;
+  max-width: 360px;
+  cursor: zoom-in;
+  border: 1px solid var(--border);
+}
+
+.walkthrough-frame figcaption {
+  color: var(--muted);
+  font-size: 0.9em;
+  margin-top: 4px;
+}
+
+.evidence-markdown .caption-merged {
+  display: none;
+}
+
+.evidence-markdown .not-observed {
+  color: var(--muted);
+}
+
+.evidence-files-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin: 12px 0 4px;
+}
+
 /* A markdown table whose header row has no text shows no header row. */
 .evidence-markdown thead:not(:has(th:not(:empty))) {
   display: none;

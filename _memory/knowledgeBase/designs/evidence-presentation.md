@@ -200,3 +200,14 @@ on a requirement whose point is user-visible behavior, is 🟡.
   requirement reference, and the agent decisions it found; it does not re-judge every criterion.
 - Factory: turns Check after merge lines into follow-up tasks on Approve; merges verify and review output, de-duplicates, computes the scorecard, runs failing
   tests on base, checks diff-hunk citations, renders the page.
+
+## Web layout status
+
+Built (TASK-82.6): the task page shows the layout above. Dots, problem blocks (each with an
+empty reply slot for the later reply control), inline walkthrough frames with captions and the
+collapsed file list are done in `packages/web`. The web app finds these shapes in the sanitized
+HTML with markers in one block at the top of `packages/web/src/lib/evidence.ts`; when a marker
+is missing the page stays plain markdown. The cost is drift: renaming a heading or changing
+the table columns in core's `renderEvidenceMarkdown` drops the layout until the markers change.
+If drift becomes a problem, core can emit structured data or HTML instead, which would change
+the evidence.md format.
