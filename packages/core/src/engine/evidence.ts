@@ -6,7 +6,14 @@ import { isRelativeEvidencePath } from "./artifact-path.js";
 import {
   CAPTURED_PREPARE_DIR,
   CLAIMS_MET,
+  DECISIONS_INTRO,
   DECISION_DOT,
+  DECISION_NOT_ASKED_FOR,
+  EVIDENCE_DETAILS_SUMMARY,
+  NO_REQUIREMENT_TEXT,
+  PAGE_DOT_SEPARATOR,
+  PROBLEMS_INTRO,
+  PROBLEM_GROUP_HEADINGS,
   FRAME_DROPPED_NOTE,
   HUNK_DROPPED_NOTE,
   NO_PROOF_NOTE,
@@ -34,6 +41,18 @@ import { renderBaseComparison, type BaseComparison } from "./base-tests.js";
 import { BlockRun, prepareOutputDir } from "./prepare.js";
 import type { NumberedItem } from "./task-items.js";
 import { checkDiffHunk, hunkLabel } from "./diff-hunks.js";
+import {
+  buildCoverage,
+  buildProblems,
+  checkAfterMergeLines,
+  computeScorecard,
+  mergeDecisions,
+  parseDiffStat,
+  quoteProof,
+  type PageInput,
+  type PageProblem,
+} from "./evidence-page.js";
+import type { ReviewReport } from "./review.js";
 import type { ReportedEntry, VerifyReport } from "./verify-report.js";
 
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
@@ -114,13 +133,6 @@ export interface HunkContext {
 }
 
 const NO_HUNK_CONTEXT_REASON = "there is no worktree to check it against";
-const QUOTE_MAX_CHARS = 500;
-
-/** The proof excerpt as one quoted line, cut to a length the note can carry. */
-const quoteProof = (proof: string): string => {
-  const flat = proof.trim().replace(LINE_BREAKS, " ");
-  return flat.length > QUOTE_MAX_CHARS ? `${flat.slice(0, QUOTE_MAX_CHARS)}...` : flat;
-};
 
 /** The status, method and proof excerpt as note text; the stored result keeps only pass or fail. */
 function detailNotes(reported: Reported): string[] {
@@ -275,6 +287,9 @@ export interface ReviewStanding {
   blocking: boolean;
   /** The reviewer's full markdown. */
   markdown: string;
+  /** The review's structured problems and decisions; a review stored before they existed has none. */
+  problems?: ReviewReport["problems"];
+  decisions?: ReviewReport["decisions"];
   /** Automatic fix rounds used (rounds started from a review, not human send-backs). */
   fixRounds: number;
 }
@@ -338,6 +353,8 @@ export interface CapturedFiles {
   files: string[];
   /** Output of `git log --oneline` since the base commit. */
   gitLog: string;
+  /** Output of `git diff --stat` for the same range. */
+  diffStat: string;
 }
 
 /**
@@ -379,11 +396,15 @@ export async function captureFactoryFiles(options: {
     await cp(source, path.join(dir, CAPTURED_PREPARE_DIR, name), { dereference: true });
     files.push(`${FACTORY_CAPTURE_DIR}/${CAPTURED_PREPARE_DIR}/${name}`);
   }
-  return { files, gitLog };
+  return { files, gitLog, diffStat };
 }
 
 export interface EvidenceMarkdownInput {
   task: { id: string; title: string };
+  runId: number;
+  projectSlug: string;
+  /** Output of `git diff --stat` since the base commit, for the header's file and line counts. */
+  diffStat?: string;
   branch: string | null;
   baseSha: string | null;
   /** Output of `git log --oneline` since the base commit. */
@@ -416,20 +437,6 @@ const WRITE_UP_FALLBACK: Readonly<Record<VerifyStatus, string>> = {
   [VERIFY_STATUS.invalid]: "The verify report was invalid, so there is no write-up.",
 };
 
-const DECISION_NOT_ASKED_FOR = "Not asked for.";
-
-/** The "Decisions the agent made" section, one bullet each, or nothing when the report lists none. */
-function decisionLines(report: VerifyReport | undefined): string[] {
-  const decisions = report?.decisions ?? [];
-  if (decisions.length === 0) return [];
-  return [
-    "## Decisions the agent made",
-    "",
-    ...decisions.map((d) => `- ${DECISION_DOT[d.severity]} **${cell(d.text)}** · ${d.requirement?.trim() ? cell(d.requirement) : DECISION_NOT_ASKED_FOR}`),
-    "",
-  ];
-}
-
 /** The walkthrough section: one table per scenario with a frame link or Not observed for each step. */
 function walkthroughLines(scenarios: readonly CheckedScenario[], prefix: string): string[] {
   if (scenarios.length === 0) return [];
@@ -452,12 +459,70 @@ function walkthroughLines(scenarios: readonly CheckedScenario[], prefix: string)
   ];
 }
 
-/** The evidence.md the web app renders: factory facts, the verify write-up, a results table with artifact links, then the captured files. Links are relative to the evidence folder. */
-export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
+/** One problem as a block: dot, bold title, requirements, then expected, actual, comments and the proposed fix. */
+function problemLines(p: PageProblem): string[] {
+  const requirements = p.requirements.length > 0 ? p.requirements.map(cell).join(", ") : NO_REQUIREMENT_TEXT;
+  return [
+    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${PAGE_DOT_SEPARATOR}${requirements}`,
+    "",
+    ...(p.expected ? [`- Expected: ${cell(p.expected)}`] : []),
+    `- Actual: ${cell(p.actual) || "-"}`,
+    ...(p.comments.length > 0 ? [`- Comments: ${p.comments.map(cell).join(" ")}`] : []),
+    `- Proposed fix: ${cell(p.proposedFix) || "-"}`,
+    "",
+  ];
+}
+
+/** The Problems section: left out when there are none, and each group left out when empty. */
+function problemsLines(problems: readonly PageProblem[]): string[] {
+  if (problems.length === 0) return [];
+  return [
+    "## Problems",
+    "",
+    PROBLEMS_INTRO,
+    "",
+    ...(Object.keys(PROBLEM_GROUP_HEADINGS) as (keyof typeof PROBLEM_GROUP_HEADINGS)[]).flatMap((group) => {
+      const inGroup = problems.filter((p) => p.group === group);
+      return inGroup.length === 0 ? [] : [`### ${PROBLEM_GROUP_HEADINGS[group]}`, "", ...inGroup.flatMap(problemLines)];
+    }),
+  ];
+}
+
+/** The Decisions section, one bullet each; nothing when neither report lists any. */
+function decisionLines(decisions: ReturnType<typeof mergeDecisions>): string[] {
+  if (decisions.length === 0) return [];
+  return [
+    "## Decisions the agent made",
+    "",
+    DECISIONS_INTRO,
+    "",
+    ...decisions.map((d) => {
+      const requirement = d.requirement ? cell(d.requirement) : DECISION_NOT_ASKED_FOR.replace(/\.$/, "");
+      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
+    }),
+    "",
+  ];
+}
+
+/** The Coverage section: one row per requirement and check. */
+function coverageLines(rows: ReturnType<typeof buildCoverage>): string[] {
+  if (rows.length === 0) return [];
+  return [
+    "## Coverage",
+    "",
+    "| Requirement | Status | Method | Proof | Review |",
+    "| --- | --- | --- | --- | --- |",
+    ...rows.map((r) => `| ${cell(r.requirement)} | ${r.dot} ${cell(r.status)} | ${r.method} | ${cell(r.proof)} | ${cell(r.review)} |`),
+    "",
+  ];
+}
+
+/** The collapsed block: verify write-up, test rerun, base comparison, review, steps and cost, results, captured files and earlier rounds. */
+function narrativeLines(input: EvidenceMarkdownInput, prefix: string): string[] {
   const commits = input.gitLog.split("\n").filter((l) => l.trim() !== "");
-  const prefix = input.linkPrefix ?? "";
-  const lines = [
-    `# Evidence for ${input.task.id}: ${input.task.title}`,
+  return [
+    "<details>",
+    `<summary>${EVIDENCE_DETAILS_SUMMARY}</summary>`,
     "",
     "## Factory facts",
     "",
@@ -485,8 +550,6 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
         ]
       : []),
     ...renderBaseComparison(input.baseComparison, prefix),
-    ...decisionLines(input.report),
-    ...walkthroughLines(input.walkthrough ?? [], prefix),
     ...(input.review
       ? ["## Review", "", reviewStandingLine(input.review), "", input.review.markdown.trim() || "(the review is empty)", ""]
       : []),
@@ -514,6 +577,61 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
           "",
         ]
       : []),
+    "</details>",
+    "",
+  ];
+}
+
+/**
+ * The evidence.md the web app renders, in the order of evidence-presentation.md: header, scorecard, problems,
+ * check after merge, decisions, walkthrough, coverage, then one collapsed block of narrative and factory facts.
+ * Verify's and review's output is merged and never attributed. Links are relative to the evidence folder.
+ */
+export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
+  const prefix = input.linkPrefix ?? "";
+  const page: PageInput = {
+    report: input.report,
+    verify: input.verify,
+    review: input.review && { problems: input.review.problems ?? [], decisions: input.review.decisions ?? [] },
+    results: input.results,
+    walkthrough: input.walkthrough ?? [],
+    baseComparison: input.baseComparison,
+  };
+  const problems = buildProblems(page);
+  const decisions = mergeDecisions(input.report, page.review);
+  const scorecard = computeScorecard(problems, decisions);
+  const afterMerge = checkAfterMergeLines(problems);
+  const commits = input.gitLog.split("\n").filter((l) => l.trim() !== "").length;
+  const size = input.diffStat ? parseDiffStat(input.diffStat) : undefined;
+  const header = [
+    `Run ${input.runId}`,
+    cell(input.projectSlug),
+    `branch \`${(input.branch ?? "(none)").replace(BACKTICKS, "'")}\``,
+    `${commits} commit${commits === 1 ? "" : "s"}`,
+    ...(size ? [`${size.files} file${size.files === 1 ? "" : "s"}, +${size.added} / -${size.removed}`] : []),
+  ].join(PAGE_DOT_SEPARATOR);
+  const lines = [
+    `# ${cell(input.task.id)}: ${cell(input.task.title)}`,
+    "",
+    header,
+    "",
+    `| ${scorecard.map((c) => c.name).join(" | ")} |`,
+    `| ${scorecard.map(() => "---").join(" | ")} |`,
+    `| ${scorecard.map((c) => cell(c.text)).join(" | ")} |`,
+    "",
+    ...problemsLines(problems),
+    ...(afterMerge.length > 0
+      ? [
+          "## Check after merge",
+          "",
+          ...afterMerge.map((a) => `- **${a.requirements.length > 0 ? a.requirements.map(cell).join(", ") : NO_REQUIREMENT_TEXT}**: ${cell(a.check)}`),
+          "",
+        ]
+      : []),
+    ...decisionLines(decisions),
+    ...walkthroughLines(input.walkthrough ?? [], prefix),
+    ...coverageLines(buildCoverage(page, problems)),
+    ...narrativeLines(input, prefix),
   ];
   return lines.join("\n");
 }

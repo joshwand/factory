@@ -244,7 +244,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     ASK_OPERATOR_INSTRUCTION,
     NO_BACKGROUND_INSTRUCTION,
     "",
-    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
+    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
   );
   if (input.resumeNote) lines.push("", input.resumeNote);
   return lines.join("\n");

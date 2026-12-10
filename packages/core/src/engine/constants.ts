@@ -443,6 +443,40 @@ export type ProofMethod = (typeof PROOF_METHODS)[number];
 export const DECISION_SEVERITIES = ["red", "yellow", "green"] as const;
 export type DecisionSeverity = (typeof DECISION_SEVERITIES)[number];
 export const DECISION_DOT: Readonly<Record<DecisionSeverity, string>> = { red: "🔴", yellow: "🟡", green: "🟢" };
+/** The evidence page's scorecard (evidence-presentation.md, Scorecard). */
+export const SCORECARD_CELLS = ["Correctness", "Completeness", "Verification", "Compliance"] as const;
+export type ScorecardCell = (typeof SCORECARD_CELLS)[number];
+export const SCORECARD_DECISIONS_CELL = "Agent decisions";
+/** What a scorecard cell says when none of its items is a problem. */
+export const SCORECARD_CLEAN_TEXT: Readonly<Record<ScorecardCell, string>> = {
+  Correctness: "no bugs found",
+  Completeness: "all criteria met in full",
+  Verification: "all results shown",
+  Compliance: "all items met",
+};
+export const SCORECARD_NO_DECISIONS_TEXT = "none";
+/** A problem title in a scorecard cell is cut to this many characters. */
+export const SCORECARD_TITLE_MAX_CHARS = 60;
+/** A requirement's text in a label is cut to this many characters. */
+export const REQUIREMENT_NAME_MAX_CHARS = 60;
+/** The separator in a decisions count and between a problem's title and its requirements. */
+export const PAGE_DOT_SEPARATOR = " · ";
+/** The headings of the problem groups on the evidence page. */
+export const PROBLEM_GROUP_HEADINGS = {
+  "wrong or missing": "Wrong or missing",
+  incomplete: "Incomplete",
+  "unobserved or weakly checked": "Unobserved or weakly checked",
+} as const;
+export const PROBLEMS_INTRO = "Proposed fixes have not been made. Adopt them in a send-back, or leave them.";
+export const NO_REQUIREMENT_TEXT = "no requirement";
+export const DECISIONS_INTRO = "These are in the change as built. Overrule any you disagree with.";
+export const DECISION_NOT_ASKED_FOR = "Not asked for.";
+/** The walkthrough scenario that counts as the main user flow: the first one in the approved plan. */
+export const MAIN_FLOW_SCENARIO_INDEX = 0;
+/** A proof excerpt in the coverage table is cut to this many characters. */
+export const PROOF_QUOTE_MAX_CHARS = 500;
+export const EVIDENCE_DETAILS_SUMMARY = "Verifier and reviewer narrative, steps and cost, files";
+
 /** Note added when a diff hunk cited as proof is checked. */
 export const HUNK_DROPPED_NOTE = (label: string, reason: string): string => `diff hunk ${label} dropped: ${reason}`;
 export const NO_PROOF_NOTE = "reported as pass but cites no valid artifact or diff hunk";
