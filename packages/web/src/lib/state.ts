@@ -57,7 +57,12 @@ export function applyRunMessage(state: DataState, msg: RunMessage): { state: Dat
  */
 export function applyStepMessage(state: DataState, msg: StepMessage): DataState {
   if (msg.id < (state.highestStepId[msg.runId] ?? 0)) return state;
-  const update = (run: RunSummary): RunSummary => ({ ...run, currentStepRole: msg.role, openQuestion: msg.state === ASKED_STEP_STATE });
+  const update = (run: RunSummary): RunSummary => ({
+    ...run,
+    currentStepRole: msg.role,
+    openQuestion: msg.state === ASKED_STEP_STATE,
+    ...(msg.state === ASKED_STEP_STATE ? {} : { openQuestions: [] }),
+  });
   const next = mapTaskRuns(mapRuns(state, msg.runId, update), msg.runId, update);
   return { ...next, highestStepId: { ...next.highestStepId, [msg.runId]: msg.id } };
 }

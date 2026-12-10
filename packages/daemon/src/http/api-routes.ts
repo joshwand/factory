@@ -30,7 +30,6 @@ import {
   queuePositions,
   diffRun,
   gitRaw,
-  hasReplyableQuestion,
   loadProject,
   planStepOutputSchema,
   replyableQuestions,
@@ -260,6 +259,8 @@ export interface RunSummary {
   currentStepRole: string | null;
   /** True while the run waits on an unanswered operator question, so Approve is not offered. */
   openQuestion: boolean;
+  /** The questions a reply can answer now (id and text); empty unless the run waits on a question. */
+  openQuestions: { id: number; question: string }[];
   /** 1-based place in the queue (1 starts next once limits allow) for a queued run, otherwise null. */
   queuePosition: number | null;
   createdAt: number;
@@ -334,6 +335,7 @@ function queuePositionOf(store: Store, run: Run): number | null {
 function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSummary {
   const steps = store.listSteps(run.id);
   const end = isTerminal(run) ? run.updatedAt : now;
+  const openQuestions = replyableQuestions(store, run).map((q) => ({ id: q.id, question: q.question }));
   return {
     id: run.id,
     projectSlug: slug,
@@ -345,7 +347,8 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     targetBranch: run.targetBranch,
     featureBranch: run.featureBranch,
     currentStepRole: steps.at(-1)?.role ?? null,
-    openQuestion: hasReplyableQuestion(store, run),
+    openQuestion: openQuestions.length > 0,
+    openQuestions,
     queuePosition: run.state === RUN_STATE.queued ? queuePositionOf(store, run) : null,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,

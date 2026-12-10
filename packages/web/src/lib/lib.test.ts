@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, getJson, withProject } from "./api.js";
+import { ApiError, getJson, postRunAction, withProject } from "./api.js";
 import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
 import { RUN_STATES, type RunSummary } from "./types.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
-import { canApprove, canApprovePlan, filterRuns, isActive, needsHuman, needsYou, sortRuns, stateLabel } from "./runs.js";
+import { canAbortLive, canApprove, canApprovePlan, waitingOn, filterRuns, isActive, needsHuman, needsYou, sortRuns, stateLabel } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
@@ -357,5 +357,50 @@ describe("stateLabel", () => {
   it("offers plan approval only to awaiting-plan runs", () => {
     expect(canApprovePlan({ state: "awaiting-plan" })).toBe(true);
     expect(canApprovePlan({ state: "awaiting-human" })).toBe(false);
+  });
+});
+
+describe("waitingOn and canAbortLive", () => {
+  it("tells a question from a review by the open flag", () => {
+    expect(waitingOn({ state: "awaiting-human", openQuestion: true })).toBe("question");
+    expect(waitingOn({ state: "awaiting-human", openQuestion: false })).toBe("review");
+    expect(waitingOn({ state: "awaiting-human" })).toBe("review");
+    expect(waitingOn({ state: "blocked" })).toBe("unblock");
+    expect(waitingOn({ state: "awaiting-plan" })).toBe("plan");
+    expect(waitingOn({ state: "implement" })).toBe("nothing");
+  });
+
+  it("offers a live abort for open runs except blocked, plan-waiting and merging ones", () => {
+    for (const state of ["queued", "implement", "verify", "awaiting-human"]) expect(canAbortLive({ state })).toBe(true);
+    for (const state of ["blocked", "awaiting-plan", "merging", "done", "aborted"]) expect(canAbortLive({ state })).toBe(false);
+  });
+});
+
+describe("open questions on the run summary", () => {
+  it("clears the listed questions when the last step is no longer asked", () => {
+    const asking = { ...run({ id: 1, openQuestion: true, openQuestions: [{ id: 1, question: "Which?" }] }) };
+    const state = { ...emptyState, runs: [asking], tasks: { alpha: [task({ openRun: asking })] } };
+    const next = applyStepMessage(state, { kind: "step", id: 9, runId: 1, role: "implement", state: "running", model: null, costUsd: null, endedAt: null });
+    expect(next.runs?.[0]).toMatchObject({ openQuestion: false, openQuestions: [] });
+    expect(next.tasks.alpha?.[0]?.openRun).toMatchObject({ openQuestion: false, openQuestions: [] });
+  });
+});
+
+describe("postRunAction body", () => {
+  it("sends the send-back comment as a JSON body to the send-back route", async () => {
+    let seen: { url?: string; init?: RequestInit } = {};
+    await postRunAction(7, "send-back", async (url, init) => {
+      seen = { url, init };
+      return new Response(JSON.stringify({ run: { id: 7 } }));
+    }, { text: "Fix it" });
+    expect(seen.url).toBe("/api/runs/7/send-back");
+    expect(seen.init?.method).toBe("POST");
+    expect(seen.init?.body).toBe(JSON.stringify({ text: "Fix it" }));
+    expect((seen.init?.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
+  });
+
+  it("throws an ApiError with the server's code and message", async () => {
+    const failing = postRunAction(7, "send-back", async () => new Response(JSON.stringify({ error: { code: "not-sendable", message: "no" } }), { status: 409 }), { text: "x" });
+    await expect(failing).rejects.toMatchObject({ code: "not-sendable", status: 409, message: "no" });
   });
 });

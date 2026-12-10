@@ -77,7 +77,12 @@ export async function postReply(runId: number, text: string, fetcher: Fetcher = 
 }
 
 /** The actions on a run, each a POST to `/api/runs/:id/<action>`: abort, retry and resume for a blocked run, approve for an awaiting-human one, approve-plan (and abort) for an awaiting-plan one. */
-export type RunAction = "abort" | "retry" | "resume" | "approve" | "approve-plan";
+export type RunAction = "abort" | "retry" | "resume" | "approve" | "approve-plan" | "send-back";
+
+/** The body of a send back: the human's comment (the server's field is `text`). */
+export interface SendBackBody {
+  text: string;
+}
 
 /** The limits a resume can give: turns and minutes for the resumed step only, USD added to the run budget. */
 export interface ResumeBody {
@@ -95,7 +100,7 @@ export async function postRunAction(
   runId: number,
   action: RunAction,
   fetcher: Fetcher = fetch,
-  body?: ResumeBody,
+  body?: ResumeBody | SendBackBody,
 ): Promise<RunResponse & { newRunId?: number }> {
   const path = `${API_PREFIX}/runs/${runId}/${action}`;
   let response: Response;

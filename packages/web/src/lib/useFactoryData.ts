@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { EVENTS_PATH, fetchProjectTasks, fetchProjects, fetchRuns, withProject } from "./api.js";
+import { AWAITING_HUMAN_STATE } from "./runs.js";
 import { RequestSequence, openStream } from "./stream.js";
 import { type DataState, applyRunMessage, applyStepMessage, emptyState, stepChangesCost } from "./state.js";
 import type { EventMessage, ProjectInfo, RunMessage, RunSummary, StepMessage, TaskItem } from "./types.js";
@@ -27,6 +28,8 @@ export interface FactoryData {
   state: DataState;
   /** The last API or stream failure, or undefined when the last load succeeded. */
   error: string | undefined;
+  /** Refetches one project's tasks, for a change the stream may not report soon enough (a reply that resumed a run). */
+  refreshTasks: (slug: string) => void;
 }
 
 /** Banner text for a stream the browser closed for good, which usually means the session cookie is missing or was revoked. */
@@ -101,6 +104,9 @@ export function useFactoryData(project: string | undefined): FactoryData {
         if (!result.known) {
           void loadRuns();
           void loadTasks(msg.projectSlug);
+        } else if (msg.state === AWAITING_HUMAN_STATE) {
+          // The message carries no question text; the task list does.
+          void loadTasks(msg.projectSlug);
         }
       },
       step: (event) => {
@@ -144,7 +150,8 @@ export function useFactoryData(project: string | undefined): FactoryData {
     return stop;
   }, [project, loadAll, loadRuns, loadTasks, loadProjects]);
 
-  return { state, error };
+  const refreshTasks = useCallback((slug: string): void => void loadTasks(slug), [loadTasks]);
+  return { state, error, refreshTasks };
 }
 
 /** The current time, refreshed every `intervalMs`, so elapsed times of active runs tick. */

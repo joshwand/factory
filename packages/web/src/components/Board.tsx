@@ -101,7 +101,7 @@ function ProjectSection(props: { project: ProjectInfo; tasks: TaskItem[] | undef
 }
 
 /** The landing page: the Needs you strip, then a kanban lane for every project (or the filtered one). */
-export function Board(props: { state: DataState; project: string | undefined; sort?: SortMode }) {
+export function Board(props: { state: DataState; project: string | undefined; sort?: SortMode; onReplied?: (projectSlug: string) => void }) {
   const { state, project } = props;
   const sort = props.sort ?? DEFAULT_SORT;
   if (state.projects === null) return <p className="muted">Loading</p>;
@@ -114,7 +114,7 @@ export function Board(props: { state: DataState; project: string | undefined; so
       <div className="board-header">
         <SortControl project={project} sort={sort} />
       </div>
-      <NeedsYou items={needsYou(shownTasks)} />
+      <NeedsYou items={needsYou(shownTasks)} onReplied={props.onReplied} />
       {shown.map((p) => (
         <ProjectSection key={p.slug} project={p} tasks={state.tasks[p.slug]} sort={sort} />
       ))}

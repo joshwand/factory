@@ -183,6 +183,13 @@ describe("run summary openQuestion", () => {
     expect((await get(`/api/runs/${runId}`)).json.run.openQuestion).toBe(true);
     expect((await get(`/api/runs`)).json.runs[0].openQuestion).toBe(true);
   });
+
+  it("lists the open questions with their text, and none when the run waits on review", async () => {
+    expect((await get(`/api/runs/${runId}`)).json.run.openQuestions).toEqual([]);
+    const step = store.createStep({ runId, role: "verify", state: "asked" });
+    const question = store.addQuestion({ runId, stepId: step.id, question: "Which database?" });
+    expect((await get(`/api/runs`)).json.runs[0].openQuestions).toEqual([{ id: question.id, question: "Which database?" }]);
+  });
 });
 
 describe("run summary for a plan waiting for approval", () => {

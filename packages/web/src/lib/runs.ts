@@ -80,3 +80,30 @@ export function stateLabel(run: string | { state: string; queuePosition?: number
   if (typeof run !== "string" && state === "queued" && typeof run.queuePosition === "number") return `${state} (#${run.queuePosition})`;
   return STATE_LABELS[state] ?? state;
 }
+
+/** What a run waits on: an answer to an agent question, a review, an unblock, plan approval, or nothing. */
+export type WaitingOn = "question" | "review" | "unblock" | "plan" | "nothing";
+
+/** Run state of a blocked run. */
+export const BLOCKED_RUN_STATE = "blocked";
+
+/** Says what a run waits on. An `awaiting-human` run waits on a question while one is open and on review otherwise; the reply box and the review actions use this so they are never shown together. */
+export function waitingOn(run: { state: string; openQuestion?: boolean }): WaitingOn {
+  if (run.state === BLOCKED_RUN_STATE) return "unblock";
+  if (run.state === AWAITING_PLAN_STATE) return "plan";
+  if (run.state === AWAITING_HUMAN_STATE) return run.openQuestion === true ? "question" : "review";
+  return "nothing";
+}
+
+/**
+ * True when the abort of a run with live work is offered: the run is open and is not blocked (its own buttons),
+ * waiting for plan approval (the plan buttons) or merging (the engine refuses to abort a merge).
+ * Mirrors LIVE_ABORT_RUN_STATES in packages/core/src/engine/constants.ts.
+ */
+export const canAbortLive = (run: { state: string }): boolean =>
+  isActive(run.state) && run.state !== BLOCKED_RUN_STATE && run.state !== AWAITING_PLAN_STATE && run.state !== MERGING_STATE;
+
+/** Error codes of a refused send back (packages/core/src/engine/constants.ts, SEND_BACK_ERROR_CODE). */
+export const SEND_BACK_NOT_SENDABLE_CODE = "not-sendable";
+export const SEND_BACK_OPEN_QUESTION_CODE = "open-question";
+export const SEND_BACK_EMPTY_COMMENT_CODE = "empty-comment";
