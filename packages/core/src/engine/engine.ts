@@ -2747,9 +2747,13 @@ export class RunEngine {
       store.replaceEvidenceResults(runId, results);
       const fixRounds = this.automaticFixRounds(run);
       const finalReview = this.roundReview(runId, run.round);
-      const review: ReviewStanding | undefined = finalReview && { blocking: finalReview.blocking, markdown: finalReview.review, fixRounds };
+      const review: ReviewStanding | undefined =
+        finalReview && { blocking: finalReview.blocking, markdown: finalReview.review, problems: finalReview.problems, decisions: finalReview.decisions, fixRounds };
       const markdownInput = {
         task,
+        runId,
+        projectSlug: project.slug,
+        diffStat: captured.diffStat,
         branch: run.branch,
         baseSha: run.baseSha,
         gitLog: captured.gitLog,

@@ -27,6 +27,7 @@ export const reviewProblemSchema = z.object({
   actual: z.string().min(1).describe("What the run did or showed"),
   comments: z.string().describe("Only when it adds something, including where you disagree with the verify report or the evidence shows verify was wrong; otherwise empty"),
   proposedFix: z.string().min(1).describe("What would resolve it"),
+  checkAfterMerge: z.string().optional().describe("Only when the requirement can be checked only after the change is merged: what to check, and when or where it becomes checkable. Leave out otherwise"),
 });
 export type ReviewProblem = z.infer<typeof reviewProblemSchema>;
 
@@ -67,7 +68,7 @@ export const REVIEW_JOBS_INSTRUCTION = [
 
 export const REVIEW_REPORT_INSTRUCTION = [
   "Finish with the structured result:",
-  `- \`problems\`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (${PROBLEM_GROUPS.join("; ")}), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it.`,
+  `- \`problems\`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (${PROBLEM_GROUPS.join("; ")}), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it. Add \`checkAfterMerge\` (what to check, and when or where) only for a requirement that can be checked only after merge.`,
   `- \`decisions\`: the choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for (use "${NOT_ASKED_FOR}" as the requirement then). Each has a severity, a requirement and one line of context. Leave out plain bugs, which are problems, and unchanged behavior.`,
   "- `review`: markdown with a heading for each of the five jobs above, complete on its own: it repeats every problem from the problems list in full, because the fix step, the next round's reviewer and the evidence notes read only this field. State each disagreement with the verify report.",
   "- `blocking`: true when anything in the review blocks merging: an unmet criterion, a broken rule, a bug, an unrequested change that must come out; false otherwise.",

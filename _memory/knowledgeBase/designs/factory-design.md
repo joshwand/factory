@@ -669,7 +669,24 @@ prompt no longer asks for a verdict per criterion and asks the reviewer to state
 disagreement with the verify report in that problem's comments. `review` (markdown),
 `blocking` and `summary` stay, since the fix loop and notes read them; both new arrays
 default to empty so reports stored earlier still parse. Merging verify and review output
-into the page is a later task.
+into the page is TASK-82.5, below.
+
+Built (TASK-82.5): the evidence step writes evidence.md in the order of
+`evidence-presentation.md`. Review's problems pass through; verify results, the
+walkthrough and the base-test comparison produce further problems, which fold into the
+review problem naming the same requirement (the more serious severity and group win).
+A pass with no accepted proof, a qualified pass, a pass by method none, a flaky or
+unreported result, a wholly unobserved walkthrough scenario (red for the first scenario,
+the main flow, yellow for later ones) and failures not compared with base are 🟡 under
+Unobserved or weakly checked. Where verify reported a pass and review found a bug or gap
+on the same requirement, the problem's Comments say so without naming an agent. A
+requirement that can only be checked after merge is flagged by the optional
+`checkAfterMerge` field (verify entry or review problem) and becomes a 🟡 problem and a
+Check after merge line. Not yet built: comparing the method with the one the approved
+plan names (factory does not parse the plan's `### Expected methods`; Coverage marks only
+a pass by method none or a qualified pass as weak), and one Coverage row for the plan's
+edge cases (each reported check has its own row). The web app's view of the page is
+TASK-82.6 and follow-up tasks on Approve are TASK-82.7.
 
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and

@@ -138,6 +138,8 @@ describe("renderEvidenceMarkdown", () => {
   it("escapes table cells and encodes link targets", () => {
     const md = renderEvidenceMarkdown({
       task: { id: "TASK-1", title: "t" },
+      runId: 7,
+      projectSlug: "proj",
       branch: "b",
       baseSha: "abc",
       gitLog: "",
@@ -153,6 +155,8 @@ describe("renderEvidenceMarkdown", () => {
   const render = (overrides: Record<string, unknown>) =>
     renderEvidenceMarkdown({
       task: { id: "TASK-1", title: "t" },
+      runId: 7,
+      projectSlug: "proj",
       branch: "b",
       baseSha: "abc",
       gitLog: "",
@@ -177,9 +181,10 @@ describe("renderEvidenceMarkdown", () => {
     const md = render({
       results: [{ kind: "check", number: null, name: "/Users/x\n| [evil](http://e)", text: "n", result: "fail", artifacts: [], note: "" }],
     });
-    const row = md.split("\n").find((l) => l.includes("/Users/x"))!;
-    expect(row).toContain("\\| \\[evil\\]");
-    expect(row.startsWith("| check")).toBe(true);
+    const rows = md.split("\n").filter((l) => l.includes("/Users/x"));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) expect(row).toContain("\\| \\[evil\\]");
+    expect(rows.some((l) => l.startsWith("| check"))).toBe(true);
   });
 
   it("says the report was invalid, not that verify has not run", () => {
@@ -210,7 +215,7 @@ describe("renderEvidenceMarkdown", () => {
         { kind: "ac", number: 1, text: "t", result: "pass", artifacts: [], note: "saw `HELLO WORLD` and `a|b`\n| extra | cells | <b>x</b>" },
       ],
     });
-    const row = md.split("\n").find((l) => l.startsWith("| AC 1"))!;
+    const row = md.split("\n").find((l) => l.startsWith("| AC 1") && l.includes("HELLO"))!;
     expect(row).toContain("`HELLO WORLD`");
     expect(row).not.toContain("\\`");
     expect(row).toContain("`a\\|b`");

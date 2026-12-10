@@ -15,6 +15,10 @@ const methodSchema = z
   .describe("observed (watched in the real app), test (a test assertion cited), read (code or diff read), none");
 const proofSchema = z.string().describe("The proof quoted, not only linked: the test name and assertion, the diff lines, the log lines or the frame caption. Empty when there is none");
 const noteSchema = z.string().describe("What was checked and what was seen");
+const checkAfterMergeSchema = z
+  .string()
+  .optional()
+  .describe("Only when this can be checked only after the change is merged: what to check, and when or where it becomes checkable. Leave out otherwise");
 
 /** A cited stretch of the run's diff. */
 const diffHunkSchema = z.object({
@@ -81,6 +85,7 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
             artifacts,
             diffHunks: diffHunks.optional(),
             note: noteSchema,
+            checkAfterMerge: checkAfterMergeSchema,
           })
           .refine((e) => !needsQualifier(e), QUALIFIER_MESSAGE),
       )
@@ -97,6 +102,7 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
             artifacts,
             diffHunks: diffHunks.optional(),
             note: noteSchema,
+            checkAfterMerge: checkAfterMergeSchema,
           })
           .refine((e) => !needsQualifier(e), QUALIFIER_MESSAGE),
       )

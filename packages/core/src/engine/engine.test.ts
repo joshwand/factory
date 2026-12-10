@@ -1460,9 +1460,10 @@ describe("evidence step", () => {
 
     const dir = evidenceDirOf(run);
     const md = await readFile(join(dir, "evidence.md"), "utf8");
-    expect(md).toContain("# Evidence for TASK-80: Title TASK-80");
-    expect(md).toContain(`Branch: factory/TASK-80-r1`);
-    expect(md).toContain(`Base commit: ${finished!.baseSha}`);
+    expect(md).toContain("# TASK-80: Title TASK-80");
+    expect(md).toContain(`Run ${run.id} · `);
+    expect(md).toContain("branch `factory/TASK-80-r1`");
+    expect(md).toContain(`- Base commit: ${finished!.baseSha}`);
     expect(md).toContain("work done");
     expect(md).toContain(WRITE_UP);
     expect(md).toContain("[tests/out.log](tests/out.log)");
@@ -1931,9 +1932,10 @@ describe("evidence step", () => {
     expect(text).not.toContain("/Users/x");
     expect(text).not.toContain("injected");
     const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
-    expect(md.split("\n").filter((l) => l.includes("/Users/x"))).toHaveLength(1);
-    const checkRow = md.split("\n").find((l) => l.includes("/Users/x"))!;
-    expect(checkRow.split("/Users/x")).toHaveLength(2);
+    const named = md.split("\n").filter((l) => l.includes("/Users/x"));
+    expect(named.length).toBeGreaterThan(0);
+    for (const line of named) expect(line).toContain("/Users/x/secret # injected heading");
+    expect(named.some((l) => l.startsWith("| check"))).toBe(true);
     expect(md).not.toMatch(/^# injected heading/m);
   });
 
