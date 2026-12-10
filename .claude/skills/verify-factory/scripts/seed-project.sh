@@ -8,7 +8,7 @@ if [ $# -ne 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
 usage: seed-project.sh <new-project-dir>
 
 Creates <new-project-dir> (must not exist) as a git repo on main with Backlog.md statuses $VF_STATUSES,
-factory.yml (models $VF_AGENT_MODEL, per-run cap \$$VF_PER_RUN_USD) and six seed tasks, one per column.
+factory.yml (models $VF_AGENT_MODEL and review $VF_REVIEW_MODEL, $VF_PER_STEP_TURNS turns per step, per-run cap \$$VF_PER_RUN_USD) and six seed tasks, one per column.
 No seed task is assigned to @factory, so no agent run starts. launch.sh calls this; it does not register
 the project or start anything.
 USAGE

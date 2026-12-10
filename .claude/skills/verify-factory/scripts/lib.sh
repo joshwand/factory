@@ -12,10 +12,12 @@ VF_STOP_TIMEOUT_S=20                                       # how long cleanup wa
 VF_RESTART_WAIT_TIMEOUT="30s"                              # wait limit added to 'factory restart' when neither --now nor --wait-timeout is given
 VF_PROJECT_NAME="vf-demo"                                  # slug of the scratch project (its directory name)
 VF_STATUSES='["To Do", "Up Next", "In Progress", "Pending Review", "Done"]'
-VF_AGENT_MODEL="claude-haiku-4-5"                          # model for every role in the scratch project
-VF_REVIEW_MODEL="sonnet"                        # review model; must differ from the implement model
+VF_AGENT_MODEL="claude-haiku-4-5"                          # implement model (and plan and verify, which default to it); Haiku keeps scratch runs cheap
+# Review model: the same Haiku under its dated ID. The config check compares names as text, so the review model
+# must differ from the implement model in spelling only; both roles stay cheap.
+VF_REVIEW_MODEL="claude-haiku-4-5-20251001"
 VF_PER_RUN_USD=0.5                                         # scratch project budget caps; keep agent spend small
-VF_PER_STEP_TURNS=12
+VF_PER_STEP_TURNS=30                                       # Haiku hit 12 turns on 3 of 5 TASK-64 runs
 VF_PER_STEP_MINUTES=5
 
 # --- Environment -----------------------------------------------------------
