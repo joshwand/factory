@@ -41,6 +41,9 @@ class FileBacklog {
   finalSummary: string | null = null;
   comments: string[] = [];
   statusCalls: string[] = [];
+  labels: string[] = [];
+  /** Labels the first read reports instead of the current ones, as a read made before a label write would. */
+  staleFirstRead: string[] | undefined;
   readable = true;
   /** Path the task reports for its file; a path outside the checkout makes the close commit impossible. */
   taskPath = TASK_FILE;
@@ -55,17 +58,19 @@ class FileBacklog {
     await mkdir(dirname(file), { recursive: true });
     await writeFile(
       file,
-      JSON.stringify({ status: this.status, ac: this.acceptanceCriteria, dod: this.definitionOfDone, summary: this.finalSummary, comments: this.comments }, null, 1),
+      JSON.stringify({ status: this.status, ac: this.acceptanceCriteria, dod: this.definitionOfDone, summary: this.finalSummary, comments: this.comments, labels: this.labels }, null, 1),
     );
   }
   async getTask(taskId: string) {
     if (!this.readable) throw new Error("task file is missing");
+    const labels = this.staleFirstRead ?? this.labels;
+    this.staleFirstRead = undefined;
     return {
       id: taskId,
       title: TASK_TITLE,
       status: this.status,
       assignees: [],
-      labels: [],
+      labels: [...labels],
       dependencies: [],
       path: this.taskPath,
       comments: [],
@@ -82,6 +87,11 @@ class FileBacklog {
   }
   async addComment(_taskId: string, text: string) {
     this.comments.push(text);
+    await this.persist();
+    return { status: "applied" } as const;
+  }
+  async setLabels(_taskId: string, labels: { add: readonly string[]; remove: readonly string[] }) {
+    this.labels = [...this.labels.filter((l) => !labels.remove.includes(l)), ...labels.add];
     await this.persist();
     return { status: "applied" } as const;
   }
@@ -368,6 +378,33 @@ describe("merge step: the close commit (TASK-64 AC6)", () => {
     expect(status).toContain("?? notes.txt");
     expect(await readFile(join(repo, "README.md"), "utf8")).toContain("my edit");
     expect(JSON.parse(await runGit(repo, "show", `${output.closeSha}:${TASK_FILE}`)).status).toBe(TEST_STATUSES.done);
+  });
+});
+
+describe("merge step: the run label at close-out", () => {
+  it("removes the factory label, and only that one, before the close commit", async () => {
+    const run = await awaitingRun();
+    backlog.labels = ["keep-me", "factory:merging", "no-feature-branch"];
+    await backlog.persist();
+    await approveAndWait(run);
+    const output = mergeOutput(run.id);
+    if (output.status !== "merged") throw new Error("expected merged");
+    const committed = JSON.parse(await runGit(repo, "show", `${output.closeSha}:${TASK_FILE}`));
+    expect(committed.labels).toEqual(["keep-me", "no-feature-branch"]);
+  });
+});
+
+describe("merge step: the run label when the merge-start read is stale", () => {
+  it("removes the label the task has at close-out, not the one it had when the merge started", async () => {
+    const run = await awaitingRun();
+    backlog.labels = ["keep-me", "factory:merging"];
+    backlog.staleFirstRead = ["keep-me", "factory:awaiting-human"];
+    await backlog.persist();
+    await approveAndWait(run);
+    const output = mergeOutput(run.id);
+    if (output.status !== "merged") throw new Error("expected merged");
+    const committed = JSON.parse(await runGit(repo, "show", `${output.closeSha}:${TASK_FILE}`));
+    expect(committed.labels).toEqual(["keep-me"]);
   });
 });
 

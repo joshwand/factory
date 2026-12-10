@@ -24,6 +24,15 @@ export const RUN_STATE = {
   done: "done",
 } as const;
 
+/** Run states that end a run; the task carries no run label once its run is in one of them. */
+export const RUN_LABEL_TERMINAL_STATES: readonly string[] = [RUN_STATE.done, RUN_STATE.aborted];
+
+/** Prefix of the task label that names the state of the task's open run, such as `factory:plan`. */
+export const RUN_LABEL_PREFIX = "factory:";
+
+/** How long a run label write waits for the backlog CLI to read a task before giving up. */
+export const RUN_LABEL_READ_TIMEOUT_MS = 10_000;
+
 /** Run states the engine resumes after a restart (the run was mid-flight). */
 export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.claimed,

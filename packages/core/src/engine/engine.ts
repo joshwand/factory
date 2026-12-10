@@ -118,6 +118,8 @@ import {
   RUN_ABORTED_EVENT,
   RUN_REPLIED_EVENT,
   RUN_RETRIED_EVENT,
+  RUN_LABEL_PREFIX,
+  RUN_LABEL_READ_TIMEOUT_MS,
   RUN_STATE,
   RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
@@ -220,7 +222,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary" | "setLabels"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -2465,6 +2467,12 @@ export class RunEngine {
           COMMENT_AUTHOR,
         ),
       );
+      await attempt("clearing the run label", async () => {
+        // Read again: the label changes while the run merges, so the read made at the start of the merge can be stale.
+        const current = await ctx.backlog.getTask(run.taskId, { timeoutMs: RUN_LABEL_READ_TIMEOUT_MS });
+        const runLabels = current.labels.filter((label) => label.startsWith(RUN_LABEL_PREFIX));
+        return ctx.backlog.setLabels(run.taskId, { add: [], remove: runLabels });
+      });
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));
       }
