@@ -157,6 +157,7 @@ export const CLASS_REPLY_SLOT = "problem-reply-slot";
 export const CLASS_FRAME = "walkthrough-frame";
 export const CLASS_NOT_OBSERVED = "not-observed";
 export const CLASS_CAPTION_MERGED = "caption-merged";
+export const CLASS_FRAME_CAPTION = "frame-caption";
 
 function severityAtStart(text: string): Severity | undefined {
   return SEVERITIES.find((s) => text.startsWith(s.dot));
@@ -181,7 +182,7 @@ function wrapLeadingDot(el: Element): Severity | undefined {
 
 /** The elements after a level-2 heading with this text, up to the next level-2 heading. */
 function sectionAfter(root: ParentNode, heading: string): Element[] {
-  const start = [...root.querySelectorAll("h2")].find((h) => h.textContent?.trim() === heading);
+  const start = [...root.children].find((h) => h.tagName === "H2" && h.textContent?.trim() === heading);
   if (start === undefined) return [];
   const out: Element[] = [];
   for (let el = start.nextElementSibling; el !== null && el.tagName !== "H2"; el = el.nextElementSibling) out.push(el);
@@ -225,9 +226,9 @@ function presentDecisions(root: ParentNode): void {
 }
 
 function presentScorecard(root: ParentNode): void {
-  const table = root.querySelector("table");
-  const firstHeading = root.querySelector("h2");
-  if (table === null || (firstHeading !== null && firstHeading.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+  const table = [...root.children].find((el) => el.tagName === "TABLE");
+  const firstHeading = [...root.children].find((el) => el.tagName === "H2");
+  if (table === undefined || (firstHeading !== undefined && firstHeading.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
   for (const cell of table.querySelectorAll("tbody td")) wrapLeadingDot(cell);
 }
 
@@ -287,10 +288,27 @@ function presentWalkthrough(root: ParentNode, runId: number, doc: Document): voi
     if (frameIndex < 0) continue;
     const captionIndex = headers.indexOf(CAPTION_COLUMN);
     for (const row of table.querySelectorAll("tbody tr")) presentFrameRow(row, frameIndex, captionIndex, runId, doc);
-    if (captionIndex >= 0 && table.querySelector(`td.${CLASS_CAPTION_MERGED}`) !== null) {
-      table.querySelectorAll("thead th")[captionIndex]?.classList.add(CLASS_CAPTION_MERGED);
-    }
+    if (captionIndex >= 0 && table.querySelector(`td.${CLASS_CAPTION_MERGED}`) !== null) mergeCaptionColumn(table, frameIndex, captionIndex, doc);
   }
+}
+
+/** Hides the Caption column; rows that did not become figures keep their caption text under their frame cell. */
+function mergeCaptionColumn(table: Element, frameIndex: number, captionIndex: number, doc: Document): void {
+  for (const row of table.querySelectorAll("tbody tr")) {
+    const cells = row.querySelectorAll(":scope > td");
+    const frameCell = cells[frameIndex];
+    const caption = cells[captionIndex];
+    if (frameCell === undefined || caption === undefined || caption.classList.contains(CLASS_CAPTION_MERGED)) continue;
+    const text = caption.textContent?.trim() ?? "";
+    if (text !== "" && text !== "-") {
+      const note = doc.createElement("div");
+      note.className = CLASS_FRAME_CAPTION;
+      note.textContent = text;
+      frameCell.append(note);
+    }
+    caption.classList.add(CLASS_CAPTION_MERGED);
+  }
+  table.querySelectorAll("thead th")[captionIndex]?.classList.add(CLASS_CAPTION_MERGED);
 }
 
 /**
