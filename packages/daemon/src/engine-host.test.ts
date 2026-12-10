@@ -6,11 +6,13 @@ import {
   OPERATOR_QUESTION_SERVER,
   OPERATOR_QUESTION_TOOL,
   REPLY_ERROR_CODE,
+  RUN_STATE,
   ReplyError,
   type SessionResult,
   type SessionRunInput,
   type SessionRunner,
   resolveBacklogExecutable,
+  type Run,
   type Store,
 } from "@factory/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -80,7 +82,7 @@ class FakeRunner implements SessionRunner {
 }
 
 /** Run states a waiting test treats as a dead end: the run will not move on by itself. */
-const DEAD_END_RUN_STATES: readonly string[] = ["blocked", "failed"];
+const DEAD_END_RUN_STATES: readonly string[] = [RUN_STATE.blocked, RUN_STATE.aborted];
 
 /** Stores of the daemons the current test started; waitFor watches their runs. */
 const watchedStores: Store[] = [];
@@ -104,12 +106,18 @@ interface WaitForOptions {
   allowStates?: readonly string[];
 }
 
+/** Why a dead-end run stopped: the abort decision's comment for an aborted run, else the run's outcome. */
+function deadEndReason(store: Store, r: Run): string {
+  const abort = r.state === RUN_STATE.aborted ? store.listDecisions(r.id).findLast((d) => d.kind === "abort") : undefined;
+  return abort?.comment ?? r.outcome ?? "no reason recorded";
+}
+
 /** Describes the first watched run in a dead-end state that the caller did not allow, or undefined when there is none. */
 function findDeadEndRun(allowStates: readonly string[]): string | undefined {
   for (const store of watchedStores) {
     for (const r of store.listRuns({})) {
       if (DEAD_END_RUN_STATES.includes(r.state) && !allowStates.includes(r.state)) {
-        return `run ${r.id} (${r.taskId}) is ${r.state}: ${r.outcome ?? "no reason recorded"}`;
+        return `run ${r.id} (${r.taskId}) is ${r.state}: ${deadEndReason(store, r)}`;
       }
     }
   }
@@ -498,13 +506,54 @@ describe("human decisions through the HTTP API on a scratch repo", () => {
       }
     }, TEST_TIMEOUT_MS);
 
+    it("fails within seconds, naming the run, aborted and the abort reason, when the run is aborted", async () => {
+      const runner = new ScriptedRunner();
+      let markStarted: () => void = () => {};
+      const started = new Promise<void>((resolve) => (markStarted = resolve));
+      runner.implement = (input) =>
+        new Promise<SessionResult>((resolve) => {
+          markStarted();
+          input.signal!.addEventListener("abort", () => resolve({ ...okResult, exitSubtype: "factory_aborted", isError: true, error: "aborted" }));
+        });
+      const { daemon, runId } = await start(runner);
+      try {
+        await post(daemon, `/api/runs/${runId}/approve-plan`);
+        await started;
+        const waiting = waitFor(stateIs(daemon, runId, "awaiting-human")).then(
+          () => undefined,
+          (e: Error) => e,
+        );
+        const startedAt = Date.now();
+        await post(daemon, `/api/runs/${runId}/abort`);
+        const error = await waiting;
+        expect(error).toBeDefined();
+        expect(Date.now() - startedAt).toBeLessThan(FAST_FAIL_MS);
+        expect(error!.message).toContain(`run ${runId}`);
+        expect(error!.message).toContain("aborted");
+        expect(error!.message).toContain("aborted by web");
+      } finally {
+        await daemon.shutdown();
+      }
+    }, TEST_TIMEOUT_MS);
+
+    it("lets a test that expects the abort wait for it", async () => {
+      const { daemon, runId } = await start(new ScriptedRunner());
+      try {
+        await post(daemon, `/api/runs/${runId}/abort`);
+        await waitFor(stateIs(daemon, runId, "aborted"), { allowStates: [RUN_STATE.aborted] });
+        expect(daemon.store.getRun(runId)!.state).toBe("aborted");
+      } finally {
+        await daemon.shutdown();
+      }
+    }, TEST_TIMEOUT_MS);
+
     it("lets a test that expects the block wait for it", async () => {
       const runner = new ScriptedRunner();
       runner.implement = failingImplement;
       const { daemon, runId } = await start(runner);
       try {
         await post(daemon, `/api/runs/${runId}/approve-plan`);
-        await waitFor(stateIs(daemon, runId, "blocked"), { allowStates: ["blocked"] });
+        await waitFor(stateIs(daemon, runId, "blocked"), { allowStates: [RUN_STATE.blocked] });
         expect(daemon.store.getRun(runId)!.outcome).toContain(IMPLEMENT_ERROR);
       } finally {
         await daemon.shutdown();
