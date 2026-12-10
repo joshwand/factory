@@ -582,14 +582,10 @@ function narrativeLines(input: EvidenceMarkdownInput, prefix: string): string[] 
   ];
 }
 
-/**
- * The evidence.md the web app renders, in the order of evidence-presentation.md: header, scorecard, problems,
- * check after merge, decisions, walkthrough, coverage, then one collapsed block of narrative and factory facts.
- * Verify's and review's output is merged and never attributed. Links are relative to the evidence folder.
- */
-export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
-  const prefix = input.linkPrefix ?? "";
-  const page: PageInput = {
+type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison">;
+
+function pageInputOf(input: PageInputSource): PageInput {
+  return {
     report: input.report,
     verify: input.verify,
     review: input.review && { problems: input.review.problems ?? [], decisions: input.review.decisions ?? [] },
@@ -597,6 +593,21 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
     walkthrough: input.walkthrough ?? [],
     baseComparison: input.baseComparison,
   };
+}
+
+/** The lines the page's Check after merge section shows for this input; each becomes a follow-up task on merge. */
+export function checkAfterMergeLinesOf(input: PageInputSource): { requirements: string[]; check: string }[] {
+  return checkAfterMergeLines(buildProblems(pageInputOf(input)));
+}
+
+/**
+ * The evidence.md the web app renders, in the order of evidence-presentation.md: header, scorecard, problems,
+ * check after merge, decisions, walkthrough, coverage, then one collapsed block of narrative and factory facts.
+ * Verify's and review's output is merged and never attributed. Links are relative to the evidence folder.
+ */
+export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
+  const prefix = input.linkPrefix ?? "";
+  const page = pageInputOf(input);
   const problems = buildProblems(page);
   const decisions = mergeDecisions(input.report, page.review);
   const scorecard = computeScorecard(problems, decisions);

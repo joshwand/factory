@@ -111,6 +111,8 @@ import {
   mergeCommitMessage,
   mergeRefusedComment,
   mergedComment,
+  followUpTitle,
+  followUpDescription,
   mergedOutcome,
   type ApproveErrorCode,
   REPLY_ERROR_CODE,
@@ -161,6 +163,7 @@ import {
   captureFactoryFiles,
   formatEvidenceNotes,
   renderEvidenceMarkdown,
+  checkAfterMergeLinesOf,
   type ReviewStanding,
   trustedEvidenceFolder,
   writeEvidenceFile,
@@ -229,7 +232,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary" | "createTask"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -2613,6 +2616,7 @@ export class RunEngine {
       }
       store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closeWritten, payload: { runId: run.id } });
     }
+    const followUpPaths = await this.createFollowUps(run, ctx, problems);
     if (!task.path) {
       problems.push(`${run.taskId} has no file path to commit`);
       return null;
@@ -2627,7 +2631,7 @@ export class RunEngine {
       closeSha = await commitPaths({
         mainCheckout: ctx.path,
         baseBranch: ctx.config.baseBranch,
-        paths: [relative],
+        paths: [relative, ...followUpPaths],
         message: closeCommitMessage(run.taskId),
       });
     } catch (err) {
@@ -2636,6 +2640,52 @@ export class RunEngine {
     }
     store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closed, payload: { runId: run.id, closeSha } });
     return closeSha;
+  }
+
+  /**
+   * Creates one follow-up task for each Check after merge line the final round's evidence stored, linked to
+   * the run's task by a dependency. A line whose task an earlier attempt already created is skipped. Failures
+   * go into `problems`. Returns the new task files, relative to the main checkout, for the close commit.
+   */
+  private async createFollowUps(run: Run, ctx: EngineProject, problems: string[]): Promise<string[]> {
+    const { store } = this.options;
+    const stored = this.runEvents(run, ENGINE_EVENT.checkAfterMerge).find((e) => e.payload.round === run.round);
+    const lines = Array.isArray(stored?.payload.lines) ? (stored.payload.lines as { requirements: string[]; check: string }[]) : [];
+    const created = new Map<number, string>();
+    for (const e of this.runEvents(run, ENGINE_EVENT.followUpCreated)) {
+      if (typeof e.payload.index === "number" && typeof e.payload.taskId === "string") created.set(e.payload.index, e.payload.taskId);
+    }
+    const paths: string[] = [];
+    for (const [index, line] of lines.entries()) {
+      try {
+        let taskId = created.get(index);
+        if (taskId === undefined) {
+          taskId = (
+            await ctx.backlog.createTask({
+              title: followUpTitle(line.check),
+              description: followUpDescription(line, run.taskId, run.id),
+              dependsOn: [run.taskId],
+            })
+          ).id;
+          store.appendEvent({
+            projectId: run.projectId,
+            taskId: run.taskId,
+            kind: ENGINE_EVENT.followUpCreated,
+            payload: { runId: run.id, index, taskId },
+          });
+        }
+        const file = (await ctx.backlog.getTask(taskId)).path;
+        const relative = !file ? "" : path.isAbsolute(file) ? path.relative(ctx.path, file) : file;
+        if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+          problems.push(`the follow-up task ${taskId} has no file inside the main checkout to commit`);
+          continue;
+        }
+        paths.push(relative);
+      } catch (err) {
+        problems.push(`creating a follow-up task: ${describe(err)}`);
+      }
+    }
+    return paths;
   }
 
   /** What every finished implement and fix step of the run reported, oldest first; steps without a valid summary are skipped. */
@@ -2773,6 +2823,12 @@ export class RunEngine {
           results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
         }),
       );
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: ENGINE_EVENT.checkAfterMerge,
+        payload: { runId, round: run.round, lines: checkAfterMergeLinesOf({ ...markdownInput, results }) },
+      });
       if (run.round !== FIRST_ROUND) await this.writeBundleEvidence(runId, run, markdownInput, results, prefix);
       if (!this.evidenceNotesWritten(run)) {
         try {

@@ -687,7 +687,17 @@ after merge line per requirement. Requirements match across reports by id ("AC 5
 plan names (factory does not parse the plan's `### Expected methods`; Coverage marks only
 a pass by method none or a qualified pass as weak), and one Coverage row for the plan's
 edge cases (each reported check has its own row). The web app's view of the page is
-TASK-82.6 and follow-up tasks on Approve are TASK-82.7.
+TASK-82.6.
+
+Built (TASK-82.7): follow-up tasks for the Check after merge lines. The evidence step stores
+the lines as a `run.checkAfterMerge` event. They become tasks at merge close-out, after the
+merge succeeds and not inside `approveRun`, so a refused merge leaves no tasks behind and a
+second Approve cannot duplicate them. Each line makes one To Do task with no assignee (no agent
+run starts), titled `Check after merge: <check>`, linked to the run's task by a dependency.
+`--parent` is not used because it would turn the original task into a feature parent and change
+its merge target. A `run.followUpCreated` event per line keeps a restart from creating a task
+twice, and the new task files go in the `Close TASK-N` commit so the main checkout stays clean.
+A failed create is listed in the close-out problems and does not stop the run finishing.
 
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and

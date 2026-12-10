@@ -94,6 +94,10 @@ export const ENGINE_EVENT = {
   mergeTested: "run.mergeTested",
   /** The task's close-out writes (checked items, final summary, comment, done status) were all attempted, whether or not each succeeded; keeps a restart from repeating them. */
   closeWritten: "run.closeWritten",
+  /** The evidence step stored the round's Check after merge lines (possibly none); the payload has the run, the round and the lines. The merge close-out reads the newest one for the run's round. */
+  checkAfterMerge: "run.checkAfterMerge",
+  /** The merge close-out created the follow-up task for one Check after merge line; the payload has the run, the line's index and the new task id. Keeps a restart from creating it again. */
+  followUpCreated: "run.followUpCreated",
   /** The feature branch close-out ran (deleted, already gone, or kept with unmerged commits); the payload has the run and the outcome. Keeps a restart from repeating it. */
   featureBranchFinished: "run.featureBranchFinished",
   /** The close-out commit step finished; the payload has the commit (null when there was nothing to commit). */
@@ -589,6 +593,28 @@ export const mergeRefusedComment = (runId: number, reason: string, detail: strin
 /** Comment on the task when the run branch is merged. */
 export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean, targetBranch: string): string =>
   `executor: factory\nrun: ${runId}\nmerged: ${mergeSha}\nbranch: ${targetBranch}\nmerge-time tests: ${testsRan ? "passed" : "not run"}`;
+
+/** Start of the title of a follow-up task made from a Check after merge line. */
+export const FOLLOW_UP_TITLE_PREFIX = "Check after merge: ";
+/** Longest check text kept in a follow-up task's title; the description has the full text. */
+export const FOLLOW_UP_TITLE_CHECK_MAX = 80;
+/** Text used in a follow-up's description when its line names no requirement. */
+export const FOLLOW_UP_NO_REQUIREMENT = "(no requirement named)";
+
+/** Title of the follow-up task for a Check after merge line. */
+export const followUpTitle = (check: string): string => {
+  const flat = check.replace(/\s+/g, " ").trim();
+  return `${FOLLOW_UP_TITLE_PREFIX}${flat.length > FOLLOW_UP_TITLE_CHECK_MAX ? `${flat.slice(0, FOLLOW_UP_TITLE_CHECK_MAX - 1).trimEnd()}…` : flat}`;
+};
+
+/** Description of the follow-up task for a Check after merge line. */
+export const followUpDescription = (line: { requirements: readonly string[]; check: string }, taskId: string, runId: number): string =>
+  [
+    line.check,
+    "",
+    `Requirement: ${line.requirements.length > 0 ? line.requirements.join(", ") : FOLLOW_UP_NO_REQUIREMENT}`,
+    `Follow-up of ${taskId}, run ${runId}. This could not be checked before the merge.`,
+  ].join("\n");
 
 /** Run outcome text after a merge. */
 export const mergedOutcome = (mergeSha: string, problems: readonly string[]): string =>
