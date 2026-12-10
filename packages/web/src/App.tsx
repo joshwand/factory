@@ -5,10 +5,11 @@ import { RunsView } from "./components/RunsView.js";
 import { useEffect, useState } from "react";
 import { DEFAULT_SORT, type SortMode } from "./lib/kanban.js";
 import { type Route, routeProject } from "./lib/route.js";
+import { APP_TITLE, pageTitle } from "./lib/pageTitle.js";
 import { Link, useRoute } from "./lib/useRoute.js";
 import { useFactoryData, useNow } from "./lib/useFactoryData.js";
 
-export const APP_TITLE = "factory";
+export { APP_TITLE };
 const CLOCK_TICK_MS = 1000;
 
 function Page(props: { route: Route; data: ReturnType<typeof useFactoryData>; now: number }) {
@@ -40,6 +41,10 @@ export function App() {
   useEffect(() => {
     if (route.page === "board") setBoardSort(route.sort ?? DEFAULT_SORT);
   }, [route]);
+  const title = pageTitle(route, data.state);
+  useEffect(() => {
+    document.title = title;
+  }, [title]);
   const sortPart = boardSort === DEFAULT_SORT ? {} : { sort: boardSort };
   return (
     <div className="app">
