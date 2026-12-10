@@ -136,6 +136,7 @@ verify:
     start: "./dev-webui.sh --port {port}"
     url: "http://127.0.0.1:{port}"
     instructions: "Use the verify-studio skill."
+  liveCheckUsd: 2                # approved spend per verify session on live checks outside it, default 2
 steps:                           # per-step settings; MCP servers are found by name, see section 7
   implement: { mcp: { allow: [], deny: [] } }
   verify: { mcp: { allow: [chrome-devtools] } }
@@ -145,6 +146,15 @@ steps:                           # per-step settings; MCP servers are found by n
 `url` as is. An old `verify` written as a list of steps is rejected with a message that
 says so. In `steps.<role>.mcp`, `allow: ["*"]` means every discovered server and `deny`
 removes names from that; with no setting a step gets no MCP server besides factory's own.
+
+`verify.liveCheckUsd` is money the operator approves in advance for live checks that spend
+outside the verify session, such as agent runs in a scratch copy of the app. The amount
+applies to each verify session, fix rounds included. The plan and verify prompts state it:
+the planner gives each such check's expected cost and does not make checks depend on cost
+approval, and the verify agent estimates costs, keeps a running total, runs the checks and
+counts a check skipped for cost within the amount as a fail. Before going past the amount
+it calls `ask_operator`. The run budget (`budgets.perRunUsd`) does not count this spend,
+since it happens in other processes.
 
 `{port}` is a free port allocated per run, so a run's dev server does not collide
 with the user's own server or another run.

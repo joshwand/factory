@@ -143,6 +143,8 @@ Every script prints its usage with `--help`. Constants (port range, timeouts, mo
 
 A run starts when a task is in `Up Next` and assigned to `@factory`. The scratch project uses `claude-haiku-4-5` for every role, `perRunUsd: 0.5` and `perStepTurns: 12`. Seen on this repo: the `question` task reaches awaiting-human after about 30 s and $0.09; after the reply the run continues through implement and verify and had cost about $0.21 when it was torn down mid-verify. The cap stops a run at $0.50. The `blocked` task costs nothing because worktree setup fails before any agent starts. Tear the instance down as soon as the proof is captured to stop spend.
 
+This spend is approved in advance. Factory's plan and verify prompts state the project's `verify.liveCheckUsd` allowance (default $2 per verify session). One agent journey here costs at most $0.50 because of the scratch cap, so the default covers four. Do not skip an agent journey, or make it depend on approval, because it costs money. If a check would cost more than the allowance, ask the operator first.
+
 ## Unverified here
 
 The skill was proved on macOS with asdf Node and Python Playwright. A fresh machine needs `pnpm install`, the `backlog` CLI on PATH, `sqlite3`, `lsof`, `curl`, and `pip install playwright` plus `playwright install chromium`.

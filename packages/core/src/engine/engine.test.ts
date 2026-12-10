@@ -2026,6 +2026,7 @@ describe("verify step", () => {
     expect(input.prompt).toContain("## Definition of done\n1. Docs updated");
     expect(input.prompt).toContain("- check the thing");
     expect(input.prompt).toContain("+v1");
+    expect(input.prompt).toContain("The operator approves spending up to $2 in this verify session on live checks");
     expect(input.prompt).toContain(`The evidence folder is: ${evidenceOutputDir(home, run.id)}`);
 
     expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["plan", "worktree", "prepare", "claim", "base-sync", "implement", "sync", "verify", "review", "evidence"]);
@@ -2053,6 +2054,13 @@ describe("verify step", () => {
     expect(logged.some((l) => l.includes("verify session ended by factory after it returned its output"))).toBe(true);
     const note = backlog.notes.find((n) => n.text.startsWith("Verify session:"));
     expect(note?.text).toContain("The session was ended by factory after it returned its output");
+  });
+
+  it("states the project's verify.liveCheckUsd in the verify prompt", async () => {
+    queue("TASK-V9");
+    const runner = new FakeRunner(undefined, verifySession());
+    await engine(runner, { verify: { liveCheckUsd: 5 } }).processNext();
+    expect(runner.verifyInputs[0]!.prompt).toContain("The operator approves spending up to $5 in this verify session on live checks");
   });
 
   it("uses models.verify when set and falls back to the implement model otherwise", async () => {
@@ -3910,10 +3918,18 @@ describe("plan step", () => {
     expect(runner.planInputs[0]!.cwd).toBe(finished!.worktreePath);
     expect(runner.planInputs[0]!.tools).toEqual(["Read", "Grep", "Glob"]);
     expect(runner.planInputs[0]!.prompt).toContain("Plan TASK-P1");
+    expect(runner.planInputs[0]!.prompt).toContain("The operator approves spending up to $2 in each verify session on live checks");
     expect(backlog.statuses).toEqual([]);
     expect(backlog.comments).toEqual([
       { taskId: "TASK-P1", text: `executor: factory\nrun: ${run.id}\nplan: waiting for approval`, author: "factory" },
     ]);
+  });
+
+  it("states the project's verify.liveCheckUsd in the plan prompt", async () => {
+    queueUnclaimed("TASK-P9");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult());
+    await engine(runner, { verify: { liveCheckUsd: 5 } }).processNext();
+    expect(runner.planInputs[0]!.prompt).toContain("The operator approves spending up to $5 in each verify session on live checks");
   });
 
   it("is not picked up again while it waits for approval", async () => {

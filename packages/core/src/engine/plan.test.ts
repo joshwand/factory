@@ -93,7 +93,7 @@ describe("buildPlanPrompt", () => {
   };
 
   it("carries the task and asks for the verdict on the existing plan", () => {
-    const prompt = buildPlanPrompt(task as never);
+    const prompt = buildPlanPrompt(task as never, 2);
     expect(prompt).toContain("Plan TASK-1: Do it");
     expect(prompt).toContain("Make the thing");
     expect(prompt).toContain("1. It works");
@@ -105,7 +105,7 @@ describe("buildPlanPrompt", () => {
   });
 
   it("points the planner at the repo's verification skills and prefers a check in the running app", () => {
-    const prompt = buildPlanPrompt(task as never);
+    const prompt = buildPlanPrompt(task as never, 2);
     expect(prompt).toContain(PLAN_PROOF_INSTRUCTION);
     expect(PLAN_PROOF_INSTRUCTION).toContain("SKILL.md under .claude/skills");
     expect(PLAN_PROOF_INSTRUCTION).toContain("Strongly prefer at least one check that exercises the change in the running app");
@@ -113,9 +113,19 @@ describe("buildPlanPrompt", () => {
     expect(prompt.indexOf(PLAN_PROOF_INSTRUCTION)).toBeLessThan(prompt.indexOf("Finish with the structured result"));
   });
 
+  it("states the approved live-check spend and asks for checks without cost conditions", () => {
+    const prompt = buildPlanPrompt(task as never, 2);
+    expect(prompt).toContain("The operator approves spending up to $2 in each verify session on live checks");
+    expect(prompt).toContain("Nobody needs to ask for this spend.");
+    expect(prompt).toContain("do not write that a check depends on approval of its cost");
+    expect(prompt).toContain("Give the expected cost of each such check");
+    expect(prompt).toContain("add up to more than the allowance, say so in the verification plan");
+    expect(prompt.indexOf("The operator approves spending")).toBeLessThan(prompt.indexOf("Finish with the structured result"));
+  });
+
   it("shows the existing plan with earlier factory runs labelled", () => {
     const plan = mergeRunPlan("Human notes", 2, "earlier plan");
-    const prompt = buildPlanPrompt({ ...task, implementationPlan: plan } as never);
+    const prompt = buildPlanPrompt({ ...task, implementationPlan: plan } as never, 2);
     expect(prompt).toContain("## Existing implementation plan");
     expect(prompt).toContain("Human notes");
     expect(prompt).toContain("## Previous run 2: plan written by an earlier factory run");

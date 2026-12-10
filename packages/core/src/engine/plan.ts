@@ -5,7 +5,7 @@ import { z } from "zod";
 import { labelPreviousRunPlans } from "../backlog/plan.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { PLAN_VERDICT, planRevisionNote } from "./constants.js";
-import { ASK_OPERATOR_INSTRUCTION, VERIFICATION_SKILL_DIR } from "./prompt.js";
+import { ASK_OPERATOR_INSTRUCTION, VERIFICATION_SKILL_DIR, liveCheckSpendInstruction } from "./prompt.js";
 import { numberItems } from "./task-items.js";
 
 const NUL = "\0";
@@ -148,7 +148,7 @@ export const PLAN_REVISION_PREVIOUS_HEADING = "## Your previous plan";
  * The plan prompt: the task as the implementer will see it, its existing plan with earlier factory runs labelled,
  * and what to return. A revision adds the version the operator sent back and the comment on it.
  */
-export function buildPlanPrompt(task: TaskDetail, resumeNote?: string, revision?: PlanRevision): string {
+export function buildPlanPrompt(task: TaskDetail, liveCheckUsd: number, resumeNote?: string, revision?: PlanRevision): string {
   const lines = [`Plan ${task.id}: ${task.title}`, "", PLAN_JOBS_INSTRUCTION, ""];
   if (task.description) lines.push("## Description", task.description, "");
   const criteria = numberItems("ac", task.acceptanceCriteria);
@@ -178,6 +178,8 @@ export function buildPlanPrompt(task: TaskDetail, resumeNote?: string, revision?
     ASK_OPERATOR_INSTRUCTION,
     "",
     PLAN_PROOF_INSTRUCTION,
+    "",
+    liveCheckSpendInstruction(liveCheckUsd, "plan"),
     "",
     PLAN_OUTPUT_INSTRUCTION,
   );
