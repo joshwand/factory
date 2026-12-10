@@ -3,11 +3,11 @@ id: TASK-82.5
 title: >-
   Evidence step should assemble the new page: merge, scorecard and
   check-after-merge list
-status: In Progress
+status: Pending Review
 assignee:
   - '@factory'
 created_date: '2026-12-09T05:14:06Z'
-updated_date: '2026-12-10T05:04:16Z'
+updated_date: '2026-12-10T05:40:11Z'
 labels:
   - evidence
   - engine
@@ -134,6 +134,102 @@ Because this task changes a markdown renderer in core, the daemon check needs a 
 
 <!-- factory:end run 52 plan -->
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Session 1672840c-604e-48e2-92c2-f60b1a51596f:
+Changed: The evidence step now writes evidence.md in the new page order from merged verify and review output. Committed as b6ac42a on the task branch.
+
+- New module `engine/evidence-page.ts` with pure functions for severity, problem merging, scorecard, decisions and coverage rows.
+  - Review problems pass through. Verify results, walkthrough and base comparison add problems that fold into the review problem naming the same requirement (worse severity and most serious group win).
+  - Where verify reported pass and review found a bug or gap on the same requirement, Comments say so without naming an agent.
+  - Scorecard cells show worst severity, name the worst item and add ", +N more". The decisions cell reads like `🟡 2 · 🟢 5`.
+- `renderEvidenceMarkdown` rewritten: header, scorecard, Problems, Check after merge, Decisions, Walkthrough, Coverage, then one collapsed `<details>` block (write-up, test rerun, base comparison, review, steps and cost, Results table, captured files, Earlier rounds). Empty groups, the Problems heading and Check after merge are left out when empty. `evidence_results` rows and `formatEvidenceNotes` are unchanged.
+- New optional `checkAfterMerge` field on verify entries and review problems, with a prompt line each. A flagged item becomes a 🟡 Unobserved problem plus a Check after merge line.
+- `engine.ts` passes the review's problems and decisions, run id, project slug and diff stat. `captureFactoryFiles` returns `diffStat`. Page constants are in `constants.ts`. The build config excludes `__fixtures__`.
+- Run 37 fixture in `engine/__fixtures__/run-37/`, hand-built from the mockup because run 37's stored verify report has no method or proof and its stored review has no problems or decisions.
+- Docs: `systemArchitecture.md`, `repoStructure.md` and a new "Built (TASK-82.5)" paragraph in `factory-design.md` section 8.2. Section 9 needs no change. There is no AGENTS.md in this worktree, so nothing barred the memory edits.
+- Four old test assertions changed to the new layout: two in `engine.test.ts`, two in `evidence.test.ts`.
+
+**Departures from the plan:**
+- Method-versus-plan comparison is not built, because factory does not parse the plan's expected-methods list. Only a pass by method `none` or a qualified pass counts as weak.
+- Plan edge cases do not share one Coverage row. Each reported check has its own row.
+
+I did not touch `backlog/`. I started no background processes. The vitest processes still visible under `ps` belong to another worktree (TASK-74-r1).
+Verified: **Tests**
+- Narrow run: `pnpm --filter @factory/core exec vitest run src/engine/evidence src/engine/review src/engine/verify-report src/engine/base-tests` gave 6 files, 141 tests passed.
+- Full run after the final change: `pnpm -r test` passed in core (953 passed, 3 skipped), daemon (262) and web (274).
+- `pnpm -r typecheck` passes for core, daemon and web.
+- There is no lint script in the repo, so none was run.
+- The first full run had 2 failures, both in `engine.test.ts` and both assertions on the old page layout. I updated them and the rerun passed.
+
+**By acceptance criterion**
+- AC1 (page order): `evidence-page-render.test.ts` checks heading order, the clean-run case (no Problems or group headings), the one-problem case (only its group heading), and that Earlier rounds sit inside the collapsed block.
+- AC2 (scorecard): `evidence-page.test.ts` covers one item per cell, three items at one severity ("first, +2 more"), mixed severities, green cells and the decisions cell.
+- AC3 (check after merge): tests cover verify-flagged and review-flagged items, and the section is absent when nothing is flagged.
+- AC4 (disagreements): the Comments line reads "Verify reported pass for AC 5; review found a problem here.". Review's own comments pass through unchanged. A test confirms no agent is named outside the collapsed block. Code cannot tell which side is right in a disagreement, so the reverse case (review wrong, verify right) gets the same neutral line plus whatever the review's own comment says.
+- AC5 (run 37): the fixture test compares the rendered page with the mockup. Headings, scorecard dots, every problem's dot and title in each group, every decision, and every Coverage row's requirement and dot match. The one exception is AC 7's dot: yellow in the mockup, green on the page. The diff and an explanation of every difference are saved in the evidence folder.
+
+**Not verified**
+- The real-app check through a scratch factoryd was not run. It costs about $0.2 in agent spend, which the plan said needs approval, and the task says to leave live demos to the verify step. The 49 engine integration tests in `engine.test.ts` exercise `runEvidence` with a fake runner instead.
+- `evidence-results.test.ts` in the daemon and the web evidence tests ran only as part of the full `pnpm -r test`, and passed.
+Left: - Run the daemon check through the verify-factory skill (`launch.sh`, `doctor.sh`, `seed-agent-task.sh question`, `drive.py api` and `snap`, `cleanup.sh`). It needs approval for the agent spend. The web view shows the markdown unstyled until TASK-82.6.
+- Check that `<details>` survives the web app's HTML sanitizer in `packages/web/src/lib/evidence.ts`. I did not inspect its tag allowlist, so TASK-82.6 should confirm it.
+- Compare each result's method with the method the approved plan names, and give the plan's edge cases a shared Coverage row.
+- Add the run 37 diff and the differences note to the task notes. I could not write them there.
+Evidence: /Users/josh/.factory/runs/52/evidence/run37-rendered-page.md: the page rendered from the run 37 fixture
+/Users/josh/.factory/runs/52/evidence/run37-rendered-vs-mockup.diff: unified diff of that page against spikes/evidence-format/run-37-mockup.md
+/Users/josh/.factory/runs/52/evidence/run37-differences-explained.md: every difference in that diff explained, plus the definition of "equivalent"
+/Users/josh/.factory/runs/52/evidence/run37-rendered-headings.txt: `grep '^#'` of the rendered page, showing the page order
+/Users/josh/.factory/runs/52/evidence/narrow-tests.log: narrow vitest run (evidence, review, verify-report, base-tests), 141 passed
+/Users/josh/.factory/runs/52/evidence/full-test.log: `pnpm -r test` output, web 274, core 953, daemon 262 passed
+/Users/josh/.factory/runs/52/evidence/typecheck.log: `pnpm -r typecheck` output, all three packages done with no errors
+
+Review of run 52 by opus: blocks merging
+Page order, scorecard and the run 37 comparison look right, but two merge rules give wrong page content. Requirements whose text before the colon matches, such as two "Description: …" items, get matched to each other, which can put false "Verify reported pass" comments on the page and attach problems to the wrong Coverage rows. Review problems flagged check-after-merge keep their own severity and group instead of becoming yellow Unobserved items (acceptance criterion 3); the running-daemon check was also not done because the spend was not approved.
+
+Fix round 2 (review), session 1672840c-604e-48e2-92c2-f60b1a51596f:
+Changed: Round 2 fixes, committed as 40398a6.
+
+- **Requirement matching (finding 1):**
+  - `requirementKeys` in `evidence-page.ts` now gives "AC 5" or "DoD 1" for numbered items, with one key per number for names like "DoD 1 and 2". Anything else matches on its whole normalized text.
+  - "Description: a" and "Description: b" no longer match each other, so false disagreement comments and wrong Coverage rows are gone.
+  - A verify failure for DoD 2 now folds into a review problem named "DoD 1 and 2".
+  - The base-comparison problem is keyed to the real test-rerun check's name, and the special case in Coverage is removed.
+- **Check after merge from review (finding 2 and AC3):**
+  - A review problem with `checkAfterMerge` is now forced to yellow under Unobserved or weakly checked, whatever severity the review gave.
+  - The Check after merge list has one line per requirement.
+  - The design doc is updated to say so.
+- **Severity (finding 3):**
+  - Tests that fail only on this change are now a red problem under Wrong or missing (Correctness).
+  - Tests not compared with base stay yellow under Unobserved or weakly checked.
+  - A failing check is now red unless the base comparison explains it. The run 37 test-rerun row stays yellow because it is explained that way.
+- **Weak tests (finding 6):** the "names no agent" test now also rejects "verifier".
+- **New tests:** shared prefixes, "DoD 1 and 2", a red failing check, review-flagged check after merge, and new failures as red.
+
+**Not changed:**
+- Finding 4 (a merged problem keeps the review's title when verify raises its severity): minor, left as is.
+- Finding 5 (Coverage proof falls back to unlinked artifact paths): minor, left as is.
+- Method-versus-plan comparison and a shared edge-case Coverage row are still not built. The reviewer says the operator should agree to leaving them out.
+Verified: - `pnpm -r test`: core 956 passed (3 skipped), daemon 262, web 274.
+- `pnpm -r typecheck`: passes in all three packages.
+- There is no lint script in the repo.
+- The run 37 mockup comparison still passes unchanged (headings, scorecard dots, problem and decision titles, Coverage dots with only AC 7 differing).
+- The `evidence-page.test.ts` and render tests changed in this round passed in a targeted run before the full run (78 tests).
+Left: - The check in the running daemon is still not done. It needs approval for about $0.2 of agent spend, and the plan leaves it to the verify step.
+- The operator should confirm that skipping the plan-method comparison and the shared edge-case Coverage row is acceptable.
+Evidence: /Users/josh/.factory/runs/52/evidence/round-2/full-test.log: `pnpm -r test` after the fixes, web 274, core 956, daemon 262 passed
+/Users/josh/.factory/runs/52/evidence/round-2/typecheck.log: `pnpm -r typecheck` after the fixes, all three packages done with no errors
+
+Review of run 52 by opus: nothing blocks merging
+Both round-1 blocking findings are fixed and tested. Requirements now match on their id or their whole text, so ones that share a prefix stay apart, and review problems flagged check-after-merge are forced to yellow under Unobserved with one Check after merge line per requirement. What remains is minor (merged titles, slightly differing names failing to fold, weak run 37 text checks); the running-daemon check is still unrun because the spend was not approved.
+
+Evidence for run 52: 8 pass, 4 fail
+Failing: DoD 1, DoD 2, check 3, check 4
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-82.5?run=52
+<!-- SECTION:NOTES:END -->
 
 ## Comments
 
