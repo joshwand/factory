@@ -13,11 +13,12 @@ This directory is the maintained source for verifying the user-facing behavior o
 - Start each recipe from the baseline state unless its preconditions say otherwise. Agent runs change the project (new tasks, a factory branch, a worktree); after one, Cleanup and Launch again before the next recipe.
 - Prefer ARIA roles and accessible names, then the existing class names listed in `../SKILL.md`. The web app has no `data-testid` attributes.
 - Commands are literal. `S=.claude/skills/verify-factory/scripts`, run from the repo root.
+- Crop screenshots to the changed area with `Page.shot(label, focus=...)` or `drive.py snap ... --focus SELECTOR` (repeatable). The full page is saved beside it as `-full.png` and every shot logs error-banner, console and request health.
 - Save evidence to the evidence folder (`EVIDENCE_DIR` in the state file), never inside the scratch root.
 
 ## Proof and skip reporting
 
-- Capture the user action and the resulting state: screenshot plus ARIA snapshot for the screen, the API response behind it, and the side effect (Backlog task file, `state.db` row, git branch).
+- Capture the user action and the resulting state: the cropped screenshot of the changed area, its full-page `-full.png` companion and the ARIA snapshot for the screen, the API response behind it, and the side effect (Backlog task file, `state.db` row, git branch).
 - Record the feature file, the sub-feature ID and the entry point used with every artifact.
 - When a precondition is missing (for example no agent run), report the failure with the attempted command. Do not report a skipped entry point as verified through a different one.
 

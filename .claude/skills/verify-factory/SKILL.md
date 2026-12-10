@@ -69,10 +69,15 @@ $S/drive.py journey blocked-run            # after: $S/seed-agent-task.sh blocke
 $S/drive.py journey agent-question         # after: $S/seed-agent-task.sh question  (agent spend)
 $S/drive.py journey agent-question-cli
 $S/drive.py snap /p/vf-demo/t/TASK-5 task5 # sign in, open a path, save screenshot, ARIA snapshot and HTML
+$S/drive.py snap /p/vf-demo/t/TASK-5 t5 --focus ".task-header"   # same, cropped to the changed area (repeat --focus for several)
 $S/drive.py api /api/runs                  # authenticated API call; --method POST --json '{}' for writes
 ```
 
-Each step saves a full-page PNG and an ARIA snapshot, logs PASS or FAIL lines to `<journey>.log`, and exits 1 on the first failure.
+Each step saves a PNG and an ARIA snapshot, logs PASS or FAIL lines to `<journey>.log`, and exits 1 on the first failure.
+
+Crop to the changed area. A reviewer should find the change at a glance, so a shot of a local change passes `focus` (one Playwright locator or a list; on `snap`, `--focus SELECTOR`, repeatable) to `Page.shot`. The PNG is then cropped to the union of the focus elements plus 16 px of padding, and the whole page is saved next to it as `<stem>-full.png`. Choose locators that cover the changed region and nothing else; a locator that is missing or hidden fails the shot instead of falling back to the full page. Keep a shot full-page (no focus) when the whole page is the subject, such as sign-in and persistence checks and the first baseline view of a page.
+
+A crop cannot show a regression elsewhere on the page, so every shot (cropped or not) also logs page-wide health lines (`.error-banner` count, console errors, page errors, failed or 4xx/5xx requests) and fails on an unexpected `.error-banner`. Pass `allow_error_banner=True` (`snap --allow-error-banner`) when the banner is the expected result. The `-full.png` file and the ARIA snapshot (always the whole body) are the regression reference.
 
 Stable handles taken from `packages/web/src` (there are no `data-testid` attributes; use these):
 
@@ -99,7 +104,7 @@ To write a new journey, import the helpers from `drive.py` (`Run`, `Page`, `with
 Proof standards:
 
 - Exercise the real user path: the browser, the `factory` CLI or the HTTP API with the token. Do not write to `state.db`, call engine functions, or edit task files to fake a state the user could not reach.
-- Capture the action and the resulting state, not only the final screen: a screenshot before and after, the ARIA snapshot, and the API response that backs it.
+- Capture the action and the resulting state, not only the final screen: a screenshot before and after (cropped to the changed area, with its `-full.png` companion), the ARIA snapshot, and the API response that backs it. The evidence page features the cropped image and lists the full-page file as the regression reference.
 - Check the side effects next to the screen: Backlog task files (`<project>/backlog/tasks/*.md`), store rows (`sqlite3 -readonly <home>/state.db "select id, task_id, state from runs"`; tables are `runs`, `steps`, `questions`, `decisions`, `events`, `evidence_results`, `task_snapshots`), and git refs (`git -C <project> branch --list 'factory/*'`, `git -C <project> worktree list`).
 - A dry run or a seeded state proves only what you observed it do. Say which entry point you used; do not report a skipped entry point as covered by another.
 - If a journey's precondition is missing (for example no agent run available), report the failure and the missing precondition. Do not weaken the journey.
