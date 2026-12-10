@@ -15,7 +15,7 @@ function Page(props: { route: Route; data: ReturnType<typeof useFactoryData>; no
   const { route, data, now } = props;
   switch (route.page) {
     case "board":
-      return <Board state={data.state} project={route.project} sort={route.sort ?? DEFAULT_SORT} />;
+      return <Board state={data.state} project={route.project} sort={route.sort ?? DEFAULT_SORT} onReplied={data.refreshTasks} />;
     case "runs":
       return <RunsView runs={data.state.runs} project={route.project} now={now} />;
     case "task":

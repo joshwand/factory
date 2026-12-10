@@ -123,11 +123,26 @@ describe("PlanView", () => {
 describe("PlanActions", () => {
   it("offers Approve plan and Abort for a run awaiting plan approval, and nothing for other states", () => {
     mount(<PlanActions runId={7} state="awaiting-plan" />);
-    expect(labels()).toEqual(["Approve plan", "Abort"]);
+    expect(labels()).toEqual(["Approve plan", "Send back", "Abort"]);
     for (const state of ["awaiting-human", "blocked", "implement", "done"]) {
       act(() => root!.render(<PlanActions runId={7} state={state} />));
       expect(container.innerHTML).toBe("");
     }
+  });
+
+  it("Send back opens a comment box and posts {text} to send-back with a plan outcome", async () => {
+    const post = vi.fn<PostPlanAction>().mockResolvedValue(response);
+    mount(<PlanActions runId={7} state="awaiting-plan" post={post} />);
+    await click(button("Send back"));
+    const area = container.querySelector("textarea")!;
+    expect(button("Send").disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "Cover the error path");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button("Send"));
+    expect(post).toHaveBeenCalledExactlyOnceWith(7, "send-back", { text: "Cover the error path" });
+    expect(container.querySelector("[role=status]")!.textContent).toBe("Sent back. The plan is being revised.");
   });
 
   it("sends nothing on the first click; Confirm approve plan posts approve-plan and shows the outcome", async () => {
@@ -136,9 +151,9 @@ describe("PlanActions", () => {
     mount(<PlanActions runId={7} state="awaiting-plan" post={post} onDone={onDone} />);
     await click(button("Approve plan"));
     expect(post).not.toHaveBeenCalled();
-    expect(labels()).toEqual(["Confirm approve plan", "Cancel", "Abort"]);
+    expect(labels()).toEqual(["Confirm approve plan", "Cancel", "Send back", "Abort"]);
     await click(button("Cancel"));
-    expect(labels()).toEqual(["Approve plan", "Abort"]);
+    expect(labels()).toEqual(["Approve plan", "Send back", "Abort"]);
     await click(button("Approve plan"));
     await click(button("Confirm approve plan"));
     expect(post).toHaveBeenCalledExactlyOnceWith(7, "approve-plan");

@@ -128,7 +128,15 @@ rule as the run summary's `openQuestion`; run detail has `merge`
 (the latest merge step output) and run summaries have `openQuestion`. `factory approve <run-id>`
 posts to that route and waits for the outcome (`--no-wait`, `--wait-timeout`, default 2h; connection errors are retried for 60 s); the
 web app's `ApproveActions.tsx` shows Approve with a Confirm step on the task page and board card,
-the merging state (or that it waits for the current run) and the outcome. The diff route shows a merged
+the merging state (or that it waits for the current run) and the outcome. `ReviewActions.tsx` (TASK-20)
+adds Send back (a comment box, Ctrl or Cmd+Enter sends, posts `{text}` to `/send-back`) for a review-ready run
+and Abort with a confirm step for any open run except blocked, plan-waiting and merging ones (`canAbortLive` in
+`lib/runs.ts`, mirroring the engine's `LIVE_ABORT_RUN_STATES`); `PlanActions` has Send back too. `waitingOn`
+(`lib/runs.ts`) says whether a run waits on a question, review, unblock or plan, using the open-question flag, so the
+reply box and the review buttons never show together. Run summaries carry `openQuestions` (id and text, from
+`replyableQuestions`), so the Needs you strip (`NeedsYou.tsx`) shows the question and a `ReplyForm` and
+refetches that project's tasks after a reply; `useFactoryData` also refetches a project's tasks on a `run`
+message with state `awaiting-human`, because the message has no question text. The diff route shows a merged
 run whose branch was deleted from its merge commit's second parent.
 
 **Plan step** (TASK-71.1, decision-1): a run from the trigger starts as `queued` with no claim step. The

@@ -205,7 +205,7 @@ describe("DecisionHistory", () => {
   it("lists kind and comment", () => {
     const decisions: DecisionRecord[] = [{ id: 1, runId: 1, kind: "send_back", comment: "Fix the tests", at: 1_000_000 }];
     const html = renderToString(<DecisionHistory decisions={decisions} />);
-    expect(html).toContain("send_back");
+    expect(html).toContain("Sent back");
     expect(html).toContain("Fix the tests");
   });
 

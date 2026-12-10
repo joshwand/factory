@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, postRunAction, type RunAction } from "../lib/api.js";
+import { ApiError, type ResumeBody, type RunAction, type SendBackBody } from "../lib/api.js";
 import { APPROVE_PLAN_NOT_AWAITING_CODE, canApprovePlan } from "../lib/runs.js";
 import type { PlanDetail, RunResponse } from "../lib/types.js";
 import { CANCEL_LABEL } from "./ApproveActions.js";
 import { ABORT_LABEL, WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
+import { PLAN_SENT_BACK_MESSAGE, SendBackBox, postWithBody, reviewActionErrorMessage } from "./ReviewActions.js";
 
 export const PLAN_HEADING = "Plan to approve";
 export const IMPLEMENTATION_PLAN_HEADING = "Implementation plan";
@@ -32,10 +33,10 @@ export const NOT_AWAITING_PLAN_MESSAGE = "The run is no longer waiting for plan 
 /** The text shown for a failed plan action; branches on the server's error code, never on message text. */
 export function planActionErrorMessage(error: unknown): string {
   if (error instanceof ApiError && (error.code === APPROVE_PLAN_NOT_AWAITING_CODE || error.code === "not-blocked")) return NOT_AWAITING_PLAN_MESSAGE;
-  return actionErrorMessage(error);
+  return reviewActionErrorMessage(error);
 }
 
-export type PostPlanAction = (runId: number, action: RunAction) => Promise<RunResponse>;
+export type PostPlanAction = (runId: number, action: RunAction, body?: ResumeBody | SendBackBody) => Promise<RunResponse>;
 
 /**
  * Approve plan (with a Confirm step, as Approve has) and Abort for a run waiting for plan approval.
@@ -43,7 +44,7 @@ export type PostPlanAction = (runId: number, action: RunAction) => Promise<RunRe
  * Renders nothing for a run in any other state, unless an outcome is still on show.
  */
 export function PlanActions(props: { runId: number; state: string; post?: PostPlanAction; onDone?: (action: RunAction, response: RunResponse) => void }) {
-  const post = props.post ?? postRunAction;
+  const post = props.post ?? postWithBody;
   const [confirming, setConfirming] = useState(false);
   const [working, setWorking] = useState<RunAction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,19 +62,21 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
   }, [open]);
   if (!open && outcome === null) return null;
 
-  const run = async (action: RunAction): Promise<void> => {
-    if (working !== null) return;
+  const run = async (action: RunAction, body?: SendBackBody): Promise<boolean> => {
+    if (working !== null) return false;
     setWorking(action);
     setError(null);
     try {
-      const response = await post(props.runId, action);
+      const response = body === undefined ? await post(props.runId, action) : await post(props.runId, action, body);
       if (mounted.current) {
         setConfirming(false);
-        setOutcome(action === "abort" ? PLAN_ABORTED_MESSAGE : PLAN_APPROVED_MESSAGE);
+        setOutcome(action === "abort" ? PLAN_ABORTED_MESSAGE : action === "send-back" ? PLAN_SENT_BACK_MESSAGE : PLAN_APPROVED_MESSAGE);
       }
       props.onDone?.(action, response);
+      return true;
     } catch (err) {
       if (mounted.current) setError(planActionErrorMessage(err));
+      return false;
     } finally {
       if (mounted.current) setWorking(null);
     }
@@ -100,6 +103,11 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
             </button>{" "}
           </>
         )
+      ) : null}
+      {open ? (
+        <>
+          <SendBackBox runId={props.runId} disabled={busy} working={working === "send-back"} onSend={(text) => run("send-back", { text })} />{" "}
+        </>
       ) : null}
       {open ? (
         <button type="button" disabled={busy} onClick={() => void run("abort")} aria-describedby={error ? errorId : undefined}>

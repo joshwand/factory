@@ -4565,6 +4565,23 @@ describe("abort of a run with a live session", () => {
     expect(await eng.processNext()).toBeNull();
   });
 
+  it("keeps the run aborted when the scheduler loop runs again after the session ends", async () => {
+    const run = queueApproved("TASK-L5");
+    const { behavior, running } = hangingImplement();
+    const runner = new FakeRunner(behavior);
+    const eng = engine(runner);
+    eng.start();
+    await running;
+    await eng.abortRun(run.id, "web");
+    await eng.idle();
+    await new Promise((r) => setTimeout(r, 100));
+    await eng.idle();
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    expect(store.listSteps(run.id).filter((s) => s.role === "implement")).toHaveLength(1);
+    expect(runner.inputs).toHaveLength(1);
+    await eng.stop();
+  });
+
   it("retries a run with a live session: the session stops and a fresh run is queued", async () => {
     const run = queueApproved("TASK-L2");
     const { behavior, running } = hangingImplement();

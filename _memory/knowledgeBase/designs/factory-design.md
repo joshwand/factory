@@ -817,7 +817,9 @@ checked, so other pages open in the browser cannot trigger a merge.
   next restart.
 - **Live events**: `/api/events` sends one SSE message per committed store write,
   named `run`, `step` or `event`. Run and step messages carry the row summary the
-  UI shows, so it does not refetch; event messages use the store event id as the
+  UI shows, so it does not refetch, except that a `run` message with state
+  `awaiting-human` makes the board refetch that project's tasks, because the message
+  has no question text (TASK-20); event messages use the store event id as the
   SSE id.
 
 - **Multi-project**: every view spans all configured projects by default and can
@@ -841,9 +843,10 @@ checked, so other pages open in the browser cannot trigger a merge.
   prove, and open full size in a viewer. An open agent question, with a reply
   box, sits at the top. Task description, step timeline (session ids, model,
   duration, cost) and decision history follow below. Actions: Approve (merge),
-  Send back (comment, starts a fix round), Abort. The engine side and `POST /api/runs/:id/send-back` are built
-  (TASK-31); the comment box is TASK-20. Each decision shows how long the run had waited for the human.
-  Planned (decision-1): a run waiting for plan approval shows the plan as
+  Send back (comment box, starts a fix round), Abort (with a confirm step, offered for any open run that is
+  not blocked, waiting for plan approval or merging). Built: engine and `POST /api/runs/:id/send-back` (TASK-31),
+  buttons (TASK-20). The Needs you strip on the board shows an agent question with a reply box. Each decision shows how long the run had waited for the human.
+  Built (decision-1, TASK-20 adds Send back with a comment): a run waiting for plan approval shows the plan as
   evidence (the plan, the agent's verdict on any existing plan and why, the context
   list with missing paths flagged) with Approve plan and Abort. The board marks it
   as waiting for plan approval, apart from runs ready for merge review.

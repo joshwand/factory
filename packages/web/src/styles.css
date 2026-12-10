@@ -791,3 +791,25 @@ table.runs {
   border-color: #b3261e;
   color: #ffffff;
 }
+
+.review-actions {
+  margin: 0.5rem 0;
+}
+.review-actions .error {
+  margin: 0.4rem 0 0;
+}
+.send-back-form {
+  display: block;
+  margin: 0.4rem 0;
+}
+.send-back-form label {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+.needs-you-question {
+  margin: 0.4rem 0 0.4rem 1rem;
+}
+.needs-you-question .question-text {
+  margin: 0.25rem 0;
+  white-space: pre-wrap;
+}

@@ -295,6 +295,14 @@ export function StepTimeline(props: { steps: StepRecord[]; now?: number; onCopy?
   );
 }
 
+/** What each decision kind is called on the page; a kind not listed shows as it is. */
+export const DECISION_LABELS: Readonly<Record<string, string>> = {
+  approve: "Approved",
+  "approve-plan": "Plan approved",
+  send_back: "Sent back",
+  abort: "Aborted",
+};
+
 /** Human decisions on the run: kind, comment and time. */
 export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
   if (props.decisions.length === 0) return <p className="muted">{NO_DECISIONS_MESSAGE}</p>;
@@ -302,7 +310,7 @@ export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
     <ul className="decision-list">
       {props.decisions.map((d) => (
         <li key={d.id}>
-          <span className="chip chip-run">{d.kind}</span> <span className="muted">{formatTime(d.at)}</span>
+          <span className="chip chip-run">{DECISION_LABELS[d.kind] ?? d.kind}</span> <span className="muted">{formatTime(d.at)}</span>
           {d.waitedMs !== undefined && d.waitedMs !== null ? <span className="muted"> after waiting {formatDuration(d.waitedMs)}</span> : null}
           {d.comment ? <p className="decision-comment">{d.comment}</p> : null}
         </li>

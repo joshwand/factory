@@ -38,6 +38,7 @@ import {
   type SessionRunner,
 } from "../runner/types.js";
 import type { NewEvidenceResult, Project, Resume, Run, Step, Store } from "../store/index.js";
+import { TERMINAL_RUN_STATES } from "../store/store.js";
 import {
   BLOCK_NO_IMPLEMENT_SESSION,
   CONFLICT_MARKER_PATTERN,
@@ -282,6 +283,8 @@ export class RunEngine {
   /** Set by start(); the next drain first removes the merge worktrees an earlier process left behind. */
   private sweepPending = false;
   /** The runs being processed now, with the work that processes each. */
+  /** Runs whose abort is in progress; the scheduler skips them. */
+  private readonly aborting = new Set<number>();
   private readonly active = new Map<number, { abort: AbortController; done: Promise<void> }>();
   /** Holds the abort controller of the run whose work is executing, so step code finds its own run's signal. */
   private readonly runScope = new AsyncLocalStorage<AbortController>();
@@ -440,7 +443,7 @@ export class RunEngine {
     this.resumeAllPending = false;
     const open = this.options.store.listOpenRuns();
     if (open.length === 0) return [];
-    const ordered = this.orderedRuns(open).filter((run) => !this.active.has(run.id));
+    const ordered = this.orderedRuns(open).filter((run) => !this.active.has(run.id) && !this.aborting.has(run.id));
     if (ordered.length === 0) return [];
     const limits = await this.concurrencyLimits(open);
     const perProject = new Map<number, number>();
@@ -473,6 +476,8 @@ export class RunEngine {
 
   private async process(initial: Run): Promise<void> {
     const { store } = this.options;
+    // The run may have been aborted between the scheduling pass that picked it and this start.
+    if (TERMINAL_RUN_STATES.includes(store.getRun(initial.id)?.state ?? RUN_STATE.aborted)) return;
     let currentStep: string = STEP_ROLE.worktree;
     const project = store.getProject(initial.projectId);
     try {
@@ -1883,6 +1888,16 @@ export class RunEngine {
    * again and the run moves to aborted in one transaction with the decision and, for a retry, the fresh run.
    */
   private async abortBlocked(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
+    // Until the aborted state is committed the scheduler must not start the run again from a stale snapshot of its open state.
+    this.aborting.add(runId);
+    try {
+      return await this.abortRunNow(runId, actor, retry);
+    } finally {
+      this.aborting.delete(runId);
+    }
+  }
+
+  private async abortRunNow(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
     const { store } = this.options;
     if (this.stopping) throw new AbortError(ABORT_ERROR_CODE.stopping, "the engine is shutting down");
     const first = store.getRun(runId);
