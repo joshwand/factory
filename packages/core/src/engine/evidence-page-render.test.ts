@@ -47,7 +47,6 @@ describe("the evidence page", () => {
     expect(headings(md)).toEqual([
       "# TASK-1: A title",
       "## Problems",
-      "### Wrong or missing",
       "### Unobserved or weakly checked",
       "## Check after merge",
       "## Decisions the agent made",
@@ -140,7 +139,7 @@ describe("the evidence page", () => {
     );
     const visible = md.slice(0, md.indexOf("<details>"));
     expect(visible).toContain("Verify reported pass for AC 1; review found a problem here.");
-    expect(visible.replace("Verify reported pass for AC 1; review found a problem here.", "")).not.toMatch(/verify agent|reviewer|verify said|review said/i);
+    expect(visible.replace("Verify reported pass for AC 1; review found a problem here.", "")).not.toMatch(/verify agent|verifier|reviewer|verify said|review said/i);
   });
 });
 

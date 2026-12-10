@@ -8,6 +8,7 @@ import {
   mergeDecisions,
   parseDiffStat,
   requirementKey,
+  requirementKeys,
   worse,
   type PageInput,
   type PageProblem,
@@ -62,11 +63,13 @@ describe("severity", () => {
 });
 
 describe("requirementKey", () => {
-  it("reads numbered items by id and other requirements by the text before the colon", () => {
+  it("reads numbered items by id (one key per number) and other requirements by their whole text", () => {
     expect(requirementKey("AC 5: one log line")).toBe("AC 5");
     expect(requirementKey("ac5")).toBe("AC 5");
-    expect(requirementKey("DoD 1 and 2: memory")).toBe("DoD 1");
-    expect(requirementKey("Scenario A: Copilot session")).toBe("scenario a");
+    expect(requirementKeys("DoD 1 and 2: memory")).toEqual(["DoD 1", "DoD 2"]);
+    expect(requirementKeys("AC 1, 3: x")).toEqual(["AC 1", "AC 3"]);
+    expect(requirementKey("Scenario A: Copilot session")).toBe("scenario a copilot session");
+    expect(requirementKey("Description: a")).not.toBe(requirementKey("Description: b"));
   });
 });
 
@@ -213,7 +216,7 @@ describe("buildProblems", () => {
     ]);
   });
 
-  it("raises one yellow problem for failures not checked on base, and none when all were already failing", () => {
+  it("raises one problem for failures not checked on base (yellow), a red bug for new ones, and none for already failing", () => {
     const base = (status: "new" | "already failing on base" | "not checked on base") => ({
       command: "t",
       exitCode: 1,
@@ -222,7 +225,7 @@ describe("buildProblems", () => {
       entries: [{ test: "x.test.ts a", status, note: "" }],
     });
     expect(buildProblems(pageInput({ baseComparison: base("not checked on base") }))).toHaveLength(1);
-    expect(buildProblems(pageInput({ baseComparison: base("new") }))[0]).toMatchObject({ severity: "yellow", group: "unobserved or weakly checked" });
+    expect(buildProblems(pageInput({ baseComparison: base("new") }))[0]).toMatchObject({ severity: "red", group: "wrong or missing", scorecardCell: "Correctness" });
     expect(buildProblems(pageInput({ baseComparison: base("already failing on base") }))).toHaveLength(0);
   });
 
@@ -240,6 +243,40 @@ describe("buildProblems", () => {
     });
     expect(buildProblems(clean)).toEqual([]);
     expect(buildProblems(pageInput({ review: undefined }))).toEqual([]);
+  });
+
+  it("keeps requirements that share a prefix apart", () => {
+    const problems = buildProblems(
+      pageInput({
+        report: reportOf({ checks: [{ name: "Description: a", ...entry, status: "not reported" }, { name: "Description: b", ...entry }] }),
+        results: [result({ kind: "check", number: null, name: "Description: a" }), result({ kind: "check", number: null, name: "Description: b" })],
+        review: { decisions: [], problems: [reviewProblem({ title: "About b", requirements: ["Description: b"], group: "incomplete" })] },
+      }),
+    );
+    const about = problems.find((p) => p.title === "About b")!;
+    expect(about.comments.join(" ")).toContain('Description: b');
+    expect(about.comments.join(" ")).not.toContain("Description: a");
+    expect(problems).toHaveLength(2);
+    expect(problems.find((p) => p.title !== "About b")!.requirements).toEqual(["Description: a"]);
+  });
+
+  it("folds a verify failure for DoD 2 into a review problem named DoD 1 and 2", () => {
+    const problems = buildProblems(
+      pageInput({
+        report: reportOf({ criteria: [{ kind: "dod", number: 2, ...entry, status: "fail" }] }),
+        results: [result({ kind: "dod", number: 2, result: "fail" })],
+        review: { decisions: [], problems: [reviewProblem({ title: "Memory", requirements: ["DoD 1 and 2: memory"] })] },
+      }),
+    );
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ title: "Memory", severity: "red" });
+  });
+
+  it("makes a failing check red", () => {
+    const problems = buildProblems(
+      pageInput({ report: reportOf({ checks: [{ name: "lint", ...entry, status: "fail" }] }), results: [result({ kind: "check", number: null, name: "lint", result: "fail" })] }),
+    );
+    expect(problems[0]).toMatchObject({ severity: "red", group: "wrong or missing" });
   });
 
   describe("disagreements", () => {
@@ -276,9 +313,10 @@ describe("buildProblems", () => {
       expect(checkAfterMergeLines(problems)).toEqual([{ requirements: ["AC 2: next step"], check: "the next real implement step behaves differently" }]);
     });
 
-    it("lists a review problem's check and leaves the list empty when none is flagged", () => {
-      const flagged = buildProblems(pageInput({ review: { decisions: [], problems: [reviewProblem({ group: "unobserved or weakly checked", requirements: ["AC 1: x"], checkAfterMerge: "watch the next run" })] } }));
-      expect(checkAfterMergeLines(flagged)).toHaveLength(1);
+    it("makes a review problem flagged for after merge yellow under Unobserved, with a list line per requirement", () => {
+      const flagged = buildProblems(pageInput({ review: { decisions: [], problems: [reviewProblem({ severity: "red", group: "wrong or missing", requirements: ["AC 1: x", "AC 2: y"], checkAfterMerge: "watch the next run" })] } }));
+      expect(flagged[0]).toMatchObject({ severity: "yellow", group: "unobserved or weakly checked", scorecardCell: "Verification" });
+      expect(checkAfterMergeLines(flagged).map((l) => l.requirements)).toEqual([["AC 1: x"], ["AC 2: y"]]);
       expect(checkAfterMergeLines(buildProblems(pageInput({ review: { decisions: [], problems: [reviewProblem()] } })))).toEqual([]);
     });
   });

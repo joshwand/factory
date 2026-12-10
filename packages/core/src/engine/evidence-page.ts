@@ -94,15 +94,24 @@ const clip = (text: string, max: number): string => {
 /** The proof excerpt as one quoted line, cut to a length a table cell can carry. */
 export const quoteProof = (proof: string): string => clip(proof, PROOF_QUOTE_MAX_CHARS);
 
+const ID_LIST_PATTERN = /^\s*(ac|dod)\s*#?\s*(\d+(?:\s*(?:,|&|and)\s*\d+)*)/i;
+const ID_NUMBER = /\d+/g;
+
 /**
- * What identifies a requirement across the reports: "AC 5" or "DoD 1" for numbered items, otherwise the
- * text before the first colon, lower-cased.
+ * What identifies a requirement across the reports: "AC 5" or "DoD 1" for a numbered item (a name such as
+ * "DoD 1 and 2" gives one key per number), otherwise the whole text, normalized, so that two requirements with
+ * the same prefix stay apart.
  */
-export function requirementKey(text: string): string {
-  const id = ID_PATTERN.exec(text);
-  if (id) return `${id[1]!.toLowerCase() === "ac" ? "AC" : "DoD"} ${id[2]}`;
-  return normalize(text.split(":")[0] ?? text);
+export function requirementKeys(text: string): string[] {
+  const id = ID_LIST_PATTERN.exec(text);
+  if (id) {
+    const prefix = id[1]!.toLowerCase() === "ac" ? "AC" : "DoD";
+    return (id[2]!.match(ID_NUMBER) ?? []).map((n) => `${prefix} ${Number(n)}`);
+  }
+  return [normalize(text)];
 }
+/** The first key of a requirement, for a text that names one. */
+export const requirementKey = (text: string): string => requirementKeys(text)[0] ?? "";
 
 const resultId = (r: PageResult): string => (r.kind === "check" ? `check "${r.name}"` : `${KIND_LABEL[r.kind]} ${r.number}`);
 /** The requirement as the page names it: id and short name. */
@@ -129,7 +138,7 @@ function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolea
   if (!entry) {
     return { word: "not reported", severity: "yellow", problem: { group: "unobserved or weakly checked", severity: "yellow", title: `No result was reported for ${id}`, actual: detail || "No result was reported.", fix: "Run the check on the send-back and report it." } };
   }
-  const failSeverity: DecisionSeverity = r.kind === "check" ? "yellow" : "red";
+  const failSeverity: DecisionSeverity = "red";
   switch (entry.status) {
     case "fail":
     case "not met":
@@ -160,7 +169,7 @@ function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolea
 }
 
 const cellFor = (group: ProblemGroup, requirements: readonly string[]): ScorecardCell => {
-  if (requirements.some((r) => requirementKey(r).startsWith("DoD") || STANDING_RULE_PATTERN.test(r))) return "Compliance";
+  if (requirements.some((r) => requirementKeys(r).some((k) => k.startsWith("DoD")) || STANDING_RULE_PATTERN.test(r))) return "Compliance";
   if (group === "wrong or missing") return "Correctness";
   return group === "incomplete" ? "Completeness" : "Verification";
 };
@@ -179,8 +188,8 @@ const joinNew = (base: string, extra: string): string => {
  * requirement), `from`'s facts added to what `into` already says and `from`'s fix used only when `into` has none.
  */
 function mergeProblem(into: PageProblem, from: PageProblem): PageProblem {
-  const known = new Set(into.requirements.map(requirementKey));
-  const requirements = [...into.requirements, ...from.requirements.filter((r) => !known.has(requirementKey(r)) && known.add(requirementKey(r)))];
+  const known = new Set(into.requirements.flatMap(requirementKeys));
+  const requirements = [...into.requirements, ...from.requirements.filter((r) => !requirementKeys(r).every((k) => known.has(k)) && requirementKeys(r).every((k) => known.add(k)))];
   const afterMerge = joinNew(into.afterMerge ?? "", from.afterMerge ?? "");
   return {
     severity: worse(into.severity, from.severity),
@@ -196,7 +205,7 @@ function mergeProblem(into: PageProblem, from: PageProblem): PageProblem {
   };
 }
 
-const problemKeys = (p: PageProblem): string[] => p.requirements.map(requirementKey);
+const problemKeys = (p: PageProblem): string[] => p.requirements.flatMap(requirementKeys);
 
 /** The problem a wholly unobserved walkthrough scenario raises: red for the main flow, yellow otherwise. */
 function scenarioProblem(s: PageScenario, index: number): PageProblem | undefined {
@@ -215,22 +224,43 @@ function scenarioProblem(s: PageScenario, index: number): PageProblem | undefine
   };
 }
 
-/** The problem for base-comparison failures that are new or were not checked on base. */
-function baseProblem(base: BaseComparison | undefined, testRunLabel: string): PageProblem | undefined {
-  const open = (base?.entries ?? []).filter((e) => e.status !== FAILURE_STATUS.alreadyFailing);
-  if (!base || open.length === 0) return undefined;
-  const unchecked = open.filter((e) => e.status === FAILURE_STATUS.notChecked).length;
-  return {
-    severity: "yellow",
-    group: "unobserved or weakly checked",
-    title: unchecked === open.length ? "The test failures were not compared with base" : "Test failures in the rerun are new or not compared with base",
-    requirements: [testRunLabel],
-    expected: "Each failing test marked as already failing on base, or new.",
-    actual: `${open.length} of ${base.entries.length} failing tests: ${open.map((e) => `${e.test} (${e.status})`).join("; ")}.`,
-    comments: [],
-    proposedFix: "Rerun the failing tests on the base commit.",
-    scorecardCell: "Verification",
-  };
+/**
+ * The problems for base-comparison failures: tests that fail only on this change are a red bug, tests not
+ * compared with base are a yellow gap in the checking.
+ */
+function baseProblems(base: BaseComparison | undefined, testRunLabel: string): PageProblem[] {
+  if (!base) return [];
+  const list = (entries: BaseComparison["entries"]): string => `${entries.map((e) => `${e.test} (${e.status})`).join("; ")}.`;
+  const fresh = base.entries.filter((e) => e.status === FAILURE_STATUS.new);
+  const unchecked = base.entries.filter((e) => e.status === FAILURE_STATUS.notChecked);
+  const problems: PageProblem[] = [];
+  if (fresh.length > 0) {
+    problems.push({
+      severity: "red",
+      group: "wrong or missing",
+      title: "Tests that pass on the base commit fail on this change",
+      requirements: [testRunLabel],
+      expected: "No test fails that passes on the base commit.",
+      actual: `${fresh.length} of ${base.entries.length} failing tests: ${list(fresh)}`,
+      comments: [],
+      proposedFix: "Fix the change so these tests pass again.",
+      scorecardCell: "Correctness",
+    });
+  }
+  if (unchecked.length > 0) {
+    problems.push({
+      severity: "yellow",
+      group: "unobserved or weakly checked",
+      title: "The test failures were not compared with base",
+      requirements: [testRunLabel],
+      expected: "Each failing test marked as already failing on base, or new.",
+      actual: `${unchecked.length} of ${base.entries.length} failing tests: ${list(unchecked)}`,
+      comments: [],
+      proposedFix: "Rerun the failing tests on the base commit.",
+      scorecardCell: "Verification",
+    });
+  }
+  return problems;
 }
 
 const failedPage = (verify: VerifyStatus): PageProblem => ({
@@ -252,9 +282,12 @@ const failedPage = (verify: VerifyStatus): PageProblem => ({
  * and a review problem finds a bug or a gap on the same requirement, the problem's comments say so.
  */
 export function buildProblems(input: PageInput): PageProblem[] {
-  const review: PageProblem[] = (input.review?.problems ?? []).map((p) => ({
-    severity: p.severity,
-    group: p.group,
+  const review: PageProblem[] = (input.review?.problems ?? []).map((p) => {
+    const later = p.checkAfterMerge?.trim() !== undefined && p.checkAfterMerge.trim() !== "";
+    return {
+    // A requirement that can only be checked after merge is a yellow problem under Unobserved or weakly checked.
+    severity: later ? "yellow" : p.severity,
+    group: later ? ("unobserved or weakly checked" as const) : p.group,
     title: p.title,
     requirements: [...p.requirements],
     expected: p.expected.trim(),
@@ -262,18 +295,19 @@ export function buildProblems(input: PageInput): PageProblem[] {
     comments: p.comments.trim() ? [p.comments.trim()] : [],
     proposedFix: p.proposedFix.trim(),
     scorecardCell: cellFor(p.group, p.requirements),
-    ...(p.checkAfterMerge?.trim() ? { afterMerge: p.checkAfterMerge.trim() } : {}),
-  }));
+    ...(later ? { afterMerge: p.checkAfterMerge!.trim() } : {}),
+    };
+  });
   const derived: PageProblem[] = [];
   const ran = input.verify === VERIFY_STATUS.ran;
   const testRunCommand = input.report?.testRun?.command;
-  const testRunLabel = `${TEST_RERUN_LABEL}: ${testRunCommand ?? input.baseComparison?.command ?? ""}`.trim();
+  const isTestRunResult = (r: PageResult): boolean => r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
+  const testRunLabel = input.results.find(isTestRunResult)?.name ?? `${TEST_RERUN_LABEL}: ${testRunCommand ?? input.baseComparison?.command ?? ""}`.trim();
   if (!ran) derived.push(failedPage(input.verify));
   for (const r of ran ? input.results : []) {
     const entry = entryFor(input.report, r);
-    const isTestRun = r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
-    const assessment = assess(r, entry, isTestRun && input.baseComparison !== undefined);
-    const label = isTestRun && input.baseComparison ? testRunLabel : resultLabel(r);
+    const assessment = assess(r, entry, isTestRunResult(r) && input.baseComparison !== undefined);
+    const label = resultLabel(r);
     const afterMerge = entry?.checkAfterMerge?.trim();
     let problem: PageProblem | undefined;
     if (assessment.problem) {
@@ -301,8 +335,7 @@ export function buildProblems(input: PageInput): PageProblem[] {
     const p = scenarioProblem(s, i);
     if (p) derived.push({ ...p, scorecardCell: cellFor(p.group, p.requirements) });
   });
-  const base = baseProblem(input.baseComparison, testRunLabel);
-  if (base) derived.push(base);
+  derived.push(...baseProblems(input.baseComparison, testRunLabel));
 
   const merged = [...review];
   const reviewCount = review.length;
@@ -378,9 +411,11 @@ export function computeScorecard(problems: readonly PageProblem[], decisions: re
   return [...cells, { name: SCORECARD_DECISIONS_CELL, text: decisionsCellText(decisions) }];
 }
 
-/** The lines of the Check after merge list: the requirement and what to check. */
+/** The lines of the Check after merge list: one per requirement, or one for the problem when it names none. */
 export function checkAfterMergeLines(problems: readonly PageProblem[]): { requirements: string[]; check: string }[] {
-  return problems.filter((p) => p.afterMerge).map((p) => ({ requirements: p.requirements, check: p.afterMerge! }));
+  return problems
+    .filter((p) => p.afterMerge)
+    .flatMap((p) => (p.requirements.length > 0 ? p.requirements.map((r) => ({ requirements: [r], check: p.afterMerge! })) : [{ requirements: [], check: p.afterMerge! }]));
 }
 
 /** One row of the Coverage table. */
@@ -399,9 +434,9 @@ export function buildCoverage(input: PageInput, problems: readonly PageProblem[]
   return input.results.map((r) => {
     const entry = entryFor(input.report, r);
     const isTestRun = r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
-    const a = input.verify === VERIFY_STATUS.ran ? assess(r, entry, false) : ({ word: "not reported", severity: "yellow" } as Assessment);
+    const a = input.verify === VERIFY_STATUS.ran ? assess(r, entry, isTestRun && input.baseComparison !== undefined) : ({ word: "not reported", severity: "yellow" } as Assessment);
     const key = resultKey(r);
-    const touching = problems.filter((p) => problemKeys(p).includes(key) || (isTestRun && problemKeys(p).includes(requirementKey(TEST_RERUN_LABEL))));
+    const touching = problems.filter((p) => problemKeys(p).includes(key));
     const severity = touching.reduce((acc, p) => worse(acc, p.severity), a.severity);
     const proof = entry?.proof.trim() ? `"${quoteProof(entry.proof)}"` : r.artifacts.join(", ") || "-";
     return {
