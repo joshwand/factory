@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { labelPreviousRunPlans, mergeRunPlan } from "../backlog/plan.js";
-import { buildPlanPrompt, isWorktreeRelativePath, missingContextPaths, planOutputSchema, taskPlanDigest } from "./plan.js";
+import { buildPlanPrompt, isWorktreeRelativePath, PLAN_PROOF_INSTRUCTION, missingContextPaths, planOutputSchema, taskPlanDigest } from "./plan.js";
 
 const validPlan = {
   implementationPlan: "1. change it",
@@ -102,6 +102,15 @@ describe("buildPlanPrompt", () => {
     expect(prompt).toContain("ask_operator");
     expect(prompt).toContain("existingPlan");
     expect(prompt).toContain("The task has no implementation plan yet");
+  });
+
+  it("points the planner at the repo's verification skills and prefers a check in the running app", () => {
+    const prompt = buildPlanPrompt(task as never);
+    expect(prompt).toContain(PLAN_PROOF_INSTRUCTION);
+    expect(PLAN_PROOF_INSTRUCTION).toContain("SKILL.md under .claude/skills");
+    expect(PLAN_PROOF_INSTRUCTION).toContain("Strongly prefer at least one check that exercises the change in the running app");
+    expect(PLAN_PROOF_INSTRUCTION).toContain("If you plan no check in the running app, say why");
+    expect(prompt.indexOf(PLAN_PROOF_INSTRUCTION)).toBeLessThan(prompt.indexOf("Finish with the structured result"));
   });
 
   it("shows the existing plan with earlier factory runs labelled", () => {

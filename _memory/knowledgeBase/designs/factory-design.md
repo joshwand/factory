@@ -652,6 +652,13 @@ against it, checks the standing rules (4) against the diff, and says what the pl
 missed. Built (TASK-71.4): implement no longer saves `verification-plan.md` or
 returns a plan, and the `Plan file:` notes line is gone.
 
+Before it writes the verification plan, the plan step reads the repo's verification
+skills under `.claude/skills`, CLAUDE.md and AGENTS.md, so it knows how the repo can
+exercise its running app. It strongly prefers at least one check in the running app
+with a screenshot, CLI transcript or HTTP response, even for a change with no UI. That
+is a preference: a plan with tests only says why, and the operator can send it back
+(2026-12-09, after the TASK-82.4 verify relied on unit tests alone).
+
 Planned (decision-3): the verification plan also lists the user scenarios the
 change affects, including error and empty cases, each with its steps. The
 operator approves them with the plan, and the verify step captures one frame per
