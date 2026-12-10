@@ -1,7 +1,8 @@
+import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { REVIEW_TOOLS, VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS } from "./constants.js";
-import { buildReviewPrompt, formatReviewNotes, formatVerifyResults, reviewReportSchema } from "./review.js";
+import { buildReviewPrompt, formatReviewNotes, formatVerifyResults, PROBLEM_GROUPS, reviewReportSchema } from "./review.js";
 import type { VerifyReport } from "./verify-report.js";
 
 const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -56,6 +57,15 @@ describe("buildReviewPrompt", () => {
     expect(prompt).toContain("`blocking`");
   });
 
+  it("asks for problems and decisions in the page's shape and for disagreements with verify, and no per-criterion verdict", () => {
+    for (const word of ["`problems`", "`decisions`", "proposed fix", "wrong or missing", "unobserved or weakly checked", "\"not asked for\""]) expect(prompt).toContain(word);
+    expect(prompt).toContain("Where you disagree with the verify report");
+    expect(prompt).toContain("do not give a verdict for each one");
+    expect(prompt).not.toContain("Say which are met");
+    expect(prompt).toContain("repeats every problem from the problems list in full");
+    expect(JSON.stringify(z.toJSONSchema(reviewReportSchema, { target: "draft-7" }))).toContain("including every problem in the problems list in full");
+  });
+
   it("says so when there is no diff, no verify report or no plan", () => {
     const bare = buildReviewPrompt({ task, baseSha: BASE_SHA, diff: "  \n" });
     expect(bare).toContain("(no changes)");
@@ -81,6 +91,51 @@ describe("formatVerifyResults", () => {
   });
 });
 
+const problem = {
+  title: "The review prompt still asks for a verdict per criterion",
+  severity: "yellow",
+  group: "incomplete",
+  requirements: ["AC2: prompt"],
+  expected: "No per-criterion verdict",
+  actual: "The prompt asks for one",
+  comments: "",
+  proposedFix: "Remove the request",
+};
+const decision = { text: "Kept the markdown review field", severity: "green", requirement: "not asked for", context: "Other code reads it" };
+
+describe("reviewReportSchema problems and decisions", () => {
+  const base = { review: "r", blocking: false, summary: "s" };
+
+  it("accepts problems and decisions in the page's shape", () => {
+    const parsed = reviewReportSchema.parse({ ...base, problems: [problem, { ...problem, requirements: [], expected: "" }], decisions: [decision] });
+    expect(parsed.problems).toHaveLength(2);
+    expect(parsed.problems[1]?.requirements).toEqual([]);
+    expect(parsed.decisions[0]?.requirement).toBe("not asked for");
+  });
+
+  it("reads a report stored before problems and decisions existed, with both empty", () => {
+    const parsed = reviewReportSchema.parse(base);
+    expect(parsed.problems).toEqual([]);
+    expect(parsed.decisions).toEqual([]);
+  });
+
+  it("rejects a bad severity or group, and a problem with no title or proposed fix", () => {
+    expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, severity: "orange" }] }).success).toBe(false);
+    expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, group: "other" }] }).success).toBe(false);
+    expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, title: "" }] }).success).toBe(false);
+    expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, proposedFix: undefined }] }).success).toBe(false);
+    expect(reviewReportSchema.safeParse({ ...base, decisions: [{ ...decision, severity: "blue" }] }).success).toBe(false);
+    expect(reviewReportSchema.safeParse({ ...base, decisions: [{ ...decision, requirement: "" }] }).success).toBe(false);
+  });
+});
+
+describe("reviewReportSchema as JSON schema", () => {
+  it("gives the SDK the problems and decisions fields with their enums", () => {
+    const shape = JSON.stringify(z.toJSONSchema(reviewReportSchema, { target: "draft-7" }));
+    for (const word of ["problems", "decisions", "proposedFix", "requirements", "context", ...PROBLEM_GROUPS, "red", "yellow", "green"]) expect(shape).toContain(word);
+  });
+});
+
 describe("reviewReportSchema", () => {
   it("needs a markdown review, a boolean flag and a summary", () => {
     expect(reviewReportSchema.safeParse({ review: "r", blocking: false, summary: "s" }).success).toBe(true);
@@ -92,8 +147,8 @@ describe("reviewReportSchema", () => {
 
 describe("formatReviewNotes", () => {
   it("leads with the flag and the model, then the summary", () => {
-    expect(formatReviewNotes(5, "opus", { review: "r", blocking: true, summary: " Bad. " })).toBe("Review of run 5 by opus: blocks merging\nBad.");
-    expect(formatReviewNotes(5, "opus", { review: "r", blocking: false, summary: "Fine." })).toBe(
+    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], review: "r", blocking: true, summary: " Bad. " })).toBe("Review of run 5 by opus: blocks merging\nBad.");
+    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], review: "r", blocking: false, summary: "Fine." })).toBe(
       "Review of run 5 by opus: nothing blocks merging\nFine.",
     );
   });

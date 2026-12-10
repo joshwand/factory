@@ -754,9 +754,9 @@ notes say the review still blocks and quote it.
   DoD, the approved verification plan from the plan step's stored output (a note when the run has none), the verify
   results (`formatVerifyResults`: write-up capped at `REVIEW_VERIFY_WRITEUP_MAX_CHARS`, per-item
   results, checks, test rerun), the diff against `baseSha` (capped like verify's), and five jobs:
-  check the diff against the task, check CLAUDE.md and AGENTS.md, call out unrequested changes,
-  note what the plan missed, look for bugs. Output is `reviewReportSchema` `{review (markdown),
-  blocking (boolean), summary}`; it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
+  check the diff against the task for gaps only (no verdict per criterion; disagreements with verify are stated), check CLAUDE.md and AGENTS.md, call out unrequested changes,
+  note what the plan missed, look for bugs. Output is `reviewReportSchema` `{problems, decisions, review (markdown),
+  blocking (boolean), summary}` (problems and decisions in the evidence page's shape; both default to empty so older stored reports parse); it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
   appends `Review of run N by <model>: blocks merging | nothing blocks merging` plus the summary to
   the task notes. A failed session, a limit, a missing or invalid report or a changed worktree
   blocks the run; a done review step is never rerun, an interrupted one reruns with the
