@@ -16,3 +16,5 @@ export * from "./target-branch.js";
 export * from "./scheduling.js";
 export * from "./feature-merge.js";
 export * from "./human-wait.js";
+export * from "./check-log.js";
+export * from "./base-tests.js";

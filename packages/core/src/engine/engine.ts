@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { mkdir, rename, stat } from "node:fs/promises";
+import { mkdir, readFile, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import type { BacklogAdapter } from "../backlog/adapter.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { DEFAULT_CONCURRENCY_LIMIT, DEFAULT_PROJECT_CONCURRENCY_LIMIT, sameModelName, type Budgets, type Models, type ProjectConfig } from "../config/schema.js";
 import { startDevServer, type DevServerHandle } from "../devserver/index.js";
-import { git } from "../git/exec.js";
-import { branchExists, finishFeatureBranch } from "../git/worktrees.js";
+import { git, gitRaw } from "../git/exec.js";
+import { addDetachedWorktree, branchExists, finishFeatureBranch, removeDetachedWorktree } from "../git/worktrees.js";
 import { featureBranchName, resolveTargetBranch } from "./target-branch.js";
 import type { FeatureMergeContext } from "./feature-merge.js";
 import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
@@ -43,6 +43,12 @@ import {
   CONFLICT_MARKER_PATTERN,
   COMMENT_AUTHOR,
   SYNC_SETUP_DIR,
+  BASE_TESTS_SETUP_DIR,
+  BASE_WORKTREE_DIR,
+  BASE_LOG_PREFIX,
+  BASE_TESTS_MAX_TURNS,
+  BASE_TESTS_WALL_CLOCK_MS,
+  RUNS_DIR,
   DEV_SERVER_LOG_FILE,
   ENGINE_EVENT,
   EVIDENCE_FILE,
@@ -168,6 +174,8 @@ import {
   type FixSummary,
 } from "./fix.js";
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
+import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
+import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
@@ -1114,6 +1122,7 @@ export class RunEngine {
           resumeSessionId: s.resumeSessionId,
           extraEnvAllow: ctx.config.worktree.envAllow,
           outputSchema: implementSummarySchema,
+          saveCheck: this.saveCheckOptions(worktreePath, s.evidenceDir, ctx),
           preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
           extraMcpServers,
           limits: s.limits,
@@ -1189,6 +1198,7 @@ export class RunEngine {
           resumeSessionId,
           extraEnvAllow: ctx.config.worktree.envAllow,
           outputSchema: fixSummarySchema,
+          saveCheck: this.saveCheckOptions(worktreePath, s.evidenceDir, ctx),
           preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir })],
           extraMcpServers,
           limits: s.limits,
@@ -1427,6 +1437,7 @@ export class RunEngine {
               resumeSessionId: s.resumeSessionId,
               extraEnvAllow: config.worktree.envAllow,
               outputSchema: verifyReportSchema,
+              saveCheck: { ...this.saveCheckOptions(worktreePath, s.evidenceDir, ctx), refuseExisting: true },
               preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: s.evidenceDir })],
               extraMcpServers,
               limits: s.limits,
@@ -1448,7 +1459,7 @@ export class RunEngine {
               }
             }
             try {
-              await this.recordVerifyOutcome(step, outcome.result, ctx);
+              await this.recordVerifyOutcome(step, outcome.result, ctx, { evidenceDir: s.evidenceDir, limits: s.limits });
             } catch (err) {
               reportError = err;
             }
@@ -1589,14 +1600,16 @@ export class RunEngine {
    * The worktree state the verify step compares against. The round's first verify attempt takes it, after
    * the dev server is ready, and stores it as an event; every later attempt in that round (after an
    * interruption, a restart or a reply) reuses it, so an edit made before the interruption is still
-   * caught. A new round takes its own, since the earlier round's fixes changed the worktree.
+   * caught. The one exception is adoptFactoryCommits, which stores a newer snapshot when factory's own
+   * revert commit moved HEAD. A new round takes its own, since the earlier round's fixes changed the worktree.
    */
   private async verifyBaseline(run: Run, worktreePath: string): Promise<WorktreeSnapshot> {
     const { store } = this.options;
     const stored = store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      // Newest first, so the first match is the latest baseline of the round.
       .filter((e) => e.kind === ENGINE_EVENT.verifyBaseline && isEventOfRound(e.payload, run))
-      .at(-1);
+      .at(0);
     if (stored) return (stored.payload as { snapshot: WorktreeSnapshot }).snapshot;
     const snapshot = await snapshotWorktree(worktreePath);
     store.appendEvent({
@@ -1622,6 +1635,7 @@ export class RunEngine {
     } catch (err) {
       problems.push(describe(err));
     }
+    if (changed.length === 0 && problems.length === 0) await this.adoptFactoryCommits(runId, worktreePath, before);
     if (changed.length > 0) {
       const shown = changed.slice(0, MAX_REPORTED_CHANGED_PATHS);
       problems.unshift(VERIFY_BLOCK.worktreeChanged(shown, changed.length - shown.length));
@@ -1629,8 +1643,29 @@ export class RunEngine {
     return problems.length > 0 ? problems.join("; ") : undefined;
   }
 
-  /** Saves the validated report on the verify step, then enforces the test rerun when the project configures one. */
-  private async recordVerifyOutcome(step: Step, result: SessionResult<VerifyReport>, ctx: EngineProject): Promise<void> {
+  /**
+   * When the revert above added a commit although the session changed nothing, the commit is factory's
+   * own. The round's baseline then moves to the new HEAD, so a later attempt in the round (after a reply
+   * or a restart) does not count factory's commit as a change by the agent.
+   */
+  private async adoptFactoryCommits(runId: number, worktreePath: string, before: WorktreeSnapshot): Promise<void> {
+    const after = await snapshotWorktree(worktreePath);
+    if (after.head === before.head) return;
+    const run = this.options.store.getRun(runId)!;
+    this.options.store.appendEvent({
+      projectId: run.projectId,
+      taskId: run.taskId,
+      kind: ENGINE_EVENT.verifyBaseline,
+      payload: { runId, round: run.round, snapshot: after },
+    });
+  }
+
+  /**
+   * Saves the validated report on the verify step, then enforces the test rerun when the project configures one.
+   * A rerun that failed passes only when every failing test it lists also fails on the base commit, which a
+   * small agent checks on a temporary worktree there.
+   */
+  private async recordVerifyOutcome(step: Step, result: SessionResult<VerifyReport>, ctx: EngineProject, session: VerifySession): Promise<void> {
     const { store } = this.options;
     const output = result.output;
     if (output?.ok !== true) throw new BlockRun(VERIFY_BLOCK.noReport(output && !output.ok ? output.message : undefined));
@@ -1642,9 +1677,9 @@ export class RunEngine {
     if (!testRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
     const problems: string[] = [];
     if (testRun.command.trim() !== command.trim()) problems.push(VERIFY_BLOCK.testCommandMismatch(testRun.command.trim(), command.trim()));
-    if (testRun.exitCode !== 0) problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
     const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
     const transcript = await checkArtifact(root, testRun.transcript);
+    let transcriptText: string | undefined;
     if (!transcript.ok) problems.push(VERIFY_BLOCK.testTranscript(testRun.transcript, transcript.reason));
     else if (NOT_A_TRANSCRIPT.includes(transcript.path)) problems.push(VERIFY_BLOCK.testTranscriptNotAllowed(testRun.transcript));
     else {
@@ -1652,9 +1687,146 @@ export class RunEngine {
       const firstStart = store.listSteps(step.runId, step.round).find((s) => s.role === STEP_ROLE.verify)?.startedAt ?? step.startedAt ?? 0;
       if (info.size === 0 || info.mtimeMs < firstStart - TRANSCRIPT_MTIME_SLACK_MS) {
         problems.push(VERIFY_BLOCK.testTranscriptStale(testRun.transcript));
+      } else {
+        transcriptText = await readFile(path.join(root, transcript.path), "utf8");
+      }
+    }
+    if (transcript.ok) {
+      const logged = await readCheckLog(path.join(root, transcript.path));
+      if (logged && logged.exitCode !== testRun.exitCode) problems.push(VERIFY_BLOCK.testExitCodeMismatch(testRun.exitCode, logged.exitCode));
+    }
+    if (testRun.exitCode !== 0) {
+      const failures = [...new Set((testRun.failures ?? []).map((f) => f.trim()).filter((f) => f !== ""))];
+      if (failures.length === 0) {
+        problems.push(VERIFY_BLOCK.testFailuresNotListed(testRun.command, testRun.exitCode));
+      } else if (transcriptText !== undefined) {
+        const missing = failuresMissingFrom(failures, transcriptText);
+        if (missing.length > 0) problems.push(VERIFY_BLOCK.testFailureNotInTranscript(missing));
+        else if (problems.length === 0) {
+          const comparison = await this.compareFailuresWithBase(step, ctx, session, { command: testRun.command, exitCode: testRun.exitCode, failures });
+          const unshown = newFailures(comparison.entries);
+          if (unshown.length > 0) problems.push(VERIFY_BLOCK.newTestFailures(testRun.command, testRun.exitCode, unshown));
+        }
+      } else {
+        problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
       }
     }
     if (problems.length > 0) throw new BlockRun(problems.join("; "));
+  }
+
+  /**
+   * Reruns the failing tests of the verify rerun on the run's base commit: makes a temporary worktree
+   * there, prepares it the way the run's worktree was, and lets a small agent work out how to run those
+   * tests and report which still fail. The comparison is saved on a base-tests step row. Throws BlockRun
+   * when the check could not be made.
+   */
+  private async compareFailuresWithBase(
+    verifyStep: Step,
+    ctx: EngineProject,
+    session: VerifySession,
+    rerun: { command: string; exitCode: number; failures: readonly string[] },
+  ): Promise<BaseComparison> {
+    const { store, factoryHome } = this.options;
+    const run = store.getRun(verifyStep.runId)!;
+    const baseSha = run.baseSha!;
+    const basePath = path.join(factoryHome, RUNS_DIR, String(run.id), BASE_WORKTREE_DIR);
+    const models = ctx.config.models ?? this.options.models;
+    const model = models.verify ?? models.implement;
+    const budgets = { ...this.options.budgets, ...ctx.config.budgets };
+    const remainingUsd = this.runBudgetUsd(run, budgets) - store.getRunCostUsd(run.id);
+    if (remainingUsd <= 0) throw new BlockRun(VERIFY_BLOCK.baseTestsFailed(`run budget of $${this.runBudgetUsd(run, budgets)} is spent`));
+    const limits: SessionLimits = {
+      maxTurns: Math.min(budgets.perStepTurns, BASE_TESTS_MAX_TURNS),
+      maxBudgetUsd: remainingUsd,
+      wallClockMs: Math.min(minutesToMs(budgets.perStepMinutes), BASE_TESTS_WALL_CLOCK_MS),
+    };
+    const step = store.createStep({ runId: run.id, role: STEP_ROLE.baseTests, state: STEP_STATE.running, startedAt: Date.now() });
+    store.updateStep(step.id, { model });
+    let state: string = STEP_STATE.failed;
+    let error: string | undefined;
+    try {
+      try {
+        await addDetachedWorktree({ mainCheckout: ctx.path, worktreePath: basePath, sha: baseSha });
+        await prepareWorktree({
+          mainCheckout: ctx.path,
+          worktreePath: basePath,
+          factoryHome,
+          runId: run.id,
+          copyFiles: ctx.config.worktree.copyFiles,
+          setup: ctx.config.worktree.setup,
+          envAllow: ctx.config.worktree.envAllow,
+          env: this.options.env,
+          commandTimeoutMs: this.options.setupTimeoutMs ?? SETUP_COMMAND_TIMEOUT_MS,
+          signal: this.abort?.signal,
+          outputDir: path.join(prepareOutputDir(factoryHome, run.id), `${BASE_TESTS_SETUP_DIR}-round-${run.round}`),
+        });
+        const collector = createQuestionCollector({
+          cwd: basePath,
+          evidenceDir: session.evidenceDir,
+          env: this.options.env,
+          envAllow: ctx.config.worktree.envAllow,
+          signal: this.abort?.signal,
+          logPrefix: BASE_LOG_PREFIX,
+          refuseExisting: true,
+        });
+        const result = await this.options.runner.run({
+          onMessage: this.credentialWatcher(step),
+          stepId: step.id,
+          taskId: run.taskId,
+          step: STEP_ROLE.baseTests,
+          title: `${run.taskId}: failing tests on base`,
+          prompt: buildBaseTestsPrompt({
+            testCommand: rerun.command,
+            baseSha,
+            failures: rerun.failures,
+            evidenceDir: session.evidenceDir,
+            setupCommands: ctx.config.worktree.setup,
+          }),
+          cwd: basePath,
+          model,
+          extraEnvAllow: ctx.config.worktree.envAllow,
+          outputSchema: baseTestsReportSchema,
+          preToolUseHooks: [buildGuardHook({ worktreePath: basePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: session.evidenceDir })],
+          mcpServers: collector.mcpServers,
+          limits,
+          signal: this.abort?.signal,
+        });
+        if (result.exitSubtype === FACTORY_ABORTED_SUBTYPE) throw new EngineAborted();
+        const reason = failureReason(result);
+        if (collector.questions.length > 0) throw new BlockRun(VERIFY_BLOCK.baseTestsAsked(collector.questions));
+        if (reason) throw new BlockRun(reason);
+        const reported = result.output;
+        if (reported?.ok !== true) throw new BlockRun(VERIFY_BLOCK.baseTestsNoReport(reported && !reported.ok ? reported.message : undefined));
+        const comparison: BaseComparison = {
+          command: rerun.command,
+          exitCode: rerun.exitCode,
+          baseSha,
+          entries: classifyFailures(rerun.failures, reported.value),
+          summary: reported.value.summary,
+        };
+        store.saveStepOutput(step.id, comparison);
+        state = STEP_STATE.done;
+        return comparison;
+      } finally {
+        await removeDetachedWorktree({ mainCheckout: ctx.path, worktreePath: basePath }).catch((err) =>
+          this.options.log?.(`could not remove the base worktree of run ${run.id}: ${describe(err)}`),
+        );
+      }
+    } catch (err) {
+      if (err instanceof EngineAborted || this.abort?.signal.aborted) {
+        state = STEP_STATE.interrupted;
+        throw err;
+      }
+      error = describe(err);
+      throw err instanceof BlockRun ? new BlockRun(VERIFY_BLOCK.baseTestsFailed(err.message)) : new BlockRun(VERIFY_BLOCK.baseTestsFailed(error));
+    } finally {
+      store.updateStep(step.id, { state, endedAt: Date.now(), ...(error ? { error } : {}) });
+    }
+  }
+
+  /** Where and how an agent's `save_check` commands run: the step's worktree, logs in its evidence folder, the project's environment allowlist. */
+  private saveCheckOptions(worktreePath: string, evidenceDir: string, ctx: EngineProject): Omit<SaveCheckOptions, "signal"> {
+    return { cwd: worktreePath, evidenceDir, env: this.options.env, envAllow: ctx.config.worktree.envAllow };
   }
 
   /** The operator's reply to the questions asked in a step, or undefined while any of them is unanswered. */
@@ -1676,10 +1848,12 @@ export class RunEngine {
       role: string;
       /** MCP servers the project's config allows this step, added to factory's question server. */
       extraMcpServers?: Record<string, McpServerConfig>;
+      /** Gives the agent the `save_check` tool, writing logs in this evidence folder. */
+      saveCheck?: Omit<SaveCheckOptions, "signal">;
     },
   ): Promise<AgentStepOutcome<T>> {
-    const { role, extraMcpServers, ...rest } = input;
-    const collector = createQuestionCollector();
+    const { role, extraMcpServers, saveCheck, ...rest } = input;
+    const collector = createQuestionCollector(saveCheck && { ...saveCheck, signal: this.abort?.signal });
     const result = await this.options.runner.run<T>({
       ...rest,
       onMessage: this.credentialWatcher(step),
@@ -2482,6 +2656,17 @@ export class RunEngine {
     return review && { blocking: review.blocking, summary: review.summary };
   }
 
+  /**
+   * The commit the backlog folder is compared with: the newest commit of the target branch the run branch
+   * contains. Backlog changes that came in by merging the target branch (by the agent or the sync step)
+   * are then not agent edits, whichever of them moved the run's diff base first.
+   */
+  private async backlogBaseRef(run: Run, ctx: EngineProject): Promise<string> {
+    const found = await gitRaw(run.worktreePath!, ["merge-base", "HEAD", `refs/heads/${this.targetOf(run, ctx)}`]);
+    const sha = found.stdout.trim();
+    return found.code === 0 && sha !== "" ? sha : run.baseSha!;
+  }
+
   /** Reverts agent edits under the backlog folder and comments on them; blocks the run when they cannot be reverted. */
   private async revertBacklogEdits(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
@@ -2489,7 +2674,7 @@ export class RunEngine {
 
     const check = await checkBacklogUntouched({
       worktreePath: run.worktreePath!,
-      baseRef: run.baseSha!,
+      baseRef: await this.backlogBaseRef(run, ctx),
       backlogDir: ctx.backlogDir,
     });
     if (!check.clean) {
@@ -2574,6 +2759,7 @@ export class RunEngine {
         verify,
         capturedFiles: captured.files,
         review,
+        baseComparison: this.latestBaseComparison(runId, run.round),
       };
       // The round's own evidence.md sits in the round's folder, so its links are relative to that folder.
       await writeEvidenceFile(
@@ -2662,6 +2848,16 @@ export class RunEngine {
     return { report: undefined, status: VERIFY_STATUS.invalid };
   }
 
+  /** The comparison of the round's failing tests with the base commit, when the verify rerun failed and was compared. */
+  private latestBaseComparison(runId: number, round: number): BaseComparison | undefined {
+    const steps = this.options.store.listSteps(runId, round);
+    const verifyId = steps.filter((st) => st.role === STEP_ROLE.verify && st.state === STEP_STATE.done).at(-1)?.id ?? 0;
+    const base = steps.filter((st) => st.role === STEP_ROLE.baseTests && st.state === STEP_STATE.done && st.id > verifyId).at(-1);
+    if (!base) return undefined;
+    const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.baseTests, STEP_STATE.done, round);
+    return stored === undefined ? undefined : (stored as BaseComparison);
+  }
+
   /** Moves the run to blocked and tells the task why. Comment failures are logged, not thrown. */
   private async block(runId: number, step: string, reason: string, project: Project | undefined): Promise<void> {
     const { store } = this.options;
@@ -2684,6 +2880,12 @@ export class RunEngine {
       this.options.log?.(`could not comment on ${run.taskId} for blocked run ${runId}: ${describe(err)}`);
     }
   }
+}
+
+/** What the verify session hands to the check of its test rerun. */
+interface VerifySession {
+  evidenceDir: string;
+  limits: SessionLimits;
 }
 
 /** What differs between the agent steps that may ask the operator a question. */

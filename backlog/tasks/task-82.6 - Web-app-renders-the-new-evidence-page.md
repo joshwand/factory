@@ -1,9 +1,10 @@
 ---
 id: TASK-82.6
 title: Web app renders the new evidence page
-status: To Do
+status: Up Next
 assignee: []
 created_date: '2026-12-09T05:14:06Z'
+updated_date: '2026-12-09 15:23'
 labels:
   - evidence
   - web

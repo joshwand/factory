@@ -269,3 +269,29 @@ describe("checkWalkthrough", () => {
     expect(await checkWalkthrough(root, undefined)).toEqual([]);
   });
 });
+
+describe("check logs in results", () => {
+  const checkReport = (artifact: string, status: "pass" | "fail" = "pass") =>
+    reportOf({ checks: [{ name: "typecheck", ...entry, method: "test", status, artifacts: [artifact], note: "no errors" }] });
+
+  it("reports a passing check whose only log is empty as not reported", async () => {
+    await writeFile(join(root, "typecheck.log"), "");
+    const [result] = await buildEvidenceResults(root, [], checkReport("typecheck.log"));
+    expect(result!.result).toBe("fail");
+    expect(result!.note).toContain("not reported: the log is empty and records neither the command nor its exit code");
+  });
+
+  it("passes a check whose log records the command and exit code even though the command printed nothing", async () => {
+    await writeFile(join(root, "typecheck.log"), "$ tsc --noEmit\n\n[exit code: 0] [duration: 812 ms]\n");
+    const [result] = await buildEvidenceResults(root, [], checkReport("typecheck.log"));
+    expect(result!.result).toBe("pass");
+    expect(result!.note).not.toContain("not reported");
+  });
+
+  it("leaves an empty log on a failing check as a failure with the agent's own note", async () => {
+    await writeFile(join(root, "typecheck.log"), "");
+    const [result] = await buildEvidenceResults(root, [], checkReport("typecheck.log", "fail"));
+    expect(result!.result).toBe("fail");
+    expect(result!.note).not.toContain("not reported");
+  });
+});

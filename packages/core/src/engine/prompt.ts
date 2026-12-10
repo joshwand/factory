@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 
@@ -73,7 +73,7 @@ export function approvedPlanLines(plan: ApprovedPlan): string[] {
 export function evidenceInstruction(evidenceDir: string): string {
   return [
     `Save the output of the checks you run (tests, lint, type check, and anything else the plan calls for) as files in the evidence folder: ${evidenceDir}`,
-    "Write them from the shell, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`; the file edit tools are limited to the worktree. Name each file for what it shows. A claim that a check passed is not accepted without its saved output.",
+    `Run each check through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name): factory saves the log with the command first and its exit code last, so an empty typecheck log still shows that it ran. Logs written some other way, for example with \`tee\`, carry no exit code and an empty one is reported as not run. The file edit tools are limited to the worktree. Name each file for what it shows. A claim that a check passed is not accepted without its saved output.`,
   ].join("\n");
 }
 
@@ -164,7 +164,7 @@ export function verifyWriteInstruction(evidenceDir: string): string {
   return [
     `The evidence folder is: ${evidenceDir}`,
     `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved; add new files instead.`,
-    "Save captured output from the shell into the evidence folder, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run `backlog` commands.",
+    `Save the output of each check by running it through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name in the evidence folder): factory writes the command first and the exit code last. Other captured output can go into the evidence folder from the shell; a log written that way carries no exit code. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run \`backlog\` commands.`,
     `${RESERVED_NAMES_DESCRIPTION}.`,
   ].join("\n");
 }
@@ -173,7 +173,8 @@ export function verifyWriteInstruction(evidenceDir: string): string {
 export function verifyTestInstruction(testCommand: string): string {
   return [
     `Rerun the project's test command as a backstop and report it in \`testRun\`: \`${testCommand}\``,
-    "Save its full output in the evidence folder (for example with `tee`) and set `testRun.transcript` to that file's path relative to the evidence folder, `testRun.exitCode` to the command's exit code and `testRun.command` to what you ran. Factory blocks the run when the exit code is not 0, the file is missing, or `testRun` is absent.",
+    `Run it through the factory \`${SAVE_CHECK_TOOL}\` tool so its full output is saved in the evidence folder with the command and exit code. Set \`testRun.transcript\` to that log's path relative to the evidence folder, \`testRun.exitCode\` to the exit code the tool returned and \`testRun.command\` to what you ran.`,
+    "When the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the transcript. Factory reruns those tests on the base commit and blocks the run only for failures that do not also fail there. Factory also blocks the run when the file is missing or `testRun` is absent.",
   ].join("\n");
 }
 

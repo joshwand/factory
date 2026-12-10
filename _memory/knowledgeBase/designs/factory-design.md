@@ -166,7 +166,12 @@ project because projects differ (vsagent uses "Up Next", Studio uses "Next Up").
   notes; a PreToolUse hook denies Write/Edit outside the worktree or under its
   backlog folder, and `git push`, as an early warning; and the real check runs after
   every step: the run branch's diff against base under the backlog folder must be
-  empty, otherwise factory reverts that path and flags the run.
+  empty, otherwise factory reverts that path and flags the run. "Base" here is the
+  newest commit of the target branch the run branch contains (the merge base), so
+  backlog changes that arrive by merging the target branch, by the agent or the sync
+  step, are not agent edits. When the verify step's revert adds a commit although
+  verify changed nothing, the round's verify baseline moves to the new HEAD so later
+  attempts and the review step do not count factory's own commit as a change.
 - **Main-checkout mutex**: all git and backlog CLI operations against a project's
   main checkout go through one per-project mutex, so factory's own task edits,
   auto_commit commits and merges never race each other.
@@ -741,13 +746,22 @@ and not applicable are stored as pass; every other status as fail), with status,
 proof in the note, so no database migration was needed. The report also carries the
 walkthrough (per scenario, a frame per step or a Not observed text) and the agent's
 decisions; factory checks each frame file like an artifact, turns a bad one into Not observed
-and writes both into evidence.md. Planned (decision-3): factory reruns failing tests on the
-base commit to report them as old or new. The rerun is reported in the report's `testRun` (command,
-exit code and the transcript's path in the evidence folder). When `verify.tests`
-is set, factory blocks the run if `testRun` is missing, the exit code is not 0
-or the transcript is not a real file in the evidence folder, regardless of
-anything else; factory running the command itself may come later (user,
-2026-12-01). The agent may write only to the run's evidence folder, never to the
+and writes both into evidence.md. The rerun is reported in the report's `testRun` (command,
+exit code, the transcript's path in the evidence folder and, when the exit code is
+not 0, `failures`: each failing test as named in the transcript). Agents run checks
+through the factory `save_check` tool, which writes the command first and the exit
+code last into the log, so an empty typecheck log still shows the check ran; a check
+whose only logs are empty is reported "not reported". When the rerun failed, factory
+reruns the listed failures on the run's base commit (TASK-82.2, operator decision
+2026-12-09): a small `base-tests` agent works in a detached worktree at the base commit,
+reads the repo's own files to learn how to run a subset of tests and reports which still
+fail, and factory records each failure as "already failing on base" or "new" (a test the
+agent did not report is "not checked on base" and blocks like a new one). The run blocks only for new failures; failures that
+already fail on base show in a "Test failures compared with base" section of evidence.md.
+When `verify.tests` is set, factory also blocks the run if `testRun` is missing, the
+failures are not listed or not in the transcript, or the transcript is not a real file
+in the evidence folder, regardless of anything else; factory running the command itself
+for the verify rerun may come later (user, 2026-12-01). The agent may write only to the run's evidence folder, never to the
 worktree: the guard hook limits its file tools to that folder, and because Bash
 cannot be limited by pattern, factory compares the worktree before and after the
 session (HEAD, and every changed or untracked file that git does not ignore) and

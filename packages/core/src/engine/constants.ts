@@ -67,6 +67,8 @@ export const STEP_ROLE = {
   verify: "verify",
   /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
   review: "review",
+  /** The small agent that reruns the verify step's failing tests on the base commit; it saves a BaseComparison on the step row. */
+  baseTests: "base-tests",
   evidence: "evidence",
   /** Merges the run branch into base after an approve and closes the task; it saves a MergeStepOutput on the step row. */
   merge: "merge",
@@ -285,6 +287,33 @@ export const OPERATOR_QUESTION_ARG_DESCRIPTION = "The question for the operator,
 export const OPERATOR_QUESTION_RECORDED_TEXT =
   "Your question was recorded. End your turn now; the operator's reply will be your next message. If a structured summary is required, give it with `left` saying you are waiting on the operator.";
 
+/** The factory tool that runs a check command and saves its log with the command and exit code. */
+export const SAVE_CHECK_TOOL = "save_check";
+export const SAVE_CHECK_TOOL_DESCRIPTION =
+  "Run a check command (tests, typecheck, lint) in the worktree through factory and save its output as a log file in the evidence folder. Factory writes the command first and the exit code last, so an empty output is still distinguishable from a check that never ran. Returns the exit code.";
+export const SAVE_CHECK_COMMAND_DESCRIPTION = "The shell command to run, as you would type it";
+export const SAVE_CHECK_LOG_DESCRIPTION = "Name of the log file to write, relative to the evidence folder (for example typecheck.log)";
+/** A saved check command is stopped after this long. */
+export const SAVE_CHECK_TIMEOUT_MS = 30 * 60_000;
+/** A check log whose last line starts like this records the command's exit code (runSetupCommand writes it). */
+export const CHECK_LOG_EXIT_PREFIX = "[exit code: ";
+/** The first line of a check log starts like this, followed by the command. */
+export const CHECK_LOG_COMMAND_PREFIX = "$ ";
+export const EMPTY_LOG_NOTE = "not reported: the log is empty and records neither the command nor its exit code";
+
+/** Folder under the run's folder where the temporary worktree at the base commit is made. */
+export const BASE_WORKTREE_DIR = "base-worktree";
+/** Prefix of the evidence-folder logs the base-tests agent saves. */
+export const BASE_LOG_PREFIX = "base-";
+/** The base-tests session is a small agent: it gets at most this many turns and this long. */
+export const BASE_TESTS_MAX_TURNS = 40;
+export const BASE_TESTS_WALL_CLOCK_MS = 20 * 60_000;
+export const BASE_TESTS_NO_REPORT_NOTE = "the base-tests agent reported nothing for this test";
+
+/** How a failing test of the verify rerun compares with the run's base commit. */
+export const FAILURE_STATUS = { alreadyFailing: "already failing on base", new: "new", notChecked: "not checked on base" } as const;
+export type FailureStatus = (typeof FAILURE_STATUS)[keyof typeof FAILURE_STATUS];
+
 /** Event kind appended when the operator replies to a run's open question. */
 export const RUN_REPLIED_EVENT = "run.replied";
 
@@ -373,6 +402,17 @@ export const VERIFY_BLOCK = {
   noReport: (failure: string | undefined): string =>
     `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
   testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,
+  testFailuresNotListed: (command: string, exitCode: number): string =>
+    `the test rerun \`${command}\` exited with code ${exitCode} and the report lists no failing tests (testRun.failures), so none could be compared with the base commit`,
+  testFailureNotInTranscript: (names: readonly string[]): string =>
+    `failing tests listed in testRun.failures do not appear in the transcript: ${names.join(", ")}`,
+  newTestFailures: (command: string, exitCode: number, newFailures: readonly string[]): string =>
+    `the test rerun \`${command}\` exited with code ${exitCode}; failing now and not shown to fail on the base commit: ${newFailures.join(", ")}`,
+  testExitCodeMismatch: (reported: number, logged: number | null): string =>
+    `the verify report says the test rerun exited ${reported}, but its transcript records ${logged === null ? "no exit code" : `exit code ${logged}`}`,
+  baseTestsNoReport: (failure: string | undefined): string => `the base-tests session did not return a valid report${failure ? ` (${failure})` : ""}`,
+  baseTestsAsked: (questions: readonly string[]): string => `the base-tests agent asked a question instead of checking the tests: ${questions.join(" / ")}`,
+  baseTestsFailed: (message: string): string => `could not rerun the failing tests on the base commit: ${message}`,
   testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
   testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
   devServer: (message: string): string => `the dev server did not start: ${message}`,
@@ -522,6 +562,8 @@ export const mergedOutcome = (mergeSha: string, problems: readonly string[]): st
 
 /** Folder under the run's prepare folder holding the logs of setup commands the sync step reran. */
 export const SYNC_SETUP_DIR = "sync";
+/** Folder under the run's prepare folder for the setup logs of the base-commit worktree. */
+export const BASE_TESTS_SETUP_DIR = "base-tests";
 /** Lines a merge conflict leaves at the start and end of a conflicted block. */
 export const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>)( |$)";
 

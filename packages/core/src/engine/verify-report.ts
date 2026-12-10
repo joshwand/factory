@@ -43,6 +43,10 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
       command: z.string().min(1).describe("The test command you ran, as you ran it"),
       exitCode: z.number().int().describe("Its exit code"),
       transcript: pathSchema.describe(`The file in the evidence folder that holds the command's full output, as a path relative to it. ${RESERVED_NAMES_DESCRIPTION}`),
+      failures: z
+        .array(z.string().min(1))
+        .optional()
+        .describe("When the exit code is not 0: every failing test, each named as it appears in the transcript (file and test name). Factory reruns these on the base commit"),
     })
     .optional()
     .describe("The rerun of the project's configured test command. Required when the prompt names a test command");

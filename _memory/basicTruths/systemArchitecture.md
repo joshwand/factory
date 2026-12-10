@@ -687,7 +687,7 @@ notes say the review still blocks and quote it.
   the worktree and the project's `backlogDir`; `extraMcpServers` from `steps.implement.mcp`,
   none by default). The ask, reply and resume logic is one helper (`runAskableStep`)
   parameterised by role, used by implement and verify. After a successful session, inside
-  the implement step: `checkBacklogUntouched` against the run's baseSha; reverted
+  the implement step: `checkBacklogUntouched` against the merge base of HEAD and the target branch (`backlogBaseRef`; falls back to the run's baseSha), so backlog changes merged in from the target are not agent edits; reverted
   changes record `run.backlogReverted` and a task comment listing the paths, and the
   run continues; changes that could not be reverted block it. Then the notes get
   `Session <id>:` with `Changed/Verified/Left/Evidence` lines. Implement writes nothing to the task's
@@ -734,7 +734,7 @@ notes say the review still blocks and quote it.
   (`engine/drive-guidance.ts`) blocks the run with `VERIFY_BLOCK.noDriveGuidance` when the worktree has no
   `verify.app.instructions`, no non-empty `.claude/skills/<name>/SKILL.md` and no non-empty CLAUDE.md or AGENTS.md. After the session, in the step: the worktree is compared
   with the run's baseline snapshot (taken after the dev server is ready by the first verify attempt and stored as
-  the event `run.verifyBaseline`, then reused by every later attempt; the comparison also runs when the session
+  the event `run.verifyBaseline`, then reused by every later attempt, except that when factory's own backlog revert commit is the only change, `adoptFactoryCommits` stores a newer baseline at the new HEAD; the comparison also runs when the session
   fails, hits a limit or returns no valid report, and its paths are added to that reason; any change blocks the run, listing up to 20 paths; the check runs before the
   backlog revert so the revert cannot hide it), `checkBacklogUntouched` runs as after implement,
   a result without a valid structured report blocks the run, the valid report is saved on the
@@ -749,7 +749,7 @@ notes say the review still blocks and quote it.
   server, so it cannot ask; it is not an askable step). It is a session in the worktree with
   `tools: REVIEW_TOOLS` (Read, Grep, Glob; the SDK `tools` option removes every other built-in),
   `mcpServers: {}` and no guard hook, so it cannot change the worktree; the same worktree
-  comparison as verify (against the stored baseline) still blocks the run if it did. The
+  comparison as verify (against the stored, possibly adopted, baseline) still blocks the run if it did. The
   prompt (`buildReviewPrompt` in `engine/review.ts`) has the task, numbered acceptance criteria and
   DoD, the approved verification plan from the plan step's stored output (a note when the run has none), the verify
   results (`formatVerifyResults`: write-up capped at `REVIEW_VERIFY_WRITEUP_MAX_CHARS`, per-item
@@ -796,7 +796,7 @@ notes say the review still blocks and quote it.
   `alwaysLoad: true`, so the tool is in the first prompt and not deferred behind
   tool search), stores the text in a per-step
   collector and answers that the question was recorded and the agent should end its
-  turn. The step prompt also tells the agent to ask rather than guess, narrow scope
+  turn. Implement, fix and verify sessions also get a second tool on that server, `save_check` (arguments `command`, `log`): it runs the command in the step's worktree through `runSetupCommand` and writes the log in the evidence folder as `$ command`, the output and `[exit code: N]`, so an empty log still proves the command ran (`check-log.ts`; verify refuses to overwrite an existing file, and the base-tests session must name logs with the `base-` prefix). The step prompt also tells the agent to ask rather than guess, narrow scope
   or substitute an easier task. After the session, the collected questions are
   written to `questions`. If there are any, the step ends `asked` (not `done`), the run goes to
   `awaiting-human` first and then the task gets a comment (a failed comment write is
@@ -855,3 +855,17 @@ notes say the review still blocks and quote it.
   the operator's wording in the result. A run cost about $0.09 to $0.13. factoryd
   started from a directory without a `.tool-versions` file needs `ASDF_NODEJS_VERSION`
   set, or the backlog watcher fails with "No version is set for command backlog".
+
+**Failing tests compared with base** (TASK-82.2): when `verify.tests` is set and the verify
+report's `testRun.exitCode` is not 0, `RunEngine.recordVerifyOutcome` needs
+`testRun.failures` (each name must appear in the transcript), then
+`compareFailuresWithBase` makes a detached worktree at `run.baseSha`
+(`addDetachedWorktree`, under `runs/<id>/base-worktree`), runs the project's setup commands
+there and starts a small `base-tests` agent session (prompt in `base-tests.ts`, guard in
+verify mode, `save_check` tool, no run-worktree access) that works out how to run those
+tests and reports which still fail. `classifyFailures` marks each "already failing on
+base", "new" or "not checked on base" (a test the agent did not report); the result is the
+output of a `base-tests` step row and a "Test failures compared with base" section of
+evidence.md. The run continues only when every failure already fails on base; otherwise it
+blocks naming the new failures. Check results whose only cited logs are empty fail with
+"not reported" (`judge` in `evidence.ts`).

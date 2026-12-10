@@ -12,6 +12,7 @@ import {
   NO_PROOF_NOTE,
   STORED_AS_PASS,
   DIFF_STAT_FILE,
+  EMPTY_LOG_NOTE,
   EVIDENCE_DIR,
   EVIDENCE_FILE,
   FACTORY_CAPTURE_DIR,
@@ -29,6 +30,7 @@ import {
   runPageUrl,
   type VerifyStatus,
 } from "./constants.js";
+import { renderBaseComparison, type BaseComparison } from "./base-tests.js";
 import { BlockRun, prepareOutputDir } from "./prepare.js";
 import type { NumberedItem } from "./task-items.js";
 import { checkDiffHunk, hunkLabel } from "./diff-hunks.js";
@@ -72,7 +74,7 @@ export async function trustedEvidenceFolder(factoryHome: string, runId: number, 
 }
 
 /** True for the names factory writes in the evidence folder: evidence.md and everything under factory/. */
-function isReserved(relative: string): boolean {
+export function isReserved(relative: string): boolean {
   const normalized = relative.split(path.sep).join("/");
   return normalized === EVIDENCE_FILE || normalized === FACTORY_CAPTURE_DIR || normalized.startsWith(`${FACTORY_CAPTURE_DIR}/`);
 }
@@ -134,7 +136,8 @@ function detailNotes(reported: Reported): string[] {
 /**
  * Applies the proof rules to one reported entry: invalid artifacts and diff hunks are dropped with the
  * reason, and a claim of met with neither a valid artifact nor a valid hunk is a fail. A status other than
- * pass, qualified pass or not applicable is a fail; the status itself stays in the note.
+ * pass, qualified pass or not applicable is a fail; the status itself stays in the note. A check claimed
+ * as met whose valid logs are all empty is a fail too, because it does not show the command ran.
  */
 async function judge(
   root: string,
@@ -142,14 +145,17 @@ async function judge(
   extraNotes: readonly string[] = [],
   artifactPrefix = "",
   hunks?: HunkContext,
+  isCheck = false,
 ): Promise<Pick<NewEvidenceResult, "result" | "artifacts" | "note">> {
   const valid: string[] = [];
+  let allEmpty = true;
   const notes = reported.note.trim() ? [reported.note.trim()] : [];
   for (const cited of reported.artifacts) {
     const checked = await checkArtifact(root, cited);
     if (checked.ok) {
       const stored = `${artifactPrefix}${checked.path}`;
       if (!valid.includes(stored)) valid.push(stored);
+      if ((await stat(path.join(root, checked.path))).size > 0) allEmpty = false;
     } else {
       notes.push(`artifact "${cited}" dropped: ${checked.reason}`);
     }
@@ -165,6 +171,10 @@ async function judge(
   if (CLAIMS_MET.includes(reported.status) && valid.length === 0 && validHunks.length === 0) {
     result = "fail";
     notes.push(NO_PROOF_NOTE);
+  } else if (CLAIMS_MET.includes(reported.status) && isCheck && valid.length > 0 && allEmpty) {
+    // An empty log does not tell a clean run from no run: logs saved through factory always carry the command and exit code.
+    result = "fail";
+    notes.push(EMPTY_LOG_NOTE);
   }
   return { result, artifacts: valid, note: [...notes, ...detailNotes(reported), ...extraNotes].join("; ") };
 }
@@ -213,7 +223,7 @@ export async function buildEvidenceResults(
     });
   }
   for (const check of report?.checks ?? []) {
-    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check, [], artifactPrefix, hunks)) });
+    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check, [], artifactPrefix, hunks, true)) });
   }
   return results;
 }
@@ -385,6 +395,8 @@ export interface EvidenceMarkdownInput {
   verify: VerifyStatus;
   results: readonly Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note">[];
   capturedFiles: readonly string[];
+  /** How the verify rerun's failing tests compare with the base commit; shown as its own section. */
+  baseComparison?: BaseComparison;
   /** The round's review, with where it stands; shown as its own section. */
   review?: ReviewStanding;
   /** Prefix for the links this function builds from the report and the captured files (results carry their own paths); empty for the round's own folder. */
@@ -472,6 +484,7 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
           "",
         ]
       : []),
+    ...renderBaseComparison(input.baseComparison, prefix),
     ...decisionLines(input.report),
     ...walkthroughLines(input.walkthrough ?? [], prefix),
     ...(input.review

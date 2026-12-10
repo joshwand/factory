@@ -1,9 +1,10 @@
 ---
 id: TASK-82.4
 title: Review reports problems and agent decisions in the evidence page's shape
-status: To Do
+status: Up Next
 assignee: []
 created_date: '2026-12-09T05:14:06Z'
+updated_date: '2026-12-09 15:23'
 labels:
   - evidence
   - engine
