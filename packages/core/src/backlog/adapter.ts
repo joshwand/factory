@@ -359,8 +359,8 @@ function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" }>): string[] {
     case "set-labels":
       return [
         ...head,
-        ...(op.add.length > 0 ? ["--add-label", op.add.join(",")] : []),
-        ...(op.remove.length > 0 ? ["--remove-label", op.remove.join(",")] : []),
+        ...op.add.flatMap((label) => ["--add-label", label]),
+        ...op.remove.flatMap((label) => ["--remove-label", label]),
       ];
   }
 }

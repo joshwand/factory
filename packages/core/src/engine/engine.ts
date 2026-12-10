@@ -119,6 +119,7 @@ import {
   RUN_REPLIED_EVENT,
   RUN_RETRIED_EVENT,
   RUN_LABEL_PREFIX,
+  RUN_LABEL_READ_TIMEOUT_MS,
   RUN_STATE,
   RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
@@ -2465,10 +2466,12 @@ export class RunEngine {
           COMMENT_AUTHOR,
         ),
       );
-      const runLabels = task.labels.filter((label) => label.startsWith(RUN_LABEL_PREFIX));
-      if (runLabels.length > 0) {
-        await attempt("clearing the run label", () => ctx.backlog.setLabels(run.taskId, { add: [], remove: runLabels }));
-      }
+      await attempt("clearing the run label", async () => {
+        // Read again: the label changes while the run merges, so the read made at the start of the merge can be stale.
+        const current = await ctx.backlog.getTask(run.taskId, { timeoutMs: RUN_LABEL_READ_TIMEOUT_MS });
+        const runLabels = current.labels.filter((label) => label.startsWith(RUN_LABEL_PREFIX));
+        return ctx.backlog.setLabels(run.taskId, { add: [], remove: runLabels });
+      });
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));
       }

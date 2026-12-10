@@ -162,9 +162,7 @@ class FakeBacklog implements EngineBacklog {
   async checkItems() {
     return { status: "applied" } as const;
   }
-  labelWrites: Array<{ taskId: string; add: readonly string[]; remove: readonly string[] }> = [];
-  async setLabels(taskId: string, labels: { add: readonly string[]; remove: readonly string[] }) {
-    this.labelWrites.push({ taskId, ...labels });
+  async setLabels() {
     return { status: "applied" } as const;
   }
   async getTask(taskId: string) {

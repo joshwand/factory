@@ -138,7 +138,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     runLabels.start();
     engine.start();
     // Labels runs that sit parked across the restart, which produce no store change of their own.
-    void runLabels.reconcile();
+    runLabels.reconcile().catch((err: unknown) => log.warn("run label reconcile failed", { error: err instanceof Error ? err.message : String(err) }));
     log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;

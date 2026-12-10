@@ -1,9 +1,6 @@
 import type { WriteResult } from "../backlog/adapter.js";
 import type { Project, Store, StoreChange } from "../store/index.js";
-import { RUN_LABEL_PREFIX, RUN_LABEL_TERMINAL_STATES } from "./constants.js";
-
-/** How long the sync waits for the backlog CLI to read a task before giving up on that label write. */
-export const RUN_LABEL_READ_TIMEOUT_MS = 10_000;
+import { RUN_LABEL_PREFIX, RUN_LABEL_READ_TIMEOUT_MS, RUN_LABEL_TERMINAL_STATES } from "./constants.js";
 
 /** The slice of the backlog adapter the label sync uses. */
 export interface RunLabelBacklog {

@@ -220,11 +220,11 @@ describe("checkItems", () => {
 });
 
 describe("setLabels", () => {
-  it("adds and removes labels with the add and remove flags in one edit", async () => {
+  it("adds and removes labels with the add and remove flags in one edit, one flag per label", async () => {
     const { adapter, calls } = scripted([]);
     expect(await adapter.setLabels("TASK-1", { add: ["factory:plan"], remove: ["factory:queued", "factory:blocked"] })).toEqual({ status: "applied" });
     const edit = calls.find((c) => c.file === "backlog")!;
-    expect(edit.args).toEqual(["task", "edit", "TASK-1", "--add-label", "factory:plan", "--remove-label", "factory:queued,factory:blocked"]);
+    expect(edit.args).toEqual(["task", "edit", "TASK-1", "--add-label", "factory:plan", "--remove-label", "factory:queued", "--remove-label", "factory:blocked"]);
   });
 
   it("passes only the flag that has labels, and never the replace-all flag", async () => {
