@@ -1,11 +1,11 @@
 ---
 id: TASK-90
 title: verify-factory skill - crop screenshots to just affected/changed areas on page
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-09T22:05:00Z'
-updated_date: '2026-12-10T05:37:56Z'
+updated_date: '2026-12-10T14:34:37Z'
 labels: []
 dependencies: []
 ---
@@ -172,4 +172,59 @@ run: 54
 starting: implement
 
 ---
+
+author: factory
+created: 2026-12-10T14:34:37Z
+
+---
+
+executor: factory
+run: 54
+merged: fec655f10a66ff612e0984cafce406b237889027
+branch: main
+merge-time tests: passed
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 54 (branch factory/TASK-90-r1) into main as commit fec655f10a66ff612e0984cafce406b237889027.
+
+Changed: Committed 6559cda, which changes only the verify-factory skill (nothing in packages/* and no feature files).
+
+- `drive.py`: `Page.shot(label, focus=None, pad=16, allow_error_banner=False)`.
+  - With focus (one locator or a list), the PNG is cropped to the union of the focus boxes plus padding, converted to document coordinates and clamped to the document. The whole page is saved next to it as `<stem>-full.png`.
+  - A missing or hidden focus element is a hard FAIL, with no silent full-page fallback. With no focus, behaviour and file names are unchanged.
+  - Every shot, cropped or not, logs a health line (error banners, console errors, page errors, failed or 4xx/5xx requests) and fails on an unexpected `.error-banner`. `allow_error_banner=True` is used for the expected-401 shot in `signin-persistence`.
+- Journeys now crop: `board` (sorted To Do column), `task-page` (header plus description), `runs` (the table), `blocked-run` (Blocked run actions group), and the agent-question shots (strip, reply box, "Reply sent" status). The default board shot and the sign-in and persistence shots stay full-page.
+- `snap` gained a repeatable `--focus SELECTOR` and `--allow-error-banner`. A failed snap now exits 1 with a log line instead of a traceback.
+- Docs: `SKILL.md` (Drive and Evidence), `features/README.md`, and the `drive.py` docstring and `--help` describe the crop rule, the `-full.png` companion, the health checks and `--focus`.
+
+Two choices the plan did not make: I ran on a separate `VERIFY_FACTORY_BASE` and `VERIFY_FACTORY_STATE` (`/tmp/vf-task90`) because a live TASK-20-r2 scratch daemon held the default state file, and I left it alone. The `question-sent` shot crops to the "Reply sent" status, not the whole Reply form.
+Verified: I used the plan's definition-of-done items: (A) cropped shots show only the changed area, (B) a way exists to catch regressions outside the crop, (C) the docs describe both.
+
+- (A) I opened the PNGs with Read; each crop is smaller than its `-full.png`:
+  - task-page 1084x258 vs 1440x900
+  - board sorted column 294x247
+  - runs table 1084x152
+  - blocked-run group 1084x148 vs 1440x1264
+- (A) `snap --focus`: one focus gave only the header (1084x84), and two focuses gave the union (1084x371).
+- (A) Edge cases:
+  - A scrolled, below-the-fold element in a synthetic 1880px page was cropped correctly.
+  - An element at the right edge was clamped with no Playwright clip error.
+  - A missing selector exits 1 with a FAIL.
+  - A snap with no focus gives the same single file name as before.
+- (B) With a signed-out page cropped to the h1 only, the shot FAILs on the error banner even though the crop shows nothing wrong. A snap of a nonexistent task, cropped to the h1, passes the banner check but logs the 404 and console error in its health lines, so 404s and console errors are logged and not enforced.
+- (C) `py_compile` passes, and `--help` and the docstring match the docs.
+- Regression runs passed with full-page shots unchanged: `signin-persistence`, `runs`, `board`, `task-page`, `blocked-run` (seeded with `seed-agent-task.sh blocked`, which costs nothing).
+- Cleanup left the scratch root removed, port 4966 free and the evidence kept. The user's factoryd on 4747 (pid 64354) is unchanged and no background commands are left running.
+Left: - `agent-question` and `agent-question-cli` were not run, because they spend money, so the new crops in them (strip, reply box, "Reply sent" status) are unproven.
+- Every shot's health line includes one `/api/events net::ERR_ABORTED` entry from the event stream closing on navigation. It is logged noise, not a failure.
+- The separate evidence-page task needs to pick up the `-full.png` files as the regression reference.
+
+Review: nothing blocked merging. The crop works and meets the three items the verify step derived from the description: crop to the changed area, catch regressions outside the crop, document both. The health check only fails on .error-banner and logs everything else, and the agent-question journey crops were never run. One non-blocking defect: an empty crop box at narrow viewports raises a raw Playwright error instead of a clean FAIL line, and every shot logs the /api/events abort as a failed request.
+
+Merge-time tests passed (`pnpm -r test`); log: merge/attempt-1-tests.log in the run's evidence folder.
+<!-- SECTION:FINAL_SUMMARY:END -->
