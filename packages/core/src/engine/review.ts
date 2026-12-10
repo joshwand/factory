@@ -47,7 +47,7 @@ export type ReviewDecision = z.infer<typeof reviewDecisionSchema>;
 export const reviewReportSchema = z.object({
   problems: z.array(reviewProblemSchema).default([]).describe("Every problem the review found, most serious first; an empty list when there are none"),
   decisions: z.array(reviewDecisionSchema).default([]).describe("The choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats, changes the task did not ask for. Not plain bugs, and not keeping existing behavior"),
-  review: z.string().min(1).describe("The review as markdown for the human who reads the change next: what you found beyond the problems list, and any disagreement with the verify report"),
+  review: z.string().min(1).describe("The complete review as markdown, including every problem in the problems list in full: the fix step, the next round's reviewer and the evidence notes read only this field. Also state any disagreement with the verify report"),
   blocking: z
     .boolean()
     .describe("True when anything in the review should stop the change from being merged as it is, false when it can merge"),
@@ -69,7 +69,7 @@ export const REVIEW_REPORT_INSTRUCTION = [
   "Finish with the structured result:",
   `- \`problems\`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (${PROBLEM_GROUPS.join("; ")}), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it.`,
   `- \`decisions\`: the choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for (use "${NOT_ASKED_FOR}" as the requirement then). Each has a severity, a requirement and one line of context. Leave out plain bugs, which are problems, and unchanged behavior.`,
-  "- `review`: markdown with a heading for each of the five jobs above, covering what the problems list does not, and stating each disagreement with the verify report.",
+  "- `review`: markdown with a heading for each of the five jobs above, complete on its own: it repeats every problem from the problems list in full, because the fix step, the next round's reviewer and the evidence notes read only this field. State each disagreement with the verify report.",
   "- `blocking`: true when anything in the review blocks merging: an unmet criterion, a broken rule, a bug, an unrequested change that must come out; false otherwise.",
   "- `summary`: one to three sentences for the task notes.",
 ].join("\n");

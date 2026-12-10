@@ -62,6 +62,8 @@ describe("buildReviewPrompt", () => {
     expect(prompt).toContain("Where you disagree with the verify report");
     expect(prompt).toContain("do not give a verdict for each one");
     expect(prompt).not.toContain("Say which are met");
+    expect(prompt).toContain("repeats every problem from the problems list in full");
+    expect(JSON.stringify(z.toJSONSchema(reviewReportSchema, { target: "draft-7" }))).toContain("including every problem in the problems list in full");
   });
 
   it("says so when there is no diff, no verify report or no plan", () => {
