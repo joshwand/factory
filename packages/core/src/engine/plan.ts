@@ -5,7 +5,7 @@ import { z } from "zod";
 import { labelPreviousRunPlans } from "../backlog/plan.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { PLAN_VERDICT, planRevisionNote } from "./constants.js";
-import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
+import { ASK_OPERATOR_INSTRUCTION, VERIFICATION_SKILL_DIR } from "./prompt.js";
 import { numberItems } from "./task-items.js";
 
 const NUL = "\0";
@@ -117,6 +117,13 @@ export const PLAN_JOBS_INSTRUCTION = [
   "Read the task and the repo. Judge whether the task's existing implementation plan (if it has one) is enough for this run as it stands, and say why. Either way, return the plan for this run.",
 ].join("\n");
 
+/** Points the planner at the repo's verification skills and asks it to prefer a check in the running app. */
+export const PLAN_PROOF_INSTRUCTION = [
+  `Before you write the verification plan, read the repo's verification skills (each SKILL.md under ${VERIFICATION_SKILL_DIR} and the files it points to), CLAUDE.md and AGENTS.md, so you know which ways of exercising the running app the repo supports.`,
+  "Strongly prefer at least one check that exercises the change in the running app the way a user reaches it, and that produces a screenshot, a CLI transcript or an HTTP response. This applies even when the diff has no UI change: drive the step or feature the change affects. Name the skill or recipe each such check uses.",
+  "If you plan no check in the running app, say why in the verification plan, so the operator can disagree when they approve it.",
+].join("\n");
+
 export const PLAN_OUTPUT_INSTRUCTION =
   "Finish with the structured result: `implementationPlan` (what to change and where, in order), `verificationPlan` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce), `context` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root, inside it), `contextEmptyReason` (only when `context` is empty: why none is needed) and `existingPlan` ({verdict: none, sufficient or insufficient; reason}).";
 
@@ -169,6 +176,8 @@ export function buildPlanPrompt(task: TaskDetail, resumeNote?: string, revision?
   lines.push(
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     ASK_OPERATOR_INSTRUCTION,
+    "",
+    PLAN_PROOF_INSTRUCTION,
     "",
     PLAN_OUTPUT_INSTRUCTION,
   );

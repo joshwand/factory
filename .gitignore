@@ -15,3 +15,4 @@ coverage/
 *.db
 .taskwright/
 nohup.out
+__pycache__/
