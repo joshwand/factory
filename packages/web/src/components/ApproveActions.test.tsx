@@ -231,7 +231,7 @@ describe("board card", () => {
   it("shows a merging run as active with no actions", () => {
     mount(card({ state: "merging" }));
     expect(labels()).toEqual([]);
-    expect(container.querySelector(".chip-run")!.textContent).toBe("merging");
+    expect(container.querySelector(".chip-active")!.textContent).toBe("merging");
     expect(container.querySelector(".card-needs-you")).toBeNull();
   });
 });

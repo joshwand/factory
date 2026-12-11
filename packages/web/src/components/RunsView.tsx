@@ -1,5 +1,5 @@
 import { formatCost, formatDuration, runElapsedMs } from "../lib/format.js";
-import { filterRuns, isActive, needsHuman, sortRuns, stateLabel } from "../lib/runs.js";
+import { filterRuns, needsHuman, runChipClass, sortRuns, stateLabel } from "../lib/runs.js";
 import type { RunSummary } from "../lib/types.js";
 import { Link } from "../lib/useRoute.js";
 
@@ -16,7 +16,7 @@ function RunRow(props: { run: RunSummary; now: number }) {
         <span className="muted"> run {run.runNumber}</span>
       </td>
       <td>
-        <span className={`chip ${waiting ? "chip-needs-you" : isActive(run.state) ? "chip-run" : "chip-done"}`}>
+        <span className={`chip ${runChipClass(run.state)}`}>
           {stateLabel(run)}
         </span>
       </td>
