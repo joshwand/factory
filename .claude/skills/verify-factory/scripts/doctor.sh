@@ -7,7 +7,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<USAGE
 usage: doctor.sh
 
-Reads $VF_STATE_FILE (override with VERIFY_FACTORY_STATE) and reports PASS or FAIL for:
+Reads this checkout's state file, $VF_STATE_FILE (override with VERIFY_FACTORY_STATE) and reports PASS or FAIL for:
   state       FACTORY_HOME is scratch (not ~/.factory) and the port is not $VF_USER_PORT
   pid         the recorded pid is alive and FACTORY_HOME/factoryd.json names the same pid
   version     factoryd.json version starts with this checkout's git short sha
@@ -28,6 +28,7 @@ check() { # check NAME PASS|FAIL DETAIL
 }
 json_field() { node -e 'try{const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write(String(j[process.argv[2]]??""))}catch{}' "$FACTORY_HOME/factoryd.json" "$1"; }
 
+echo "reading $VF_STATE_FILE (run $RUN_ID)"
 check state PASS "home=$FACTORY_HOME port=$PORT run=$RUN_ID"
 
 JSON_PID="$(json_field pid)"

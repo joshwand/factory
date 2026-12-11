@@ -10,11 +10,15 @@ usage: launch.sh [--no-build] [--evidence-dir DIR]
 Builds the checkout (pnpm -r build; skip with --no-build), creates a scratch FACTORY_HOME and a scratch
 Backlog.md project ($VF_PROJECT_NAME) under $VF_BASE/runs/<id>, picks a free port in $VF_PORT_MIN-$VF_PORT_MAX,
 starts factoryd with 'factory start --detach', and waits until GET /api/projects answers 200 with the bearer
-token, lists the project and reports its watcher as running. Writes the run's state to $VF_STATE_FILE.
+token, lists the project and reports its watcher as running. Writes the run's state to this checkout's state
+file, $VF_STATE_FILE
+(one per checkout, so parallel tasks do not collide; override with VERIFY_FACTORY_STATE).
 
-Refuses when FACTORY_HOME is set to ~/.factory, when the port is $VF_USER_PORT or busy, or when a state file
-already exists (run cleanup.sh first). FACTORY_PORT overrides the picked port (still guarded).
-Evidence defaults to $VF_BASE/evidence/<id>, outside the scratch root.
+Refuses when FACTORY_HOME is set to ~/.factory, when the port is $VF_USER_PORT or busy, or when this checkout's
+state file already exists (run cleanup.sh first). Port picking is serialized by a lock under $VF_BASE and skips
+ports recorded by other runs. FACTORY_PORT overrides the picked port (still guarded).
+Evidence defaults to $VF_BASE/evidence/<id>, outside the scratch root. The build log goes to
+$VF_BASE/$VF_LOG_DIR_NAME/<id>-build.log.
 USAGE
 }
 
@@ -30,7 +34,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-[ ! -e "$VF_STATE_FILE" ] || vf_die "state file $VF_STATE_FILE exists: a run is recorded. Run cleanup.sh first"
+[ ! -e "$VF_STATE_FILE" ] || vf_die "state file $VF_STATE_FILE exists: an earlier run from this checkout ($VF_REPO) is still recorded. Run $VF_SCRIPTS_DIR/cleanup.sh first (or set VERIFY_FACTORY_STATE to run a second scratch instance from this checkout)"
 
 # The user's own FACTORY_HOME must never be used: a caller-exported FACTORY_HOME is only honoured when it is
 # not ~/.factory; otherwise a scratch home is created. An exported value that is not scratch is refused.
@@ -41,21 +45,26 @@ ROOT="$VF_BASE/runs/$RUN_ID"
 FACTORY_HOME="$ROOT/home"
 PROJECT="$ROOT/projects/$VF_PROJECT_NAME"
 EVIDENCE_DIR="${EVIDENCE_ARG:-$VF_BASE/evidence/$RUN_ID}"
-PORT="${FACTORY_PORT:-$(vf_pick_port)}"
+BUILD_LOG="$VF_BASE/$VF_LOG_DIR_NAME/$RUN_ID-build.log"
+PORT=""
 PID=""
 case "$EVIDENCE_DIR" in "$ROOT"|"$ROOT"/*) vf_die "evidence dir must be outside the scratch root $ROOT" ;; esac
 vf_guard_home "$FACTORY_HOME"
-vf_guard_port "$PORT"
 
 if [ "$BUILD" = 1 ]; then
   echo "building $VF_REPO (pnpm -r build)"
-  mkdir -p "$VF_BASE"
-  (cd "$VF_REPO" && pnpm -r build) >"$VF_BASE/build.log" 2>&1 || { tail -20 "$VF_BASE/build.log" >&2; vf_die "build failed (full log $VF_BASE/build.log)"; }
+  mkdir -p "$(dirname "$BUILD_LOG")"
+  (cd "$VF_REPO" && pnpm -r build) >"$BUILD_LOG" 2>&1 || { tail -20 "$BUILD_LOG" >&2; vf_die "build failed (full log $BUILD_LOG)"; }
 fi
 [ -f "$VF_CLI" ] || vf_die "$VF_CLI is missing; build first"
 [ -f "$VF_WEB_DIST" ] || vf_die "$VF_WEB_DIST is missing; the web app is not built"
 
 mkdir -p "$ROOT" "$EVIDENCE_DIR" "$FACTORY_HOME" "$(dirname "$VF_STATE_FILE")"
+
+# Port choice, state file creation and daemon start happen under one lock so that parallel launches get distinct ports.
+vf_lock_launch
+PORT="${FACTORY_PORT:-$(vf_pick_port)}"
+vf_guard_port "$PORT"
 
 write_state() {
   cat >"$VF_STATE_FILE" <<STATE
@@ -68,7 +77,8 @@ PID='$PID'
 EVIDENCE_DIR='$EVIDENCE_DIR'
 STATE
 }
-write_state   # recorded before anything starts so that cleanup.sh can undo a failed launch
+# Recorded before anything starts so that cleanup.sh can undo a failed launch. noclobber makes a second launch from this checkout fail.
+( set -C; write_state ) 2>/dev/null || vf_die "state file $VF_STATE_FILE appeared during launch: another launch from this checkout is running. Run cleanup.sh first"
 
 fail_launch() {
   echo "launch failed: $*" >&2
@@ -98,6 +108,7 @@ START_OUT="$(FACTORY_HOME="$FACTORY_HOME" node "$VF_CLI" start --detach 2>&1)" |
 echo "$START_OUT"
 PID="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pid))' "$FACTORY_HOME/factoryd.json")"
 write_state
+vf_unlock_launch
 
 # The daemon must be on the scratch port; anything else means it fell back to a default.
 ACTUAL_PORT="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).port))' "$FACTORY_HOME/factoryd.json" 2>/dev/null || true)"
@@ -115,6 +126,7 @@ done
 
 echo "ready: pid $PID, port $PORT"
 echo "state:    $VF_STATE_FILE"
+echo "          VERIFY_FACTORY_STATE='$VF_STATE_FILE'   (export this when running the scripts from another directory)"
 echo "home:     $FACTORY_HOME"
 echo "project:  $PROJECT"
 echo "evidence: $EVIDENCE_DIR"

@@ -25,17 +25,17 @@ $S/launch.sh [--no-build] [--evidence-dir DIR]
 
 What it does, in order:
 
-1. Refuses when a state file already exists (`/tmp/verify-factory/current.env`; run Cleanup first), when an exported `FACTORY_HOME` is `~/.factory`, or when the chosen port is 4747 or already listening. It never uses `FACTORY_HOME` from the environment: it creates `/tmp/verify-factory/runs/<id>/home` and exports that to every `factory` command itself. It never stops or restarts a factoryd it did not start.
-2. Builds the checkout with `pnpm -r build` (skip with `--no-build` only when the build is current; Doctor checks the version).
+1. Refuses when this checkout already has a recorded run (its state file, `/tmp/verify-factory/state/<checkout name>-<checksum>.env`, exists; run Cleanup first), when an exported `FACTORY_HOME` is `~/.factory`, or when the chosen port is 4747 or already listening. It never uses `FACTORY_HOME` from the environment: it creates `/tmp/verify-factory/runs/<id>/home` and exports that to every `factory` command itself. It never stops or restarts a factoryd it did not start.
+2. Builds the checkout with `pnpm -r build` (skip with `--no-build` only when the build is current; Doctor checks the version). The build log goes to `/tmp/verify-factory/logs/<id>-build.log`.
 3. Creates the scratch project `/tmp/verify-factory/runs/<id>/projects/vf-demo` with `seed-project.sh`: a git repo on `main`, `backlog init`, statuses To Do, Up Next, In Progress, Pending Review, Done, a `CLAUDE.md` (from `scripts/scratch-CLAUDE.md`) that tells the verify step the repo has no app and to check files with `cat`, `ls` and `git diff main...HEAD`, a `factory.yml` (implement model `claude-haiku-4-5`, review model `claude-haiku-4-5-20251001` so the two differ as the config check requires, `perRunUsd` 0.5, `perStepTurns` 30), and six seed tasks (TASK-1 to TASK-6, one per column, none assigned to `@factory`, so no agent run starts).
-4. Writes `home/config.yml` (`projects`, a free `webPort` from 4800 to 4999, the same two Haiku models and the same caps). Before starting the daemon it runs `factory projects list` against the scratch home and stops with the config errors if `config.yml` is invalid, because factoryd would otherwise fall back to port 4747. After start it checks that `factoryd.json` names the scratch port, and the ready wait stops early if the log says `config.yml is invalid`.
+4. Takes a launch lock (so parallel launches cannot pick the same port; the lock records its holder pid and is broken automatically when that process is dead), then writes `home/config.yml` (`projects`, a free `webPort` from 4800 to 4999 that no other recorded run uses, the same two Haiku models and the same caps). Before starting the daemon it runs `factory projects list` against the scratch home and stops with the config errors if `config.yml` is invalid, because factoryd would otherwise fall back to port 4747. After start it checks that `factoryd.json` names the scratch port, and the ready wait stops early if the log says `config.yml is invalid`.
 5. Starts `FACTORY_HOME=<home> node packages/daemon/dist/cli.js start --detach`.
 6. Waits up to 60 s for ready, which means `GET /api/projects` answers 200 with the bearer token from `home/factoryd.json`, lists `vf-demo` as enabled, and reports its watcher as `running`. A process that answers is not enough.
-7. Records `RUN_ID`, `ROOT`, `FACTORY_HOME`, `PROJECT`, `PORT`, `PID`, `EVIDENCE_DIR` in the state file. A failed launch copies the daemon logs to `<evidence>/launch-failure-logs/` and runs Cleanup itself.
+7. Records, in this checkout's state file, `RUN_ID`, `ROOT`, `FACTORY_HOME`, `PROJECT`, `PORT`, `PID`, `EVIDENCE_DIR` in the state file. A failed launch copies the daemon logs to `<evidence>/launch-failure-logs/` and runs Cleanup itself.
 
-To run the factory CLI by hand against the scratch home: `. /tmp/verify-factory/current.env; FACTORY_HOME=$FACTORY_HOME node packages/daemon/dist/cli.js <command>`. Never run it without `FACTORY_HOME` pointing at the scratch home: with it unset the CLI talks to `~/.factory`, the user's instance.
+To run the factory CLI by hand against the scratch home: `. "$($S/state-path.sh)"; FACTORY_HOME=$FACTORY_HOME node packages/daemon/dist/cli.js <command>`. Never run it without `FACTORY_HOME` pointing at the scratch home: with it unset the CLI talks to `~/.factory`, the user's instance.
 
-Set `VERIFY_FACTORY_BASE` and `VERIFY_FACTORY_STATE` to run two verifications side by side.
+Each checkout (each task worktree) has its own state file, named from the checkout directory and a checksum of its path, so verifications running in parallel in different worktrees do not collide and need no environment setup. Doctor, Drive, Cleanup and the seed scripts find the run through the same rule, from any subdirectory of the checkout. `$S/state-path.sh` prints the path; launch prints it too, with a `VERIFY_FACTORY_STATE=...` line to export when you run the scripts from another directory. Set `VERIFY_FACTORY_STATE` (and optionally `VERIFY_FACTORY_BASE`) only to run two scratch instances from one checkout. `scripts/test-isolation.sh` checks this rule and the port locking without starting a daemon.
 
 ## Doctor
 
@@ -140,6 +140,8 @@ Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the roo
 | `drive.py` | `$S/drive.py journey NAME`, `snap PATH NAME`, `api PATH` | Headless Playwright journeys, snapshots, API calls |
 | `seed-agent-task.sh` | `$S/seed-agent-task.sh question\|blocked\|plain` | Create a task that starts an agent run (`question` spends about $0.2, `plain` about $0.2, `blocked` is free) |
 | `cleanup.sh` | `$S/cleanup.sh` | Stop our factoryd and any pending `factory restart`, remove scratch state, keep evidence |
+| `state-path.sh` | `$S/state-path.sh` | Print this checkout's state file path (`. "$($S/state-path.sh)"` loads the run) |
+| `test-isolation.sh` | `$S/test-isolation.sh` | No-cost regression test: per-checkout state files, parallel port picks |
 | `seed-project.sh` | `$S/seed-project.sh <new dir>` | Called by launch; creates the scratch Backlog project |
 | `lib.sh` | sourced by the others | Constants (ports, timeouts, models, caps) and guards |
 
@@ -149,7 +151,7 @@ Every script prints its usage with `--help`. Constants (port range, timeouts, mo
 
 Every scratch run first parks at `awaiting-plan` (a `Plan to approve` chip on the board card and in the Needs you strip) and waits for the operator. Nothing moves until someone approves.
 
-- CLI: `. /tmp/verify-factory/current.env; FACTORY_HOME=$FACTORY_HOME node packages/daemon/dist/cli.js approve <run-id>`. On an awaiting-plan run it approves the plan and returns at once. On a run in any other state it prints a one-line error and exits 1.
+- CLI: `. "$($S/state-path.sh)"; FACTORY_HOME=$FACTORY_HOME node packages/daemon/dist/cli.js approve <run-id>`. On an awaiting-plan run it approves the plan and returns at once. On a run in any other state it prints a one-line error and exits 1.
 - Web app: open the task page (`/p/vf-demo/t/<TASK-ID>`), then in the `Plan actions` group choose `Approve plan`, then `Confirm approve plan` (the control has a confirm step and a `Cancel`). The group also has `Send back` and `Abort`.
 - API: `POST /api/runs/<id>/approve-plan`.
 
