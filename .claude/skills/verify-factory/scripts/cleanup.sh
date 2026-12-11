@@ -7,7 +7,8 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<USAGE
 usage: cleanup.sh
 
-Reads $VF_STATE_FILE (override with VERIFY_FACTORY_STATE). Any 'factory restart' process started for the scratch
+Reads this checkout's state file, $VF_STATE_FILE (override with VERIFY_FACTORY_STATE). Only that run is touched: other
+checkouts' runs, state files and the launch lock are left alone. Any 'factory restart' process started for the scratch
 home is stopped first. Then the factoryd that factoryd.json in the scratch FACTORY_HOME names (after a restart this
 is not the pid recorded at launch) is stopped with 'factory stop' and, only if that fails, SIGTERM to that one pid;
 the exit status is 1 when it is still running. A launch-time pid that is alive but not named by factoryd.json is never signalled. Then removes the scratch root (home,
@@ -22,6 +23,7 @@ RC=0
 
 # The scratch root must sit under the scratch base and must not hold the evidence folder.
 case "$ROOT" in "$VF_BASE"/runs/*) ;; *) vf_die "scratch root $ROOT is not under $VF_BASE/runs; refusing to remove anything" ;; esac
+[ "$ROOT" = "$VF_BASE/runs/$RUN_ID" ] || vf_die "scratch root $ROOT does not match run id $RUN_ID in $VF_STATE_FILE; refusing to remove anything"
 case "$EVIDENCE_DIR" in "$ROOT"|"$ROOT"/*) vf_die "evidence dir $EVIDENCE_DIR is inside the scratch root; refusing" ;; esac
 
 # A 'factory restart' still waiting for work would otherwise outlive the scratch run and start a factoryd in a deleted home.
