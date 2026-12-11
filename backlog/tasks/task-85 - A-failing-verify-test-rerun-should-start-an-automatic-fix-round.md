@@ -1,15 +1,14 @@
 ---
 id: TASK-85
 title: A failing verify test rerun should start an automatic fix round
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-09T20:39:18Z'
-updated_date: '2026-12-11T04:51:46Z'
+updated_date: '2026-12-11T05:27:02Z'
 labels:
   - engine
   - verify
-  - factory:fix
 dependencies: []
 references:
   - _memory/knowledgeBase/designs/factory-design.md
@@ -25,20 +24,20 @@ When the verify step reruns the test suite and it fails, factory blocks the run 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 When the verify test rerun exits non-zero, the engine starts a fix round with a new fix source `verify` instead of blocking the run; the round runs fix, sync, verify, review and evidence
-- [ ] #2 The fix text gives the test command, its exit code, the failing test names and the relevant output excerpt, and the path of the full saved log in the run folder
-- [ ] #3 Verify rounds count toward `review.maxFixRounds` together with review rounds; once no automatic rounds remain, a failing rerun blocks the run as it does today, and the block reason says the tests still fail after N fix rounds
-- [ ] #4 Worktree-changed and missing-guidance verify blocks still block the run and start no fix round
-- [ ] #5 The fix round summary goes to the task notes like other fix rounds, and the run page shows the round as started by a failed verify
-- [ ] #6 Tests in packages/core cover the fix round start, the round cap, the block after the last round and the blocks that do not start a round
-- [ ] #7 factory-design.md (verify, fix and Rounds sections) and systemArchitecture.md describe the new behavior and record that it replaces the 2026-12-01 decision
+- [x] #1 When the verify test rerun exits non-zero, the engine starts a fix round with a new fix source `verify` instead of blocking the run; the round runs fix, sync, verify, review and evidence
+- [x] #2 The fix text gives the test command, its exit code, the failing test names and the relevant output excerpt, and the path of the full saved log in the run folder
+- [x] #3 Verify rounds count toward `review.maxFixRounds` together with review rounds; once no automatic rounds remain, a failing rerun blocks the run as it does today, and the block reason says the tests still fail after N fix rounds
+- [x] #4 Worktree-changed and missing-guidance verify blocks still block the run and start no fix round
+- [x] #5 The fix round summary goes to the task notes like other fix rounds, and the run page shows the round as started by a failed verify
+- [x] #6 Tests in packages/core cover the fix round start, the round cap, the block after the last round and the blocks that do not start a round
+- [x] #7 factory-design.md (verify, fix and Rounds sections) and systemArchitecture.md describe the new behavior and record that it replaces the 2026-12-01 decision
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -258,6 +257,43 @@ Evidence for run 69: 10 pass, 4 fail
 Failing: AC 7, DoD 1, DoD 2, check 4
 The review found nothing that blocks merging after 1 automatic fix round.
 Run page: http://127.0.0.1:4747/p/factory/t/TASK-85?run=69
+
+Fix round 3 (human comment), session d2da90cd-8217-44eb-bc73-6c587f769fbf:
+Changed: - **Merge conflicts:** I merged `main` into `factory/TASK-85-r1`; main had moved because TASK-82 landed. There were conflicts in `constants.ts`, `engine.ts`, `engine.test.ts`, `prompt.ts`, `prompt.test.ts`, `verify-report.ts` and `repoStructure.md`. All are resolved and committed as 6082fd4.
+- **TASK-82.2 overlap, one design decision:**
+  - Main now makes the verify rerun list its failures in `testRun.failures` and reruns them on the base commit through a `base-tests` step. Main blocked on failures not shown to fail on base.
+  - I merged the two so that a failure not shown failing on base now starts the `verify` fix round, and the run blocks only when no automatic round remains.
+  - `startVerifyFixRound` reads the latest `base-tests` comparison and puts only the new failures in the fix text. A rerun whose failures all already fail on base starts no round and does not block, as on main.
+  - This departs from the approved plan, which had the agent report `failingTests` and `excerpt`. I did not stop to ask; I took this reading of the merge because main's `failures` field already says which tests failed. If you want it handled differently, say so.
+- **Report fields:** I dropped my `testRun.failingTests` and kept `testRun.excerpt` as optional. The verify prompt now asks for `failures` (main's wording, with the base-commit sentence changed) and `excerpt`.
+- **Block reason:** `VERIFY_BLOCK.testsStillFail` now also lists the failures not shown to fail on base, so the reason still names them.
+- **Tests:**
+  - My engine tests now use `failures`, the base comparison and main's required report fields (`driveGuidance`, `walkthrough`, `decisions`).
+  - Three new tests: all failures already failing on base starts no round; mixed failures list only the new one; a missing-guidance report blocks with no round.
+  - A stored-report test now includes main's required fields.
+  - Main's tests for blocking on new failures now run with `maxFixRounds: 0`, where blocking is still the behavior.
+  - Round and step-order expectations include the `base-tests` step.
+- **Docs:** `factory-design.md` and `systemArchitecture.md` are updated for the merged behavior, including that "no documented way to drive the app" is now a real block on main.
+Verified: - Ran `pnpm -r typecheck`, `pnpm -r build` and `pnpm -r test` through `save_check`; each exited 0.
+- Full test run, from the saved log:
+  - web: 26 files passed
+  - core: 45 files passed, 1 skipped
+  - daemon: 27 files passed
+- The three `save_check` logs are under `round-3/round-3/` because the tool nests the folder name I gave it inside the evidence folder.
+- After the merge I ran the verify-related engine tests on their own: 102 passed.
+- No conflict markers remain in the tree.
+- Not run: the live check against a scratch factoryd.
+Left: 
+Evidence: /Users/josh/.factory/runs/69/evidence/round-3/round-3/typecheck.log: `pnpm -r typecheck` with the command first and exit code 0 last.
+/Users/josh/.factory/runs/69/evidence/round-3/round-3/build.log: `pnpm -r build`, exit code 0.
+/Users/josh/.factory/runs/69/evidence/round-3/round-3/full-test.log: full `pnpm -r test` after the merge, exit code 0, with per-package test file counts.
+
+Review of run 69 by opus: nothing blocks merging
+Round 3 review: the change meets all seven acceptance criteria, and the round-2 review had no blocking findings left open. What remains is minor: `VERIFY_BLOCK.newTestFailures` is now unused, the cap-block reason when `maxFixRounds` is 0 differs from the criterion's wording, and the live run did not cover feature-merge runs or a resume after raising the cap.
+
+Evidence for run 69: 13 pass, 0 fail
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-85?run=69
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -328,4 +364,99 @@ fix round: 3
 comment: resolve merge conflicts
 
 ---
+
+author: factory
+created: 2026-12-11T05:27:01Z
+
+---
+
+executor: factory
+run: 69
+merged: 2928eae9bd8e4f4796deda42a9f6c527798a7f46
+branch: main
+merge-time tests: passed
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 69 (branch factory/TASK-85-r1) into main as commit 2928eae9bd8e4f4796deda42a9f6c527798a7f46.
+
+Round 1:
+Changed: A non-zero verify test rerun now starts a fix round with source `verify` instead of blocking the run. The round runs fix, sync, verify, review and evidence.
+- **Engine:** `recordVerifyOutcome` no longer throws on a bare non-zero exit code. A new `startVerifyFixRound` runs after verify, uses the same restart-safe pattern as the review fix round, and counts `review` and `verify` rounds together against `review.maxFixRounds`. When no rounds remain (or the cap is 0), the run blocks with "the tests still fail after N fix rounds", or "automatic fix rounds are turned off" for 0.
+- **Blocks that stay blocks:** a failing rerun combined with another problem (bad or missing transcript, changed worktree) still blocks and lists every reason. The dev-server-did-not-start block throws inside `verify()` before the round starts, so it starts no round either.
+- **Fix text:** it gives the command, exit code, failing test names and excerpt, and the full log path. When the agent reports no excerpt it uses the log tail, read with a byte cap (`readLogTail`), and says no test names were reported. `testRun.failingTests` and `testRun.excerpt` are optional, and the verify prompt now asks for them. Factory does not parse runner output.
+- **Notes and run page:** the notes heading reads "Fix round N (failed verify)". The run detail API adds `fixSource` to each step. `StepTimeline` shows "fix (failed verify)".
+- **Constants:** `FIX_SOURCE.verify`, `VERIFY_BLOCK.testsStillFail`, `VERIFY_FIX_MAX_TEST_NAMES` and `VERIFY_FIX_EXCERPT_MAX_CHARS`.
+- **Docs:** `factory-design.md` (verify, fix, Rounds, sync) and `systemArchitecture.md` describe the new behavior and record that it replaces the 2026-12-01 decision, dated 2026-12-10 as a user decision. `repoStructure.md` got a one-line update for the new daemon test file.
+- **Tests:** I updated one existing test row and one assertion in `prompt.test.ts`. The prompt test had checked the old "blocks when exit code is not 0" wording.
+- Committed as c3b758b on the current branch.
+Verified: - `pnpm -r build` and `pnpm -r typecheck` pass.
+- `pnpm -r test` passes: web 328 passed, core 864 passed (3 skipped), daemon 268 passed.
+- New engine tests in the "a failing verify test rerun" block of `engine.test.ts` cover:
+  - round start with source `verify` and the step order fix, sync, verify, review, evidence;
+  - fix prompt contents;
+  - log-tail fallback;
+  - notes heading;
+  - cap of 2 then block, cap 0, and the shared review-plus-verify cap;
+  - a conflict round not counting;
+  - a changed worktree with a failing rerun, a dev server that fails to start, and a failing rerun with a missing transcript, each blocking with no fix step;
+  - a restart between the finished verify and the round start, which starts the round once;
+  - an old stored report with no new fields.
+- New unit tests in `fix.test.ts` cover the fix text, the caps on names and excerpt, the heading and prompt label, and `readLogTail`.
+- A daemon route test (`fix-source.test.ts`) checks `fixSource` on fix steps. A web test checks the `StepTimeline` label.
+- A missing-guidance block has no code path: the verify prompt tells the agent to do its best and the engine does not block on it. So AC4's "missing-guidance block" has nothing to test beyond the dev-server block, which I covered.
+- Not run: the live check with a scratch factoryd through the verify-factory skill. The task brief says to leave that to the verify step.
+Left: The live check against a scratch factoryd, planned in the verification plan, is not done. The verify step should run it with the verify-factory skill: a test script that fails until `fixed.txt` exists, `maxFixRounds` 2, then read the notes, the run page and the `/api/runs/<id>` `fixSource` field.
+
+Round 2:
+Changed: - **Blocking finding, resume after the cap block:** when `startVerifyFixRound` hits the cap, it now marks the finished verify step `failed`, with the block reason as its error, before it throws the block. Resuming the run then reruns verify, as it did before this task, so the operator can resume after fixing the tests by hand. This is the second of the reviewer's two suggested fixes.
+- **Doc comment in `api-routes.ts`:** I moved `fixSourcesByRound` above the "Recorded as the actor of an abort, retry or approve" comment, so `WEB_ACTOR` has its doc comment back.
+- **Event order:** `fixSourcesByRound` now keeps the first event it sees for a round. `listEvents` returns newest first, which I confirmed in the store, so the newest start event wins.
+- **Tests:** two new resume tests (below), and `prompt.test.ts` now checks that the verify prompt asks for `testRun.failingTests` and `testRun.excerpt`.
+- **Not changed:**
+  - VF9 (the conflict-round test) and VF13 (the restart test) are as they were.
+  - A feature merge run with a failing rerun has no new test; the fix step already starts a fresh session on such runs, as existing tests show.
+  - The note that "missing guidance" is not a block anywhere in the code is in the round 1 summary; the task notes are Factory's to write.
+  - `maxFixRounds: 0` still says "automatic fix rounds are turned off" rather than "tests still fail after N fix rounds"; I think that wording is the clearer one for 0.
+- Committed as b224933.
+Verified: - Two new engine tests in the "a failing verify test rerun" block of `engine.test.ts` cover the resume:
+  - With `maxFixRounds` 0, the first verify fails and the run blocks with its verify step `failed`. After `resumeRun`, verify reruns and passes, the run reaches `awaiting-human`, and the verify steps are `failed` then `done` with one evidence step.
+  - When the tests still fail after the resume, the run blocks again with "turned off", having run verify twice.
+- `pnpm -r typecheck` and `pnpm -r build` pass.
+- `pnpm -r test` passes: web 328, core 866 passed with 3 skipped, daemon 268.
+- I did not rerun the live check with a scratch factoryd.
+
+Round 3:
+Changed: - **Merge conflicts:** I merged `main` into `factory/TASK-85-r1`; main had moved because TASK-82 landed. There were conflicts in `constants.ts`, `engine.ts`, `engine.test.ts`, `prompt.ts`, `prompt.test.ts`, `verify-report.ts` and `repoStructure.md`. All are resolved and committed as 6082fd4.
+- **TASK-82.2 overlap, one design decision:**
+  - Main now makes the verify rerun list its failures in `testRun.failures` and reruns them on the base commit through a `base-tests` step. Main blocked on failures not shown to fail on base.
+  - I merged the two so that a failure not shown failing on base now starts the `verify` fix round, and the run blocks only when no automatic round remains.
+  - `startVerifyFixRound` reads the latest `base-tests` comparison and puts only the new failures in the fix text. A rerun whose failures all already fail on base starts no round and does not block, as on main.
+  - This departs from the approved plan, which had the agent report `failingTests` and `excerpt`. I did not stop to ask; I took this reading of the merge because main's `failures` field already says which tests failed. If you want it handled differently, say so.
+- **Report fields:** I dropped my `testRun.failingTests` and kept `testRun.excerpt` as optional. The verify prompt now asks for `failures` (main's wording, with the base-commit sentence changed) and `excerpt`.
+- **Block reason:** `VERIFY_BLOCK.testsStillFail` now also lists the failures not shown to fail on base, so the reason still names them.
+- **Tests:**
+  - My engine tests now use `failures`, the base comparison and main's required report fields (`driveGuidance`, `walkthrough`, `decisions`).
+  - Three new tests: all failures already failing on base starts no round; mixed failures list only the new one; a missing-guidance report blocks with no round.
+  - A stored-report test now includes main's required fields.
+  - Main's tests for blocking on new failures now run with `maxFixRounds: 0`, where blocking is still the behavior.
+  - Round and step-order expectations include the `base-tests` step.
+- **Docs:** `factory-design.md` and `systemArchitecture.md` are updated for the merged behavior, including that "no documented way to drive the app" is now a real block on main.
+Verified: - Ran `pnpm -r typecheck`, `pnpm -r build` and `pnpm -r test` through `save_check`; each exited 0.
+- Full test run, from the saved log:
+  - web: 26 files passed
+  - core: 45 files passed, 1 skipped
+  - daemon: 27 files passed
+- The three `save_check` logs are under `round-3/round-3/` because the tool nests the folder name I gave it inside the evidence folder.
+- After the merge I ran the verify-related engine tests on their own: 102 passed.
+- No conflict markers remain in the tree.
+- Not run: the live check against a scratch factoryd.
+
+Review: nothing blocked merging. Round 3 review: the change meets all seven acceptance criteria, and the round-2 review had no blocking findings left open. What remains is minor: `VERIFY_BLOCK.newTestFailures` is now unused, the cap-block reason when `maxFixRounds` is 0 differs from the criterion's wording, and the live run did not cover feature-merge runs or a resume after raising the cap.
+
+Merge-time tests passed (`pnpm -r test`); log: merge/attempt-1-tests.log in the run's evidence folder.
+<!-- SECTION:FINAL_SUMMARY:END -->
