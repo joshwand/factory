@@ -193,7 +193,7 @@ export function verifyTestInstruction(testCommand: string): string {
   return [
     `Rerun the project's test command as a backstop and report it in \`testRun\`: \`${testCommand}\``,
     `Run it through the factory \`${SAVE_CHECK_TOOL}\` tool so its full output is saved in the evidence folder with the command and exit code. Set \`testRun.transcript\` to that log's path relative to the evidence folder, \`testRun.exitCode\` to the exit code the tool returned and \`testRun.command\` to what you ran.`,
-    "When the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the transcript. Factory reruns those tests on the base commit and blocks the run only for failures that do not also fail there. Factory also blocks the run when the file is missing or `testRun` is absent.",
+    "When the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the transcript. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory also blocks the run when the file is missing or `testRun` is absent.",
   ].join("\n");
 }
 

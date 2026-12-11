@@ -91,6 +91,7 @@ describe("buildVerifyPrompt", () => {
     expect(full).toContain("`pnpm -r test`");
     expect(full).toContain("`save_check`");
     expect(full).toContain("list every failing test in `testRun.failures`");
+    expect(full).toContain("`testRun.excerpt`");
     expect(full).toContain("## Project instructions for exercising the app\nUse the verify-studio skill.");
     expect(buildVerifyPrompt(input({ appUrl: "http://localhost:3000/" }))).toContain("The app is reachable at http://localhost:3000/.");
   });

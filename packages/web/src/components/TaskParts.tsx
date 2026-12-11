@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, QuestionRecord, ResumeRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
-import { isActive, runChipClass, stateLabel } from "../lib/runs.js";
+import { FIX_SOURCE_LABELS, isActive, runChipClass, stateLabel } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
 import { FACTORY_ASSIGNEE } from "../lib/assignee.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
@@ -275,7 +275,7 @@ export function StepTimeline(props: { steps: StepRecord[]; now?: number; onCopy?
             <tr key={step.id}>
               <td className="num">{step.ordinal}</td>
               <td>
-                {step.role}
+                {step.fixSource ? `${step.role} (${FIX_SOURCE_LABELS[step.fixSource] ?? step.fixSource})` : step.role}
                 {warning !== null ? (
                   <div className="step-auth-warning" role="status">
                     {warning}

@@ -1,6 +1,9 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { RESUMABLE_RUN_STATES, ASKABLE_STEP_ROLES, RUN_STATE, RUN_STATE_FOR_ROLE, STEP_ROLE } from "./constants.js";
-import { buildFixPrompt, fixSummarySchema, formatFixNotes, formatMissingFixNotes } from "./fix.js";
+import { FIX_SOURCE, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, RESUMABLE_RUN_STATES, ASKABLE_STEP_ROLES, RUN_STATE, RUN_STATE_FOR_ROLE, STEP_ROLE } from "./constants.js";
+import { buildFixPrompt, fixNotesHeading, readLogTail, verifyFailureFixText, fixSummarySchema, formatFixNotes, formatMissingFixNotes } from "./fix.js";
 import { LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION } from "./prompt.js";
 import { conflictFixText } from "./sync.js";
 import { formatEvidenceNotes, reviewStandingLine } from "./evidence.js";
@@ -92,5 +95,52 @@ describe("review standing", () => {
     const clean = formatEvidenceNotes({ ...base, review: { blocking: false, markdown: "Fine.", fixRounds: 0 } });
     expect(clean).not.toContain("Final review");
     expect(clean).not.toContain("merging");
+  });
+});
+
+describe("failing test rerun fix", () => {
+  const input = { command: "pnpm -r test", exitCode: 1, logPath: "/h/runs/7/evidence/tests.log" };
+
+  it("gives the command, exit code, names, excerpt and the log path", () => {
+    const text = verifyFailureFixText({ ...input, failingTests: ["a > b", "c > d"], excerpt: "FAIL a > b\nboom" });
+    expect(text).toContain("Test command: pnpm -r test");
+    expect(text).toContain("Exit code: 1");
+    expect(text).toContain("- a > b\n- c > d");
+    expect(text).toContain("boom");
+    expect(text).toContain("/h/runs/7/evidence/tests.log");
+  });
+
+  it("uses the log tail and says no names were reported when the agent gave neither", () => {
+    const text = verifyFailureFixText({ ...input, logTail: "last lines" });
+    expect(text).toContain("reported no failing test names");
+    expect(text).toContain("last lines");
+  });
+
+  it("caps the listed names and the excerpt", () => {
+    const names = Array.from({ length: VERIFY_FIX_MAX_TEST_NAMES + 5 }, (_, i) => `t${i}`);
+    const text = verifyFailureFixText({ ...input, failingTests: names, excerpt: "x".repeat(VERIFY_FIX_EXCERPT_MAX_CHARS * 2) });
+    expect(text).toContain("and 5 more");
+    expect(text).not.toContain(`t${VERIFY_FIX_MAX_TEST_NAMES}\n`);
+    expect(text.length).toBeLessThan(VERIFY_FIX_EXCERPT_MAX_CHARS * 2);
+  });
+
+  it("labels the fix prompt and notes as a failed verify", () => {
+    expect(buildFixPrompt({ taskId: "TASK-1", title: "T", round: 2, fix: { text: "details", source: FIX_SOURCE.verify }, evidenceDir: "/e" })).toContain("## Failing test rerun to fix");
+    expect(fixNotesHeading(2, FIX_SOURCE.verify, "s1")).toBe("Fix round 2 (failed verify), session s1:");
+  });
+
+  it("reads only the end of a log, and nothing from a missing or empty one", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fixlog-"));
+    try {
+      await writeFile(join(dir, "big.log"), `${"a".repeat(10_000)}END`);
+      await writeFile(join(dir, "empty.log"), "");
+      const tail = await readLogTail(join(dir, "big.log"), 100);
+      expect(tail).toHaveLength(100);
+      expect(tail!.endsWith("END")).toBe(true);
+      expect(await readLogTail(join(dir, "empty.log"))).toBeUndefined();
+      expect(await readLogTail(join(dir, "none.log"))).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
