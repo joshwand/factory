@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, QuestionRecord, ResumeRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
-import { isActive, stateLabel } from "../lib/runs.js";
+import { isActive, runChipClass, stateLabel } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
 import { FACTORY_ASSIGNEE } from "../lib/assignee.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
@@ -81,7 +81,7 @@ export function RunFacts(props: { run: RunSummary; now: number; steps?: StepReco
       <dd>{runNumberLabel(run.runNumber, run.id)}</dd>
       <dt>State</dt>
       <dd>
-        <span className="chip chip-run">{stateLabel(run)}</span>
+        <span className={`chip ${runChipClass(run.state)}`}>{stateLabel(run)}</span>
       </dd>
       <dt>Outcome</dt>
       <dd>{run.outcome ?? EMPTY_CELL}</dd>
