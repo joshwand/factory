@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { evidenceFileUrl } from "./api.js";
-import { FORBIDDEN_ATTRIBUTES, FORBIDDEN_TAGS, renderEvidenceHtml, resolveEvidencePath } from "./evidence.js";
+import { FORBIDDEN_ATTRIBUTES, FORBIDDEN_TAGS, presentEvidenceHtml, renderEvidenceHtml, resolveEvidencePath } from "./evidence.js";
 
 const viewer = (p: string): string => `/viewer/${p}`;
 const render = (md: string): string => renderEvidenceHtml(md, 7, viewer);
@@ -111,5 +111,178 @@ describe("resolveEvidencePath", () => {
     expect(resolveEvidencePath("a/../../x")).toBeNull();
     expect(resolveEvidencePath("a%2Fb.txt#frag")).toBe("a/b.txt");
     expect(resolveEvidencePath("")).toBeNull();
+  });
+});
+
+/** Markdown in the shape renderEvidenceMarkdown (packages/core/src/engine/evidence.ts) writes. */
+const PAGE = [
+  "# TASK-1: A title",
+  "",
+  "Run 5 \u00b7 proj \u00b7 branch `b` \u00b7 1 commit",
+  "",
+  "| Correctness | Completeness |",
+  "| --- | --- |",
+  "| \u{1F534} proxy failures log no cause | \u{1F7E2} all criteria met in full |",
+  "",
+  "## Problems",
+  "",
+  "Proposed fixes have not been made. Adopt them in a send-back, or leave them.",
+  "",
+  "### Wrong or missing",
+  "",
+  "\u{1F534} **Cause is \u{1F7E2} \\<b\\> lost & hidden** \u00b7 AC 1: one",
+  "",
+  "- Actual: it fails",
+  "- Proposed fix: log it",
+  "",
+  "\u{1F7E1} **Gap** \u00b7 no requirement",
+  "",
+  "- Actual: a",
+  "",
+  "## Decisions the agent made",
+  "",
+  "Intro.",
+  "",
+  "- \u{1F7E1} **Chose x** \u00b7 AC 2: two. Context.",
+  "- \u{1F7E2} **Chose y** \u00b7 Not asked for.",
+  "",
+  "## Walkthrough",
+  "",
+  "### Scenario A",
+  "",
+  "Spec.",
+  "",
+  "| Step | Frame | Caption |",
+  "| --- | --- | --- |",
+  "| 1 | [artifacts/shot one.png](artifacts/shot%20one.png) | The board after launch |",
+  "| 2 | [artifacts/run.log](artifacts/run.log) | The log |",
+  "| 3 | **Not observed**: the error toast | - |",
+  "| 4 | [bad](../x.png) | hostile |",
+  "| 5 | [bad](javascript:alert(1)) | hostile js |",
+  "",
+  "## Coverage",
+  "",
+  "| Requirement | Status | Method |",
+  "| --- | --- | --- |",
+  "| AC 1: one | \u{1F7E2} pass | observed |",
+  "",
+  "<details>",
+  "<summary>Details</summary>",
+  "",
+  "## Factory facts",
+  "",
+  "| Step | Cost |",
+  "| --- | --- |",
+  "| implement | $1 |",
+  "",
+  "</details>",
+].join("\n");
+
+describe("evidence page layout", () => {
+  const doc = parse(render(PAGE));
+
+  it("wraps leading dots in labelled spans in the scorecard, decisions and coverage", () => {
+    const dots = [...doc.querySelectorAll("span.sev-dot")];
+    const labels = dots.map((d) => d.getAttribute("aria-label"));
+    expect(labels).toContain("blocks the merge");
+    expect(labels).toContain("should be settled");
+    expect(doc.querySelector("table td span.sev-dot-red")?.textContent).toBe("\u{1F534}");
+    expect(doc.querySelectorAll("li span.sev-dot")).toHaveLength(2);
+    const coverage = [...doc.querySelectorAll("table")].at(-2)!;
+    expect(coverage.querySelector("td span.sev-dot-green")?.getAttribute("role")).toBe("img");
+    expect(doc.querySelector("li span.sev-dot-yellow")?.parentElement?.textContent).toContain("Chose x");
+  });
+
+  it("wraps each problem and its bullets in a block with an empty reply slot, leaving the intro and group heading outside", () => {
+    const blocks = [...doc.querySelectorAll(".problem-block")];
+    expect(blocks.map((b) => b.getAttribute("data-severity"))).toEqual(["red", "yellow"]);
+    expect(blocks[0]!.querySelectorAll("li")).toHaveLength(2);
+    expect(blocks[0]!.querySelector(".problem-reply-slot")?.childNodes).toHaveLength(0);
+    expect(blocks[0]!.lastElementChild?.className).toBe("problem-reply-slot");
+    expect(doc.querySelector("h3")?.closest(".problem-block")).toBeNull();
+    expect(doc.body.textContent).toContain("Proposed fixes have not been made");
+    expect(doc.querySelector("p")?.closest(".problem-block")).toBeNull();
+  });
+
+  it("does not turn a dot or HTML inside a title into a dot span or markup", () => {
+    const title = doc.querySelector(".problem-block strong")!;
+    expect(title.querySelector("span.sev-dot")).toBeNull();
+    expect(title.textContent).toContain("\u{1F7E2}");
+    expect(title.querySelector("b")).toBeNull();
+    expect(title.textContent).toContain("& hidden");
+  });
+
+  it("turns an image frame into a figure with a full-size link, an image and a caption", () => {
+    const figure = doc.querySelector("figure.walkthrough-frame")!;
+    const url = "/api/runs/7/evidence/artifacts/shot%20one.png";
+    expect(figure.querySelector("a")?.getAttribute("href")).toBe(url);
+    expect(figure.querySelector("a")?.getAttribute("target")).toBe("_blank");
+    expect(figure.querySelector("a")?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(figure.querySelector("img")?.getAttribute("src")).toBe(url);
+    expect(figure.querySelector("img")?.getAttribute("alt")).toBe("The board after launch");
+    expect(figure.querySelector("figcaption")?.textContent).toBe("The board after launch");
+    expect(doc.querySelectorAll("figure.walkthrough-frame")).toHaveLength(1);
+  });
+
+  it("keeps a text frame as a viewer link and a Not observed step as text", () => {
+    expect(doc.querySelector('a[href="/viewer/artifacts/run.log"]')).not.toBeNull();
+    const cell = doc.querySelector("td.not-observed")!;
+    expect(cell.textContent).toBe("Not observed: the error toast");
+    expect(cell.querySelector("a, img")).toBeNull();
+  });
+
+  it("gives a hostile frame target no href or src", () => {
+    const rows = [...doc.querySelectorAll("tbody tr")].filter((r) => r.textContent?.includes("hostile"));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.querySelector("a")?.hasAttribute("href")).toBe(false);
+      expect(row.querySelector("img")).toBeNull();
+    }
+  });
+
+  it("keeps Walkthrough and Coverage outside the closed details, and the one details after them", () => {
+    expect(doc.querySelectorAll("details")).toHaveLength(1);
+    expect(doc.querySelector("details")?.hasAttribute("open")).toBe(false);
+    expect(doc.querySelector("figure")?.closest("details")).toBeNull();
+    const coverage = [...doc.querySelectorAll("h2")].find((h) => h.textContent === "Coverage")!;
+    expect(coverage.closest("details")).toBeNull();
+    expect(doc.querySelector("details")?.textContent).toContain("implement");
+  });
+
+  it("shapes a clean run with no Problems heading, keeping Walkthrough and Coverage open", () => {
+    const clean = parse(render(PAGE.slice(0, PAGE.indexOf("## Problems")) + PAGE.slice(PAGE.indexOf("## Walkthrough"))));
+    expect(clean.querySelector(".problem-block")).toBeNull();
+    expect(clean.querySelector("figure.walkthrough-frame")).not.toBeNull();
+    expect(clean.querySelector("td span.sev-dot-red")).not.toBeNull();
+    for (const h of clean.querySelectorAll("h2")) if (h.textContent !== "Factory facts") expect(h.closest("details")).toBeNull();
+  });
+});
+
+describe("evidence page layout fails open", () => {
+  const noLayout = (html: string): void => {
+    const doc = parse(html);
+    expect(doc.querySelector(".problem-block, .sev-dot, figure, .not-observed, .caption-merged")).toBeNull();
+  };
+
+  it("leaves renamed headings and old-format markdown as plain markdown", () => {
+    const renamed = PAGE.replace("## Problems", "## Issues").replace("## Walkthrough", "## Tour").replace("## Coverage", "## Matrix").replace("## Decisions the agent made", "## Choices");
+    const html = render(renamed.replace(/[\u{1F534}\u{1F7E1}\u{1F7E2}]/gu, ""));
+    noLayout(html);
+    expect(parse(html).querySelectorAll("table").length).toBeGreaterThan(2);
+    expect(html).toContain("Cause is");
+  });
+
+  it("returns unmatched HTML unchanged", () => {
+    const html = "<h1>T</h1><p>text</p><ul><li>a</li></ul>";
+    expect(presentEvidenceHtml(html, 1)).toBe(html);
+    expect(presentEvidenceHtml("", 1)).toBe("");
+  });
+
+  it("does not rewrite a table with no Frame column", () => {
+    noLayout(render("## Walkthrough\n\n| Step | Shot |\n| --- | --- |\n| 1 | [a](a.png) |"));
+  });
+
+  it("does not build a figure from an external image link", () => {
+    noLayout(render("## Walkthrough\n\n| Step | Frame | Caption |\n| --- | --- | --- |\n| 1 | [a](https://example.com/a.png) | c |"));
   });
 });
