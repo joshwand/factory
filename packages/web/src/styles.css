@@ -119,6 +119,12 @@ main.main-wide {
   border-color: #9cc8ea;
 }
 
+.chip-factory {
+  background: #efe7fb;
+  border-color: #c9b6ee;
+  color: #3f2a73;
+}
+
 .chip-done {
   background: var(--ok-bg);
   color: var(--ok-text);

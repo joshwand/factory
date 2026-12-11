@@ -9,6 +9,7 @@ The board shows each configured project as a lane with one column per Backlog st
 - `board-project` `/p/<slug>` shows one project; the Project select switches projects.
 - `board-needs-you` the `Needs you (N)` strip lists runs in awaiting-human or blocked, with links to their task pages.
 - `board-card-run` a card with an open run shows the run state, current step, run number and cost.
+- `board-factory-chip` a purple `.chip-factory` `@factory` chip in the card head, after the priority chip, on every card whose assignees include `@factory` (exact match), with or without an open run.
 - `board-done-limit` the Done column shows the 10 newest tasks and a show-more button.
 
 ## How to get to it (user POV)

@@ -60,7 +60,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   `src/lib/` holds the data logic (API client, route parsing, SSE state reducer,
   run classification, warnings, formatting) with unit tests in `lib.test.ts` and
   test-only fixtures; `lib/evidence.ts` (evidence markdown rendering and link
-  rewriting) and `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
+  rewriting) and `lib/assignee.ts` (the `@factory` assignee check behind the card and header chip) with `assignee.test.ts`, `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
   `diff.test.ts`; `lib/useRoute.tsx` (router hook and links) with
   `useRoute.test.tsx`; `src/components/` the views, including the task page
   (`TaskPage.tsx`, `TaskParts.tsx`, `BlockedActions.tsx` (block reason, Abort, Retry and Resume with limit fields), `ApproveActions.tsx` (Approve with confirm, merging state, merge outcome), `PlanReview.tsx` (plan view and Approve plan, Send back or Abort for an awaiting-plan run), `ReviewActions.tsx` (Send back with a comment box and Abort with confirm; `SendBackBox` is shared with `PlanActions`), `NeedsYou.tsx` (the board strip, with the inline reply), `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
