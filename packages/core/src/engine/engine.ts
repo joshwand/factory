@@ -2617,21 +2617,18 @@ export class RunEngine {
       store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closeWritten, payload: { runId: run.id } });
     }
     const followUpPaths = await this.createFollowUps(run, ctx, problems);
-    if (!task.path) {
-      problems.push(`${run.taskId} has no file path to commit`);
-      return null;
-    }
-    const relative = path.isAbsolute(task.path) ? path.relative(ctx.path, task.path) : task.path;
-    if (relative.startsWith("..") || path.isAbsolute(relative)) {
-      problems.push(`the task file ${task.path} is outside the main checkout`);
-      return null;
-    }
+    const taskFile = task.path ? (path.isAbsolute(task.path) ? path.relative(ctx.path, task.path) : task.path) : undefined;
+    if (!task.path) problems.push(`${run.taskId} has no file path to commit`);
+    else if (taskFile!.startsWith("..") || path.isAbsolute(taskFile!)) problems.push(`the task file ${task.path} is outside the main checkout`);
+    const commitTaskFile = taskFile !== undefined && !taskFile.startsWith("..") && !path.isAbsolute(taskFile);
+    const toCommit = [...(commitTaskFile ? [taskFile] : []), ...followUpPaths];
+    if (toCommit.length === 0) return null;
     let closeSha: string | null;
     try {
       closeSha = await commitPaths({
         mainCheckout: ctx.path,
         baseBranch: ctx.config.baseBranch,
-        paths: [relative, ...followUpPaths],
+        paths: toCommit,
         message: closeCommitMessage(run.taskId),
       });
     } catch (err) {
@@ -2682,7 +2679,7 @@ export class RunEngine {
         }
         paths.push(relative);
       } catch (err) {
-        problems.push(`creating a follow-up task: ${describe(err)}`);
+        problems.push(`creating a follow-up task for "${line.check}": ${describe(err)}`);
       }
     }
     return paths;

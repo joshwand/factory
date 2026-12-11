@@ -139,6 +139,7 @@ class FakeRunner implements SessionRunner {
 }
 
 class FakeBacklog implements EngineBacklog {
+  async createTask(): Promise<{ id: string }> { throw new Error("createTask is not expected in this test"); }
   statuses: Array<{ taskId: string; status: string }> = [];
   comments: Array<{ taskId: string; text: string; author: string }> = [];
   failComment = false;

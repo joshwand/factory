@@ -1013,8 +1013,9 @@ describe("merge step: follow-up tasks for Check after merge lines (TASK-82.7)", 
     expect(finished.state).toBe(RUN_STATE.done);
     const output = mergeOutput(run.id);
     if (output.status !== "merged") throw new Error("expected merged");
-    expect(output.closeOutProblems?.join("\n")).toContain("creating a follow-up task: backlog create failed");
+    expect(output.closeOutProblems?.join("\n")).toContain(`creating a follow-up task for "${LINES[0]!.check}": backlog create failed`);
     expect(backlog.created).toHaveLength(1);
+    expect(await runGit(repo, "status", "--porcelain")).toBe("");
   });
 
   it("creates nothing when the merge is refused, and one set after the merge that follows", async () => {

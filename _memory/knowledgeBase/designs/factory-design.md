@@ -697,7 +697,7 @@ run starts), titled `Check after merge: <check>`, linked to the run's task by a 
 `--parent` is not used because it would turn the original task into a feature parent and change
 its merge target. A `run.followUpCreated` event per line keeps a restart from creating a task
 twice, and the new task files go in the `Close TASK-N` commit so the main checkout stays clean.
-A failed create is listed in the close-out problems and does not stop the run finishing.
+A failed create is listed in the close-out problems, with the check text so it is not lost, and does not stop the run finishing; it is not retried. Runs that were already awaiting approval before this was built have no stored lines and get no follow-ups.
 
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and
