@@ -64,6 +64,7 @@ $S/drive.py journeys                       # list built-in journeys
 $S/drive.py journey board                  # lanes, columns, sort, Needs you strip
 $S/drive.py journey task-page
 $S/drive.py journey runs
+$S/drive.py journey project-pill           # after: $S/seed-agent-task.sh blocked   (no spend); pill gone from cards and task header, kept in Needs you and Runs
 $S/drive.py journey signin-persistence     # restarts the scratch factoryd
 $S/drive.py journey blocked-run            # after: $S/seed-agent-task.sh blocked   (no spend)
 $S/drive.py journey agent-question         # after: $S/seed-agent-task.sh question  (agent spend)

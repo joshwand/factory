@@ -305,6 +305,32 @@ def journey_task_page(run, page):
     run.check("project breadcrumb returns to the project board", page.page.url.rstrip("/").endswith(f"/p/{run.slug}"), page.page.url)
 
 
+def journey_project_pill(run, page):
+    """Needs a blocked run: ./seed-agent-task.sh blocked. Checks where the project pill is gone (board cards, task header) and where it stays (Needs you strip, Runs table)."""
+    page.sign_in()
+    blocked = wait_for_run_state(run, {"blocked"})
+    task_id = blocked["taskId"]
+    page.page.goto(f"{run.base}/")
+    page.page.locator("section.column").first.wait_for()
+    strip = page.page.get_by_label("Needs you")
+    strip.wait_for()
+    page.shot("pill-board", focus=[strip, page.page.locator("li.card").filter(has_text=task_id)])
+    card = page.page.locator("li.card").filter(has_text=task_id)
+    run.check("board card with an open run shows task id and run chip", card.count() == 1 and card.locator("a.task-id").count() == 1
+              and card.locator(".card-run").count() == 1, str(card.count()))
+    run.check("no project pill on any board card", page.page.locator("li.card .chip-project").count() == 0)
+    run.check("Needs you strip keeps the project pill", strip.locator(".chip-project", has_text=run.slug).count() >= 1, strip.inner_text())
+    page.page.goto(f"{run.base}/runs")
+    row = page.page.locator("table.runs tbody tr").filter(has_text=task_id)
+    row.first.wait_for()
+    page.shot("pill-runs", focus=page.page.locator("table.runs"))
+    run.check("Runs table keeps the project pill", row.first.locator(".chip-project", has_text=run.slug).count() == 1, row.first.inner_text())
+    page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
+    page.page.locator(".task-header").wait_for()
+    page.shot("pill-task-header", focus=page.page.locator(".task-header"))
+    run.check("task header has no project pill", page.page.locator(".task-header .chip-project").count() == 0)
+
+
 def journey_runs(run, page):
     page.sign_in()
     page.page.get_by_role("link", name="Runs", exact=True).click()
@@ -518,6 +544,7 @@ JOURNEYS = {
     "board": journey_board,
     "task-page": journey_task_page,
     "runs": journey_runs,
+    "project-pill": journey_project_pill,
     "signin-persistence": journey_signin_persistence,
     "agent-question": journey_agent_question,
     "agent-question-cli": journey_agent_question_cli,
