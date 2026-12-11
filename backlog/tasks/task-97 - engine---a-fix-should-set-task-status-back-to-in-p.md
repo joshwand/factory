@@ -1,13 +1,12 @@
 ---
 id: TASK-97
 title: engine - a fix should set task status back to 'in progress'
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-10T04:50:00Z'
-updated_date: '2026-12-11T04:56:47Z'
-labels:
-  - factory:awaiting-human
+updated_date: '2026-12-11T05:05:55Z'
+labels: []
 dependencies: []
 ---
 
@@ -162,4 +161,36 @@ resumed by: web
 from step: verify
 
 ---
+
+author: factory
+created: 2026-12-11T05:05:55Z
+
+---
+
+executor: factory
+run: 68
+merged: 52fd64af8288bca59ee972b0d1e6beb29412c5dc
+branch: main
+merge-time tests: passed
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 68 (branch factory/TASK-97-r1) into main as commit 52fd64af8288bca59ee972b0d1e6beb29412c5dc.
+
+Round 1:
+Changed: In engine.ts, a new private helper reactivateForFix runs at the start of fix(). If the task is in the review status, it sets it to the active status (In Progress). Any other status is left alone, and a read or write failure is logged and does not block the run. I added 3 tests to the sendBack block in engine.test.ts. I also added a line about this to factory-design.md, in the evidence step description. Committed on the branch.
+Verified: `pnpm -r build` and `pnpm -r test` passed: core 848 passed (3 skipped), daemon 267, web 318. `pnpm typecheck` passed in all three packages. The 3 new tests cover review -> active before the run returns to review, no write when the status is Done, and the fix step still running when the setStatus write fails. I did not add a getTask-throws test. I also did not add separate tests for an automatic review round or a restart that resumes the fix step. The existing status-sequence assertions are unchanged and still pass. I grepped the daemon and web code for statusMap.review and found no assumptions the change would break. There is no separate lint script in package.json.
+Left: The live scratch-daemon check from the verify-factory skill was not run, per the instruction to leave live demos to the verify step.
+
+Round 2:
+Changed: Test-only changes in engine.test.ts; engine code is unchanged this round. I added three tests and strengthened one. (1) An automatic review fix round, with the task already active, makes no extra status write: statuses are only [review]. (2) A send-back fix step cut off by a restart and resumed by a second engine writes the active status once, not twice, and the run ends in review. (3) A getTask failure during the fix step still lets the step run, is logged, and makes no status write. (4) The existing setStatus-failure test now also asserts that the error is logged. The `awaiting` test helper now accepts an optional `log` callback. Committed as 6c88085.
+Verified: `pnpm -r test` passed: core 851 passed (3 skipped), daemon 267, web 318. `pnpm typecheck` ran with the output saved. The targeted engine run (status/send/fix filter) passed 51 tests, including the new ones. The restart test simulates the real backlog by setting the fake's reported status to active after the first engine's write, because FakeBacklog does not follow setStatus. The idempotence it shows therefore comes from the status guard, as intended.
+
+Review: nothing blocked merging. The fix step now moves a task in Pending Review back to In Progress, and the new tests cover the send-back, other statuses, write and read failures with logging, an automatic review round and a restart. The previous review had no blocking findings. Its minor point is still open: the engine checks the status on every resume of a fix round, even when the fix step is already finished. Nothing blocks the merge.
+
+Merge-time tests passed (`pnpm -r test`); log: merge/attempt-1-tests.log in the run's evidence folder.
+<!-- SECTION:FINAL_SUMMARY:END -->
