@@ -112,3 +112,36 @@ describe("TaskPage reply", () => {
     expect(headings.indexOf("Diff")).toBeGreaterThan(headings.indexOf("Decisions"));
   });
 });
+
+describe("TaskPage table of contents", () => {
+  /** The nav follows the content on the next animation frame after it changes. */
+  const renderAndSettle = async (runId: number): Promise<void> => {
+    await render(runId);
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
+    });
+  };
+  const navLinks = (): HTMLAnchorElement[] => [...container.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Page sections"] a')];
+
+  it("lists each section heading and every link has a target", async () => {
+    await renderAndSettle(RUN_A);
+    const links = navLinks();
+    const headings = [...container.querySelectorAll(".task-content section.task-section")].map((s) => s.querySelector("h3")?.textContent);
+    expect(links.map((a) => a.textContent)).toEqual(headings);
+    for (const a of links) expect(container.querySelector(a.getAttribute("href")!), a.textContent ?? "").not.toBeNull();
+  });
+
+  it("has no entry for a section with no heading when every question is answered", async () => {
+    const answered: QuestionRecord = { ...question, open: false, reply: "main", repliedAt: 1_500_000 };
+    currentRunA = runResponse(runA, { questions: [answered] });
+    await renderAndSettle(RUN_A);
+    const labels = navLinks().map((a) => a.textContent);
+    expect(labels).not.toContain("Question from the agent");
+    expect(labels).toContain("Questions");
+  });
+
+  it("lists the open question box under its own heading", async () => {
+    await renderAndSettle(RUN_A);
+    expect(navLinks().map((a) => a.textContent)).toContain("Question from the agent");
+  });
+});

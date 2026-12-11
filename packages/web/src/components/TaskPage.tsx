@@ -2,6 +2,7 @@ import { ApproveAction, MergeStatus } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
 import { ReviewActions } from "./ReviewActions.js";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { TaskToc } from "./TaskToc.js";
 import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
@@ -159,6 +160,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
     `${shown?.id ?? "none"}#${liveKey}`,
   );
 
+  const contentRef = useRef<HTMLDivElement>(null);
   const shownIdRef = useRef<number | undefined>(undefined);
   shownIdRef.current = shown?.id;
   /** After a reply is accepted, refetches the shown run unless the reply belongs to a run no longer shown. */
@@ -206,6 +208,9 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
   return (
     <div className="task-page">
       <Header project={project} taskId={taskId} task={data} />
+      <div className="task-layout">
+      <TaskToc contentRef={contentRef} />
+      <div className="task-content" ref={contentRef}>
       <section className="task-section">
         <h3>Run</h3>
         {shown === undefined ? <p className="muted">{NO_RUNS_MESSAGE}</p> : <RunFacts run={runData.kind === "ready" ? runData.data.run : shown} now={now} steps={runData.kind === "ready" ? runData.data.steps : undefined} />}
@@ -268,6 +273,8 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           </section>
         </>
       ) : null}
+      </div>
+      </div>
     </div>
   );
 }
