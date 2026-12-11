@@ -3,7 +3,10 @@
 
 # --- Constants -------------------------------------------------------------
 VF_BASE="${VERIFY_FACTORY_BASE:-/tmp/verify-factory}"      # scratch runs, evidence and the state file live under here
-VF_STATE_FILE="${VERIFY_FACTORY_STATE:-$VF_BASE/current.env}"
+VF_STATE_DIR_NAME="state"                                  # per-checkout state files live in $VF_BASE/$VF_STATE_DIR_NAME
+VF_LOCK_DIR_NAME="locks"                                   # launch lock lives in $VF_BASE/$VF_LOCK_DIR_NAME
+VF_LOCK_TIMEOUT_S=120                                      # how long a launch waits for another launch's lock
+VF_LOG_DIR_NAME="logs"                                     # per-run build logs live in $VF_BASE/$VF_LOG_DIR_NAME
 VF_PORT_MIN=4800                                           # scratch ports are picked from this range
 VF_PORT_MAX=4999
 VF_USER_PORT=4747                                          # the user's own factoryd; never used
@@ -24,6 +27,16 @@ VF_PER_STEP_MINUTES=5
 VF_SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VF_REPO="$(git -C "$VF_SCRIPTS_DIR" rev-parse --show-toplevel)"
 VF_CLI="$VF_REPO/packages/daemon/dist/cli.js"
+
+# Short key for this checkout: its directory name plus a checksum of its absolute path, so each worktree has its own state file.
+vf_checkout_key() {
+  local name sum
+  name="$(basename "$VF_REPO" | tr -c 'A-Za-z0-9._-\n' '_')"
+  sum="$(printf '%s' "$VF_REPO" | cksum | cut -d' ' -f1)"
+  echo "$name-$sum"
+}
+VF_STATE_FILE="${VERIFY_FACTORY_STATE:-$VF_BASE/$VF_STATE_DIR_NAME/$(vf_checkout_key).env}"
+VF_LOCK_FILE="$VF_BASE/$VF_LOCK_DIR_NAME/launch.lock"   # symlink to the holder's pid
 VF_WEB_DIST="${VERIFY_FACTORY_WEB_DIST:-$VF_REPO/packages/web/dist/index.html}"   # override only to test doctor
 
 # Node is managed by asdf and its shims are not always on PATH.
@@ -52,12 +65,63 @@ vf_guard_port() {
   ! vf_port_busy "$1" || vf_die "port $1 is already in use; refusing"
 }
 
-# Picks a free port in the scratch range.
+# Ports recorded in the state files of other runs (launched but possibly not yet listening), one per line.
+vf_recorded_ports() {
+  local f
+  for f in "$VF_BASE/$VF_STATE_DIR_NAME"/*.env; do
+    [ -f "$f" ] || continue
+    sed -n "s/^PORT='\([0-9]*\)'$/\1/p" "$f"
+  done
+}
+
+# Takes the launch lock and releases it on exit. Call once per launch.
+# The lock is a symlink whose target is the holder's pid, so creating it records the owner in one atomic step.
+# A lock whose holder is dead (killed without running its EXIT trap) is stale and is broken automatically.
+vf_lock_launch() {
+  mkdir -p "$(dirname "$VF_LOCK_FILE")"
+  local deadline=$(( $(date +%s) + VF_LOCK_TIMEOUT_S )) holder
+  until ln -s "$$" "$VF_LOCK_FILE" 2>/dev/null; do
+    holder="$(readlink "$VF_LOCK_FILE" 2>/dev/null || true)"
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      vf_break_stale_lock "$holder"
+      continue
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || vf_die "launch lock $VF_LOCK_FILE is held by running pid ${holder:-unknown} and did not clear within ${VF_LOCK_TIMEOUT_S}s"
+    sleep 0.2
+  done
+  VF_LOCK_HELD=1
+  trap vf_unlock_launch EXIT
+}
+
+# Removes the lock held by dead pid $1. The lock is first renamed to a name only this process uses, so of several
+# waiters only one removes it; if the renamed lock turns out to name a different pid it is put back.
+vf_break_stale_lock() {
+  local tmp="$VF_LOCK_FILE.stale.$$" moved
+  mv "$VF_LOCK_FILE" "$tmp" 2>/dev/null || return 0
+  moved="$(readlink "$tmp" 2>/dev/null || true)"
+  if [ "$moved" = "$1" ]; then
+    echo "verify-factory: removed stale launch lock held by dead pid $1" >&2
+    rm -f "$tmp"
+  else
+    ln -s "$moved" "$VF_LOCK_FILE" 2>/dev/null || true
+    rm -f "$tmp"
+  fi
+}
+
+vf_unlock_launch() {
+  if [ "${VF_LOCK_HELD:-}" = 1 ]; then
+    [ "$(readlink "$VF_LOCK_FILE" 2>/dev/null)" != "$$" ] || rm -f "$VF_LOCK_FILE"
+    VF_LOCK_HELD=""
+  fi
+}
+
+# Picks a free port in the scratch range that no other recorded run uses.
 vf_pick_port() {
-  local p tries=0
+  local p tries=0 taken
+  taken="$(vf_recorded_ports)"
   while [ $tries -lt 200 ]; do
     p=$(( VF_PORT_MIN + RANDOM % (VF_PORT_MAX - VF_PORT_MIN + 1) ))
-    if [ "$p" != "$VF_USER_PORT" ] && ! vf_port_busy "$p"; then echo "$p"; return 0; fi
+    if [ "$p" != "$VF_USER_PORT" ] && ! vf_port_busy "$p" && ! printf '%s\n' "$taken" | grep -qx "$p"; then echo "$p"; return 0; fi
     tries=$((tries + 1))
   done
   vf_die "no free port in $VF_PORT_MIN-$VF_PORT_MAX"

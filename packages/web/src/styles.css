@@ -93,6 +93,11 @@ main.main-wide {
   max-width: none;
 }
 
+/* The task page keeps the usual content width and adds room for the table of contents column. */
+main.main-task {
+  max-width: calc(1100px + 13.5rem);
+}
+
 .error,
 .error-banner {
   color: var(--error-text);
@@ -918,4 +923,92 @@ table.runs {
 .needs-you-question .question-text {
   margin: 0.25rem 0;
   white-space: pre-wrap;
+}
+
+/* Task page table of contents */
+
+.task-layout {
+  display: grid;
+  grid-template-columns: 12rem minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.task-content {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  min-width: 0;
+}
+
+.task-toc {
+  position: sticky;
+  top: 1rem;
+  align-self: start;
+  max-height: calc(100vh - 2rem);
+  overflow: auto;
+}
+
+.task-toc-label {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+  font-variant: small-caps;
+  letter-spacing: 0.05em;
+  opacity: 0.7;
+}
+
+.task-toc ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.task-toc a {
+  display: block;
+  padding: 0.2rem 0 0.2rem 0.6rem;
+  border-left: 3px solid transparent;
+  opacity: 0.75;
+  text-decoration: none;
+}
+
+.task-toc a.active {
+  border-left-color: currentColor;
+  font-weight: 600;
+  opacity: 1;
+}
+
+.task-section {
+  scroll-margin-top: 1rem;
+}
+
+@media (max-width: 800px) {
+  .task-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .task-toc {
+    position: static;
+    max-height: none;
+  }
+
+  .task-toc ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+  }
+
+  .task-toc a {
+    border-left: none;
+    padding: 0;
+  }
+}
+
+.task-toc li.toc-sub a {
+  padding-left: 1.4rem;
+  font-size: 0.9em;
+}
+
+@media (max-width: 800px) {
+  .task-toc li.toc-sub a {
+    padding-left: 0;
+  }
 }

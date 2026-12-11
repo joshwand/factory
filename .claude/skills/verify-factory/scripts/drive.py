@@ -14,7 +14,7 @@ Screenshots: a shot with focus locators is cropped to the changed area (NAME.png
 (NAME-full.png) as the regression record. Every shot also logs the page-wide health checks (error banner, console errors,
 page errors, failed requests) and fails when an unexpected .error-banner is present, so a crop cannot hide a broken page.
 
-Reads the run from the state file (VERIFY_FACTORY_STATE, default /tmp/verify-factory/current.env) and writes
+Reads the run from the state file (this checkout's file from state-path.sh, or VERIFY_FACTORY_STATE) and writes
 every artifact to the run's evidence folder (override with --evidence-dir DIR; it must be outside the scratch root).
 The browser is Playwright's own headless Chromium process; it never attaches to the user's Chrome.
 Needs the Python package `playwright` (pip) and a chromium build in ~/Library/Caches/ms-playwright.
@@ -32,7 +32,18 @@ import urllib.request
 
 # --- Constants ---------------------------------------------------------------
 VF_BASE = os.environ.get("VERIFY_FACTORY_BASE", "/tmp/verify-factory")
-STATE_FILE = os.environ.get("VERIFY_FACTORY_STATE", os.path.join(VF_BASE, "current.env"))
+STATE_PATH_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state-path.sh")
+
+
+def default_state_file():
+    """The state file path lib.sh computes for this checkout; state-path.sh is the single copy of the rule."""
+    out = subprocess.run(["bash", STATE_PATH_SCRIPT], capture_output=True, text=True)
+    if out.returncode != 0:
+        sys.exit(f"drive: state-path.sh failed: {out.stderr.strip()}")
+    return out.stdout.strip()
+
+
+STATE_FILE = default_state_file()
 USER_PORT = 4747
 SCRATCH_PROJECT = "vf-demo"
 APP_TITLE = "factory"                       # packages/web/src/App.tsx APP_TITLE (the h1)
