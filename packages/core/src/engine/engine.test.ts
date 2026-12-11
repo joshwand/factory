@@ -3310,6 +3310,42 @@ describe("fix loop", () => {
       return okResult({ sessionId: id, exitSubtype: FACTORY_ABORTED_SUBTYPE, isError: true });
     };
 
+    it("writes no status for an automatic review fix round because the task is still active", async () => {
+      queue("TASK-F9a");
+      backlog.taskStatus = TEST_STATUSES.active;
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), clean), fixSession("sess-fix-1"));
+      const finished = await engine(runner).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(runner.fixInputs).toHaveLength(1);
+      expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.review]);
+    });
+
+    it("writes the active status once for a send-back fix round resumed after a restart", async () => {
+      const run = queue("TASK-F9b");
+      const first0 = new FakeRunner(implementSession, undefined, reviews(clean));
+      await engine(first0, { review: { maxFixRounds: 0 } }).processNext();
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+
+      backlog.taskStatus = TEST_STATUSES.review;
+      backlog.statuses.length = 0;
+      let first: RunEngine | undefined;
+      const interrupted = new FakeRunner(implementSession, undefined, reviews(clean), stoppingFix(() => first!, "sess-fix-a"));
+      first = engine(interrupted, { review: { maxFixRounds: 0 } });
+      await first.sendBack(run.id, "Rename the helper.", "web");
+      await first.processNext();
+      expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+      expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active]);
+
+      // The real backlog now reports the status the first engine wrote.
+      backlog.taskStatus = TEST_STATUSES.active;
+      const after = new FakeRunner(implementSession, undefined, reviews(clean), fixSession("sess-fix-b"));
+      const finished = await engine(after, { review: { maxFixRounds: 0 } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(after.fixInputs).toHaveLength(1);
+      expect(backlog.statuses.filter((s) => s.status === TEST_STATUSES.active)).toHaveLength(1);
+      expect(backlog.statuses.at(-1)!.status).toBe(TEST_STATUSES.review);
+    });
+
     it("resumes an interrupted fix with its own session and the interrupted note, without a second round", async () => {
       const run = queue("TASK-F10");
       let first: RunEngine | undefined;
@@ -4371,10 +4407,10 @@ describe("sendBack", () => {
   const implementSession = () => okResult({ sessionId: "sess-impl" });
 
   /** Runs a queued, approved run to awaiting-human. */
-  async function awaiting(taskId: string, config: Record<string, unknown> = { review: { maxFixRounds: 0 } }, runner?: FakeRunner) {
+  async function awaiting(taskId: string, config: Record<string, unknown> = { review: { maxFixRounds: 0 } }, runner?: FakeRunner, log?: (message: string) => void) {
     const run = queueApproved(taskId);
     const fake = runner ?? new FakeRunner(implementSession);
-    const eng = engine(fake, config);
+    const eng = engine(fake, config, undefined, log);
     await eng.processNext();
     expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
     backlog.comments.length = 0;
@@ -4421,7 +4457,8 @@ describe("sendBack", () => {
     });
 
     it("runs the fix step when moving the task back to the active status fails", async () => {
-      const { run, eng, fake } = await awaiting("TASK-S1c");
+      const logged: string[] = [];
+      const { run, eng, fake } = await awaiting("TASK-S1c", { review: { maxFixRounds: 0 } }, undefined, (m) => logged.push(m));
       backlog.taskStatus = TEST_STATUSES.review;
       const setStatus = backlog.setStatus.bind(backlog);
       backlog.setStatus = async (taskId: string, status: string) => {
@@ -4432,6 +4469,30 @@ describe("sendBack", () => {
       const finished = await eng.processNext();
       expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
       expect(fake.fixInputs).toHaveLength(1);
+      expect(logged.filter((m) => m.includes("TASK-S1c") && m.includes("write failed"))).toHaveLength(1);
+    });
+
+    it("runs the fix step and logs when reading the task status fails", async () => {
+      const logged: string[] = [];
+      const { run, eng, fake } = await awaiting("TASK-S1d", { review: { maxFixRounds: 0 } }, undefined, (m) => logged.push(m));
+      backlog.taskStatus = TEST_STATUSES.review;
+      backlog.statuses.length = 0;
+      const getTask = backlog.getTask.bind(backlog);
+      let failNext = true;
+      backlog.getTask = async (taskId: string) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("read failed");
+        }
+        return getTask(taskId);
+      };
+      await eng.sendBack(run.id, "Rename the helper.", "web");
+      failNext = true;
+      const finished = await eng.processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(fake.fixInputs).toHaveLength(1);
+      expect(logged.filter((m) => m.includes("TASK-S1d") && m.includes("read failed"))).toHaveLength(1);
+      expect(backlog.statuses.map((s) => s.status)).not.toContain(TEST_STATUSES.active);
     });
 
     it("can be repeated: each send back adds a decision and a round", async () => {
