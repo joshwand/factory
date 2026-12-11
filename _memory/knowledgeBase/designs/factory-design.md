@@ -736,7 +736,8 @@ repo that gives verify no documented way to drive the real app (a verification
 skill, or instructions in CLAUDE.md or AGENTS.md) cannot produce the walkthrough of
 user scenarios, so verify blocks the run and says what is missing; that guidance
 also decides how each scenario is captured (screenshot, recording, terminal
-session, log excerpt). The project's config
+session, log excerpt). The verify-factory skill's scratch project seeds its own
+CLAUDE.md for this reason, so a seeded agent task passes verify without edits. The project's config
 supplies only what factory itself has to act on: the test command, under
 `verify.app` an optional dev server command that factory starts first (with its
 URL) and a pointer to the repo's guidance, and, under `steps.verify.mcp`, which
