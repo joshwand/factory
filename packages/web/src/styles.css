@@ -86,6 +86,11 @@ main.main-wide {
   max-width: none;
 }
 
+/* The task page keeps the usual content width and adds room for the table of contents column. */
+main.main-task {
+  max-width: calc(1100px + 13.5rem);
+}
+
 .error,
 .error-banner {
   color: var(--error-text);

@@ -120,4 +120,21 @@ describe("TaskPage table of contents", () => {
     expect(hrefs.length).toBeGreaterThan(4);
     for (const id of hrefs) expect(container.querySelector(`section.task-section#${id}`), id).not.toBeNull();
   });
+
+  it("has no open-questions entry when every question is answered", async () => {
+    const answered: QuestionRecord = { ...question, open: false, reply: "main", repliedAt: 1_500_000 };
+    currentRunA = runResponse(runA, { questions: [answered] });
+    await render(RUN_A);
+    const labels = [...container.querySelectorAll('nav[aria-label="Page sections"] a')].map((a) => a.textContent);
+    expect(labels).not.toContain("Question from the agent");
+    expect(labels).toContain("Questions");
+    expect(container.querySelector("#section-open-questions")).toBeNull();
+  });
+
+  it("links the open-questions entry to the question box when a question is open", async () => {
+    await render(RUN_A);
+    const labels = [...container.querySelectorAll('nav[aria-label="Page sections"] a')].map((a) => a.textContent);
+    expect(labels).toContain("Question from the agent");
+    expect(container.querySelector("#section-open-questions h3")?.textContent).toBe("Question from the agent");
+  });
 });

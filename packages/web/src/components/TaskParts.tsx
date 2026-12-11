@@ -1,4 +1,4 @@
-import { SECTION_TITLES, sectionId } from "../lib/toc.js";
+import { OPEN_QUESTION_TITLE_MANY, OPEN_QUESTION_TITLE_ONE, SECTION_TITLES, sectionId } from "../lib/toc.js";
 import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
@@ -24,8 +24,8 @@ const AWAITING_HUMAN_STATE = "awaiting-human";
 export const ADMONITION_ATTENTION_CLASS = "admonition admonition-attention";
 export const REPLY_SENT_MESSAGE = "Reply sent.";
 export const REPLY_SENDING_MESSAGE = "Sending reply...";
-export const QUESTION_TITLE_ONE = "Question from the agent";
-export const QUESTION_TITLE_MANY = "Questions from the agent";
+export const QUESTION_TITLE_ONE = OPEN_QUESTION_TITLE_ONE;
+export const QUESTION_TITLE_MANY = OPEN_QUESTION_TITLE_MANY;
 /** Run cell text: the run number within the task, then factory's global run id, which `factory reply` takes. */
 export const runNumberLabel = (runNumber: number, runId: number): string => `#${runNumber} (factory run ${runId})`;
 

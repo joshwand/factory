@@ -7,7 +7,7 @@ import { TaskToc, activeSectionId } from "./TaskToc.js";
 
 let root: Root | undefined;
 let container: HTMLElement;
-const entries = buildToc({ planHeading: null, hasOpenQuestions: false, hasRun: true, isArtifact: false, hasSubtasksSection: false, detail: "detail", hasReferences: false, hasClosedQuestions: false });
+const entries = buildToc({ planHeading: null, openQuestionCount: 0, hasRun: true, isArtifact: false, hasSubtasksSection: false, detail: "detail", hasReferences: false, hasClosedQuestions: false });
 
 beforeAll(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,6 +46,32 @@ describe("TaskToc", () => {
     const target = document.getElementById(entries[3]!.id)!;
     act(() => links[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
     expect(target.scrollIntoView).toHaveBeenCalled();
+    expect(links[3]!.getAttribute("aria-current")).toBe("true");
+  });
+
+  it("keeps the clicked link current while the scroll runs and recomputes after scrollend", () => {
+    container = document.createElement("div");
+    document.body.append(container);
+    const tops: Record<string, number> = {};
+    entries.forEach((e, i) => {
+      const el = document.createElement("section");
+      el.id = e.id;
+      el.scrollIntoView = vi.fn();
+      el.getBoundingClientRect = () => ({ top: tops[e.id] ?? i * 1000 }) as DOMRect;
+      container.append(el);
+    });
+    const host = document.createElement("div");
+    container.append(host);
+    root = createRoot(host);
+    act(() => root!.render(<TaskToc entries={entries} />));
+    const links = [...host.querySelectorAll("a")];
+    act(() => links[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
+    // The clicked section is short, so the next one is already above the active line.
+    entries.forEach((e, i) => (tops[e.id] = (i - 2) * 100));
+    act(() => window.dispatchEvent(new Event("scroll")));
+    expect(links[1]!.getAttribute("aria-current")).toBe("true");
+    act(() => window.dispatchEvent(new Event("scrollend")));
+    expect(links[1]!.getAttribute("aria-current")).toBeNull();
     expect(links[3]!.getAttribute("aria-current")).toBe("true");
   });
 });

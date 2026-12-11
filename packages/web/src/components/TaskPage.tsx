@@ -16,7 +16,7 @@ import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionHistory, QuestionLi
 import { DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 import { TaskToc } from "./TaskToc.js";
-import { SECTION_TITLES, buildToc, sectionId } from "../lib/toc.js";
+import { OPEN_QUESTIONS_ID, SECTION_TITLES, buildToc, sectionId } from "../lib/toc.js";
 
 const HTTP_NOT_FOUND = 404;
 
@@ -203,15 +203,18 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
   const backHref = routePath(shownRoute);
   const artifactPath = route.artifact === undefined ? null : resolveEvidencePath(route.artifact);
   const contentKey = shown === undefined ? "" : runContentKey(state, shown.id, shown.state);
-  const planShown = shownRun?.state === AWAITING_PLAN_STATE && runData.kind === "ready" && runData.data.run.id === shown?.id && Boolean(runData.data.plan);
-  const openQuestionsShown = runData.kind === "ready" && shownRunQuestions(shown?.id, runData.data).length > 0;
-  const closedQuestionsShown = runData.kind === "ready" && shown !== undefined && shownRunQuestions(shown.id, runData.data).some((q) => !q.open);
+  const shownQuestions = runData.kind === "ready" ? shownRunQuestions(shown?.id, runData.data) : [];
+  const plan = shownRun?.state === AWAITING_PLAN_STATE && runData.kind === "ready" && runData.data.run.id === shown?.id ? runData.data.plan : undefined;
+  const openQuestionCount = shownQuestions.filter((q) => q.open).length;
+  const closedQuestionsShown = shownQuestions.some((q) => !q.open);
+  const subtasks = data.subtasks ?? [];
+  const subtasksShown = subtasks.length > 0 || (shownRun?.featureBranch ?? null) !== null;
   const toc = buildToc({
-    planHeading: planShown ? PLAN_HEADING : null,
-    hasOpenQuestions: openQuestionsShown,
+    planHeading: plan ? PLAN_HEADING : null,
+    openQuestionCount,
     hasRun: shown !== undefined,
     isArtifact: route.artifact !== undefined,
-    hasSubtasksSection: (data.subtasks ?? []).length > 0 || (shownRun?.featureBranch ?? null) !== null,
+    hasSubtasksSection: subtasksShown,
     detail: data.detail === null ? "error" : "detail",
     hasReferences: (data.detail?.references.length ?? 0) > 0,
     hasClosedQuestions: closedQuestionsShown,
@@ -235,15 +238,15 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
       </section>
-      {shownRun?.state === AWAITING_PLAN_STATE && runData.kind === "ready" && runData.data.run.id === shown?.id && runData.data.plan ? (
+      {plan ? (
         <section className="task-section" id={sectionId(PLAN_HEADING)}>
           <h3>{PLAN_HEADING}</h3>
-          <PlanView plan={runData.data.plan} />
+          <PlanView plan={plan} />
         </section>
       ) : null}
-      {runData.kind === "ready" && shownRunQuestions(shown?.id, runData.data).length > 0 ? (
-        <section className="task-section" id={sectionId(SECTION_TITLES.openQuestions)}>
-          <QuestionList key={runData.data.run.id} onReplied={onReplied} runId={runData.data.run.id} runState={runData.data.run.state} questions={shownRunQuestions(shown?.id, runData.data)} />
+      {runData.kind === "ready" && shownQuestions.length > 0 ? (
+        <section className="task-section" id={openQuestionCount > 0 ? OPEN_QUESTIONS_ID : undefined}>
+          <QuestionList key={runData.data.run.id} onReplied={onReplied} runId={runData.data.run.id} runState={runData.data.run.state} questions={shownQuestions} />
         </section>
       ) : null}
       {shown !== undefined ? (
@@ -260,7 +263,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           </section>
         </>
       ) : null}
-      <FeatureSection featureBranch={shownRun?.featureBranch ?? null} subtasks={data.subtasks ?? []} project={project} />
+      <FeatureSection featureBranch={shownRun?.featureBranch ?? null} subtasks={subtasks} project={project} />
       <TaskDetailSections detail={data.detail} detailError={data.detailError} />
       {shown !== undefined ? (
         <>
@@ -268,10 +271,10 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
             <h3>Steps</h3>
             {runData.kind === "ready" ? <StepTimeline steps={runData.data.steps} now={now} /> : runData.kind === "error" ? <p className="error">{runData.message}</p> : <p className="muted">Loading steps...</p>}
           </section>
-          {runData.kind === "ready" && shownRunQuestions(shown.id, runData.data).some((q) => !q.open) ? (
+          {runData.kind === "ready" && closedQuestionsShown ? (
             <section className="task-section" id={sectionId(SECTION_TITLES.questions)}>
               <h3>Questions</h3>
-              <QuestionHistory runState={runData.data.run.state} questions={shownRunQuestions(shown.id, runData.data)} />
+              <QuestionHistory runState={runData.data.run.state} questions={shownQuestions} />
             </section>
           ) : null}
           <section className="task-section" id={sectionId(SECTION_TITLES.decisions)}>

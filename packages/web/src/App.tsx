@@ -61,7 +61,7 @@ export function App() {
           {data.error}
         </div>
       ) : null}
-      <main className={route.page === "board" || route.page === "task" ? "main-wide" : undefined}>
+      <main className={route.page === "board" ? "main-wide" : route.page === "task" ? "main-task" : undefined}>
         <Page route={route} data={data} now={now} />
       </main>
     </div>
