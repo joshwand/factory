@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type ResumeBody, type RunAction, type SendBackBody } from "../lib/api.js";
+import { renderPlanHtml } from "../lib/planMarkdown.js";
 import { APPROVE_PLAN_NOT_AWAITING_CODE, canApprovePlan } from "../lib/runs.js";
 import type { PlanDetail, RunResponse } from "../lib/types.js";
 import { CANCEL_LABEL } from "./ApproveActions.js";
@@ -130,10 +131,17 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
   );
 }
 
+/** One plan text rendered from markdown to sanitized HTML. */
+function PlanText(props: { markdown: string }) {
+  const html = useMemo(() => renderPlanHtml(props.markdown), [props.markdown]);
+  return <div className="plan-text plan-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
 /**
  * The plan a run waits to have approved: implementation plan, verification plan, the agent's verdict on the
  * task's existing plan with its reason, and the context list with paths missing from the worktree flagged.
- * Says so when the task changed after the plan was made. Text is shown as text, never as HTML.
+ * Says so when the task changed after the plan was made. The plan texts are markdown: they are rendered and sanitized, and raw HTML in them is shown as text.
+ * The other fields are shown as plain text.
  */
 export function PlanView(props: { plan: PlanDetail }) {
   const { plan } = props;
@@ -167,9 +175,9 @@ export function PlanView(props: { plan: PlanDetail }) {
       </p>
       {plan.existingPlan.verdict === "none" ? <p className="muted">{plan.existingPlan.reason}</p> : null}
       <h4>{IMPLEMENTATION_PLAN_HEADING}</h4>
-      <pre className="plan-text">{plan.implementationPlan}</pre>
+      <PlanText markdown={plan.implementationPlan} />
       <h4>{VERIFICATION_PLAN_HEADING}</h4>
-      <pre className="plan-text">{plan.verificationPlan}</pre>
+      <PlanText markdown={plan.verificationPlan} />
       <h4>{CONTEXT_HEADING}</h4>
       {plan.context.length === 0 ? (
         <p className="muted">
@@ -211,9 +219,9 @@ export function PlanView(props: { plan: PlanDetail }) {
                 {v.comment !== null ? ` (${SENT_BACK_WITH_LABEL} ${v.comment})` : ""}
               </summary>
               <h5>{IMPLEMENTATION_PLAN_HEADING}</h5>
-              <pre className="plan-text">{v.implementationPlan}</pre>
+              <PlanText markdown={v.implementationPlan} />
               <h5>{VERIFICATION_PLAN_HEADING}</h5>
-              <pre className="plan-text">{v.verificationPlan}</pre>
+              <PlanText markdown={v.verificationPlan} />
             </details>
           ))}
         </>
