@@ -112,3 +112,12 @@ describe("TaskPage reply", () => {
     expect(headings.indexOf("Diff")).toBeGreaterThan(headings.indexOf("Decisions"));
   });
 });
+
+describe("TaskPage table of contents", () => {
+  it("has a section element for every link", async () => {
+    await render(RUN_A);
+    const hrefs = [...container.querySelectorAll<HTMLAnchorElement>('nav[aria-label="Page sections"] a')].map((a) => a.getAttribute("href")!.slice(1));
+    expect(hrefs.length).toBeGreaterThan(4);
+    for (const id of hrefs) expect(container.querySelector(`section.task-section#${id}`), id).not.toBeNull();
+  });
+});

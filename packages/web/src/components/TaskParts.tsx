@@ -1,3 +1,4 @@
+import { SECTION_TITLES, sectionId } from "../lib/toc.js";
 import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
@@ -129,7 +130,7 @@ export function RunsList(props: { runs: RunSummary[]; shownId: number | undefine
 
 function Checklist(props: { title: string; items: ChecklistItem[] }) {
   return (
-    <section className="task-section">
+    <section className="task-section" id={sectionId(props.title)}>
       <h3>{props.title}</h3>
       {props.items.length === 0 ? (
         <p className="muted">None.</p>
@@ -152,7 +153,7 @@ export function TaskDetailSections(props: { detail: TaskDetail | null; detailErr
   const { detail, detailError } = props;
   if (detail === null) {
     return (
-      <section className="task-section">
+      <section className="task-section" id={sectionId(SECTION_TITLES.taskDetail)}>
         <h3>Task detail</h3>
         <p className="error">Task detail is unavailable: {detailError ?? "unknown reason"}</p>
       </section>
@@ -160,14 +161,14 @@ export function TaskDetailSections(props: { detail: TaskDetail | null; detailErr
   }
   return (
     <>
-      <section className="task-section">
+      <section className="task-section" id={sectionId(SECTION_TITLES.description)}>
         <h3>Description</h3>
         {detail.description ? <p className="task-description">{detail.description}</p> : <p className="muted">{NO_DESCRIPTION_MESSAGE}</p>}
       </section>
-      <Checklist title="Acceptance criteria" items={detail.acceptanceCriteria} />
-      <Checklist title="Definition of done" items={detail.definitionOfDone} />
+      <Checklist title={SECTION_TITLES.acceptanceCriteria} items={detail.acceptanceCriteria} />
+      <Checklist title={SECTION_TITLES.definitionOfDone} items={detail.definitionOfDone} />
       {detail.references.length > 0 ? (
-        <section className="task-section">
+        <section className="task-section" id={sectionId(SECTION_TITLES.references)}>
           <h3>References</h3>
           <ul>
             {detail.references.map((reference) => (
