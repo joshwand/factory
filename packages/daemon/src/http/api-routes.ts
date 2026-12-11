@@ -21,6 +21,7 @@ import {
   type Project,
   type Run,
   type Store,
+  ENGINE_EVENT,
   REPLY_ERROR_CODE,
   RUN_STATE,
   ReplyError,
@@ -148,6 +149,16 @@ export type ApprovePlanFn = (runId: number, actor: string) => Promise<void>;
 export type SendBackFn = (runId: number, comment: string, actor: string) => Promise<void>;
 
 /** Recorded as the actor of an abort, retry or approve made from the web app. */
+/** Where each fix round's text came from (see FIX_SOURCE), by round number, read from the run's round-start events. */
+function fixSourcesByRound(store: Store, run: Run): Map<number, string> {
+  const sources = new Map<number, string>();
+  for (const e of store.listEvents({ projectId: run.projectId, taskId: run.taskId })) {
+    const p = e.payload as { runId?: number; round?: number; fix?: { source?: string } };
+    if (e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && typeof p.round === "number" && p.fix?.source) sources.set(p.round, p.fix.source);
+  }
+  return sources;
+}
+
 export const WEB_ACTOR = "web";
 /** Recorded as the actor of an approve made with `factory approve`. */
 export const CLI_ACTOR = "cli";
@@ -522,11 +533,13 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     const project = store.getProject(run.projectId);
     const openIds = new Set(replyableQuestions(store, run).map((q) => q.id));
     const waits = humanWaitMs(store, run);
+    const fixSources = fixSourcesByRound(store, run);
     return {
       run: { ...run, ...summarizeRun(store, run, project?.slug ?? "", now()) },
       steps: await Promise.all(
         store.listSteps(id).map(async (step) => ({
           ...step,
+          fixSource: step.role === STEP_ROLE.fix ? (fixSources.get(step.round) ?? null) : null,
           transcriptPath: await findTranscript(step.sessionId),
           resume: step.resumeId === null ? null : (store.getResume(step.resumeId) ?? null),
         })),

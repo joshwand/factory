@@ -156,6 +156,8 @@ export interface StepRecord {
   /** The round the step ran in; absent from payloads of runs stored before rounds existed (round 1). */
   round?: number;
   role: string;
+  /** For a fix step: what started its round (a FIX_SOURCE value such as "verify"); null or absent otherwise. */
+  fixSource?: string | null;
   state: string;
   startedAt: number | null;
   endedAt: number | null;

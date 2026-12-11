@@ -166,6 +166,8 @@ import {
   fixSummarySchema,
   formatFixNotes,
   formatMissingFixNotes,
+  readLogTail,
+  verifyFailureFixText,
   type FixInput,
   type FixSummary,
 } from "./fix.js";
@@ -615,7 +617,13 @@ export class RunEngine {
     const stages: { role: string; run: () => Promise<boolean | void> }[] = [
       ...head,
       { role: STEP_ROLE.sync, run: () => this.sync(runId, ctx) },
-      { role: STEP_ROLE.verify, run: () => this.verify(runId, ctx) },
+      {
+        role: STEP_ROLE.verify,
+        run: async () => {
+          if ((await this.verify(runId, ctx)) === false) return false;
+          await this.startVerifyFixRound(runId, ctx);
+        },
+      },
       {
         role: STEP_ROLE.review,
         run: async () => {
@@ -793,14 +801,41 @@ export class RunEngine {
     return this.currentRoundStart(run)?.from ?? STEP_ROLE.verify;
   }
 
-  /** Rounds the run started from a review's blocking flag, counted from the stored round-start events so a restart keeps the count. */
+  /** Automatic rounds the run started, from a review's blocking flag or a failing test rerun, counted from the stored round-start events so a restart keeps the count. */
   private automaticFixRounds(run: Run): number {
     return this.options.store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
       .filter((e) => {
         const p = e.payload as { runId?: number; from?: string; fix?: FixInput };
-        return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.from === STEP_ROLE.fix && p.fix?.source === FIX_SOURCE.review;
+        return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.from === STEP_ROLE.fix && (p.fix?.source === FIX_SOURCE.review || p.fix?.source === FIX_SOURCE.verify);
       }).length;
+  }
+
+  /**
+   * After a verify whose test rerun exited non-zero (and had no other problem, which would have blocked):
+   * when the round has no review or evidence step yet, starts a fix round with the failure as the text to
+   * act on, or blocks the run when no automatic rounds remain. Recomputed from stored state each time, so
+   * a restart between the verify and the round start repeats the decision without repeating a round.
+   */
+  private async startVerifyFixRound(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    const command = ctx.config.verify.tests;
+    if (command === undefined) return;
+    const steps = store.listSteps(runId, run.round);
+    if (steps.some((s) => s.role === STEP_ROLE.review || s.role === STEP_ROLE.evidence)) return;
+    if (!steps.some((s) => s.role === STEP_ROLE.verify && s.state === STEP_STATE.done)) return;
+    const report = storedVerifyReportSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done, run.round));
+    const testRun = report.success ? report.data.testRun : undefined;
+    if (!testRun || testRun.exitCode === 0 || testRun.command.trim() !== command.trim()) return;
+    const rounds = this.automaticFixRounds(run);
+    if (rounds >= ctx.config.review.maxFixRounds) throw new BlockRun(VERIFY_BLOCK.testsStillFail(testRun.command, testRun.exitCode, rounds));
+    const logPath = path.join(evidenceOutputDir(this.options.factoryHome, runId, run.round), testRun.transcript);
+    const logTail = testRun.excerpt?.trim() ? undefined : await readLogTail(logPath);
+    this.startRound(runId, STEP_ROLE.fix, {
+      text: verifyFailureFixText({ command: testRun.command, exitCode: testRun.exitCode, failingTests: testRun.failingTests, excerpt: testRun.excerpt, logTail, logPath }),
+      source: FIX_SOURCE.verify,
+    });
   }
 
   /** The review saved on the newest finished review step of the run's round, when it is there and valid. */
@@ -1671,7 +1706,7 @@ export class RunEngine {
     if (!testRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
     const problems: string[] = [];
     if (testRun.command.trim() !== command.trim()) problems.push(VERIFY_BLOCK.testCommandMismatch(testRun.command.trim(), command.trim()));
-    if (testRun.exitCode !== 0) problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
+    const failedRerun = testRun.exitCode !== 0;
     const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
     const transcript = await checkArtifact(root, testRun.transcript);
     if (!transcript.ok) problems.push(VERIFY_BLOCK.testTranscript(testRun.transcript, transcript.reason));
@@ -1683,7 +1718,11 @@ export class RunEngine {
         problems.push(VERIFY_BLOCK.testTranscriptStale(testRun.transcript));
       }
     }
-    if (problems.length > 0) throw new BlockRun(problems.join("; "));
+    // A failing rerun on its own is not a block: startVerifyFixRound sends it back to the implementer.
+    if (problems.length > 0) {
+      if (failedRerun) problems.unshift(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
+      throw new BlockRun(problems.join("; "));
+    }
   }
 
   /** The operator's reply to the questions asked in a step, or undefined while any of them is unanswered. */

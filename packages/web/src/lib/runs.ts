@@ -24,6 +24,13 @@ export const STATE_LABELS: Readonly<Record<string, string>> = {
   [AWAITING_HUMAN_STATE]: "Ready for review",
   [AWAITING_PLAN_STATE]: "Plan to approve",
 };
+/** What started a fix round, by fix source (packages/core/src/engine/constants.ts, FIX_SOURCE); a source not listed shows as it is. */
+export const FIX_SOURCE_LABELS: Readonly<Record<string, string>> = {
+  review: "review",
+  verify: "failed verify",
+  human: "human comment",
+  conflict: "merge conflict",
+};
 /** Error codes of a refused plan approval (packages/core/src/engine/constants.ts, APPROVE_PLAN_ERROR_CODE). */
 export const APPROVE_PLAN_NOT_AWAITING_CODE = "not-awaiting-plan";
 /** Role of the step that merges an approved run (packages/core/src/engine/constants.ts, STEP_ROLE.merge). */

@@ -188,7 +188,7 @@ export function verifyWriteInstruction(evidenceDir: string): string {
 export function verifyTestInstruction(testCommand: string): string {
   return [
     `Rerun the project's test command as a backstop and report it in \`testRun\`: \`${testCommand}\``,
-    "Save its full output in the evidence folder (for example with `tee`) and set `testRun.transcript` to that file's path relative to the evidence folder, `testRun.exitCode` to the command's exit code and `testRun.command` to what you ran. Factory blocks the run when the exit code is not 0, the file is missing, or `testRun` is absent.",
+    "Save its full output in the evidence folder (for example with `tee`) and set `testRun.transcript` to that file's path relative to the evidence folder, `testRun.exitCode` to the command's exit code and `testRun.command` to what you ran. Factory blocks the run when the file is missing or `testRun` is absent. When the exit code is not 0, factory sends the failure back to the implementer to fix, so also set `testRun.failingTests` to the names of the failing tests and `testRun.excerpt` to the lines of the output that show the failures.",
   ].join("\n");
 }
 

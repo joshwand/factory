@@ -110,8 +110,8 @@ export const ENGINE_EVENT = {
 /** Roles a new round can start from (the pipeline steps before the evidence step); more are added as the steps exist. */
 export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.fix, STEP_ROLE.verify];
 
-/** Where the text a fix step acts on came from: the reviewer (an automatic round), a human's send-back comment, or a conflict the sync step left in the worktree (not counted as an automatic round). */
-export const FIX_SOURCE = { review: "review", human: "human", conflict: "conflict" } as const;
+/** Where the text a fix step acts on came from: the reviewer or a failing verify test rerun (both automatic rounds, counted together against review.maxFixRounds), a human's send-back comment, or a conflict the sync step left in the worktree (the last two are not counted). */
+export const FIX_SOURCE = { review: "review", verify: "verify", human: "human", conflict: "conflict" } as const;
 export type FixSource = (typeof FIX_SOURCE)[keyof typeof FIX_SOURCE];
 
 /** Error codes of RunEngine.startRound. */
@@ -389,9 +389,19 @@ export const VERIFY_BLOCK = {
     `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
   testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,
   testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
+  testsStillFail: (command: string, exitCode: number, rounds: number): string =>
+    rounds === 0
+      ? `the test rerun \`${command}\` exited with code ${exitCode} and automatic fix rounds are turned off (review.maxFixRounds is 0)`
+      : `the tests still fail after ${rounds} fix round${rounds === 1 ? "" : "s"}: the test rerun \`${command}\` exited with code ${exitCode}`,
   testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
   devServer: (message: string): string => `the dev server did not start: ${message}`,
 } as const;
+
+/** The fix text for a failing test rerun lists at most this many failing test names. */
+export const VERIFY_FIX_MAX_TEST_NAMES = 30;
+
+/** The fix text for a failing test rerun includes at most this many characters of output (the tail of it when it comes from the saved log). */
+export const VERIFY_FIX_EXCERPT_MAX_CHARS = 4_000;
 
 /** Built-in tools the review session gets: read-only, so it cannot change the worktree. */
 export const REVIEW_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];

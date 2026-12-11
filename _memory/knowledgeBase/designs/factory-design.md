@@ -324,8 +324,8 @@ implements. Runs claimed before the plan step existed continue without a plan or
   A conflict leaves the markers in the worktree and starts a fix round with the fix source `conflict`
   (`startRound(runId, "fix", {text, source: "conflict"})`); the text lists the conflicted files and
   tells the agent to resolve them and commit the merge. The round then runs fix, sync, verify, review
-  and evidence. Conflict rounds do not count against `review.maxFixRounds` (only source `review`
-  counts) and run even when it is 0. The sync after such a fix blocks the run, with the files in the
+  and evidence. Conflict rounds do not count against `review.maxFixRounds` (only sources `review`
+  and `verify` count) and run even when it is 0. The sync after such a fix blocks the run, with the files in the
   reason, when a merge is still in progress, paths are unmerged, the base tip is not in HEAD (the merge
   was aborted or not committed) or conflict markers remain in the conflicted files. Not covered: a
   base that moves again during a conflict fix gets a new sync, which can start another conflict round.
@@ -348,9 +348,17 @@ implements. Runs claimed before the plan step existed continue without a plan or
   agreements were followed. It reruns the test suite as a backstop hard check,
   works through the verification plan, and packages the result in the evidence
   format factory presents (section 8.3). It can ask the operator a question like
-  implement, and the reply resumes it. A blocked verify (a failing test rerun,
-  a changed worktree) stops the run there: the evidence step does not run and the
-  run shows the block reason (user, 2026-12-01). A bare claim that tests pass is never
+  implement, and the reply resumes it. A failing test rerun (non-zero exit code, with a
+  valid transcript and no other problem) starts a fix round with source `verify` instead of
+  blocking (TASK-85; user, 2026-12-10, replacing the 2026-12-01 decision that blocked the run
+  on it): the review and evidence steps of that round do not run, and the round counts against
+  `review.maxFixRounds` together with review rounds. When no automatic rounds remain, or the cap
+  is 0, the run blocks with a reason saying the tests still fail after N fix rounds. The other
+  verify blocks stay blocks and start no round: a changed worktree, a dev server that did not
+  start, no valid report, a missing `testRun`, a command that differs from `verify.tests`, and a
+  transcript that is missing, stale or not allowed (the evidence step does not run and the run
+  shows the block reason, user, 2026-12-01). A failing rerun that also has one of those
+  problems blocks with all the reasons. A bare claim that tests pass is never
   taken as verification; the implementer's saved test output and the verify
   agent's rerun are.
 - **review**: a separate session on a different model reads the diff against base,
@@ -377,19 +385,24 @@ implements. Runs claimed before the plan step existed continue without a plan or
   can ask the operator like implement does (the reply resumes the fix session), is interrupted and
   resumed within `MAX_STEP_ATTEMPTS`, and counts against `perRunUsd` and the per-step limits; a
   spent budget blocks the run before the fix with the usual reason. The step takes the text it
-  acts on and its source (`review` or `human`) as inputs, stored in the round-start event
+  acts on and its source (`review`, `verify`, `human` or `conflict`) as inputs, stored in the round-start event
   (`RunEngine.startRound(runId, "fix", {text, source})`), so the human send-back (`RunEngine.sendBack`, TASK-31, source `human`) feeds
   it a comment without changing the step. After a blocking review the engine starts a fix round
-  while the run's automatic rounds (round starts with source `review`, counted from the stored
+  while the run's automatic rounds (round starts with source `review` or `verify`, counted from the stored
   events so a restart does not reset the count) are fewer than `review.maxFixRounds`; `0` means no
-  fix step. Human send-backs are not capped and do not use up automatic rounds. A round that
-  starts from fix runs fix, verify, review and evidence; the fix agent is told to address each
+  fix step. Human send-backs are not capped and do not use up automatic rounds. A failing verify test rerun
+  starts a fix round the same way (source `verify`, TASK-85; user, 2026-12-10) and shares the same count: the fix text has
+  the command, exit code, the failing test names and output excerpt the verify agent reported
+  (`testRun.failingTests`, `testRun.excerpt`, both optional; factory does not parse runner output) or the tail of the
+  saved log when none came, and the path of the full log. The task notes head the round "Fix round N (failed verify)" and the
+  run page shows the fix step as "fix (failed verify)". A round that
+  starts from fix runs fix, sync, verify, review and evidence; the fix agent is told to address each
   blocking finding, commit, and give a summary that factory appends to the task notes as "Fix
   round N". When rounds run out the run still goes to evidence: evidence.md and the task notes say
   the review still blocks after N automatic fix rounds and carry the final review (a "turned off"
   line when `maxFixRounds` is 0). A fix round can also start from a sync conflict (source `conflict`, TASK-30; see sync).
 - **Rounds** (TASK-62): a run can repeat steps. Each step row carries the run's round (the
-  run has a current round, starting at 1; migration 5). The fix loop, a sync conflict and a human send-back each start a new round through one engine entry point,
+  run has a current round, starting at 1; migration 5). The fix loop, a sync conflict and a human send-back and a failing verify test rerun each start a new round through one engine entry point,
   `RunEngine.startRound(runId, fromRole)`, which raises the round and reruns that role and every
   role after it (`fix`, which also takes the text to act on, or `verify`). Claim, worktree
   and prepare run only in round 1. Finished-step checks, the latest verify and review output, the
