@@ -85,25 +85,27 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
       {refreshNotice}
       {rejectedNotice}
       {html !== null && <div className="evidence-markdown" onClick={handleAppLinkClick} dangerouslySetInnerHTML={{ __html: html }} />}
-      <h3 className="evidence-files-heading">Evidence files</h3>
-      <ul className="evidence-files">
-        {state.files.map((file) => (
-          <li key={file.path} className="evidence-file">
-            {isTextArtifact(file.path) ? (
-              <PathLink href={artifactHref(file.path)}>{file.path}</PathLink>
-            ) : isImageArtifact(file.path) ? (
-              <figure>
-                <figcaption>
-                  <a href={evidenceFileUrl(runId, file.path)}>{file.path}</a>
-                </figcaption>
-                <img src={evidenceFileUrl(runId, file.path)} alt={file.path} loading="lazy" />
-              </figure>
-            ) : (
-              <a href={evidenceFileUrl(runId, file.path)}>{file.path}</a>
-            )}
-          </li>
-        ))}
-      </ul>
+      <details className="evidence-files-details" open={html === null}>
+        <summary>Evidence files ({state.files.length})</summary>
+        <ul className="evidence-files">
+          {state.files.map((file) => (
+            <li key={file.path} className="evidence-file">
+              {isTextArtifact(file.path) ? (
+                <PathLink href={artifactHref(file.path)}>{file.path}</PathLink>
+              ) : isImageArtifact(file.path) ? (
+                <figure>
+                  <figcaption>
+                    <a href={evidenceFileUrl(runId, file.path)}>{file.path}</a>
+                  </figcaption>
+                  <img src={evidenceFileUrl(runId, file.path)} alt={file.path} loading="lazy" />
+                </figure>
+              ) : (
+                <a href={evidenceFileUrl(runId, file.path)}>{file.path}</a>
+              )}
+            </li>
+          ))}
+        </ul>
+      </details>
     </section>
   );
 }

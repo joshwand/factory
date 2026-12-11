@@ -900,6 +900,15 @@ checked, so other pages open in the browser cannot trigger a merge.
   `evidence-presentation.md`: scorecard, problems, check after merge, decisions the agent made,
   walkthrough, coverage, then the narrative and costs collapsed. It is read-only;
   per-item replies arrive with the batched inline comments below.
+  Built (TASK-82.6): the web app rewrites the rendered page after sanitizing (`presentEvidenceHtml`
+  in `packages/web/src/lib/evidence.ts`): severity dots become labelled spans, each problem
+  becomes a block ending in an empty reply slot (for TASK-37), and walkthrough image frames
+  become figures with a caption that open the full-size file in a new tab. The file list sits
+  in a closed `details` block (open when there is no evidence.md). Every rewrite fails open: if
+  a marker from the core generator is not found, that part stays plain markdown. The drift
+  trade-off: a format change in core's `renderEvidenceMarkdown` drops the layout with no error
+  until the web markers are updated, and `evidenceGenerator.test.ts` in web runs the real generator output through the layout and catches it. The
+  sturdier option, not taken, is core emitting structured data or HTML for the page.
 - No notifications outside the app for now (decisions in this section: user,
   2026-11-28).
 - **Metrics**: per-step and per-run time and cost, grouped by factory version and
