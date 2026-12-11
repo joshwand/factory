@@ -1,10 +1,10 @@
 ---
 id: TASK-98
 title: 'docs: README, screenshots, comprehensive documentation'
-status: To Do
+status: Up Next
 assignee: []
 created_date: '2026-12-10 05:10'
-updated_date: '2026-12-10 05:10'
+updated_date: '2026-12-11 05:29'
 labels: []
 dependencies: []
 ---
