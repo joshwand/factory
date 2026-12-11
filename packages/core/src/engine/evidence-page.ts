@@ -74,7 +74,7 @@ export interface PageInput {
 }
 
 const KIND_LABEL = { ac: "AC", dod: "DoD" } as const;
-const ID_PATTERN = /^\s*(ac|dod)\s*#?\s*(\d+)/i;
+const ID_PATTERN = /^\s*(ac|acceptance criterion|criterion|dod|definition of done(?: item)?s?)\s*#?\s*(\d+)/i;
 const STANDING_RULE_PATTERN = /^\s*(claude|agents)\.md\b/i;
 const NON_WORD = /[^\p{L}\p{N}]+/gu;
 const LINE_BREAKS = /\r?\n|\r/g;
@@ -94,7 +94,7 @@ const clip = (text: string, max: number): string => {
 /** The proof excerpt as one quoted line, cut to a length a table cell can carry. */
 export const quoteProof = (proof: string): string => clip(proof, PROOF_QUOTE_MAX_CHARS);
 
-const ID_LIST_PATTERN = /^\s*(ac|dod)\s*#?\s*(\d+(?:\s*(?:,|&|and)\s*\d+)*)/i;
+const ID_LIST_PATTERN = /^\s*(ac|acceptance criterion|criterion|dod|definition of done(?: item)?s?)\s*#?\s*(\d+(?:\s*(?:,|&|and)\s*\d+)*)/i;
 const ID_NUMBER = /\d+/g;
 
 /**
@@ -105,7 +105,7 @@ const ID_NUMBER = /\d+/g;
 export function requirementKeys(text: string): string[] {
   const id = ID_LIST_PATTERN.exec(text);
   if (id) {
-    const prefix = id[1]!.toLowerCase() === "ac" ? "AC" : "DoD";
+    const prefix = /^(ac|acceptance|criterion)/i.test(id[1]!) ? "AC" : "DoD";
     return (id[2]!.match(ID_NUMBER) ?? []).map((n) => `${prefix} ${Number(n)}`);
   }
   return [normalize(text)];
@@ -411,11 +411,16 @@ export function computeScorecard(problems: readonly PageProblem[], decisions: re
   return [...cells, { name: SCORECARD_DECISIONS_CELL, text: decisionsCellText(decisions) }];
 }
 
-/** The lines of the Check after merge list: one per requirement, or one for the problem when it names none. */
+/** The lines of the Check after merge list: one per distinct check, listing every requirement it covers. */
 export function checkAfterMergeLines(problems: readonly PageProblem[]): { requirements: string[]; check: string }[] {
-  return problems
-    .filter((p) => p.afterMerge)
-    .flatMap((p) => (p.requirements.length > 0 ? p.requirements.map((r) => ({ requirements: [r], check: p.afterMerge! })) : [{ requirements: [], check: p.afterMerge! }]));
+  const byCheck = new Map<string, string[]>();
+  for (const p of problems) {
+    if (!p.afterMerge) continue;
+    const requirements = byCheck.get(p.afterMerge) ?? [];
+    for (const r of p.requirements) if (!requirements.includes(r)) requirements.push(r);
+    byCheck.set(p.afterMerge, requirements);
+  }
+  return [...byCheck].map(([check, requirements]) => ({ requirements, check }));
 }
 
 /** One row of the Coverage table. */

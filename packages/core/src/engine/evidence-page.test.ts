@@ -300,6 +300,15 @@ describe("buildProblems", () => {
     });
   });
 
+  describe("requirement keys", () => {
+    it("reads the spelled-out forms the review prompt shows as the same keys as the short ids", () => {
+      expect(requirementKeys("Acceptance criterion 5: one log line")).toEqual(["AC 5"]);
+      expect(requirementKeys("Definition of done item 1: docs")).toEqual(["DoD 1"]);
+      expect(requirementKeys("Definition of done items 1 and 2")).toEqual(["DoD 1", "DoD 2"]);
+      expect(requirementKeys("AC 5")).toEqual(["AC 5"]);
+    });
+  });
+
   describe("check after merge", () => {
     it("raises a yellow unobserved problem and a list line for a verify item that can only be checked after merge", () => {
       const problems = buildProblems(
@@ -313,10 +322,10 @@ describe("buildProblems", () => {
       expect(checkAfterMergeLines(problems)).toEqual([{ requirements: ["AC 2: next step"], check: "the next real implement step behaves differently" }]);
     });
 
-    it("makes a review problem flagged for after merge yellow under Unobserved, with a list line per requirement", () => {
+    it("makes a review problem flagged for after merge yellow under Unobserved, with one list line holding every requirement of the same check", () => {
       const flagged = buildProblems(pageInput({ review: { decisions: [], problems: [reviewProblem({ severity: "red", group: "wrong or missing", requirements: ["AC 1: x", "AC 2: y"], checkAfterMerge: "watch the next run" })] } }));
       expect(flagged[0]).toMatchObject({ severity: "yellow", group: "unobserved or weakly checked", scorecardCell: "Verification" });
-      expect(checkAfterMergeLines(flagged).map((l) => l.requirements)).toEqual([["AC 1: x"], ["AC 2: y"]]);
+      expect(checkAfterMergeLines(flagged)).toEqual([{ requirements: ["AC 1: x", "AC 2: y"], check: "watch the next run" }]);
       expect(checkAfterMergeLines(buildProblems(pageInput({ review: { decisions: [], problems: [reviewProblem()] } })))).toEqual([]);
     });
   });

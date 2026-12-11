@@ -703,7 +703,7 @@ on the same requirement, the problem's Comments say so without naming an agent. 
 requirement that can only be checked after merge is flagged by the optional
 `checkAfterMerge` field (verify entry or review problem) and becomes a 🟡 problem under
 Unobserved or weakly checked (also when review gave it another severity) and one Check
-after merge line per requirement. Requirements match across reports by id ("AC 5", each number of "DoD 1 and 2") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Not yet built: comparing the method with the one the approved
+after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Not yet built: comparing the method with the one the approved
 plan names (factory does not parse the plan's `### Expected methods`; Coverage marks only
 a pass by method none or a qualified pass as weak), and one Coverage row for the plan's
 edge cases (each reported check has its own row). The web app's view of the page is

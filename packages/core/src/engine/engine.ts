@@ -2662,7 +2662,7 @@ export class RunEngine {
         message: closeCommitMessage(run.taskId),
       });
     } catch (err) {
-      problems.push(`committing the task file: ${describe(err)}`);
+      problems.push(`committing the task file${followUpPaths.length > 0 ? ` and ${followUpPaths.length} follow-up task file${followUpPaths.length === 1 ? "" : "s"}, which stay uncommitted in the main checkout` : ""}: ${describe(err)}`);
       return null;
     }
     store.appendEvent({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.closed, payload: { runId: run.id, closeSha } });
@@ -2676,7 +2676,7 @@ export class RunEngine {
    */
   private async createFollowUps(run: Run, ctx: EngineProject, problems: string[]): Promise<string[]> {
     const { store } = this.options;
-    const stored = this.runEvents(run, ENGINE_EVENT.checkAfterMerge).find((e) => e.payload.round === run.round);
+    const stored = this.runEvents(run, ENGINE_EVENT.checkAfterMerge).findLast((e) => e.payload.round === run.round);
     const lines = Array.isArray(stored?.payload.lines) ? (stored.payload.lines as { requirements: string[]; check: string }[]) : [];
     const created = new Map<number, string>();
     for (const e of this.runEvents(run, ENGINE_EVENT.followUpCreated)) {
