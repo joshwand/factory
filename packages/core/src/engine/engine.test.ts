@@ -3405,6 +3405,33 @@ describe("fix loop", () => {
       expect(store.listSteps(run.id).some((s) => s.role === "fix")).toBe(false);
     });
 
+    it("reruns verify when a run blocked by the cap is resumed, and goes on to review and evidence when the tests now pass", async () => {
+      const run = queue("TASK-VF6B");
+      const runner = new FakeRunner(implementSession, verifyExits([1, 0]), reviews(clean), fixSession("sess-fix"));
+      const eng = engine(runner, { ...TESTS, review: { maxFixRounds: 0 } });
+      expect((await eng.processNext())!.state).toBe(RUN_STATE.blocked);
+      expect(stepsOf(run.id, 1, "verify").map((s) => s.state)).toEqual([STEP_STATE.failed]);
+
+      await eng.resumeRun(run.id, "web");
+      const finished = await eng.processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 1 });
+      expect(runner.verifyInputs).toHaveLength(2);
+      expect(stepsOf(run.id, 1, "verify").map((s) => s.state)).toEqual([STEP_STATE.failed, STEP_STATE.done]);
+      expect(stepsOf(run.id, 1, "evidence")).toHaveLength(1);
+    });
+
+    it("blocks again on a resume when the tests still fail and no round is left", async () => {
+      const run = queue("TASK-VF6C");
+      const runner = new FakeRunner(implementSession, verifyExits([1]), reviews(clean), fixSession("sess-fix"));
+      const eng = engine(runner, { ...TESTS, review: { maxFixRounds: 0 } });
+      await eng.processNext();
+      await eng.resumeRun(run.id, "web");
+      const finished = await eng.processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("automatic fix rounds are turned off");
+      expect(runner.verifyInputs).toHaveLength(2);
+    });
+
     it("counts review and verify rounds together against the cap", async () => {
       const run = queue("TASK-VF7");
       // Round 1: verify passes, review blocks (round 2). Round 2: verify fails, no round left.

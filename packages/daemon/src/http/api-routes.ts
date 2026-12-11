@@ -148,17 +148,17 @@ export type ApprovePlanFn = (runId: number, actor: string) => Promise<void>;
 /** Sends back a run waiting for review or for plan approval with the human's comment (RunEngine.sendBack). */
 export type SendBackFn = (runId: number, comment: string, actor: string) => Promise<void>;
 
-/** Recorded as the actor of an abort, retry or approve made from the web app. */
-/** Where each fix round's text came from (see FIX_SOURCE), by round number, read from the run's round-start events. */
+/** Where each fix round's text came from (see FIX_SOURCE), by round number, read from the run's round-start events (listed newest first, so the first one seen for a round wins). */
 function fixSourcesByRound(store: Store, run: Run): Map<number, string> {
   const sources = new Map<number, string>();
   for (const e of store.listEvents({ projectId: run.projectId, taskId: run.taskId })) {
     const p = e.payload as { runId?: number; round?: number; fix?: { source?: string } };
-    if (e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && typeof p.round === "number" && p.fix?.source) sources.set(p.round, p.fix.source);
+    if (e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && typeof p.round === "number" && p.fix?.source && !sources.has(p.round)) sources.set(p.round, p.fix.source);
   }
   return sources;
 }
 
+/** Recorded as the actor of an abort, retry or approve made from the web app. */
 export const WEB_ACTOR = "web";
 /** Recorded as the actor of an approve made with `factory approve`. */
 export const CLI_ACTOR = "cli";

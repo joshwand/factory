@@ -89,6 +89,8 @@ describe("buildVerifyPrompt", () => {
     expect(full).toContain("It answers at http://127.0.0.1:5123/");
     expect(full).toContain("`pnpm -r test`");
     expect(full).toContain("Factory blocks the run when the file is missing");
+    expect(full).toContain("`testRun.failingTests`");
+    expect(full).toContain("`testRun.excerpt`");
     expect(full).toContain("## Project instructions for exercising the app\nUse the verify-studio skill.");
     expect(buildVerifyPrompt(input({ appUrl: "http://localhost:3000/" }))).toContain("The app is reachable at http://localhost:3000/.");
   });

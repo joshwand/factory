@@ -829,7 +829,13 @@ export class RunEngine {
     const testRun = report.success ? report.data.testRun : undefined;
     if (!testRun || testRun.exitCode === 0 || testRun.command.trim() !== command.trim()) return;
     const rounds = this.automaticFixRounds(run);
-    if (rounds >= ctx.config.review.maxFixRounds) throw new BlockRun(VERIFY_BLOCK.testsStillFail(testRun.command, testRun.exitCode, rounds));
+    if (rounds >= ctx.config.review.maxFixRounds) {
+      const reason = VERIFY_BLOCK.testsStillFail(testRun.command, testRun.exitCode, rounds);
+      // The verify step ends failed, like any verify block, so resuming the run reruns it instead of reading the same report again.
+      const verifyStep = steps.filter((s) => s.role === STEP_ROLE.verify && s.state === STEP_STATE.done).at(-1)!;
+      store.updateStep(verifyStep.id, { state: STEP_STATE.failed, error: reason });
+      throw new BlockRun(reason);
+    }
     const logPath = path.join(evidenceOutputDir(this.options.factoryHome, runId, run.round), testRun.transcript);
     const logTail = testRun.excerpt?.trim() ? undefined : await readLogTail(logPath);
     this.startRound(runId, STEP_ROLE.fix, {
