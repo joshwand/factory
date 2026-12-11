@@ -510,6 +510,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
           implementationPlan: output.data.implementationPlan,
           verificationPlan: output.data.verificationPlan,
           criteriaChanges: output.data.criteriaChanges,
+          criteriaRejected: output.data.criteriaRejected,
         },
       ];
     });

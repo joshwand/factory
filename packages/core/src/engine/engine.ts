@@ -88,6 +88,7 @@ import {
   baseSyncConflictReason,
   planAbortedComment,
   planApprovedComment,
+  criteriaNotAppliedComment,
   type ApprovePlanErrorCode,
   AGENT_STEP_ROLES,
   LIMIT_EXIT_NAMES,
@@ -1093,7 +1094,7 @@ export class RunEngine {
           );
           const criteria = resolveCriteriaChanges(output.value.criteriaChanges, numberItems("ac", s.task.acceptanceCriteria));
           for (const r of criteria.rejected) {
-            this.options.log?.(`plan of run ${runId} proposed removing criterion ${r.number} that was left in place: ${r.reason}`);
+            this.options.log?.(`plan of run ${runId} proposed a change to criterion ${r.number} that was left out: ${r.reason}`);
           }
           const { criteriaChanges: _proposed, ...rest } = output.value;
           const stored: PlanStepOutput = {
@@ -1102,7 +1103,10 @@ export class RunEngine {
             rejectedContext: rejected,
             missingContext,
             taskDigest: taskPlanDigest(s.task),
-            ...(criteria.remove.length > 0 || criteria.add.length > 0 ? { criteriaChanges: { remove: criteria.remove, add: criteria.add } } : {}),
+            ...(criteria.remove.length > 0 || criteria.amend.length > 0 || criteria.add.length > 0
+              ? { criteriaChanges: { remove: criteria.remove, amend: criteria.amend, add: criteria.add } }
+              : {}),
+            criteriaRejected: criteria.rejected,
           };
           store.saveStepOutput(step.id, stored);
         }
@@ -1169,21 +1173,28 @@ export class RunEngine {
   }
 
   /**
-   * Applies the acceptance criteria changes of the approved plan to the task. The proposal is checked against the task's
-   * current criteria first, so a criterion the operator edited meanwhile is not removed; applying it again after a crash or a
-   * retry changes nothing. Unlike the plan text, a failure here blocks the run, because implement, verify and review work from the criteria.
+   * Applies the acceptance criteria changes of the approved plan to the task and commits the task file on the main checkout's
+   * base branch, so the criteria are the task's definition for every later step and for the run branch's next sync. The proposal is
+   * checked against the task's current criteria first (read from the main checkout, so operator edits made since the plan are kept);
+   * a change that no longer fits is left out and the task gets a comment saying so. Applying it again after a crash changes
+   * nothing. A failure is logged and does not block the run, as for the plan text.
    */
   private async writeApprovedCriteria(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
     const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
     if (!plan.success || !plan.data.criteriaChanges) return;
     const run = store.getRun(runId)!;
-    const task = await ctx.backlog.getTask(run.taskId);
-    const resolved = resolveCriteriaChanges(plan.data.criteriaChanges, numberItems("ac", task.acceptanceCriteria));
-    for (const r of resolved.rejected) {
-      this.options.log?.(`criterion ${r.number} of ${run.taskId} was not removed for run ${runId}: ${r.reason}`);
+    try {
+      const task = await ctx.backlog.getTask(run.taskId);
+      const resolved = resolveCriteriaChanges(plan.data.criteriaChanges, numberItems("ac", task.acceptanceCriteria));
+      await ctx.backlog.editCriteria(run.taskId, { remove: resolved.remove, amend: resolved.amend, add: resolved.add });
+      if (resolved.rejected.length > 0) {
+        this.options.log?.(`criteria changes of run ${runId} left out on ${run.taskId}: ${resolved.rejected.map((r) => `${r.number} (${r.reason})`).join("; ")}`);
+        await ctx.backlog.addComment(run.taskId, criteriaNotAppliedComment(runId, resolved.rejected), COMMENT_AUTHOR);
+      }
+    } catch (err) {
+      this.options.log?.(`could not apply the approved acceptance criteria changes to ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
-    await ctx.backlog.editCriteria(run.taskId, { remove: resolved.remove, add: resolved.add });
   }
 
   /**

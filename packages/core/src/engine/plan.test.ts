@@ -312,60 +312,81 @@ describe("criteriaChanges", () => {
     { kind: "ac" as const, number: 1, text: "vague" },
     { kind: "ac" as const, number: 2, text: "good" },
   ];
+  const empty = { remove: [], amend: [], add: [] };
 
-  it("is optional in the plan output and defaults both lists", () => {
+  it("is optional in the plan output and defaults every list", () => {
     expect(planOutputSchema.safeParse(validPlan).success).toBe(true);
     const parsed = planOutputSchema.parse({ ...validPlan, criteriaChanges: { add: ["new one"] } });
-    expect(parsed.criteriaChanges).toEqual({ remove: [], add: ["new one"] });
+    expect(parsed.criteriaChanges).toEqual({ remove: [], amend: [], add: ["new one"] });
   });
 
-  it("rejects a removal without text, a number below 1 and an empty addition", () => {
-    for (const criteriaChanges of [{ remove: [{ number: 1 }] }, { remove: [{ number: 0, text: "x" }] }, { add: [""] }]) {
+  it("rejects a removal without text, a number below 1, an amendment without new text and an empty addition", () => {
+    for (const criteriaChanges of [{ remove: [{ number: 1 }] }, { remove: [{ number: 0, text: "x" }] }, { amend: [{ number: 1, text: "x" }] }, { add: [""] }]) {
       expect(planOutputSchema.safeParse({ ...validPlan, criteriaChanges }).success).toBe(false);
     }
   });
 
-  it("is kept by the stored form", () => {
-    const stored = { ...validPlan, missingContext: [], criteriaChanges: { remove: [{ number: 1, text: "vague" }], add: ["precise"] } };
-    expect(planStepOutputSchema.parse(stored).criteriaChanges).toEqual(stored.criteriaChanges);
+  it("is kept by the stored form, with the rejected changes", () => {
+    const criteriaChanges = { remove: [{ number: 1, text: "vague" }], amend: [{ number: 2, text: "good", newText: "better" }], add: ["precise"] };
+    const criteriaRejected = [{ number: 5, text: "x", reason: CRITERION_REJECTED.outOfRange }];
+    const parsed = planStepOutputSchema.parse({ ...validPlan, missingContext: [], criteriaChanges, criteriaRejected });
+    expect(parsed.criteriaChanges).toEqual(criteriaChanges);
+    expect(parsed.criteriaRejected).toEqual(criteriaRejected);
+    expect(planStepOutputSchema.parse({ ...validPlan, missingContext: [] }).criteriaRejected).toEqual([]);
   });
 
-  it("keeps a removal whose number and text match and an addition that is new", () => {
-    expect(resolveCriteriaChanges({ remove: [{ number: 1, text: " vague " }], add: ["precise", "precise", "good", ""] }, current)).toEqual({
+  it("keeps a removal, an amendment and an addition that match the task", () => {
+    const changes = { remove: [{ number: 1, text: " vague " }], amend: [{ number: 2, text: "good", newText: " better " }], add: ["precise", "precise", "better", ""] };
+    expect(resolveCriteriaChanges(changes, current)).toEqual({
       remove: [{ number: 1, text: "vague" }],
+      amend: [{ number: 2, text: "good", newText: "better" }],
       add: ["precise"],
       rejected: [],
     });
   });
 
-  it("rejects a removal with a number out of range or text that differs", () => {
-    const result = resolveCriteriaChanges({ remove: [{ number: 5, text: "x" }, { number: 2, text: "other" }], add: [] }, current);
-    expect(result.remove).toEqual([]);
-    expect(result.rejected.map((r) => r.reason)).toEqual([CRITERION_REJECTED.outOfRange, CRITERION_REJECTED.textDiffers]);
+  it("rejects a removal or amendment with a number out of range, text that differs or a number already used", () => {
+    const result = resolveCriteriaChanges(
+      { remove: [{ number: 5, text: "x" }, { number: 2, text: "other" }, { number: 1, text: "vague" }], amend: [{ number: 1, text: "vague", newText: "y" }], add: [] },
+      current,
+    );
+    expect(result.remove).toEqual([{ number: 1, text: "vague" }]);
+    expect(result.amend).toEqual([]);
+    expect(result.rejected).toEqual([
+      { number: 5, text: "x", reason: CRITERION_REJECTED.outOfRange },
+      { number: 2, text: "other", reason: CRITERION_REJECTED.textDiffers },
+      { number: 1, text: "vague", newText: "y", reason: CRITERION_REJECTED.repeated },
+    ]);
   });
 
-  it("allows re-adding the text of a criterion that is being removed", () => {
-    expect(resolveCriteriaChanges({ remove: [{ number: 1, text: "vague" }], add: ["vague"] }, current).add).toEqual(["vague"]);
+  it("allows re-adding the text of a criterion that is being removed, and ignores an amendment that changes nothing", () => {
+    const result = resolveCriteriaChanges({ remove: [{ number: 1, text: "vague" }], amend: [{ number: 2, text: "good", newText: "good" }], add: ["vague"] }, current);
+    expect(result.add).toEqual(["vague"]);
+    expect(result.amend).toEqual([]);
   });
 
   it("returns nothing for no proposal", () => {
-    expect(resolveCriteriaChanges(undefined, current)).toEqual({ remove: [], add: [], rejected: [] });
+    expect(resolveCriteriaChanges(undefined, current)).toEqual({ ...empty, rejected: [] });
   });
 
   it("is asked for in the prompt and the output instruction, with the numbering rule", () => {
     const task = { id: "T", title: "t", description: "d", acceptanceCriteria: [], definitionOfDone: [], references: [], implementationPlan: null };
     const prompt = buildPlanPrompt(task as never, 2);
     expect(prompt).toContain(PLAN_CRITERIA_INSTRUCTION);
-    expect(PLAN_CRITERIA_INSTRUCTION).toContain("as they will be after your changes");
+    expect(PLAN_CRITERIA_INSTRUCTION).toContain("`amend` rewords an existing one in place");
     expect(PLAN_CRITERIA_INSTRUCTION).toContain("only when the operator approves");
+    expect(PLAN_CRITERIA_INSTRUCTION).toContain("as they will be after your changes");
     expect(PLAN_OUTPUT_INSTRUCTION).toContain("criteriaChanges");
   });
 
   it("shows the previous proposal in a revision and omits the section when there was none", () => {
     const task = { id: "T", title: "t", description: "d", acceptanceCriteria: [], definitionOfDone: [], references: [], implementationPlan: null };
     const base = { version: 1, comment: "again", implementationPlan: "i", verificationPlan: "v" };
-    const withProposal = buildPlanPrompt(task as never, 2, undefined, { ...base, criteriaChanges: { remove: [{ number: 2, text: "old" }], add: ["new"] } });
-    expect(withProposal).toContain("### Proposed acceptance criteria changes\n- remove 2. old\n- add: new");
+    const withProposal = buildPlanPrompt(task as never, 2, undefined, {
+      ...base,
+      criteriaChanges: { remove: [{ number: 2, text: "old" }], amend: [{ number: 1, text: "a", newText: "b" }], add: ["new"] },
+    });
+    expect(withProposal).toContain("### Proposed acceptance criteria changes\n- remove 2. old\n- amend 1. a -> b\n- add: new");
     expect(buildPlanPrompt(task as never, 2, undefined, base)).not.toContain("### Proposed acceptance criteria changes");
   });
 });

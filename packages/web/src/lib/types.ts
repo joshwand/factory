@@ -244,6 +244,8 @@ export interface PlanDetail {
   rejectedContext?: { path: string; reason: string }[];
   /** Proposed changes to the task's acceptance criteria, applied when the plan is approved. Absent when the plan proposes none or the daemon predates this field. */
   criteriaChanges?: CriteriaChanges;
+  /** Proposed criteria changes that were left out because they did not match the task. */
+  criteriaRejected?: RejectedCriterion[];
   /** True when the task differs from what the plan was made from; null when that is unknown. Only set while the run waits for plan approval. */
   taskChanged: boolean | null;
   /** The plan version shown (1 for the first plan; each send back with a comment adds one). Absent when the daemon predates plan versions. */
@@ -255,7 +257,17 @@ export interface PlanDetail {
 /** Acceptance criteria a plan proposes to remove (by number and current text) and to add. */
 export interface CriteriaChanges {
   remove: { number: number; text: string }[];
+  /** Criteria reworded in place: the current text and the new one. */
+  amend: { number: number; text: string; newText: string }[];
   add: string[];
+}
+
+/** A proposed removal or amendment factory left out because it did not match the task's criteria, with the reason. */
+export interface RejectedCriterion {
+  number: number;
+  text: string;
+  newText?: string;
+  reason: string;
 }
 
 /** One version of a run's plan. */
@@ -267,6 +279,7 @@ export interface PlanVersion {
   implementationPlan: string;
   verificationPlan: string;
   criteriaChanges?: CriteriaChanges;
+  criteriaRejected?: RejectedCriterion[];
 }
 
 /** Response of GET /api/runs/:id. */

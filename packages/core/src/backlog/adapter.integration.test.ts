@@ -107,28 +107,44 @@ describe("backlog adapter against the real CLI", () => {
     expect((await adapter.getTask(id)).assignees).toEqual([]);
   });
 
-  it("adds, removes and amends acceptance criteria with the real CLI, and a replay changes nothing", async () => {
+  it("adds, removes and amends acceptance criteria with the real CLI, keeps order and checks, commits on main and a replay changes nothing", async () => {
     const adapter = newAdapter();
     const texts = async (id: string) => (await adapter.getTask(id)).acceptanceCriteria.map((c) => c.text);
+    const none = { remove: [], amend: [], add: [] };
+    const headSubject = async () => (await gitRun(["log", "-1", "--format=%s"])).trim();
+    const treeDirty = async () => (await gitRun(["status", "--porcelain"])).trim();
+    await gitRun(["add", "-A"]);
+    await gitRun(["commit", "-q", "--allow-empty", "-m", "before criteria"]);
 
     const bare = await createTask("No criteria yet");
-    await adapter.editCriteria(bare, { remove: [], add: ["first", "second"] });
+    await adapter.editCriteria(bare, { ...none, add: ["first", "second"] });
     expect(await texts(bare)).toEqual(["first", "second"]);
+    expect(await headSubject()).toBe(`factory: update acceptance criteria of ${bare}`);
+    expect(await gitRun(["ls-files", "backlog"])).toContain("No-criteria-yet");
 
     const id = await createTask("Has criteria");
-    await adapter.editCriteria(id, { remove: [], add: ["vague", "keep me", "also vague", "keep me too"] });
-    expect(await texts(id)).toEqual(["vague", "keep me", "also vague", "keep me too"]);
+    await adapter.editCriteria(id, { ...none, add: ["vague", "keep me", "also vague", "keep me too"] });
+    await sh(executable, ["task", "edit", id, "--check-ac", "2"]);
+    await adapter.editCriteria(id, { ...none, add: ["keep me too"] });
 
-    const change = { remove: [{ number: 1, text: "vague" }, { number: 3, text: "also vague" }], add: ["precise one", "precise two"] };
+    const change = {
+      remove: [{ number: 1, text: "vague" }],
+      amend: [{ number: 3, text: "also vague", newText: "precise" }],
+      add: ["brand new"],
+    };
     await adapter.editCriteria(id, change);
-    expect(await texts(id)).toEqual(["keep me", "keep me too", "precise one", "precise two"]);
+    const after = (await adapter.getTask(id)).acceptanceCriteria.map((c) => [c.text, c.checked]);
+    expect(after).toEqual([["keep me", true], ["precise", false], ["keep me too", false], ["brand new", false]]);
+    expect(await treeDirty()).toBe("");
+    expect(await headSubject()).toBe(`factory: update acceptance criteria of ${id}`);
+    const commits = await gitRun(["rev-list", "--count", "HEAD"]);
 
     await adapter.editCriteria(id, change);
-    expect(await texts(id)).toEqual(["keep me", "keep me too", "precise one", "precise two"]);
+    expect(await texts(id)).toEqual(["keep me", "precise", "keep me too", "brand new"]);
+    expect(await gitRun(["rev-list", "--count", "HEAD"])).toBe(commits);
 
-    const stale = { remove: [{ number: 1, text: "vague" }], add: [] };
-    await adapter.editCriteria(id, stale);
-    expect(await texts(id)).toEqual(["keep me", "keep me too", "precise one", "precise two"]);
+    await adapter.editCriteria(id, { remove: [{ number: 1, text: "vague" }], amend: [], add: [] });
+    expect(await texts(id)).toEqual(["keep me", "precise", "keep me too", "brand new"]);
   });
 
   it("surfaces a non-lock failure as a typed error with exit code and output", async () => {

@@ -210,7 +210,11 @@ export const planApprovedComment = (
   actor: string,
   missingContext: readonly string[],
   rejectedContext: readonly { path: string; reason: string }[] = [],
-  criteriaChanges?: { remove: readonly { number: number; text: string }[]; add: readonly string[] },
+  criteriaChanges?: {
+    remove: readonly { number: number; text: string }[];
+    amend?: readonly { number: number; text: string; newText: string }[];
+    add: readonly string[];
+  },
 ): string =>
   [
     "executor: factory",
@@ -219,7 +223,20 @@ export const planApprovedComment = (
     ...(missingContext.length > 0 ? ["missing context paths:", ...missingContext.map((p) => `- ${p}`)] : []),
     ...(rejectedContext.length > 0 ? ["rejected context paths:", ...rejectedContext.map((r) => `- ${r.path} (${r.reason})`)] : []),
     ...(criteriaChanges && criteriaChanges.add.length > 0 ? ["acceptance criteria added:", ...criteriaChanges.add.map((a) => `- ${a}`)] : []),
+    ...(criteriaChanges?.amend && criteriaChanges.amend.length > 0 ? ["acceptance criteria amended:", ...criteriaChanges.amend.map((a) => `- ${a.number}. ${a.text} -> ${a.newText}`)] : []),
     ...(criteriaChanges && criteriaChanges.remove.length > 0 ? ["acceptance criteria removed:", ...criteriaChanges.remove.map((r) => `- ${r.number}. ${r.text}`)] : []),
+  ].join("\n");
+
+/** Comment on the task listing proposed criteria changes that were left out at approval because the task's criteria no longer match. */
+export const criteriaNotAppliedComment = (
+  runId: number,
+  rejected: readonly { number: number; text: string; newText?: string; reason: string }[],
+): string =>
+  [
+    "executor: factory",
+    `run: ${runId}`,
+    "acceptance criteria changes not applied (the task's criteria changed after the plan was made):",
+    ...rejected.map((r) => `- ${r.number}. ${r.text}${r.newText !== undefined ? ` -> ${r.newText}` : ""} (${r.reason})`),
   ].join("\n");
 
 /** The text factory writes into the task's Implementation Plan for an approved plan: the implementation plan and the verification plan under their own headings. */

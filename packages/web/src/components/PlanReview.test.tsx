@@ -95,11 +95,14 @@ describe("PlanView", () => {
   });
 
   it("lists removed criteria struck through with their number and added ones, as text", () => {
-    const criteriaChanges = { remove: [{ number: 2, text: "Works <i>well</i>" }], add: ["Starts in a second"] };
+    const criteriaChanges = { remove: [{ number: 2, text: "Works <i>well</i>" }], amend: [{ number: 1, text: "Fast", newText: "Starts in <b>1s</b>" }], add: ["Starts in a second"] };
     mount(<PlanView plan={{ ...plan, criteriaChanges }} />);
     expect(container.textContent).toContain("Acceptance criteria changes");
     expect(container.querySelector(".plan-criteria-removed del")!.textContent).toBe("2. Works <i>well</i>");
     expect(container.querySelector(".plan-criteria-removed i")).toBeNull();
+    expect(container.querySelector(".plan-criteria-amended del")!.textContent).toBe("1. Fast");
+    expect(container.querySelector(".plan-criteria-amended")!.textContent).toContain("Starts in <b>1s</b>");
+    expect(container.querySelector(".plan-criteria-amended b")).toBeNull();
     expect(container.querySelector(".plan-criteria-added")!.textContent).toContain("Starts in a second");
     expect(container.textContent).toContain("Applied to the task when you approve this plan.");
   });
@@ -111,9 +114,19 @@ describe("PlanView", () => {
     expect(container.querySelector(".plan-criteria")).toBeNull();
   });
 
+  it("lists the proposed changes that were left out, with the reason, even when nothing else is proposed", () => {
+    const criteriaRejected = [{ number: 4, text: "Gone", reason: "no criterion has this number" }, { number: 1, text: "Old", newText: "New", reason: "the criterion with this number has different text" }];
+    mount(<PlanView plan={{ ...plan, criteriaRejected }} />);
+    const items = [...container.querySelectorAll(".plan-criteria-rejected li")].map((li) => li.textContent);
+    expect(items[0]).toContain("4. Gone");
+    expect(items[0]).toContain("no criterion has this number");
+    expect(items[1]).toContain("1. Old -> New");
+    expect(container.textContent).toContain("The plan proposes no changes to the acceptance criteria.");
+  });
+
   it("shows the criteria changes of an earlier version", () => {
     const versions = [
-      { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "first", verificationPlan: "first v", criteriaChanges: { remove: [], add: ["Earlier idea"] } },
+      { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "first", verificationPlan: "first v", criteriaChanges: { remove: [], amend: [], add: ["Earlier idea"] } },
       { version: 2, stepId: 9, madeAt: 2, comment: "again", implementationPlan: "second", verificationPlan: "second v" },
     ];
     mount(<PlanView plan={{ ...plan, version: 2, versions }} />);

@@ -91,6 +91,9 @@ export interface BacklogAdapterOptions {
 /** The result of a write that turned out to have nothing to change. */
 const NO_COMMAND_RESULT: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
 
+/** Subject of the commit factory makes on the base branch when it changes a task's acceptance criteria; the task id follows. */
+export const CRITERIA_COMMIT_SUBJECT = "factory: update acceptance criteria of";
+
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class BacklogAdapter {
@@ -176,15 +179,20 @@ export class BacklogAdapter {
   }
 
   /**
-   * Removes the listed acceptance criteria (by number and text) and adds the new ones in one edit. The task is read
-   * when the write is applied, so it is safe to apply twice; does nothing when both lists are empty.
+   * Removes, rewords (in place) and adds acceptance criteria in one edit and commits the task file on the base branch, so the
+   * change is part of the task's definition on the main checkout. The task is read when the write is applied, so it is safe to
+   * apply twice; does nothing when all three lists are empty.
    */
   async editCriteria(
     taskId: string,
-    changes: { remove: readonly { number: number; text: string }[]; add: readonly string[] },
+    changes: {
+      remove: readonly { number: number; text: string }[];
+      amend: readonly { number: number; text: string; newText: string }[];
+      add: readonly string[];
+    },
   ): Promise<WriteResult> {
-    if (changes.remove.length === 0 && changes.add.length === 0) return { status: "applied" };
-    return this.write({ kind: "edit-criteria", taskId, remove: changes.remove, add: changes.add });
+    if (changes.remove.length === 0 && changes.amend.length === 0 && changes.add.length === 0) return { status: "applied" };
+    return this.write({ kind: "edit-criteria", taskId, remove: changes.remove, amend: changes.amend, add: changes.add });
   }
 
   /** Adds and removes the named labels, leaving the task's other labels alone; does nothing when both lists are empty. */
@@ -316,14 +324,34 @@ export class BacklogAdapter {
       return;
     }
     if (op.kind === "edit-criteria") {
+      let taskPath: string | null | undefined;
       await this.runWithLockRetry(async () => {
         const current = await this.readTask(op.taskId);
+        taskPath = current.path;
         return criteriaEditArgs(op, numberItems("ac", current.acceptanceCriteria));
       });
+      if (taskPath) await this.commitTaskFile(op.taskId, taskPath);
       return;
     }
     const args = editArgs(op);
     await this.runWithLockRetry(() => args);
+  }
+
+  /**
+   * Commits the task file (and nothing else) on the main checkout's current branch when it differs from HEAD or is untracked.
+   * It runs even when the edit had nothing left to change, so a replay after a crash between the edit and the commit finishes the commit.
+   */
+  private async commitTaskFile(taskId: string, taskPath: string): Promise<void> {
+    const git = async (args: string[]): Promise<ExecResult> => this.exec("git", ["-C", this.projectPath, ...args]);
+    const fail = (what: string, result: ExecResult): never => {
+      throw new BacklogCheckoutError(`cannot ${what} ${taskPath} in ${this.projectPath}: ${result.stderr.trim() || result.stdout.trim()}`);
+    };
+    const added = await git(["add", "--", taskPath]);
+    if (added.exitCode !== 0) fail("stage", added);
+    const diff = await git(["diff", "--cached", "--quiet", "--", taskPath]);
+    if (diff.exitCode === 0) return;
+    const committed = await git(["commit", "-m", `${CRITERIA_COMMIT_SUBJECT} ${taskId}`, "--", taskPath]);
+    if (committed.exitCode !== 0) fail("commit", committed);
   }
 
   /** Runs the command that `buildArgs` returns, building it again for every attempt; an empty argument list means there is nothing to run. */
@@ -399,19 +427,25 @@ function createArgs(input: NewTaskInput): string[] {
 }
 
 /**
- * The `backlog task edit` arguments for an edit-criteria write against the task's current criteria, or an empty list
- * when nothing is left to do. A removal stays only when the criterion with that number still has that text; an addition
- * stays only when no remaining criterion has that text. Removals are listed from the highest number down.
+ * The `backlog task edit` arguments for an edit-criteria write against the task's current criteria, or an empty list when
+ * nothing is left to do. A removal or amendment stays only when the criterion with that number still has that text; an
+ * addition stays only when no remaining criterion has that text. The result replaces the whole list, in the original
+ * order with amended items in place and additions last; Backlog keeps the checks of items whose text is unchanged.
  */
 export function criteriaEditArgs(op: Extract<WriteOp, { kind: "edit-criteria" }>, current: readonly NumberedItem[]): string[] {
-  const remove = op.remove
-    .filter((r) => current.some((c) => c.number === r.number && c.text.trim() === r.text.trim()))
-    .map((r) => r.number)
-    .sort((a, b) => b - a);
-  const remaining = new Set(current.filter((c) => !remove.includes(c.number)).map((c) => c.text.trim()));
-  const add = [...new Set(op.add.map((a) => a.trim()))].filter((a) => a.length > 0 && !remaining.has(a));
-  if (remove.length === 0 && add.length === 0) return [];
-  return ["task", "edit", op.taskId, ...remove.flatMap((n) => ["--remove-ac", String(n)]), ...add.flatMap((a) => ["--ac", a])];
+  const matches = (r: { number: number; text: string }): boolean => current.some((c) => c.number === r.number && c.text.trim() === r.text.trim());
+  const removed = new Set(op.remove.filter(matches).map((r) => r.number));
+  const amended = new Map(op.amend.filter((a) => matches(a) && !removed.has(a.number) && a.newText.trim().length > 0).map((a) => [a.number, a.newText.trim()]));
+  const final = current.filter((c) => !removed.has(c.number)).map((c) => amended.get(c.number) ?? c.text.trim());
+  const present = new Set(final);
+  for (const text of op.add.map((a) => a.trim())) {
+    if (text.length === 0 || present.has(text)) continue;
+    present.add(text);
+    final.push(text);
+  }
+  if (final.length === current.length && final.every((text, i) => text === current[i]!.text.trim())) return [];
+  const head = ["task", "edit", op.taskId];
+  return final.length === 0 ? [...head, "--clear-ac"] : [...head, ...final.flatMap((text) => ["--acceptance-criteria", text])];
 }
 
 function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" | "edit-criteria" }>): string[] {

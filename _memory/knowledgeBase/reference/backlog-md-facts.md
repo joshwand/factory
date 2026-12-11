@@ -17,7 +17,8 @@ nodejs 25.2.1). Upstream: github.com/MrLesk/Backlog.md.
   labels, `--plan`, `--notes`, `--append-notes`, `--final-summary`, `--comment`
   with `--comment-author`, `--ac/--check-ac/--dod/--check-dod`. `--ac <text>` adds one criterion (repeatable),
   `--remove-ac <n>` removes by 1-based index (repeatable; several in one call all refer to the numbers before the
-  edit, checked in the adapter integration test), `--acceptance-criteria` replaces all, `--clear-ac` removes all.
+  edit), `--acceptance-criteria <text>` (repeatable) replaces the whole list and keeps the check of any item whose trimmed text
+  is unchanged, `--clear-ac` removes all. The replace flag cannot be combined with `--ac`, `--remove-ac`, `--check-ac` or `--uncheck-ac`.
 - `BACKLOG_CWD` (or `--cwd` for mcp) selects the project directory.
 - No hook, event or webhook system exists; change detection means diffing
   snapshots.

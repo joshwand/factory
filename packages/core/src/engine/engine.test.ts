@@ -160,20 +160,20 @@ class FakeBacklog implements EngineBacklog {
     this.plans.push({ taskId, text: mergeRunPlan(this.implementationPlan, runId, text) });
     return { status: "applied" } as const;
   }
-  criteriaEdits: Array<{ taskId: string; remove: Array<{ number: number; text: string }>; add: string[] }> = [];
+  criteriaEdits: Array<{ taskId: string; remove: unknown[]; amend: unknown[]; add: string[] }> = [];
   /** When set, editCriteria rejects with this message. */
   failEditCriteria: string | undefined;
-  /** Applies the edit to `acceptanceCriteria` the way the real adapter does: stale removals and existing additions are skipped. */
-  async editCriteria(taskId: string, changes: { remove: readonly { number: number; text: string }[]; add: readonly string[] }) {
+  /** Applies the edit to `acceptanceCriteria` the way the real adapter does: stale changes are skipped and the list keeps its order. */
+  async editCriteria(
+    taskId: string,
+    changes: { remove: readonly { number: number; text: string }[]; amend: readonly { number: number; text: string; newText: string }[]; add: readonly string[] },
+  ) {
     if (this.failEditCriteria) throw new Error(this.failEditCriteria);
     const args = criteriaEditArgs({ kind: "edit-criteria", taskId, ...changes }, numberItems("ac", this.acceptanceCriteria));
     if (args.length === 0) return { status: "applied" } as const;
-    this.criteriaEdits.push({ taskId, remove: [...changes.remove], add: [...changes.add] });
-    const removed = new Set(changes.remove.map((r) => r.number));
-    const kept = this.acceptanceCriteria.filter((c) => !removed.has(c.index));
-    const known = new Set(kept.map((c) => c.text));
-    const added = [...new Set(changes.add)].filter((a) => !known.has(a)).map((text) => ({ text, checked: false }));
-    this.acceptanceCriteria = [...kept, ...added].map((c, i) => ({ ...c, index: i + 1 }));
+    this.criteriaEdits.push({ taskId, remove: [...changes.remove], amend: [...changes.amend], add: [...changes.add] });
+    const texts = args.filter((_, i) => args[i - 1] === "--acceptance-criteria");
+    this.acceptanceCriteria = texts.map((text, i) => ({ index: i + 1, text, checked: false }));
     return { status: "applied" } as const;
   }
   async appendNotes(taskId: string, text: string) {
@@ -4909,47 +4909,72 @@ describe("approvePlan", () => {
   });
 
   describe("acceptance criteria changes", () => {
-    const proposal = { remove: [{ number: 1, text: "It works" }], add: ["It starts in under a second", "It reports errors"] };
+    const proposal = { remove: [{ number: 1, text: "It works" }], amend: [{ number: 2, text: "It is fast", newText: "It starts in under a second" }], add: ["It reports errors"] };
     const withCriteria = () =>
       new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult({ criteriaChanges: proposal }));
+    const texts = () => backlog.acceptanceCriteria.map((c) => c.text);
+    beforeEach(() => {
+      backlog.acceptanceCriteria = [
+        { index: 1, text: "It works", checked: false },
+        { index: 2, text: "It is fast", checked: false },
+        { index: 3, text: "It is documented", checked: false },
+      ];
+    });
 
     it("stores the proposal, leaves the task untouched while the plan waits and lists it in the approval comment", async () => {
       const { run, eng } = await parked("TASK-C1", withCriteria());
       expect(backlog.criteriaEdits).toEqual([]);
-      expect(backlog.acceptanceCriteria.map((c) => c.text)).toEqual(["It works"]);
-      const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { criteriaChanges?: unknown };
+      expect(texts()).toEqual(["It works", "It is fast", "It is documented"]);
+      const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { criteriaChanges?: unknown; criteriaRejected?: unknown };
       expect(stored.criteriaChanges).toEqual(proposal);
+      expect(stored.criteriaRejected).toEqual([]);
       await eng.approvePlan(run.id, "cli");
-      expect(backlog.comments[0]!.text).toContain("acceptance criteria added:\n- It starts in under a second\n- It reports errors");
+      expect(backlog.comments[0]!.text).toContain("acceptance criteria added:\n- It reports errors");
+      expect(backlog.comments[0]!.text).toContain("acceptance criteria amended:\n- 2. It is fast -> It starts in under a second");
       expect(backlog.comments[0]!.text).toContain("acceptance criteria removed:\n- 1. It works");
       await eng.stop();
     });
 
-    it("applies the changes at the claim step and implements against the new criteria", async () => {
+    it("applies the changes at the claim step, in place, and implements against the new criteria", async () => {
       const { run, eng, runner } = await parked("TASK-C2", withCriteria());
       await eng.approvePlan(run.id, "cli");
       const finished = await eng.processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(backlog.criteriaEdits).toEqual([{ taskId: "TASK-C2", ...proposal }]);
-      expect(backlog.acceptanceCriteria.map((c) => c.text)).toEqual(["It starts in under a second", "It reports errors"]);
+      expect(texts()).toEqual(["It starts in under a second", "It is documented", "It reports errors"]);
       expect(runner.inputs[0]!.prompt).toContain("It starts in under a second");
       expect(runner.inputs[0]!.prompt).not.toContain("It works");
+    });
+
+    it("works from the task as the operator edited it after the plan was made", async () => {
+      const { run, eng } = await parked("TASK-C8", withCriteria());
+      backlog.acceptanceCriteria = [
+        { index: 1, text: "It works", checked: false },
+        { index: 2, text: "Operator reworded this", checked: false },
+        { index: 3, text: "It is documented", checked: false },
+      ];
+      await eng.approvePlan(run.id, "cli");
+      await eng.processNext();
+      expect(texts()).toEqual(["Operator reworded this", "It is documented", "It reports errors"]);
+      expect(backlog.comments.some((c) => c.text.includes("acceptance criteria changes not applied") && c.text.includes("2. It is fast -> It starts in under a second"))).toBe(true);
     });
 
     it("does not touch the task when the run is aborted before approval", async () => {
       const { run, eng } = await parked("TASK-C3", withCriteria());
       await eng.abortRun(run.id, "web");
       expect(backlog.criteriaEdits).toEqual([]);
-      expect(backlog.acceptanceCriteria.map((c) => c.text)).toEqual(["It works"]);
+      expect(texts()).toEqual(["It works", "It is fast", "It is documented"]);
     });
 
-    it("drops a proposed removal that matches no current criterion, and stores nothing when nothing is left", async () => {
+    it("keeps a proposed change that matches no current criterion out of the changes and stores it with the reason", async () => {
       const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () =>
-        planResult({ criteriaChanges: { remove: [{ number: 1, text: "Something else" }, { number: 7, text: "x" }], add: [] } }),
+        planResult({ criteriaChanges: { remove: [{ number: 1, text: "Something else" }, { number: 7, text: "x" }], amend: [{ number: 2, text: "nope", newText: "y" }], add: [] } }),
       );
       const { run, eng } = await parked("TASK-C4", runner);
-      const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { criteriaChanges?: unknown };
+      const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { criteriaChanges?: unknown; criteriaRejected: { number: number; reason: string }[] };
       expect(stored.criteriaChanges).toBeUndefined();
+      expect(stored.criteriaRejected.map((r) => r.number)).toEqual([1, 7, 2]);
+      expect(stored.criteriaRejected[0]!.reason).toContain("different text");
       await eng.stop();
     });
 
@@ -4957,29 +4982,27 @@ describe("approvePlan", () => {
       const { run, eng } = await parked("TASK-C5", withCriteria());
       await eng.approvePlan(run.id, "cli");
       await eng.processNext();
-      const before = backlog.acceptanceCriteria.map((c) => c.text);
+      const before = texts();
       const claim = store.listSteps(run.id).find((s) => s.role === "claim")!;
       store.updateStep(claim.id, { state: STEP_STATE.running });
       store.updateRun(run.id, { state: RUN_STATE.claimed });
       await eng.processNext();
-      expect(backlog.acceptanceCriteria.map((c) => c.text)).toEqual(before);
+      expect(texts()).toEqual(before);
       expect(backlog.criteriaEdits).toHaveLength(1);
     });
 
-    it("blocks the run when the write fails and applies the changes once when resumed", async () => {
-      const { run, eng, runner } = await parked("TASK-C6", withCriteria());
+    it("logs a failed write and goes on, as for the plan text", async () => {
+      const logs: string[] = [];
+      const runner = withCriteria();
+      const run = queueUnclaimed("TASK-C6");
+      const eng = engine(runner, {}, undefined, (m: string) => logs.push(m));
+      await eng.processNext();
       backlog.failEditCriteria = "backlog is unavailable";
       await eng.approvePlan(run.id, "cli");
-      const blocked = await eng.processNext();
-      expect(blocked!.state).toBe(RUN_STATE.blocked);
-      expect(runner.inputs).toHaveLength(0);
-      expect(backlog.comments.some((c) => c.text.includes("blocked: claim") && c.text.includes("backlog is unavailable"))).toBe(true);
-      backlog.failEditCriteria = undefined;
-      await eng.resumeRun(run.id, "web");
       const finished = await eng.processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
-      expect(backlog.criteriaEdits).toHaveLength(1);
-      expect(backlog.acceptanceCriteria.map((c) => c.text)).toEqual(["It starts in under a second", "It reports errors"]);
+      expect(logs.some((m) => m.includes("could not apply the approved acceptance criteria changes") && m.includes("backlog is unavailable"))).toBe(true);
+      expect(backlog.criteriaEdits).toEqual([]);
     });
 
     it("shows a sent-back plan its previous proposal", async () => {
@@ -4989,6 +5012,7 @@ describe("approvePlan", () => {
       const revision = runner.planInputs.at(-1)!.prompt;
       expect(revision).toContain("### Proposed acceptance criteria changes");
       expect(revision).toContain("- add: It reports errors");
+      expect(revision).toContain("- amend 2. It is fast -> It starts in under a second");
       expect(backlog.criteriaEdits).toEqual([]);
     });
   });

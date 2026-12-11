@@ -311,15 +311,20 @@ implements. Runs claimed before the plan step existed continue without a plan or
   (version number, the comment that asked for it, earlier versions) and the latest version is the one approved. The
   choices at the wait are approve, send back or abort. The comment box in the web app is TASK-20.
   Acceptance criteria (TASK-115): the plan session stays read-only but may return `criteriaChanges`
-  (`remove`: existing criteria by number and exact text; `add`: new single-line criteria; an amendment is one
-  removal plus one addition) when the task has none or they are vague, untestable, duplicated or contradict the
-  description. Factory checks the removals against the task's criteria when the step ends and stores only what
-  matches. The web app shows them in "Acceptance criteria changes". The task is not touched until approval: the claim
-  step applies them (`BacklogAdapter.editCriteria`, one `backlog task edit` with `--remove-ac` from the highest
-  number down and `--ac`), re-reading the task inside each attempt, so a replay after a crash or a held write adds no
-  duplicate and removes nothing that changed. A failed write blocks the run (resume re-applies it), because implement,
-  verify and review work from the criteria. A send back or an abort leaves the task as it was. Definition of Done
-  items are not changed by the plan step.
+  (`remove` and `amend` name an existing criterion by number and exact text, `amend` also gives `newText`; `add` lists new
+  single-line criteria) when the task has none or they are vague, untestable, duplicated or contradict the description.
+  Factory checks removals and amendments against the task's criteria (read from the main checkout) when the step ends:
+  the ones that match are stored as `criteriaChanges`, the others as `criteriaRejected` with a reason, and the web app shows
+  both in "Acceptance criteria changes". The task is not touched until approval. The claim step then re-reads the task
+  from the main checkout, so operator edits made since the plan are kept, and applies the changes
+  (`BacklogAdapter.editCriteria`: one `backlog task edit` that replaces the whole list in the original order, amended items in
+  place and additions last; Backlog keeps the checks of items whose text is unchanged), then commits that task file, and only
+  that file, on the main checkout's base branch. The commit makes the new criteria the task's definition everywhere: later
+  steps read the task from the main checkout, and the run branch gets the file with its base sync before implement. A change
+  that no longer fits at approval is left out and the task gets a comment. The edit re-reads the task inside each attempt and the
+  commit step also runs when the edit has nothing left to change, so a replay after a crash or a held write adds no duplicate,
+  changes nothing that changed meanwhile and finishes the commit. A failed write is logged and does not block the run, the
+  same as the plan text. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step.
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
