@@ -78,6 +78,17 @@ const resume = (over: Partial<ResumeRecord> = {}): ResumeRecord => ({
   id: 1, runId: 1, role: "verify", round: 1, actor: "web", turns: 200, minutes: 90, budgetUsd: 3, at: 0, ...over,
 });
 
+describe("fix steps", () => {
+  it("shows what started a fix round next to the role", () => {
+    const html = renderToString(
+      <StepTimeline steps={[step({ id: 1, role: "implement" }), step({ id: 2, ordinal: 2, role: "fix", fixSource: "verify" }), step({ id: 3, ordinal: 3, role: "fix", fixSource: "review" })]} />,
+    );
+    expect(html).toContain("fix (failed verify)");
+    expect(html).toContain("fix (review)");
+    expect(html).not.toContain("implement (");
+  });
+});
+
 describe("resumed steps", () => {
   it("shows who gave the limits on the step the resume started, and a dash on other steps", () => {
     const html = renderToString(<StepTimeline steps={[step({ id: 1 }), step({ id: 2, ordinal: 2, resume: resume() })]} />);

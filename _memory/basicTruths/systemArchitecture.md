@@ -82,7 +82,7 @@ has a Resume column, and the task page shows a live `Resumed by ...` line (`Resu
 `not-found`, `empty-comment`, `not-sendable`, `open-question`, `stopping`) handles both waits. For an `awaiting-human` run
 with no open question it stores a `send_back` decision (the trimmed comment, with its `at` time), calls
 `startRound(runId, "fix", {text, source: "human"})` in the same transaction and comments on the task; human rounds are
-not counted against `review.maxFixRounds` (only `source: "review"` rounds are). For an `awaiting-plan` run it stores the
+not counted against `review.maxFixRounds` (only `source: "review"` and `source: "verify"` rounds are). For an `awaiting-plan` run it stores the
 `send_back` decision, appends `run.planRevision` ({version, comment, lastStepId}) and sets the run to `plan`: the plan
 step reruns as a new step row (`runAskableStep` ignores plan steps up to the event's `lastStepId`), its prompt carries
 the previous version and the comment (`PlanRevision` in `plan.ts`, a fresh session), the run parks in `awaiting-plan`
@@ -245,11 +245,16 @@ summaries have `queuePosition`; the web app shows "queued (#N)".
 
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
-source is `review`, so a restart keeps the count; 0 means no fix step), the engine calls
-`startRound(runId, "fix", {text: <review markdown>, source: "review"})`. The fix step (`RunEngine.fix`,
+source is `review` or `verify`, so a restart keeps the count; 0 means no fix step), the engine calls
+`startRound(runId, "fix", {text: <review markdown>, source: "review"})`. A verify step whose test rerun exits non-zero
+(and has no other problem) and has failures the base-tests comparison does not show failing on base starts a round the same way with source `verify` (TASK-85, `RunEngine.startVerifyFixRound`;
+fix text from `verifyFailureFixText` in `engine/fix.ts`: command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
+verify report's optional `testRun.excerpt`, or the saved log's tail, and the full log's path);
+when no automatic round remains the run blocks with "the tests still fail after N fix rounds". Other verify blocks
+(worktree changed, dev server, no drive guidance, bad report or transcript, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
 run state `fix`, role `fix`, `engine/fix.ts`) resumes the latest implement or fix session on the
 implement model (`models.fix` no longer exists), can ask the operator, and its summary is appended
-to the task notes as "Fix round N". The round then runs verify, review (which also gets the previous
+to the task notes as "Fix round N (<source label>)". The round then runs verify, review (which also gets the previous
 round's review) and evidence. When rounds run out the run still goes to evidence, whose bundle and
 notes say the review still blocks and quote it.
 
@@ -902,6 +907,6 @@ verify mode, `save_check` tool, no run-worktree access) that works out how to ru
 tests and reports which still fail. `classifyFailures` marks each "already failing on
 base", "new" or "not checked on base" (a test the agent did not report); the result is the
 output of a `base-tests` step row and a "Test failures compared with base" section of
-evidence.md. The run continues only when every failure already fails on base; otherwise it
-blocks naming the new failures. Check results whose only cited logs are empty fail with
+evidence.md. The run continues when every failure already fails on base; otherwise
+`startVerifyFixRound` (TASK-85) starts a fix round with the new failures, or blocks naming them when no automatic round remains. Check results whose only cited logs are empty fail with
 "not reported" (`judge` in `evidence.ts`).

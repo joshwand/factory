@@ -176,6 +176,8 @@ import {
   fixSummarySchema,
   formatFixNotes,
   formatMissingFixNotes,
+  readLogTail,
+  verifyFailureFixText,
   type FixInput,
   type FixSummary,
 } from "./fix.js";
@@ -628,7 +630,13 @@ export class RunEngine {
     const stages: { role: string; run: () => Promise<boolean | void> }[] = [
       ...head,
       { role: STEP_ROLE.sync, run: () => this.sync(runId, ctx) },
-      { role: STEP_ROLE.verify, run: () => this.verify(runId, ctx) },
+      {
+        role: STEP_ROLE.verify,
+        run: async () => {
+          if ((await this.verify(runId, ctx)) === false) return false;
+          await this.startVerifyFixRound(runId, ctx);
+        },
+      },
       {
         role: STEP_ROLE.review,
         run: async () => {
@@ -806,14 +814,51 @@ export class RunEngine {
     return this.currentRoundStart(run)?.from ?? STEP_ROLE.verify;
   }
 
-  /** Rounds the run started from a review's blocking flag, counted from the stored round-start events so a restart keeps the count. */
+  /** Automatic rounds the run started, from a review's blocking flag or a failing test rerun, counted from the stored round-start events so a restart keeps the count. */
   private automaticFixRounds(run: Run): number {
     return this.options.store
       .listEvents({ projectId: run.projectId, taskId: run.taskId })
       .filter((e) => {
         const p = e.payload as { runId?: number; from?: string; fix?: FixInput };
-        return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.from === STEP_ROLE.fix && p.fix?.source === FIX_SOURCE.review;
+        return e.kind === ENGINE_EVENT.roundStarted && p.runId === run.id && p.from === STEP_ROLE.fix && (p.fix?.source === FIX_SOURCE.review || p.fix?.source === FIX_SOURCE.verify);
       }).length;
+  }
+
+  /**
+   * After a verify whose test rerun exited non-zero (and had no other problem, which would have blocked):
+   * when the base-commit comparison shows failures the branch did not already have, and the round has no
+   * review or evidence step yet, starts a fix round with those failures as the text to act on, or blocks
+   * the run when no automatic rounds remain. Failures that also fail on base start no round. Recomputed from stored state each time, so
+   * a restart between the verify and the round start repeats the decision without repeating a round.
+   */
+  private async startVerifyFixRound(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    const command = ctx.config.verify.tests;
+    if (command === undefined) return;
+    const steps = store.listSteps(runId, run.round);
+    if (steps.some((s) => s.role === STEP_ROLE.review || s.role === STEP_ROLE.evidence)) return;
+    if (!steps.some((s) => s.role === STEP_ROLE.verify && s.state === STEP_STATE.done)) return;
+    const report = storedVerifyReportSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done, run.round));
+    const testRun = report.success ? report.data.testRun : undefined;
+    if (!testRun || testRun.exitCode === 0 || testRun.command.trim() !== command.trim()) return;
+    const comparison = store.latestStepOutput(runId, STEP_ROLE.baseTests, STEP_STATE.done, run.round) as BaseComparison | undefined;
+    const newlyFailing = comparison ? newFailures(comparison.entries) : [];
+    if (newlyFailing.length === 0) return;
+    const rounds = this.automaticFixRounds(run);
+    if (rounds >= ctx.config.review.maxFixRounds) {
+      const reason = VERIFY_BLOCK.testsStillFail(testRun.command, testRun.exitCode, rounds, newlyFailing);
+      // The verify step ends failed, like any verify block, so resuming the run reruns it instead of reading the same report again.
+      const verifyStep = steps.filter((s) => s.role === STEP_ROLE.verify && s.state === STEP_STATE.done).at(-1)!;
+      store.updateStep(verifyStep.id, { state: STEP_STATE.failed, error: reason });
+      throw new BlockRun(reason);
+    }
+    const logPath = path.join(evidenceOutputDir(this.options.factoryHome, runId, run.round), testRun.transcript);
+    const logTail = testRun.excerpt?.trim() ? undefined : await readLogTail(logPath);
+    this.startRound(runId, STEP_ROLE.fix, {
+      text: verifyFailureFixText({ command: testRun.command, exitCode: testRun.exitCode, failingTests: newlyFailing, excerpt: testRun.excerpt, logTail, logPath }),
+      source: FIX_SOURCE.verify,
+    });
   }
 
   /** The review saved on the newest finished review step of the run's round, when it is there and valid. */
@@ -1731,9 +1776,8 @@ export class RunEngine {
         const missing = failuresMissingFrom(failures, transcriptText);
         if (missing.length > 0) problems.push(VERIFY_BLOCK.testFailureNotInTranscript(missing));
         else if (problems.length === 0) {
-          const comparison = await this.compareFailuresWithBase(step, ctx, session, { command: testRun.command, exitCode: testRun.exitCode, failures });
-          const unshown = newFailures(comparison.entries);
-          if (unshown.length > 0) problems.push(VERIFY_BLOCK.newTestFailures(testRun.command, testRun.exitCode, unshown));
+          // The comparison is saved on the base-tests step; startVerifyFixRound sends the new failures back to the implementer.
+          await this.compareFailuresWithBase(step, ctx, session, { command: testRun.command, exitCode: testRun.exitCode, failures });
         }
       } else {
         problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));

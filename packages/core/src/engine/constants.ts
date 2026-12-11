@@ -116,8 +116,8 @@ export const ENGINE_EVENT = {
 /** Roles a new round can start from (the pipeline steps before the evidence step); more are added as the steps exist. */
 export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.fix, STEP_ROLE.verify];
 
-/** Where the text a fix step acts on came from: the reviewer (an automatic round), a human's send-back comment, or a conflict the sync step left in the worktree (not counted as an automatic round). */
-export const FIX_SOURCE = { review: "review", human: "human", conflict: "conflict" } as const;
+/** Where the text a fix step acts on came from: the reviewer or a failing verify test rerun (both automatic rounds, counted together against review.maxFixRounds), a human's send-back comment, or a conflict the sync step left in the worktree (the last two are not counted). */
+export const FIX_SOURCE = { review: "review", verify: "verify", human: "human", conflict: "conflict" } as const;
 export type FixSource = (typeof FIX_SOURCE)[keyof typeof FIX_SOURCE];
 
 /** Error codes of RunEngine.startRound. */
@@ -433,6 +433,12 @@ export const VERIFY_BLOCK = {
   baseTestsAsked: (questions: readonly string[]): string => `the base-tests agent asked a question instead of checking the tests: ${questions.join(" / ")}`,
   baseTestsFailed: (message: string): string => `could not rerun the failing tests on the base commit: ${message}`,
   testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
+  testsStillFail: (command: string, exitCode: number, rounds: number, newFailures: readonly string[]): string =>
+    `${
+      rounds === 0
+        ? `the test rerun \`${command}\` exited with code ${exitCode} and automatic fix rounds are turned off (review.maxFixRounds is 0)`
+        : `the tests still fail after ${rounds} fix round${rounds === 1 ? "" : "s"}: the test rerun \`${command}\` exited with code ${exitCode}`
+    }; failing now and not shown to fail on the base commit: ${newFailures.join(", ")}`,
   testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
   devServer: (message: string): string => `the dev server did not start: ${message}`,
   noDriveGuidance: (missing: string): string =>
@@ -440,6 +446,12 @@ export const VERIFY_BLOCK = {
   agentFoundNoGuidance: (detail: string): string =>
     `the verify agent found no documented way to drive the real app${detail ? `: ${detail}` : ""}. Add a verification skill under ${VERIFICATION_SKILL_DIR}, or instructions in CLAUDE.md or AGENTS.md`,
 } as const;
+
+/** The fix text for a failing test rerun lists at most this many failing test names. */
+export const VERIFY_FIX_MAX_TEST_NAMES = 30;
+
+/** The fix text for a failing test rerun includes at most this many characters of output (the tail of it when it comes from the saved log). */
+export const VERIFY_FIX_EXCERPT_MAX_CHARS = 4_000;
 
 /** Where the repo keeps skills that tell an agent how to verify its app. */
 export const VERIFICATION_SKILL_DIR = ".claude/skills";
