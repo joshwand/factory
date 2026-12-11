@@ -127,10 +127,225 @@ function rewriteAttribute(el: Element, attr: "href" | "src", runId: number, arti
   el.setAttribute(attr, useViewer ? artifactHref(resolved) : evidenceFileUrl(runId, resolved));
 }
 
+/*
+ * Markers of the evidence page layout. They match the markdown that renderEvidenceMarkdown in
+ * packages/core/src/engine/evidence.ts writes. A marker that is not found leaves that part of the
+ * page as plain sanitized markdown.
+ */
+const HEADING_PROBLEMS = "Problems";
+const HEADING_DECISIONS = "Decisions the agent made";
+const HEADING_WALKTHROUGH = "Walkthrough";
+const HEADING_COVERAGE = "Coverage";
+const FRAME_COLUMN = "Frame";
+const CAPTION_COLUMN = "Caption";
+const NOT_OBSERVED_TEXT = "Not observed";
+
+interface Severity {
+  name: "red" | "yellow" | "green";
+  dot: string;
+  label: string;
+}
+const SEVERITIES: readonly Severity[] = [
+  { name: "red", dot: "\u{1F534}", label: "blocks the merge" },
+  { name: "yellow", dot: "\u{1F7E1}", label: "should be settled" },
+  { name: "green", dot: "\u{1F7E2}", label: "minor or passed" },
+];
+
+export const CLASS_SEV_DOT = "sev-dot";
+export const CLASS_PROBLEM_BLOCK = "problem-block";
+export const CLASS_REPLY_SLOT = "problem-reply-slot";
+export const CLASS_FRAME = "walkthrough-frame";
+export const CLASS_NOT_OBSERVED = "not-observed";
+export const CLASS_CAPTION_MERGED = "caption-merged";
+export const CLASS_FRAME_CAPTION = "frame-caption";
+
+function severityAtStart(text: string): Severity | undefined {
+  return SEVERITIES.find((s) => text.startsWith(s.dot));
+}
+
+/** Wraps a severity dot at the very start of the element's own first text node in a labelled span. */
+function wrapLeadingDot(el: Element): Severity | undefined {
+  const first = el.firstChild;
+  if (first === null || first.nodeType !== Node.TEXT_NODE) return undefined;
+  const text = first.textContent ?? "";
+  const severity = severityAtStart(text);
+  if (severity === undefined) return undefined;
+  const span = el.ownerDocument.createElement("span");
+  span.className = `${CLASS_SEV_DOT} ${CLASS_SEV_DOT}-${severity.name}`;
+  span.setAttribute("role", "img");
+  span.setAttribute("aria-label", severity.label);
+  span.textContent = severity.dot;
+  first.textContent = text.slice(severity.dot.length);
+  el.insertBefore(span, first);
+  return severity;
+}
+
+/** The elements after a level-2 heading with this text, up to the next level-2 heading. */
+function sectionAfter(root: ParentNode, heading: string): Element[] {
+  const start = [...root.children].find((h) => h.tagName === "H2" && h.textContent?.trim() === heading);
+  if (start === undefined) return [];
+  const out: Element[] = [];
+  for (let el = start.nextElementSibling; el !== null && el.tagName !== "H2"; el = el.nextElementSibling) out.push(el);
+  return out;
+}
+
+function startsProblem(el: Element): boolean {
+  if (el.tagName !== "P") return false;
+  const first = el.firstChild;
+  const second = first?.nextSibling;
+  return first?.nodeType === Node.TEXT_NODE && severityAtStart(first.textContent ?? "") !== undefined && second?.nodeName === "STRONG";
+}
+
+function presentProblems(root: ParentNode, doc: Document): void {
+  const section = sectionAfter(root, HEADING_PROBLEMS);
+  for (let i = 0; i < section.length; i += 1) {
+    const para = section[i]!;
+    if (!startsProblem(para)) continue;
+    const severity = severityAtStart(para.firstChild!.textContent ?? "")!;
+    const block = doc.createElement("div");
+    block.className = CLASS_PROBLEM_BLOCK;
+    block.setAttribute("data-severity", severity.name);
+    para.before(block);
+    block.append(para);
+    const next = section[i + 1];
+    if (next?.tagName === "UL") {
+      block.append(next);
+      i += 1;
+    }
+    wrapLeadingDot(para);
+    const slot = doc.createElement("div");
+    slot.className = CLASS_REPLY_SLOT;
+    block.append(slot);
+  }
+}
+
+function presentDecisions(root: ParentNode): void {
+  for (const el of sectionAfter(root, HEADING_DECISIONS)) {
+    if (el.tagName === "UL") for (const li of el.querySelectorAll(":scope > li")) wrapLeadingDot(li);
+  }
+}
+
+function presentScorecard(root: ParentNode): void {
+  const table = [...root.children].find((el) => el.tagName === "TABLE");
+  const firstHeading = [...root.children].find((el) => el.tagName === "H2");
+  if (table === undefined || (firstHeading !== undefined && firstHeading.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+  for (const cell of table.querySelectorAll("tbody td")) wrapLeadingDot(cell);
+}
+
+function presentCoverage(root: ParentNode): void {
+  for (const el of sectionAfter(root, HEADING_COVERAGE)) {
+    for (const cell of el.tagName === "TABLE" ? el.querySelectorAll("tbody td") : []) wrapLeadingDot(cell);
+  }
+}
+
+/** The frame link's href, when it points at an image file under the run's evidence URL. */
+function checkedImageHref(link: Element, runId: number): string | null {
+  const href = link.getAttribute("href");
+  const prefix = evidenceFileUrl(runId, "");
+  if (href === null || !href.startsWith(prefix)) return null;
+  return isImageArtifact(href.slice(prefix.length)) ? href : null;
+}
+
+function presentFrameRow(row: Element, frameIndex: number, captionIndex: number, runId: number, doc: Document): void {
+  const cells = row.querySelectorAll(":scope > td");
+  const frameCell = cells[frameIndex];
+  if (frameCell === undefined) return;
+  const caption = captionIndex >= 0 ? cells[captionIndex] : undefined;
+  if (frameCell.querySelector("strong")?.textContent?.trim() === NOT_OBSERVED_TEXT) {
+    frameCell.classList.add(CLASS_NOT_OBSERVED);
+    return;
+  }
+  const link = frameCell.querySelector("a");
+  const href = link === null ? null : checkedImageHref(link, runId);
+  if (href === null) return;
+  const captionText = caption?.textContent?.trim() ?? "";
+  const hasCaption = captionText !== "" && captionText !== "-";
+  const figure = doc.createElement("figure");
+  figure.className = CLASS_FRAME;
+  const anchor = doc.createElement("a");
+  anchor.setAttribute("href", href);
+  anchor.setAttribute("target", "_blank");
+  anchor.setAttribute("rel", EXTERNAL_REL);
+  const img = doc.createElement("img");
+  img.setAttribute("src", href);
+  img.setAttribute("alt", hasCaption ? captionText : (link?.textContent ?? ""));
+  img.setAttribute("loading", "lazy");
+  anchor.append(img);
+  figure.append(anchor);
+  if (hasCaption && caption !== undefined) {
+    const figcaption = doc.createElement("figcaption");
+    figcaption.textContent = captionText;
+    figure.append(figcaption);
+    caption.classList.add(CLASS_CAPTION_MERGED);
+  }
+  frameCell.replaceChildren(figure);
+}
+
+function presentWalkthrough(root: ParentNode, runId: number, doc: Document): void {
+  for (const table of sectionAfter(root, HEADING_WALKTHROUGH).flatMap((el) => (el.tagName === "TABLE" ? [el] : []))) {
+    const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent?.trim());
+    const frameIndex = headers.indexOf(FRAME_COLUMN);
+    if (frameIndex < 0) continue;
+    const captionIndex = headers.indexOf(CAPTION_COLUMN);
+    for (const row of table.querySelectorAll("tbody tr")) presentFrameRow(row, frameIndex, captionIndex, runId, doc);
+    if (captionIndex >= 0 && table.querySelector(`td.${CLASS_CAPTION_MERGED}`) !== null) mergeCaptionColumn(table, frameIndex, captionIndex, doc);
+  }
+}
+
+/** Hides the Caption column; rows that did not become figures keep their caption text under their frame cell. */
+function mergeCaptionColumn(table: Element, frameIndex: number, captionIndex: number, doc: Document): void {
+  for (const row of table.querySelectorAll("tbody tr")) {
+    const cells = row.querySelectorAll(":scope > td");
+    const frameCell = cells[frameIndex];
+    const caption = cells[captionIndex];
+    if (frameCell === undefined || caption === undefined || caption.classList.contains(CLASS_CAPTION_MERGED)) continue;
+    const text = caption.textContent?.trim() ?? "";
+    if (text !== "" && text !== "-") {
+      const note = doc.createElement("div");
+      note.className = CLASS_FRAME_CAPTION;
+      note.textContent = text;
+      frameCell.append(note);
+    }
+    caption.classList.add(CLASS_CAPTION_MERGED);
+  }
+  table.querySelectorAll("thead th")[captionIndex]?.classList.add(CLASS_CAPTION_MERGED);
+}
+
+/**
+ * Shapes sanitized evidence HTML into the page layout: severity dots, problem blocks with a reply
+ * slot, and walkthrough figures. Every rewrite matches only the shapes the generator produces and
+ * leaves the HTML unchanged otherwise; any error returns the input as it was.
+ */
+export function presentEvidenceHtml(html: string, runId: number): string {
+  try {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const root = template.content;
+    const steps: (() => void)[] = [
+      () => presentScorecard(root),
+      () => presentProblems(root, document),
+      () => presentDecisions(root),
+      () => presentWalkthrough(root, runId, document),
+      () => presentCoverage(root),
+    ];
+    for (const step of steps) {
+      try {
+        step();
+      } catch {
+        // A failed rewrite leaves that part of the page as plain markdown.
+      }
+    }
+    return template.innerHTML;
+  } catch {
+    return html;
+  }
+}
+
 /**
  * Renders evidence markdown to sanitized HTML. Relative links and images resolve against
  * the evidence root: text artifacts link to the in-app viewer, other files to the raw
  * evidence URL; references that escape the root and non-http(s) schemes lose their target.
+ * The sanitized HTML is then shaped into the evidence page layout (see presentEvidenceHtml).
  */
 export function renderEvidenceHtml(markdown: string, runId: number, artifactHref: (path: string) => string): string {
   const raw = marked.parse(markdown, { async: false, gfm: true });
@@ -140,9 +355,11 @@ export function renderEvidenceHtml(markdown: string, runId: number, artifactHref
     else if (node.tagName === "IMG") rewriteAttribute(node, "src", runId, artifactHref);
   };
   DOMPurify.addHook("afterSanitizeAttributes", hook);
+  let sanitized: string;
   try {
-    return DOMPurify.sanitize(raw, { USE_PROFILES: { html: true }, ALLOWED_URI_REGEXP, FORBID_TAGS: [...FORBIDDEN_TAGS], FORBID_ATTR: [...FORBIDDEN_ATTRIBUTES] });
+    sanitized = DOMPurify.sanitize(raw, { USE_PROFILES: { html: true }, ALLOWED_URI_REGEXP, FORBID_TAGS: [...FORBIDDEN_TAGS], FORBID_ATTR: [...FORBIDDEN_ATTRIBUTES] });
   } finally {
     DOMPurify.removeHook("afterSanitizeAttributes", hook);
   }
+  return presentEvidenceHtml(sanitized, runId);
 }

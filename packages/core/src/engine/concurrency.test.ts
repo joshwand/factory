@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
 import { FACTORY_ABORTED_SUBTYPE, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
 import { Store, type Project } from "../store/index.js";
-import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
+import { commitDriveGuidance, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import { RUN_STATE, STEP_STATE } from "./constants.js";
 import { RunEngine, type EngineBacklog } from "./engine.js";
 
@@ -18,7 +18,7 @@ function okResult(overrides: Partial<SessionResult> = {}): SessionResult {
 }
 
 const BY_STEP: Record<string, SessionResult> = {
-  verify: okResult({ output: { ok: true, value: { writeUp: "verified", criteria: [], checks: [] } } }),
+  verify: okResult({ output: { ok: true, value: { writeUp: "verified", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] } } }),
   review: okResult({ output: { ok: true, value: { review: "fine", blocking: false, summary: "ok" } } }),
 };
 
@@ -49,6 +49,7 @@ class GatedRunner implements SessionRunner {
 }
 
 class FakeBacklog implements EngineBacklog {
+  async createTask(): Promise<{ id: string }> { throw new Error("createTask is not expected in this test"); }
   async mergePlan() { return { status: "applied" } as const; }
   async appendNotes() { return { status: "applied" } as const; }
   async setFinalSummary() { return { status: "applied" } as const; }
@@ -83,6 +84,7 @@ beforeEach(async () => {
   runner = new GatedRunner((stepId) => store.getStep(stepId)!.runId);
   for (const slug of ["alpha", "beta", "gamma"]) {
     const repo = await makeGitRepo(`factory-conc-${slug}-`);
+    await commitDriveGuidance(repo);
     repos.push(repo);
     projects.push(store.upsertProject({ mainPath: repo, slug }));
   }

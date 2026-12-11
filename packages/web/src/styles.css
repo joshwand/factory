@@ -1,4 +1,7 @@
 :root {
+  --sev-red: #d64545;
+  --sev-yellow: #e0a100;
+  --sev-green: #2f9e5a;
   --bg: #f6f7f9;
   --panel: #ffffff;
   --text: #1f2933;
@@ -711,6 +714,88 @@ table.runs {
 .reply-fallback {
   margin: 0.6rem 0 0;
   font-size: 0.9rem;
+}
+
+/* Evidence page layout (shaped by presentEvidenceHtml in lib/evidence.ts). */
+.sev-dot {
+  --sev-color: var(--muted);
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  background: var(--sev-color);
+  overflow: hidden;
+  color: transparent;
+  font-size: 1em;
+  line-height: 1;
+  margin-right: 0.35em;
+  vertical-align: baseline;
+}
+
+.sev-dot-red,
+.problem-block[data-severity="red"] {
+  --sev-color: var(--sev-red);
+}
+
+.sev-dot-yellow,
+.problem-block[data-severity="yellow"] {
+  --sev-color: var(--sev-yellow);
+}
+
+.sev-dot-green,
+.problem-block[data-severity="green"] {
+  --sev-color: var(--sev-green);
+}
+
+.problem-block {
+  --sev-color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--sev-color);
+  border-radius: 4px;
+  padding: 4px 12px;
+  margin: 12px 0;
+}
+
+.problem-reply-slot:empty {
+  display: none;
+}
+
+.walkthrough-frame {
+  margin: 0;
+}
+
+.walkthrough-frame img {
+  display: block;
+  max-width: 360px;
+  cursor: zoom-in;
+  border: 1px solid var(--border);
+}
+
+.walkthrough-frame figcaption {
+  color: var(--muted);
+  font-size: 0.9em;
+  margin-top: 4px;
+}
+
+.evidence-markdown .caption-merged {
+  display: none;
+}
+
+.evidence-markdown .frame-caption {
+  color: var(--muted);
+  font-size: 0.9em;
+  margin-top: 4px;
+}
+
+.evidence-markdown .not-observed {
+  color: var(--muted);
+}
+
+.evidence-files-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin: 12px 0 4px;
 }
 
 /* A markdown table whose header row has no text shows no header row. */

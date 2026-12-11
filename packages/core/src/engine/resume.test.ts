@@ -7,7 +7,7 @@ import { budgetsSchema, modelsSchema } from "../config/schema.js";
 import { createRunWorktree } from "../git/worktrees.js";
 import type { SessionResult, SessionRunInput, SessionRunner } from "../runner/types.js";
 import { Store, type Project } from "../store/index.js";
-import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
+import { commitDriveGuidance, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import { MAX_STEP_ATTEMPTS, RESUME_ERROR_CODE, RUN_STATE, STEP_STATE } from "./constants.js";
 import { ResumeError, RunEngine, type EngineBacklog, type RunEngineOptions } from "./engine.js";
 
@@ -29,7 +29,7 @@ const ok = (overrides: Partial<SessionResult> = {}): SessionResult => ({
   ...overrides,
 });
 const verifyOk = (): SessionResult =>
-  ok({ sessionId: "sess-verify-ok", output: { ok: true, value: { writeUp: "verified", criteria: [], checks: [] } } });
+  ok({ sessionId: "sess-verify-ok", output: { ok: true, value: { writeUp: "verified", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] } } });
 const reviewOk = (): SessionResult =>
   ok({ sessionId: "sess-review-ok", output: { ok: true, value: { review: "fine", blocking: false, summary: "ok" } } });
 
@@ -114,6 +114,7 @@ let backlog: FakeBacklog;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "factory-resume-home-"));
   repo = await makeGitRepo("factory-resume-repo-");
+  await commitDriveGuidance(repo);
   store = Store.open(join(home, "state.db"));
   project = store.upsertProject({ mainPath: repo, slug: "proj" });
   backlog = new FakeBacklog();

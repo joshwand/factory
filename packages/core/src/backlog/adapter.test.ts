@@ -219,6 +219,35 @@ describe("checkItems", () => {
   });
 });
 
+describe("createTask", () => {
+  const created: ExecResult = { exitCode: 0, stdout: "File: /p/backlog/tasks/task-7 - x.md\n\nTask TASK-7 - Check: it's \"q\"\n=====\n", stderr: "" };
+
+  it("runs task create with the title, description, no assignee and the dependency, and returns the new id", async () => {
+    const { adapter, calls } = scripted([created]);
+    const result = await adapter.createTask({ title: "Check: it's \"q\"", description: "line one\nline two", labels: ["a", "b"], dependsOn: ["TASK-1"] });
+    expect(result).toEqual({ id: "TASK-7" });
+    const create = calls.find((c) => c.file === "backlog")!;
+    expect(create.args).toEqual(["task", "create", "Check: it's \"q\"", "-d", "line one\nline two", "-a", "", "--plain", "-l", "a,b", "--dep", "TASK-1"]);
+  });
+
+  it("retries a lock collision", async () => {
+    const { adapter, calls } = scripted([lockFailure, created]);
+    expect(await adapter.createTask({ title: "t", description: "d" })).toEqual({ id: "TASK-7" });
+    expect(calls.filter((c) => c.file === "backlog")).toHaveLength(2);
+  });
+
+  it("throws a checkout error and runs nothing when the checkout is off base", async () => {
+    const { adapter, calls } = scripted([created], { exitCode: 0, stdout: "feature\n", stderr: "" });
+    await expect(adapter.createTask({ title: "t", description: "d" })).rejects.toBeInstanceOf(BacklogCheckoutError);
+    expect(calls.filter((c) => c.file === "backlog")).toEqual([]);
+  });
+
+  it("throws a parse error when the output has no task line", async () => {
+    const { adapter } = scripted([{ exitCode: 0, stdout: "Created something\n", stderr: "" }]);
+    await expect(adapter.createTask({ title: "t", description: "d" })).rejects.toBeInstanceOf(BacklogParseError);
+  });
+});
+
 describe("setLabels", () => {
   it("adds and removes labels with the add and remove flags in one edit, one flag per label", async () => {
     const { adapter, calls } = scripted([]);

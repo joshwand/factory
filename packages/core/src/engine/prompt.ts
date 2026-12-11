@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 
@@ -73,7 +73,7 @@ export function approvedPlanLines(plan: ApprovedPlan): string[] {
 export function evidenceInstruction(evidenceDir: string): string {
   return [
     `Save the output of the checks you run (tests, lint, type check, and anything else the plan calls for) as files in the evidence folder: ${evidenceDir}`,
-    "Write them from the shell, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`; the file edit tools are limited to the worktree. Name each file for what it shows. A claim that a check passed is not accepted without its saved output.",
+    `Run each check through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name): factory saves the log with the command first and its exit code last, so an empty typecheck log still shows that it ran. Logs written some other way, for example with \`tee\`, carry no exit code and an empty one is reported as not run. The file edit tools are limited to the worktree. Name each file for what it shows. A claim that a check passed is not accepted without its saved output.`,
   ].join("\n");
 }
 
@@ -142,18 +142,22 @@ export function formatMissingSummaryNotes(
   ].join("\n");
 }
 
-/** Where the repo keeps skills that tell an agent how to verify its app. */
-export const VERIFICATION_SKILL_DIR = ".claude/skills";
-
 export const VERIFY_JOBS_INSTRUCTION = [
   "You are the verify step. You have three jobs:",
   "1. Prove the task's requirements were met: each acceptance criterion and each definition of done item, worked through from the verification plan.",
   "2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md were followed. If the repo has neither file, say so in your write-up and do not report a working-agreement check: there is nothing to check against.",
   "3. Package that proof as evidence for the operator, who will compare it with what they meant.",
-  "Every result you report must cite an artifact you captured in the evidence folder (a screenshot, a recording, a transcript, test output). A result without an artifact counts as fail.",
+  "Every result you report as a pass must cite an artifact you captured in the evidence folder (a screenshot, a recording, a transcript, test output) or, for a requirement about docs, config or code structure, a diff hunk (file and line range at the run's commit) that factory can find in the diff. A pass with neither counts as fail.",
 ].join("\n");
 
-export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If the repo has no such guidance, do your best from the code, say so in your write-up, and suggest adding a verification skill.`;
+export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If that guidance does not tell you how to drive the real app, set \`driveGuidance.found\` to false and say what is missing in \`driveGuidance.source\`: factory then blocks the run so the repo can add it.`;
+
+/** Tells the verify agent how to report each requirement, the walkthrough and its decisions. */
+export const VERIFY_REPORT_INSTRUCTION = [
+  "For each requirement report a status (pass, fail, not met, not reported, not applicable, flaky, reason wrong, or qualified pass with its qualifier), the method that showed it (observed in the real app, test, read, or none), a proof excerpt quoted in the report (the test name and assertion, the diff lines, the log lines; \"71 passed\" alone shows only that tests ran) and a note.",
+  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.",
+  "In `decisions`, list the choices visible in the diff that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for. Leave out plain bugs and unchanged behavior.",
+].join("\n");
 
 /**
  * The operator's standing approval for live checks that spend money outside the verify session,
@@ -179,7 +183,7 @@ export function verifyWriteInstruction(evidenceDir: string): string {
   return [
     `The evidence folder is: ${evidenceDir}`,
     `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved; add new files instead.`,
-    "Save captured output from the shell into the evidence folder, for example `<command> 2>&1 | tee <evidence folder>/<name>.log`. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run `backlog` commands.",
+    `Save the output of each check by running it through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name in the evidence folder): factory writes the command first and the exit code last. Other captured output can go into the evidence folder from the shell; a log written that way carries no exit code. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run \`backlog\` commands.`,
     `${RESERVED_NAMES_DESCRIPTION}.`,
   ].join("\n");
 }
@@ -188,7 +192,8 @@ export function verifyWriteInstruction(evidenceDir: string): string {
 export function verifyTestInstruction(testCommand: string): string {
   return [
     `Rerun the project's test command as a backstop and report it in \`testRun\`: \`${testCommand}\``,
-    "Save its full output in the evidence folder (for example with `tee`) and set `testRun.transcript` to that file's path relative to the evidence folder, `testRun.exitCode` to the command's exit code and `testRun.command` to what you ran. Factory blocks the run when the file is missing or `testRun` is absent. When the exit code is not 0, factory sends the failure back to the implementer to fix, so also set `testRun.failingTests` to the names of the failing tests and `testRun.excerpt` to the lines of the output that show the failures.",
+    `Run it through the factory \`${SAVE_CHECK_TOOL}\` tool so its full output is saved in the evidence folder with the command and exit code. Set \`testRun.transcript\` to that log's path relative to the evidence folder, \`testRun.exitCode\` to the exit code the tool returned and \`testRun.command\` to what you ran.`,
+    "When the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the transcript. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory also blocks the run when the file is missing or `testRun` is absent.",
   ].join("\n");
 }
 
@@ -252,7 +257,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     );
   }
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
-  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "");
+  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "");
   lines.push(liveCheckSpendInstruction(input.liveCheckUsd, "verify"), "");
   if (input.testCommand) lines.push(verifyTestInstruction(input.testCommand), "");
   lines.push(
@@ -261,7 +266,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     ASK_OPERATOR_INSTRUCTION,
     NO_BACKGROUND_INSTRUCTION,
     "",
-    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
+    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
   );
   if (input.resumeNote) lines.push("", input.resumeNote);
   return lines.join("\n");
