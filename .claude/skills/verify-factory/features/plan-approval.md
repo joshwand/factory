@@ -10,6 +10,7 @@ A run does not implement anything until the operator approves its plan. The run 
 - `plan-cli-approve` `factory approve <run-id>` on an awaiting-plan run prints `approved the plan of run N; the run moves to implement` and returns at once. On any other state it prints a one-line error (for example `run 2 is implement, not awaiting-human`) and exits 1; an unknown id prints `run N does not exist`.
 - `plan-api-approve` `POST /api/runs/<id>/approve-plan`; the web controls call it.
 - `plan-to-review` after approval the run state goes implement, verify, review, awaiting-human; the steps table shows verify as `done`, not blocked.
+- `plan-criteria` the plan review has an `Acceptance criteria changes` section: removed criteria struck through with their number, added ones, or `The plan proposes no changes to the acceptance criteria.`. The task keeps its criteria while the plan waits (`backlog task view <id> --plain`) and gets the changes after `Approve plan`; `Send back` and `Abort` leave them alone. Seed `$S/seed-agent-task.sh no-criteria` (a description and no criteria) to see the plan propose some; `plain` has good criteria and should show the no-changes line. A run whose plan proposes nothing on `no-criteria` is a prompt failure, not a pass. `drive.py api /api/runs/<id>` shows `plan.criteriaChanges`.
 - `plan-verify-guidance` the seeded `CLAUDE.md` gives verify its way to check the work, so verify does not block with "the repo gives verify no documented way to drive the real app".
 
 ## How to get to it (user POV)

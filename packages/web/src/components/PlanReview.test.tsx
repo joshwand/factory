@@ -94,6 +94,32 @@ describe("PlanView", () => {
     expect(container.textContent).toContain("Earlier versions");
   });
 
+  it("lists removed criteria struck through with their number and added ones, as text", () => {
+    const criteriaChanges = { remove: [{ number: 2, text: "Works <i>well</i>" }], add: ["Starts in a second"] };
+    mount(<PlanView plan={{ ...plan, criteriaChanges }} />);
+    expect(container.textContent).toContain("Acceptance criteria changes");
+    expect(container.querySelector(".plan-criteria-removed del")!.textContent).toBe("2. Works <i>well</i>");
+    expect(container.querySelector(".plan-criteria-removed i")).toBeNull();
+    expect(container.querySelector(".plan-criteria-added")!.textContent).toContain("Starts in a second");
+    expect(container.textContent).toContain("Applied to the task when you approve this plan.");
+  });
+
+  it("says when the plan proposes no criteria changes", () => {
+    mount(<PlanView plan={plan} />);
+    expect(container.textContent).toContain("Acceptance criteria changes");
+    expect(container.textContent).toContain("The plan proposes no changes to the acceptance criteria.");
+    expect(container.querySelector(".plan-criteria")).toBeNull();
+  });
+
+  it("shows the criteria changes of an earlier version", () => {
+    const versions = [
+      { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "first", verificationPlan: "first v", criteriaChanges: { remove: [], add: ["Earlier idea"] } },
+      { version: 2, stepId: 9, madeAt: 2, comment: "again", implementationPlan: "second", verificationPlan: "second v" },
+    ];
+    mount(<PlanView plan={{ ...plan, version: 2, versions }} />);
+    expect(container.querySelector(".plan-earlier")!.textContent).toContain("Earlier idea");
+  });
+
   it("shows no version line for a daemon that predates plan versions", () => {
     mount(<PlanView plan={plan} />);
     expect(container.querySelector(".plan-version")).toBeNull();

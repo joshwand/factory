@@ -107,6 +107,30 @@ describe("backlog adapter against the real CLI", () => {
     expect((await adapter.getTask(id)).assignees).toEqual([]);
   });
 
+  it("adds, removes and amends acceptance criteria with the real CLI, and a replay changes nothing", async () => {
+    const adapter = newAdapter();
+    const texts = async (id: string) => (await adapter.getTask(id)).acceptanceCriteria.map((c) => c.text);
+
+    const bare = await createTask("No criteria yet");
+    await adapter.editCriteria(bare, { remove: [], add: ["first", "second"] });
+    expect(await texts(bare)).toEqual(["first", "second"]);
+
+    const id = await createTask("Has criteria");
+    await adapter.editCriteria(id, { remove: [], add: ["vague", "keep me", "also vague", "keep me too"] });
+    expect(await texts(id)).toEqual(["vague", "keep me", "also vague", "keep me too"]);
+
+    const change = { remove: [{ number: 1, text: "vague" }, { number: 3, text: "also vague" }], add: ["precise one", "precise two"] };
+    await adapter.editCriteria(id, change);
+    expect(await texts(id)).toEqual(["keep me", "keep me too", "precise one", "precise two"]);
+
+    await adapter.editCriteria(id, change);
+    expect(await texts(id)).toEqual(["keep me", "keep me too", "precise one", "precise two"]);
+
+    const stale = { remove: [{ number: 1, text: "vague" }], add: [] };
+    await adapter.editCriteria(id, stale);
+    expect(await texts(id)).toEqual(["keep me", "keep me too", "precise one", "precise two"]);
+  });
+
   it("surfaces a non-lock failure as a typed error with exit code and output", async () => {
     const adapter = newAdapter();
     const id = await createTask("Bad status");

@@ -51,6 +51,7 @@ class GatedRunner implements SessionRunner {
 class FakeBacklog implements EngineBacklog {
   async createTask(): Promise<{ id: string }> { throw new Error("createTask is not expected in this test"); }
   async mergePlan() { return { status: "applied" } as const; }
+  async editCriteria() { return { status: "applied" } as const; }
   async appendNotes() { return { status: "applied" } as const; }
   async setFinalSummary() { return { status: "applied" } as const; }
   async checkItems() { return { status: "applied" } as const; }

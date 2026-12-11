@@ -204,6 +204,59 @@ describe("merge-plan writes", () => {
   });
 });
 
+function criteriaView(texts: string[]): ExecResult {
+  const task = { id: "TASK-1", title: "t", status: "To Do", acceptanceCriteria: texts.map((text, i) => ({ index: i + 1, text, checked: false })) };
+  return { exitCode: 0, stdout: JSON.stringify({ schemaVersion: 1, kind: "task-view", task }), stderr: "" };
+}
+
+describe("editCriteria", () => {
+  const edits = (calls: readonly (readonly string[])[]) => calls.filter((args) => args[1] === "edit");
+
+  it("removes from the highest number down and adds, in one edit", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["a", "b", "c"])], []);
+    const change = { remove: [{ number: 1, text: "a" }, { number: 3, text: "c" }], add: ["d", "e"] };
+    expect(await adapter.editCriteria("TASK-1", change)).toEqual({ status: "applied" });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--remove-ac", "3", "--remove-ac", "1", "--ac", "d", "--ac", "e"]]);
+  });
+
+  it("skips a removal whose text no longer sits at that number and an addition that already exists", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["operator rewrote this", "d"])], []);
+    await adapter.editCriteria("TASK-1", { remove: [{ number: 1, text: "a" }], add: ["d", "e"] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--ac", "e"]]);
+  });
+
+  it("makes no edit when the change was already applied", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["b", "d"])], []);
+    expect(await adapter.editCriteria("TASK-1", { remove: [{ number: 1, text: "a" }], add: ["d"] })).toEqual({ status: "applied" });
+    expect(edits(calls)).toEqual([]);
+  });
+
+  it("makes no call when both lists are empty", async () => {
+    const { adapter, calls } = scriptedPlan([], []);
+    await adapter.editCriteria("TASK-1", { remove: [], add: [] });
+    expect(calls).toEqual([]);
+  });
+
+  it("reads the task again on every lock retry", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["a"]), criteriaView(["a", "d"])], [lockFailure, ok]);
+    await adapter.editCriteria("TASK-1", { remove: [], add: ["d"] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--ac", "d"]]);
+    expect(calls.filter((args) => args[1] === "view")).toHaveLength(2);
+  });
+
+  it("holds the write while the checkout is off base and applies it on replay in order", async () => {
+    const held = scriptedPlan([], [], offBase);
+    expect(await held.adapter.editCriteria("TASK-1", { remove: [], add: ["d"] })).toMatchObject({ status: "held" });
+    await held.adapter.setStatus("TASK-1", "Done");
+    expect((await held.queue.list()).map((q) => q.op.kind)).toEqual(["edit-criteria", "set-status"]);
+
+    const back = scriptedPlan([criteriaView(["a"])], []);
+    for (const entry of await held.queue.list()) await back.queue.enqueue(entry.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect(edits(back.calls)).toEqual([["task", "edit", "TASK-1", "--ac", "d"], ["task", "edit", "TASK-1", "--status", "Done"]]);
+  });
+});
+
 describe("checkItems", () => {
   it("passes each number as --check-ac or --check-dod in one edit", async () => {
     const { adapter, calls } = scripted([]);

@@ -10,6 +10,12 @@ export type WriteOp =
   | { kind: "set-final-summary"; taskId: string; text: string }
   /** Checks acceptance criteria and Definition of Done items by their 1-based numbers. */
   | { kind: "check-items"; taskId: string; ac: readonly number[]; dod: readonly number[] }
+  /**
+   * Removes the named acceptance criteria and adds new ones when the write is applied. A removal is skipped when the
+   * criterion with that number no longer has that text and an addition is skipped when a criterion with that text exists,
+   * so a replay does not duplicate or remove another item.
+   */
+  | { kind: "edit-criteria"; taskId: string; remove: readonly { number: number; text: string }[]; add: readonly string[] }
   /** Adds and removes individual labels; labels not named are left alone. */
   | { kind: "set-labels"; taskId: string; add: readonly string[]; remove: readonly string[] };
 

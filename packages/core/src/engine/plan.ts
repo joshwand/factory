@@ -6,7 +6,7 @@ import { labelPreviousRunPlans } from "../backlog/plan.js";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { EVIDENCE_DIR, PLAN_VERDICT, RUNS_DIR, VERIFICATION_SKILL_DIR, planRevisionNote } from "./constants.js";
 import { ASK_OPERATOR_INSTRUCTION, liveCheckSpendInstruction } from "./prompt.js";
-import { numberItems } from "./task-items.js";
+import { numberItems, type NumberedItem } from "./task-items.js";
 
 const NUL = "\0";
 const BACKSLASH = "\\";
@@ -107,6 +107,19 @@ export const VERIFICATION_PLAN_CONTENT_INSTRUCTION = [
   `Under a \`### ${VERIFICATION_METHODS_HEADING}\` heading, name the expected method for every acceptance criterion and every definition of done item by its number: ${VERIFICATION_METHODS.join(", ")} (observed: watched in the real app; test: an automated test assertion; read: code or diff reading).`,
 ].join(" ");
 
+/** An acceptance criterion the plan proposes to remove: its 1-based number and its current text, so factory can refuse to remove a different one. */
+const criterionRemovalSchema = z.object({
+  number: z.number().int().min(1).describe("The 1-based number of the existing criterion, as listed in the task"),
+  text: z.string().min(1).describe("The criterion's current text, exactly as listed"),
+});
+
+/** Acceptance criteria changes a plan proposes; factory applies them to the task when the operator approves the plan. */
+export const criteriaChangesSchema = z.object({
+  remove: z.array(criterionRemovalSchema).default([]).describe("Existing criteria to remove; to amend one, remove it and add its new wording"),
+  add: z.array(z.string().min(1)).default([]).describe("New criteria, each a single line of text that can be checked"),
+});
+export type CriteriaChanges = z.infer<typeof criteriaChangesSchema>;
+
 /** The structured result of a plan session. */
 export const planOutputSchema = z
   .object({
@@ -132,12 +145,58 @@ export const planOutputSchema = z
         reason: z.string().min(1).describe("Why you judged it so"),
       })
       .describe("Your verdict on the task's existing implementation plan"),
+    criteriaChanges: criteriaChangesSchema
+      .optional()
+      .describe("Proposed changes to the task's acceptance criteria; leave it out when the existing criteria are fine. The operator approves them together with the plan"),
   })
   .refine((plan) => plan.context.length > 0 || (plan.contextEmptyReason ?? "").trim().length > 0, {
     message: "an empty context list needs `contextEmptyReason`",
     path: ["contextEmptyReason"],
   });
 export type PlanOutput = z.infer<typeof planOutputSchema>;
+
+/** What a proposal to change the acceptance criteria comes to once checked against the task's current criteria. */
+export interface ResolvedCriteriaChanges {
+  /** Removals whose number and text match a current criterion. */
+  remove: { number: number; text: string }[];
+  /** Additions that are not empty and not already a criterion or repeated. */
+  add: string[];
+  /** Removals that match no current criterion, each with the reason. */
+  rejected: { number: number; text: string; reason: string }[];
+}
+
+export const CRITERION_REJECTED = {
+  outOfRange: "no criterion has this number",
+  textDiffers: "the criterion with this number has different text",
+} as const;
+
+/**
+ * Checks a proposal against the task's current criteria. A removal is kept only when the criterion with that number
+ * has the same text (ignoring surrounding space); an addition is dropped when a current criterion or an earlier
+ * addition has the same text. Order is kept.
+ */
+export function resolveCriteriaChanges(changes: CriteriaChanges | undefined, current: readonly NumberedItem[]): ResolvedCriteriaChanges {
+  const result: ResolvedCriteriaChanges = { remove: [], add: [], rejected: [] };
+  if (!changes) return result;
+  const seenRemoved = new Set<number>();
+  for (const r of changes.remove) {
+    const match = current.find((c) => c.number === r.number);
+    if (!match) result.rejected.push({ ...r, reason: CRITERION_REJECTED.outOfRange });
+    else if (match.text.trim() !== r.text.trim()) result.rejected.push({ ...r, reason: CRITERION_REJECTED.textDiffers });
+    else if (!seenRemoved.has(r.number)) {
+      seenRemoved.add(r.number);
+      result.remove.push({ number: r.number, text: match.text });
+    }
+  }
+  const kept = new Set(current.filter((c) => !seenRemoved.has(c.number)).map((c) => c.text.trim()));
+  for (const text of changes.add) {
+    const trimmed = text.trim();
+    if (trimmed.length === 0 || kept.has(trimmed)) continue;
+    kept.add(trimmed);
+    result.add.push(trimmed);
+  }
+  return result;
+}
 
 /** What factory stores on the plan step: the agent's output plus the context paths that are not usable and the ones left out. */
 export type PlanStepOutput = PlanOutput & { missingContext: string[]; rejectedContext: RejectedContextPath[]; taskDigest?: string };
@@ -168,6 +227,7 @@ export const planStepOutputSchema = z.object({
   missingContext: z.array(z.string()),
   rejectedContext: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
   taskDigest: z.string().optional(),
+  criteriaChanges: criteriaChangesSchema.optional(),
 });
 
 /**
@@ -211,8 +271,15 @@ export const PLAN_PROOF_INSTRUCTION = [
   "If you plan no check in the running app, say why in the verification plan, so the operator can disagree when they approve it.",
 ].join("\n");
 
+/** Asks the planner to add or amend acceptance criteria; the changes reach the task only when the operator approves the plan. */
+export const PLAN_CRITERIA_INSTRUCTION = [
+  "Acceptance criteria: the later steps (implement, verify, review) work from the task's acceptance criteria. If the task has none, or they are vague, untestable, duplicated or contradict the description, propose changes in `criteriaChanges`: `add` lists new criteria (single lines that can be checked) and `remove` lists existing ones by number and exact current text. To amend a criterion, remove it and add its new wording.",
+  "Keep criteria that are already good, and add only what the work needs. If the existing criteria are fine, leave `criteriaChanges` out. Factory applies the changes to the task only when the operator approves the plan, so do not run `backlog` commands for this.",
+  "Number the criteria in the verification plan as they will be after your changes: the kept ones in their current order, then the added ones; mark which are new.",
+].join("\n");
+
 export const PLAN_OUTPUT_INSTRUCTION =
-  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed) and \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}).`;
+  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed), \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}) and, only when the acceptance criteria need changing, \`criteriaChanges\` ({remove: [{number, text}], add: [text]}).`;
 
 /** Heading of the task's existing plan in the plan prompt. */
 export const PLAN_EXISTING_HEADING = "## Existing implementation plan";
@@ -226,6 +293,18 @@ export interface PlanRevision {
   comment: string;
   implementationPlan: string;
   verificationPlan: string;
+  criteriaChanges?: CriteriaChanges;
+}
+
+/** Heading of the criteria changes in the earlier plan version of a revision prompt. */
+export const PLAN_REVISION_CRITERIA_HEADING = "### Proposed acceptance criteria changes";
+
+/** The proposal as prompt lines. */
+function criteriaChangeLines(changes: CriteriaChanges): string[] {
+  return [
+    ...changes.remove.map((r) => `- remove ${r.number}. ${r.text}`),
+    ...changes.add.map((a) => `- add: ${a}`),
+  ];
 }
 
 /** Headings of the earlier plan version in a revision prompt. */
@@ -256,6 +335,9 @@ export function buildPlanPrompt(task: TaskDetail, liveCheckUsd: number, resumeNo
       "### Verification plan",
       revision.verificationPlan,
       "",
+      ...(revision.criteriaChanges && (revision.criteriaChanges.remove.length > 0 || revision.criteriaChanges.add.length > 0)
+        ? [PLAN_REVISION_CRITERIA_HEADING, ...criteriaChangeLines(revision.criteriaChanges), ""]
+        : []),
       planRevisionNote(revision.version, revision.comment),
       "",
     );
@@ -263,6 +345,8 @@ export function buildPlanPrompt(task: TaskDetail, liveCheckUsd: number, resumeNo
   lines.push(
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     ASK_OPERATOR_INSTRUCTION,
+    "",
+    PLAN_CRITERIA_INSTRUCTION,
     "",
     PLAN_PROOF_INSTRUCTION,
     "",

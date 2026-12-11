@@ -183,7 +183,7 @@ import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
 import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -205,7 +205,7 @@ import {
   type ImplementSummary,
 } from "./prompt.js";
 import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, type ReviewReport } from "./review.js";
-import { taskItems } from "./task-items.js";
+import { numberItems, taskItems } from "./task-items.js";
 import { checkDriveGuidance } from "./drive-guidance.js";
 import { storedVerifyReportSchema, verifyReportSchema, type VerifyReport } from "./verify-report.js";
 
@@ -235,7 +235,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary" | "createTask" | "setLabels"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "editCriteria" | "checkItems" | "setFinalSummary" | "createTask" | "setLabels"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -578,6 +578,7 @@ export class RunEngine {
         currentStep = STEP_ROLE.claim;
         await this.step(initial.id, STEP_ROLE.claim, RUN_STATE.claimed, async () => {
           await this.writeApprovedPlan(initial.id, ctx);
+          await this.writeApprovedCriteria(initial.id, ctx);
           // A task the operator moved to the active status by hand to approve the plan is already claimed.
           if (!(await this.taskIsActive(initial.taskId, ctx))) await ctx.backlog.setStatus(initial.taskId, ctx.config.statusMap.active);
           await ctx.backlog.addComment(
@@ -1045,7 +1046,19 @@ export class RunEngine {
             valid.map((c) => c.path),
             this.options.factoryHome,
           );
-          const stored: PlanStepOutput = { ...output.value, context: valid, rejectedContext: rejected, missingContext, taskDigest: taskPlanDigest(s.task) };
+          const criteria = resolveCriteriaChanges(output.value.criteriaChanges, numberItems("ac", s.task.acceptanceCriteria));
+          for (const r of criteria.rejected) {
+            this.options.log?.(`plan of run ${runId} proposed removing criterion ${r.number} that was left in place: ${r.reason}`);
+          }
+          const { criteriaChanges: _proposed, ...rest } = output.value;
+          const stored: PlanStepOutput = {
+            ...rest,
+            context: valid,
+            rejectedContext: rejected,
+            missingContext,
+            taskDigest: taskPlanDigest(s.task),
+            ...(criteria.remove.length > 0 || criteria.add.length > 0 ? { criteriaChanges: { remove: criteria.remove, add: criteria.add } } : {}),
+          };
           store.saveStepOutput(step.id, stored);
         }
         return result;
@@ -1108,6 +1121,24 @@ export class RunEngine {
     } catch (err) {
       this.options.log?.(`could not write the approved plan to ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
+  }
+
+  /**
+   * Applies the acceptance criteria changes of the approved plan to the task. The proposal is checked against the task's
+   * current criteria first, so a criterion the operator edited meanwhile is not removed; applying it again after a crash or a
+   * retry changes nothing. Unlike the plan text, a failure here blocks the run, because implement, verify and review work from the criteria.
+   */
+  private async writeApprovedCriteria(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
+    if (!plan.success || !plan.data.criteriaChanges) return;
+    const run = store.getRun(runId)!;
+    const task = await ctx.backlog.getTask(run.taskId);
+    const resolved = resolveCriteriaChanges(plan.data.criteriaChanges, numberItems("ac", task.acceptanceCriteria));
+    for (const r of resolved.rejected) {
+      this.options.log?.(`criterion ${r.number} of ${run.taskId} was not removed for run ${runId}: ${r.reason}`);
+    }
+    await ctx.backlog.editCriteria(run.taskId, { remove: resolved.remove, add: resolved.add });
   }
 
   /**
@@ -2238,6 +2269,7 @@ export class RunEngine {
       comment: event.comment,
       implementationPlan: plan.data.implementationPlan,
       verificationPlan: plan.data.verificationPlan,
+      criteriaChanges: plan.data.criteriaChanges,
     };
   }
 
@@ -2300,7 +2332,7 @@ export class RunEngine {
       const project = store.getProject(run.projectId);
       const ctx = project && (await this.options.resolveProject(project));
       const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
-      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : [], plan.success ? plan.data.rejectedContext : []), COMMENT_AUTHOR);
+      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : [], plan.success ? plan.data.rejectedContext : [], plan.success ? plan.data.criteriaChanges : undefined), COMMENT_AUTHOR);
     } catch (err) {
       this.options.log?.(`could not comment the plan approval on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }

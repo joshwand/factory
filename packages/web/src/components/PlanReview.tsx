@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type ResumeBody, type RunAction, type SendBackBody } from "../lib/api.js";
 import { APPROVE_PLAN_NOT_AWAITING_CODE, canApprovePlan } from "../lib/runs.js";
-import type { PlanDetail, RunResponse } from "../lib/types.js";
+import type { CriteriaChanges, PlanDetail, RunResponse } from "../lib/types.js";
 import { CANCEL_LABEL } from "./ApproveActions.js";
 import { ABORT_LABEL, WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
 import { PLAN_SENT_BACK_MESSAGE, SendBackBox, postWithBody, reviewActionErrorMessage } from "./ReviewActions.js";
@@ -10,6 +10,11 @@ export const PLAN_HEADING = "Plan to approve";
 export const IMPLEMENTATION_PLAN_HEADING = "Implementation plan";
 export const VERIFICATION_PLAN_HEADING = "Verification plan";
 export const EXISTING_PLAN_HEADING = "The task's existing plan";
+export const CRITERIA_CHANGES_HEADING = "Acceptance criteria changes";
+export const NO_CRITERIA_CHANGES_MESSAGE = "The plan proposes no changes to the acceptance criteria.";
+export const CRITERIA_CHANGES_NOTE = "Applied to the task when you approve this plan.";
+export const CRITERIA_REMOVED_LABEL = "removed";
+export const CRITERIA_ADDED_LABEL = "added";
 export const CONTEXT_HEADING = "Context to load first";
 export const MISSING_PATH_LABEL = "missing";
 export const REJECTED_PATH_LABEL = "rejected";
@@ -130,6 +135,29 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
   );
 }
 
+/** The acceptance criteria a plan proposes to remove and add, or a muted line when it proposes none. Text is shown as text. */
+function CriteriaChangesView(props: { changes: CriteriaChanges | undefined }) {
+  const changes = props.changes;
+  if (!changes || (changes.remove.length === 0 && changes.add.length === 0)) return <p className="muted">{NO_CRITERIA_CHANGES_MESSAGE}</p>;
+  return (
+    <>
+      <p className="muted">{CRITERIA_CHANGES_NOTE}</p>
+      <ul className="plan-criteria">
+        {changes.remove.map((r) => (
+          <li key={`remove:${r.number}`} className="plan-criteria-removed">
+            <span className="chip chip-missing">{CRITERIA_REMOVED_LABEL}</span> <del>{r.number}. {r.text}</del>
+          </li>
+        ))}
+        {changes.add.map((text, index) => (
+          <li key={`add:${index}`} className="plan-criteria-added">
+            <span className="chip chip-run">{CRITERIA_ADDED_LABEL}</span> {text}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 /**
  * The plan a run waits to have approved: implementation plan, verification plan, the agent's verdict on the
  * task's existing plan with its reason, and the context list with paths missing from the worktree flagged.
@@ -170,6 +198,8 @@ export function PlanView(props: { plan: PlanDetail }) {
       <pre className="plan-text">{plan.implementationPlan}</pre>
       <h4>{VERIFICATION_PLAN_HEADING}</h4>
       <pre className="plan-text">{plan.verificationPlan}</pre>
+      <h4>{CRITERIA_CHANGES_HEADING}</h4>
+      <CriteriaChangesView changes={plan.criteriaChanges} />
       <h4>{CONTEXT_HEADING}</h4>
       {plan.context.length === 0 ? (
         <p className="muted">
@@ -214,6 +244,8 @@ export function PlanView(props: { plan: PlanDetail }) {
               <pre className="plan-text">{v.implementationPlan}</pre>
               <h5>{VERIFICATION_PLAN_HEADING}</h5>
               <pre className="plan-text">{v.verificationPlan}</pre>
+              <h5>{CRITERIA_CHANGES_HEADING}</h5>
+              <CriteriaChangesView changes={v.criteriaChanges} />
             </details>
           ))}
         </>

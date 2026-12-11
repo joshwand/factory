@@ -11,6 +11,7 @@ import {
   type WriteOp,
   type WriteQueue,
 } from "./queue.js";
+import { numberItems, type NumberedItem } from "../engine/task-items.js";
 import { mergeRunPlan } from "./plan.js";
 import {
   taskListEnvelopeSchema,
@@ -86,6 +87,9 @@ export interface BacklogAdapterOptions {
   /** Called before each lock-collision retry sleep. */
   onLockRetry?: (info: { args: readonly string[]; attempt: number; delayMs: number; stderr: string }) => void;
 }
+
+/** The result of a write that turned out to have nothing to change. */
+const NO_COMMAND_RESULT: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -169,6 +173,18 @@ export class BacklogAdapter {
   async checkItems(taskId: string, items: { ac: readonly number[]; dod: readonly number[] }): Promise<WriteResult> {
     if (items.ac.length === 0 && items.dod.length === 0) return { status: "applied" };
     return this.write({ kind: "check-items", taskId, ac: items.ac, dod: items.dod });
+  }
+
+  /**
+   * Removes the listed acceptance criteria (by number and text) and adds the new ones in one edit. The task is read
+   * when the write is applied, so it is safe to apply twice; does nothing when both lists are empty.
+   */
+  async editCriteria(
+    taskId: string,
+    changes: { remove: readonly { number: number; text: string }[]; add: readonly string[] },
+  ): Promise<WriteResult> {
+    if (changes.remove.length === 0 && changes.add.length === 0) return { status: "applied" };
+    return this.write({ kind: "edit-criteria", taskId, remove: changes.remove, add: changes.add });
   }
 
   /** Adds and removes the named labels, leaving the task's other labels alone; does nothing when both lists are empty. */
@@ -299,15 +315,23 @@ export class BacklogAdapter {
       });
       return;
     }
+    if (op.kind === "edit-criteria") {
+      await this.runWithLockRetry(async () => {
+        const current = await this.readTask(op.taskId);
+        return criteriaEditArgs(op, numberItems("ac", current.acceptanceCriteria));
+      });
+      return;
+    }
     const args = editArgs(op);
     await this.runWithLockRetry(() => args);
   }
 
-  /** Runs the command that `buildArgs` returns, building it again for every attempt. */
+  /** Runs the command that `buildArgs` returns, building it again for every attempt; an empty argument list means there is nothing to run. */
   private async runWithLockRetry(buildArgs: () => readonly string[] | Promise<readonly string[]>): Promise<ExecResult> {
     let delayMs = this.retry.initialDelayMs;
     for (let attempt = 1; ; attempt++) {
       const args = await buildArgs();
+      if (args.length === 0) return NO_COMMAND_RESULT;
       const result = await this.run(args);
       if (result.exitCode === 0) return result;
       const init = { args, exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
@@ -374,7 +398,23 @@ function createArgs(input: NewTaskInput): string[] {
   return args;
 }
 
-function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" }>): string[] {
+/**
+ * The `backlog task edit` arguments for an edit-criteria write against the task's current criteria, or an empty list
+ * when nothing is left to do. A removal stays only when the criterion with that number still has that text; an addition
+ * stays only when no remaining criterion has that text. Removals are listed from the highest number down.
+ */
+export function criteriaEditArgs(op: Extract<WriteOp, { kind: "edit-criteria" }>, current: readonly NumberedItem[]): string[] {
+  const remove = op.remove
+    .filter((r) => current.some((c) => c.number === r.number && c.text.trim() === r.text.trim()))
+    .map((r) => r.number)
+    .sort((a, b) => b - a);
+  const remaining = new Set(current.filter((c) => !remove.includes(c.number)).map((c) => c.text.trim()));
+  const add = [...new Set(op.add.map((a) => a.trim()))].filter((a) => a.length > 0 && !remaining.has(a));
+  if (remove.length === 0 && add.length === 0) return [];
+  return ["task", "edit", op.taskId, ...remove.flatMap((n) => ["--remove-ac", String(n)]), ...add.flatMap((a) => ["--ac", a])];
+}
+
+function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" | "edit-criteria" }>): string[] {
   const head = ["task", "edit", op.taskId];
   switch (op.kind) {
     case "set-status":

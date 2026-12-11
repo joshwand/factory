@@ -210,6 +210,7 @@ export const planApprovedComment = (
   actor: string,
   missingContext: readonly string[],
   rejectedContext: readonly { path: string; reason: string }[] = [],
+  criteriaChanges?: { remove: readonly { number: number; text: string }[]; add: readonly string[] },
 ): string =>
   [
     "executor: factory",
@@ -217,6 +218,8 @@ export const planApprovedComment = (
     `plan: approved by ${actor}`,
     ...(missingContext.length > 0 ? ["missing context paths:", ...missingContext.map((p) => `- ${p}`)] : []),
     ...(rejectedContext.length > 0 ? ["rejected context paths:", ...rejectedContext.map((r) => `- ${r.path} (${r.reason})`)] : []),
+    ...(criteriaChanges && criteriaChanges.add.length > 0 ? ["acceptance criteria added:", ...criteriaChanges.add.map((a) => `- ${a}`)] : []),
+    ...(criteriaChanges && criteriaChanges.remove.length > 0 ? ["acceptance criteria removed:", ...criteriaChanges.remove.map((r) => `- ${r.number}. ${r.text}`)] : []),
   ].join("\n");
 
 /** The text factory writes into the task's Implementation Plan for an approved plan: the implementation plan and the verification plan under their own headings. */

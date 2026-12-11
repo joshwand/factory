@@ -498,6 +498,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
           comment: revisionComments.get(version) ?? null,
           implementationPlan: output.data.implementationPlan,
           verificationPlan: output.data.verificationPlan,
+          criteriaChanges: output.data.criteriaChanges,
         },
       ];
     });

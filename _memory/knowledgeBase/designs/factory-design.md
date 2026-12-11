@@ -310,6 +310,16 @@ implements. Runs claimed before the plan step existed continue without a plan or
   round and does not count against `review.maxFixRounds`; each version is a plan step row, the task page tells them apart
   (version number, the comment that asked for it, earlier versions) and the latest version is the one approved. The
   choices at the wait are approve, send back or abort. The comment box in the web app is TASK-20.
+  Acceptance criteria (TASK-115): the plan session stays read-only but may return `criteriaChanges`
+  (`remove`: existing criteria by number and exact text; `add`: new single-line criteria; an amendment is one
+  removal plus one addition) when the task has none or they are vague, untestable, duplicated or contradict the
+  description. Factory checks the removals against the task's criteria when the step ends and stores only what
+  matches. The web app shows them in "Acceptance criteria changes". The task is not touched until approval: the claim
+  step applies them (`BacklogAdapter.editCriteria`, one `backlog task edit` with `--remove-ac` from the highest
+  number down and `--ac`), re-reading the task inside each attempt, so a replay after a crash or a held write adds no
+  duplicate and removes nothing that changed. A failed write blocks the run (resume re-applies it), because implement,
+  verify and review work from the criteria. A send back or an abort leaves the task as it was. Definition of Done
+  items are not changed by the plan step.
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
