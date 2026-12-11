@@ -4,7 +4,7 @@ import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
 import { RUN_STATES, type RunSummary } from "./types.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
-import { canAbortLive, canApprove, canApprovePlan, waitingOn, filterRuns, isActive, needsHuman, needsYou, sortRuns, stateLabel } from "./runs.js";
+import { canAbortLive, canApprove, canApprovePlan, waitingOn, filterRuns, isActive, isWorking, needsHuman, needsYou, runChipClass, sortRuns, stateLabel } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
@@ -77,6 +77,24 @@ describe("needs-human classification", () => {
       ],
     });
     expect(items.map((i) => `${i.projectSlug}/${i.task.taskId}`)).toEqual(["beta/B-1", "alpha/A-1"]);
+  });
+});
+
+describe("working classification", () => {
+  it("is true only for open runs doing work", () => {
+    for (const state of ["claimed", "worktree", "prepare", "plan", "implement", "fix", "sync", "verify", "review", "evidence", "merging"]) {
+      expect(isWorking(state)).toBe(true);
+      expect(runChipClass(state)).toBe("chip-active");
+    }
+    for (const state of ["queued", "awaiting-human", "awaiting-plan", "blocked", "done", "aborted"]) expect(isWorking(state)).toBe(false);
+  });
+
+  it("picks the chip class: needs-you, active, queued blue, finished green", () => {
+    expect(runChipClass("blocked")).toBe("chip-needs-you");
+    expect(runChipClass("awaiting-human")).toBe("chip-needs-you");
+    expect(runChipClass("queued")).toBe("chip-run");
+    expect(runChipClass("done")).toBe("chip-done");
+    expect(runChipClass("aborted")).toBe("chip-done");
   });
 });
 
