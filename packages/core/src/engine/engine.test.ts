@@ -33,6 +33,7 @@ import {
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { fixSummarySchema } from "./fix.js";
+import { planOutputSchema } from "./plan.js";
 import { ASK_OPERATOR_INSTRUCTION, implementSummarySchema } from "./prompt.js";
 import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
@@ -749,6 +750,13 @@ describe("RunEngine", () => {
       expect(prompt).not.toContain("README.md (missing");
       expect(backlog.notes[0]!.text).toContain("context paths from the approved plan missing from the worktree:\n- src/a.ts");
       expect(backlog.notes[0]!.text).not.toContain("README.md");
+    });
+
+    it("does not list the rejected context paths of the stored plan in the implement prompt", async () => {
+      queueWithPlan("TASK-34R", { rejectedContext: [{ path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" }] });
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      expect(runner.inputs[0]!.prompt).not.toContain("/etc/passwd");
     });
 
     it("adds no missing-context note when every context path exists", async () => {
@@ -3970,6 +3978,35 @@ describe("plan step", () => {
       ],
       missingContext: ["gone/file.ts", "outside/hosts"],
     });
+  });
+
+  it("parks in awaiting-plan when one context path is invalid, keeping the usable paths and storing the rejected ones", async () => {
+    const run = queueUnclaimed("TASK-P3B");
+    const evidenceFile = join(evidenceOutputDir(home, run.id), "a.md");
+    const context = [
+      { path: "present.md", why: "it exists" },
+      { path: evidenceFile, why: "evidence of an earlier run" },
+      { path: "/etc/passwd", why: "absolute" },
+      { path: "../out", why: "escapes" },
+    ];
+    expect(planOutputSchema.safeParse((planResult({ context }).output as { value: unknown }).value).success).toBe(true);
+    const created = await engine(
+      new FakeRunner(() => okResult(), undefined, undefined, undefined, async (input) => {
+        await writeFile(join(input.cwd, "present.md"), "x\n");
+        await mkdir(dirname(evidenceFile), { recursive: true });
+        await writeFile(evidenceFile, "x\n");
+        return planResult({ context });
+      }),
+    ).processNext();
+    expect(created!.state).toBe(RUN_STATE.awaitingPlan);
+    const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as Record<string, unknown>;
+    expect(stored.context).toEqual([context[0], context[1]]);
+    expect(stored.rejectedContext).toEqual([
+      { path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" },
+      { path: "../out", reason: "leaves the worktree through .." },
+    ]);
+    expect(stored.missingContext).toEqual([]);
+    expect(backlog.comments.at(-1)!.text).toContain("plan: waiting for approval");
   });
 
   it("still parks in awaiting-plan when the agent judges the existing plan sufficient", async () => {

@@ -238,6 +238,8 @@ export interface PlanDetail {
   existingPlan: { verdict: "none" | "sufficient" | "insufficient"; reason: string };
   /** Context paths that were not in the run worktree when the plan was made. */
   missingContext: string[];
+  /** Context paths the plan named that factory left out (outside the worktree and the run evidence folders), with the reason. Absent when the daemon predates this field. */
+  rejectedContext?: { path: string; reason: string }[];
   /** True when the task differs from what the plan was made from; null when that is unknown. Only set while the run waits for plan approval. */
   taskChanged: boolean | null;
   /** The plan version shown (1 for the first plan; each send back with a comment adds one). Absent when the daemon predates plan versions. */

@@ -9,6 +9,7 @@ import type { PlanDetail, RunResponse } from "../lib/types.js";
 import { NeedsYou } from "./NeedsYou.js";
 import {
   NOT_AWAITING_PLAN_MESSAGE,
+  NO_CONTEXT_MESSAGE,
   PLAN_ABORTED_MESSAGE,
   PLAN_APPROVED_MESSAGE,
   PlanActions,
@@ -112,6 +113,40 @@ describe("PlanView", () => {
     expect(container.textContent).not.toContain(TASK_CHANGED_MESSAGE);
     act(() => root!.render(<PlanView plan={{ ...plan, taskChanged: null }} />));
     expect(container.textContent).not.toContain(TASK_CHANGED_MESSAGE);
+  });
+
+  it("lists the rejected context paths with their reasons, as text", () => {
+    mount(
+      <PlanView
+        plan={{
+          ...plan,
+          rejectedContext: [
+            { path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" },
+            { path: "<img src=x>", reason: "not a path inside the worktree" },
+          ],
+        }}
+      />,
+    );
+    const items = [...container.querySelectorAll(".plan-context-rejected li")];
+    expect(items).toHaveLength(2);
+    expect(items[0]!.textContent).toContain("/etc/passwd");
+    expect(items[0]!.textContent).toContain("rejected");
+    expect(items[0]!.textContent).toContain("absolute path outside the worktree");
+    expect(items[1]!.querySelector("code")!.textContent).toBe("<img src=x>");
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("shows rejected paths and the empty-context message when every entry was rejected", () => {
+    mount(<PlanView plan={{ ...plan, context: [], missingContext: [], rejectedContext: [{ path: "../out", reason: "leaves the worktree through .." }] }} />);
+    expect(container.textContent).toContain(NO_CONTEXT_MESSAGE);
+    expect(container.querySelectorAll(".plan-context-rejected li")).toHaveLength(1);
+  });
+
+  it("shows no rejected section when there are none, or when the daemon sends no field", () => {
+    mount(<PlanView plan={{ ...plan, rejectedContext: [] }} />);
+    expect(container.querySelector(".plan-context-rejected")).toBeNull();
+    act(() => root!.render(<PlanView plan={plan} />));
+    expect(container.querySelector(".plan-context-rejected")).toBeNull();
   });
 
   it("shows the reason an empty context list gives", () => {

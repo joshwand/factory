@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { labelPreviousRunPlans } from "../backlog/plan.js";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { PLAN_VERDICT, planRevisionNote } from "./constants.js";
+import { EVIDENCE_DIR, PLAN_VERDICT, RUNS_DIR, planRevisionNote } from "./constants.js";
 import { ASK_OPERATOR_INSTRUCTION, VERIFICATION_SKILL_DIR, liveCheckSpendInstruction } from "./prompt.js";
 import { numberItems } from "./task-items.js";
 
@@ -27,8 +27,69 @@ export function isWorktreeRelativePath(candidate: string): boolean {
 
 const contextPathSchema = z
   .string()
-  .refine(isWorktreeRelativePath, "must be a path relative to the worktree that stays inside it")
-  .describe("Path of a file or folder, relative to the worktree root");
+  .describe("Path of a file or folder, relative to the worktree root; or an absolute path inside a run evidence folder under the factory home");
+
+/** Why a context path was left out of the plan's context. */
+export const CONTEXT_REJECTED = {
+  empty: "empty path",
+  absolute: "absolute path outside the worktree and the run evidence folders",
+  home: "starts with ~",
+  escapes: "leaves the worktree through ..",
+  other: "not a path inside the worktree",
+} as const;
+
+/** A context path the plan named that factory left out, with the reason. */
+export interface RejectedContextPath {
+  path: string;
+  reason: string;
+}
+
+const RUN_ID_SEGMENT_PATTERN = /^\d+$/;
+
+/**
+ * True when the path is absolute, has no `..` segment in its text and, once normalized, lies inside
+ * `<factoryHome>/runs/<run id>/evidence`. Implement and verify run with bypassPermissions and a guard
+ * that blocks only writes, so they can read such a path. A symlink inside the folder is checked by missingContextPaths.
+ */
+export function isEvidenceContextPath(candidate: string, factoryHome: string): boolean {
+  if (candidate.includes(NUL) || candidate.includes(BACKSLASH) || !path.posix.isAbsolute(candidate)) return false;
+  if (candidate.split("/").includes(PARENT_SEGMENT)) return false;
+  return evidenceFolderOf(candidate, factoryHome) !== undefined;
+}
+
+/** The evidence folder (`<home>/runs/<id>/evidence`) a normalized absolute path lies in, or undefined. */
+function evidenceFolderOf(candidate: string, factoryHome: string): string | undefined {
+  const runsRoot = path.posix.normalize(path.join(factoryHome, RUNS_DIR));
+  const normalized = path.posix.normalize(candidate);
+  if (!normalized.startsWith(`${runsRoot}/`)) return undefined;
+  const [runId, folder] = normalized.slice(runsRoot.length + 1).split("/");
+  if (runId === undefined || folder !== EVIDENCE_DIR || !RUN_ID_SEGMENT_PATTERN.test(runId)) return undefined;
+  return `${runsRoot}/${runId}/${EVIDENCE_DIR}`;
+}
+
+/** The reason a path that is neither worktree-relative nor an evidence path is left out. */
+export function contextRejectionReason(candidate: string): string {
+  if (candidate.trim().length === 0) return CONTEXT_REJECTED.empty;
+  if (candidate === "~" || candidate.startsWith("~/")) return CONTEXT_REJECTED.home;
+  if (path.posix.isAbsolute(candidate) || WINDOWS_DRIVE_PATTERN.test(candidate)) return CONTEXT_REJECTED.absolute;
+  const normalized = path.posix.normalize(candidate);
+  if (normalized === PARENT_SEGMENT || normalized.startsWith(`${PARENT_SEGMENT}/`)) return CONTEXT_REJECTED.escapes;
+  return CONTEXT_REJECTED.other;
+}
+
+/** Splits context entries into those usable as context and those left out, each rejected one with its reason. Order is kept. */
+export function splitContextEntries<T extends { path: string }>(
+  entries: readonly T[],
+  factoryHome: string,
+): { valid: T[]; rejected: RejectedContextPath[] } {
+  const valid: T[] = [];
+  const rejected: RejectedContextPath[] = [];
+  for (const entry of entries) {
+    if (isWorktreeRelativePath(entry.path) || isEvidenceContextPath(entry.path, factoryHome)) valid.push(entry);
+    else rejected.push({ path: entry.path, reason: contextRejectionReason(entry.path) });
+  }
+  return { valid, rejected };
+}
 
 /** The structured result of a plan session. */
 export const planOutputSchema = z
@@ -62,8 +123,8 @@ export const planOutputSchema = z
   });
 export type PlanOutput = z.infer<typeof planOutputSchema>;
 
-/** What factory stores on the plan step: the agent's output plus the context paths that are not in the worktree. */
-export type PlanStepOutput = PlanOutput & { missingContext: string[]; taskDigest?: string };
+/** What factory stores on the plan step: the agent's output plus the context paths that are not usable and the ones left out. */
+export type PlanStepOutput = PlanOutput & { missingContext: string[]; rejectedContext: RejectedContextPath[]; taskDigest?: string };
 
 /** The task fields a plan is made from; the run's status, assignees and comments are left out because factory itself changes them. */
 type PlanTaskFields = Pick<TaskDetail, "title" | "description" | "acceptanceCriteria" | "definitionOfDone" | "references" | "implementationPlan">;
@@ -89,27 +150,37 @@ export const planStepOutputSchema = z.object({
   contextEmptyReason: z.string().optional(),
   existingPlan: z.object({ verdict: z.enum([PLAN_VERDICT.none, PLAN_VERDICT.sufficient, PLAN_VERDICT.insufficient]), reason: z.string() }),
   missingContext: z.array(z.string()),
+  rejectedContext: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
   taskDigest: z.string().optional(),
 });
 
 /**
- * The context paths that are not usable in the worktree: not present, or resolving (through a symlink)
- * to somewhere outside it. Order and duplicates follow the input.
+ * The context paths that are not usable: not present, or resolving (through a symlink) to somewhere outside
+ * the worktree. An absolute evidence path is checked against the real evidence folder it names instead.
+ * Order and duplicates follow the input.
  */
-export async function missingContextPaths(worktreePath: string, paths: readonly string[]): Promise<string[]> {
+export async function missingContextPaths(worktreePath: string, paths: readonly string[], factoryHome: string): Promise<string[]> {
   const root = await realpath(worktreePath);
   const missing: string[] = [];
   for (const rel of paths) {
     let inside = false;
     try {
-      const real = await realpath(path.join(root, rel));
-      inside = real === root || real.startsWith(`${root}${path.sep}`);
+      if (isEvidenceContextPath(rel, factoryHome)) {
+        const folder = await realpath(evidenceFolderOf(rel, factoryHome)!);
+        inside = isInsideOrSame(folder, await realpath(rel));
+      } else {
+        inside = isInsideOrSame(root, await realpath(path.join(root, rel)));
+      }
     } catch {
       inside = false;
     }
     if (!inside) missing.push(rel);
   }
   return missing;
+}
+
+function isInsideOrSame(root: string, real: string): boolean {
+  return real === root || real.startsWith(`${root}${path.sep}`);
 }
 
 export const PLAN_JOBS_INSTRUCTION = [
@@ -125,7 +196,7 @@ export const PLAN_PROOF_INSTRUCTION = [
 ].join("\n");
 
 export const PLAN_OUTPUT_INSTRUCTION =
-  "Finish with the structured result: `implementationPlan` (what to change and where, in order), `verificationPlan` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce), `context` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root, inside it), `contextEmptyReason` (only when `context` is empty: why none is needed) and `existingPlan` ({verdict: none, sufficient or insufficient; reason}).";
+  "Finish with the structured result: `implementationPlan` (what to change and where, in order), `verificationPlan` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce), `context` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, `<factory home>/runs/<run id>/evidence/...`; any other path is dropped and shown to the operator), `contextEmptyReason` (only when `context` is empty: why none is needed) and `existingPlan` ({verdict: none, sufficient or insufficient; reason}).";
 
 /** Heading of the task's existing plan in the plan prompt. */
 export const PLAN_EXISTING_HEADING = "## Existing implementation plan";
