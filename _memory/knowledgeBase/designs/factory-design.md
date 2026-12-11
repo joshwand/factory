@@ -406,6 +406,8 @@ implements. Runs claimed before the plan step existed continue without a plan or
   a round to show in the web app is left to TASK-29.
 - **evidence**: assembles the bundle, appends its summary to the task notes, sets
   the task to `review` (Pending Review).
+  When a later fix round begins (send-back or merge conflict), a task still in `review` is moved
+  back to `active` (In Progress); any other status is left alone.
 - **merge**: on Approve (web button or `factory approve`; TASK-64), the run moves to `merging`
   and the engine merges the branch into base with a merge commit (`--no-ff`), built in a
   temporary worktree of base (decision 2026-11-28). If base moved since the run branch was

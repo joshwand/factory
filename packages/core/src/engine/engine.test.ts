@@ -4402,6 +4402,38 @@ describe("sendBack", () => {
       expect(store.listSteps(run.id, 2).map((s) => s.role)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
     });
 
+    it("moves a task in the review status back to the active status when the fix step begins", async () => {
+      const { run, eng } = await awaiting("TASK-S1a");
+      backlog.taskStatus = TEST_STATUSES.review;
+      backlog.statuses.length = 0;
+      await eng.sendBack(run.id, "Rename the helper.", "web");
+      await eng.processNext();
+      expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
+    });
+
+    it("leaves a task that is not in the review status alone during the fix step", async () => {
+      const { run, eng } = await awaiting("TASK-S1b");
+      backlog.taskStatus = "Done";
+      backlog.statuses.length = 0;
+      await eng.sendBack(run.id, "Rename the helper.", "web");
+      await eng.processNext();
+      expect(backlog.statuses.map((s) => s.status)).not.toContain(TEST_STATUSES.active);
+    });
+
+    it("runs the fix step when moving the task back to the active status fails", async () => {
+      const { run, eng, fake } = await awaiting("TASK-S1c");
+      backlog.taskStatus = TEST_STATUSES.review;
+      const setStatus = backlog.setStatus.bind(backlog);
+      backlog.setStatus = async (taskId: string, status: string) => {
+        if (status === TEST_STATUSES.active) throw new Error("write failed");
+        return setStatus(taskId, status);
+      };
+      await eng.sendBack(run.id, "Rename the helper.", "web");
+      const finished = await eng.processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(fake.fixInputs).toHaveLength(1);
+    });
+
     it("can be repeated: each send back adds a decision and a round", async () => {
       const { run, eng } = await awaiting("TASK-S2");
       await eng.sendBack(run.id, "first", "web");
