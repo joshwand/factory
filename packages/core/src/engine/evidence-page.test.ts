@@ -289,6 +289,12 @@ describe("buildProblems", () => {
       expect(JSON.stringify(p)).not.toMatch(/reviewer|verify agent/i);
     });
 
+    it("merges a review problem written as Acceptance criterion 5 with verify's AC 5 result", () => {
+      const problems = withReview([reviewProblem({ requirements: ["Acceptance criterion 5: logs"], comments: "lastProbeLog is not cleared" })]);
+      expect(problems).toHaveLength(1);
+      expect(problems[0]!.comments).toContain("Verify reported pass for AC 5; review found a problem here.");
+    });
+
     it("passes review's own comment through when it says the verify result was wrong", () => {
       const [p] = withReview([reviewProblem({ requirements: ["AC 5: logs"], group: "incomplete", comments: "The artifact cited as missing exists at logs/x.log." })]);
       expect(p!.comments[0]).toBe("The artifact cited as missing exists at logs/x.log.");
