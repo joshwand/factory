@@ -5,7 +5,21 @@ import type { EvidenceResult, NewEvidenceResult, Step } from "../store/index.js"
 import { isRelativeEvidencePath } from "./artifact-path.js";
 import {
   CAPTURED_PREPARE_DIR,
+  CLAIMS_MET,
+  DECISIONS_INTRO,
+  DECISION_DOT,
+  DECISION_NOT_ASKED_FOR,
+  EVIDENCE_DETAILS_SUMMARY,
+  NO_REQUIREMENT_TEXT,
+  PAGE_DOT_SEPARATOR,
+  PROBLEMS_INTRO,
+  PROBLEM_GROUP_HEADINGS,
+  FRAME_DROPPED_NOTE,
+  HUNK_DROPPED_NOTE,
+  NO_PROOF_NOTE,
+  STORED_AS_PASS,
   DIFF_STAT_FILE,
+  EMPTY_LOG_NOTE,
   EVIDENCE_DIR,
   EVIDENCE_FILE,
   FACTORY_CAPTURE_DIR,
@@ -23,9 +37,23 @@ import {
   runPageUrl,
   type VerifyStatus,
 } from "./constants.js";
+import { renderBaseComparison, type BaseComparison } from "./base-tests.js";
 import { BlockRun, prepareOutputDir } from "./prepare.js";
 import type { NumberedItem } from "./task-items.js";
-import type { VerifyReport } from "./verify-report.js";
+import { checkDiffHunk, hunkLabel } from "./diff-hunks.js";
+import {
+  buildCoverage,
+  buildProblems,
+  checkAfterMergeLines,
+  computeScorecard,
+  mergeDecisions,
+  parseDiffStat,
+  quoteProof,
+  type PageInput,
+  type PageProblem,
+} from "./evidence-page.js";
+import type { ReviewReport } from "./review.js";
+import type { ReportedEntry, VerifyReport } from "./verify-report.js";
 
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
 const LINE_BREAKS = /\r?\n|\r/g;
@@ -65,7 +93,7 @@ export async function trustedEvidenceFolder(factoryHome: string, runId: number, 
 }
 
 /** True for the names factory writes in the evidence folder: evidence.md and everything under factory/. */
-function isReserved(relative: string): boolean {
+export function isReserved(relative: string): boolean {
   const normalized = relative.split(path.sep).join("/");
   return normalized === EVIDENCE_FILE || normalized === FACTORY_CAPTURE_DIR || normalized.startsWith(`${FACTORY_CAPTURE_DIR}/`);
 }
@@ -92,36 +120,75 @@ export async function checkArtifact(root: string, cited: string): Promise<Artifa
   return { ok: true, path: path.relative(root, resolved).split(path.sep).join("/") };
 }
 
-interface Reported {
-  result: "pass" | "fail";
-  artifacts: readonly string[];
-  note: string;
+/** What a report entry (a requirement or a check) says, for the judge. */
+type Reported = Pick<ReportedEntry, "status" | "method" | "proof" | "artifacts" | "note"> & {
+  qualifier?: string;
+  diffHunks?: ReportedEntry["diffHunks"];
+};
+
+/** The run's worktree and base commit, which diff-hunk citations are checked against. */
+export interface HunkContext {
+  worktreePath: string;
+  baseSha: string;
 }
 
-/** Applies the artifact rules to one reported verdict: invalid artifacts are dropped with the reason, a pass with none left is a fail. */
+const NO_HUNK_CONTEXT_REASON = "there is no worktree to check it against";
+
+/** The status, method and proof excerpt as note text; the stored result keeps only pass or fail. */
+function detailNotes(reported: Reported): string[] {
+  const notes: string[] = [];
+  if (reported.status !== "pass" && reported.status !== "fail") {
+    notes.push(`status: ${reported.status}${reported.qualifier?.trim() ? ` (${reported.qualifier.trim()})` : ""}`);
+  }
+  notes.push(`method: ${reported.method}`);
+  if (reported.proof.trim()) notes.push(`proof: "${quoteProof(reported.proof)}"`);
+  return notes;
+}
+
+/**
+ * Applies the proof rules to one reported entry: invalid artifacts and diff hunks are dropped with the
+ * reason, and a claim of met with neither a valid artifact nor a valid hunk is a fail. A status other than
+ * pass, qualified pass or not applicable is a fail; the status itself stays in the note. A check claimed
+ * as met whose valid logs are all empty is a fail too, because it does not show the command ran.
+ */
 async function judge(
   root: string,
   reported: Reported,
   extraNotes: readonly string[] = [],
   artifactPrefix = "",
+  hunks?: HunkContext,
+  isCheck = false,
 ): Promise<Pick<NewEvidenceResult, "result" | "artifacts" | "note">> {
   const valid: string[] = [];
+  let allEmpty = true;
   const notes = reported.note.trim() ? [reported.note.trim()] : [];
   for (const cited of reported.artifacts) {
     const checked = await checkArtifact(root, cited);
     if (checked.ok) {
       const stored = `${artifactPrefix}${checked.path}`;
       if (!valid.includes(stored)) valid.push(stored);
+      if ((await stat(path.join(root, checked.path))).size > 0) allEmpty = false;
     } else {
       notes.push(`artifact "${cited}" dropped: ${checked.reason}`);
     }
   }
-  let result = reported.result;
-  if (result === "pass" && valid.length === 0) {
-    result = "fail";
-    notes.push("reported as pass but cites no valid artifact");
+  const validHunks: string[] = [];
+  for (const hunk of reported.diffHunks ?? []) {
+    const checked = hunks ? await checkDiffHunk(hunks.worktreePath, hunks.baseSha, hunk) : { ok: false as const, reason: NO_HUNK_CONTEXT_REASON };
+    if (checked.ok) validHunks.push(hunkLabel(hunk));
+    else notes.push(HUNK_DROPPED_NOTE(hunkLabel(hunk), checked.reason));
   }
-  return { result, artifacts: valid, note: [...notes, ...extraNotes].join("; ") };
+  if (validHunks.length > 0) notes.push(`diff hunk accepted: ${validHunks.join(", ")}`);
+  let result: NewEvidenceResult["result"] = STORED_AS_PASS.includes(reported.status) ? "pass" : "fail";
+  if (CLAIMS_MET.includes(reported.status) && valid.length === 0 && validHunks.length === 0) {
+    result = "fail";
+    notes.push(NO_PROOF_NOTE);
+  } else if (CLAIMS_MET.includes(reported.status) && isCheck && valid.length > 0 && allEmpty) {
+    // An empty log does not tell a clean run from no run: logs saved through factory always carry the command and exit code.
+    result = "fail";
+    notes.push(EMPTY_LOG_NOTE);
+  }
+  return { result, artifacts: valid, note: [...notes, ...detailNotes(reported), ...extraNotes].join("; ") };
 }
 
 /**
@@ -129,12 +196,14 @@ async function judge(
  * (matched to the report by kind and number; the first entry wins and a duplicate is noted), one per
  * check in the report, and a fail for any report entry that names an item the task does not have. An
  * item the report leaves out, or every item when there is no report, fails with "no result reported".
+ * Diff hunks the report cites are checked against `hunks`.
  */
 export async function buildEvidenceResults(
   root: string,
   items: readonly NumberedItem[],
   report: VerifyReport | undefined,
   artifactPrefix = "",
+  hunks?: HunkContext,
 ): Promise<NewEvidenceResult[]> {
   const results: NewEvidenceResult[] = [];
   const claimed = new Set<string>();
@@ -149,7 +218,7 @@ export async function buildEvidenceResults(
       number: item.number,
       name: null,
       text: item.text,
-      ...(reported ? await judge(root, reported, duplicates, artifactPrefix) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
+      ...(reported ? await judge(root, reported, duplicates, artifactPrefix, hunks) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
     });
   }
   for (const entry of report?.criteria ?? []) {
@@ -162,13 +231,50 @@ export async function buildEvidenceResults(
       text: UNMATCHED_ITEM_TEXT,
       result: "fail",
       artifacts: [],
-      note: UNMATCHED_ITEM_NOTE(entry.result, entry.note.trim()),
+      note: UNMATCHED_ITEM_NOTE(entry.status, entry.note.trim()),
     });
   }
   for (const check of report?.checks ?? []) {
-    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check, [], artifactPrefix)) });
+    results.push({ kind: "check", number: null, name: check.name, text: check.name, ...(await judge(root, check, [], artifactPrefix, hunks, true)) });
   }
   return results;
+}
+
+/** A walkthrough step after factory checked its frame file: a frame that exists, or what was not observed. */
+export interface CheckedStep {
+  step: string;
+  caption: string;
+  /** Path relative to the evidence folder, for a frame that exists. */
+  frame?: string;
+  /** What the frame needed to show, for a step with no usable frame. */
+  notObserved?: string;
+}
+export interface CheckedScenario {
+  scenario: string;
+  spec: string;
+  steps: CheckedStep[];
+}
+
+/**
+ * Checks each frame the report cites the way artifacts are checked. A frame that is missing or not allowed
+ * becomes Not observed, keeping the caption as what the frame needed to show and the reason it was dropped.
+ */
+export async function checkWalkthrough(root: string, report: VerifyReport | undefined): Promise<CheckedScenario[]> {
+  const scenarios: CheckedScenario[] = [];
+  for (const scenario of report?.walkthrough ?? []) {
+    const steps: CheckedStep[] = [];
+    for (const s of scenario.steps) {
+      if (s.frame === undefined) {
+        steps.push({ step: s.step, caption: s.caption, notObserved: s.notObserved ?? s.caption });
+        continue;
+      }
+      const checked = await checkArtifact(root, s.frame);
+      if (checked.ok) steps.push({ step: s.step, caption: s.caption, frame: checked.path });
+      else steps.push({ step: s.step, caption: s.caption, notObserved: `${s.caption || s.step} (${FRAME_DROPPED_NOTE(s.frame, checked.reason)})` });
+    }
+    scenarios.push({ scenario: scenario.scenario, spec: scenario.spec, steps });
+  }
+  return scenarios;
 }
 
 /** Label of a result in the evidence.md table, such as "AC 2", "DoD 1" or `check "lint"`. */
@@ -181,6 +287,9 @@ export interface ReviewStanding {
   blocking: boolean;
   /** The reviewer's full markdown. */
   markdown: string;
+  /** The review's structured problems and decisions; a review stored before they existed has none. */
+  problems?: ReviewReport["problems"];
+  decisions?: ReviewReport["decisions"];
   /** Automatic fix rounds used (rounds started from a review, not human send-backs). */
   fixRounds: number;
 }
@@ -244,6 +353,8 @@ export interface CapturedFiles {
   files: string[];
   /** Output of `git log --oneline` since the base commit. */
   gitLog: string;
+  /** Output of `git diff --stat` for the same range. */
+  diffStat: string;
 }
 
 /**
@@ -285,20 +396,28 @@ export async function captureFactoryFiles(options: {
     await cp(source, path.join(dir, CAPTURED_PREPARE_DIR, name), { dereference: true });
     files.push(`${FACTORY_CAPTURE_DIR}/${CAPTURED_PREPARE_DIR}/${name}`);
   }
-  return { files, gitLog };
+  return { files, gitLog, diffStat };
 }
 
 export interface EvidenceMarkdownInput {
   task: { id: string; title: string };
+  runId: number;
+  projectSlug: string;
+  /** Output of `git diff --stat` since the base commit, for the header's file and line counts. */
+  diffStat?: string;
   branch: string | null;
   baseSha: string | null;
   /** Output of `git log --oneline` since the base commit. */
   gitLog: string;
   steps: readonly Pick<Step, "role" | "state" | "costUsd" | "durationMs" | "startedAt" | "endedAt">[];
   report: VerifyReport | undefined;
+  /** The report's walkthrough with each frame checked. */
+  walkthrough?: readonly CheckedScenario[];
   verify: VerifyStatus;
   results: readonly Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note">[];
   capturedFiles: readonly string[];
+  /** How the verify rerun's failing tests compare with the base commit; shown as its own section. */
+  baseComparison?: BaseComparison;
   /** The round's review, with where it stands; shown as its own section. */
   review?: ReviewStanding;
   /** Prefix for the links this function builds from the report and the captured files (results carry their own paths); empty for the round's own folder. */
@@ -318,12 +437,92 @@ const WRITE_UP_FALLBACK: Readonly<Record<VerifyStatus, string>> = {
   [VERIFY_STATUS.invalid]: "The verify report was invalid, so there is no write-up.",
 };
 
-/** The evidence.md the web app renders: factory facts, the verify write-up, a results table with artifact links, then the captured files. Links are relative to the evidence folder. */
-export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
+/** The walkthrough section: one table per scenario with a frame link or Not observed for each step. */
+function walkthroughLines(scenarios: readonly CheckedScenario[], prefix: string): string[] {
+  if (scenarios.length === 0) return [];
+  return [
+    "## Walkthrough",
+    "",
+    ...scenarios.flatMap((sc) => [
+      `### ${cell(sc.scenario)}`,
+      "",
+      cell(sc.spec),
+      "",
+      "| Step | Frame | Caption |",
+      "| --- | --- | --- |",
+      ...sc.steps.map((s) => {
+        const frame = s.frame !== undefined ? `[${cell(prefix + s.frame)}](${linkTarget(prefix + s.frame)})` : `**Not observed**: ${cell(s.notObserved ?? "")}`;
+        return `| ${cell(s.step)} | ${frame} | ${cell(s.caption) || "-"} |`;
+      }),
+      "",
+    ]),
+  ];
+}
+
+/** One problem as a block: dot, bold title, requirements, then expected, actual, comments and the proposed fix. */
+function problemLines(p: PageProblem): string[] {
+  const requirements = p.requirements.length > 0 ? p.requirements.map(cell).join(", ") : NO_REQUIREMENT_TEXT;
+  return [
+    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${PAGE_DOT_SEPARATOR}${requirements}`,
+    "",
+    ...(p.expected ? [`- Expected: ${cell(p.expected)}`] : []),
+    `- Actual: ${cell(p.actual) || "-"}`,
+    ...(p.comments.length > 0 ? [`- Comments: ${p.comments.map(cell).join(" ")}`] : []),
+    `- Proposed fix: ${cell(p.proposedFix) || "-"}`,
+    "",
+  ];
+}
+
+/** The Problems section: left out when there are none, and each group left out when empty. */
+function problemsLines(problems: readonly PageProblem[]): string[] {
+  if (problems.length === 0) return [];
+  return [
+    "## Problems",
+    "",
+    PROBLEMS_INTRO,
+    "",
+    ...(Object.keys(PROBLEM_GROUP_HEADINGS) as (keyof typeof PROBLEM_GROUP_HEADINGS)[]).flatMap((group) => {
+      const inGroup = problems.filter((p) => p.group === group);
+      return inGroup.length === 0 ? [] : [`### ${PROBLEM_GROUP_HEADINGS[group]}`, "", ...inGroup.flatMap(problemLines)];
+    }),
+  ];
+}
+
+/** The Decisions section, one bullet each; nothing when neither report lists any. */
+function decisionLines(decisions: ReturnType<typeof mergeDecisions>): string[] {
+  if (decisions.length === 0) return [];
+  return [
+    "## Decisions the agent made",
+    "",
+    DECISIONS_INTRO,
+    "",
+    ...decisions.map((d) => {
+      const requirement = d.requirement ? cell(d.requirement) : DECISION_NOT_ASKED_FOR.replace(/\.$/, "");
+      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
+    }),
+    "",
+  ];
+}
+
+/** The Coverage section: one row per requirement and check. */
+function coverageLines(rows: ReturnType<typeof buildCoverage>): string[] {
+  if (rows.length === 0) return [];
+  return [
+    "## Coverage",
+    "",
+    "| Requirement | Status | Method | Proof | Review |",
+    "| --- | --- | --- | --- | --- |",
+    ...rows.map((r) => `| ${cell(r.requirement)} | ${r.dot} ${cell(r.status)} | ${r.method} | ${cell(r.proof)} | ${cell(r.review)} |`),
+    "",
+  ];
+}
+
+/** The collapsed block: verify write-up, test rerun, base comparison, review, steps and cost, results, captured files and earlier rounds. */
+function narrativeLines(input: EvidenceMarkdownInput, prefix: string): string[] {
   const commits = input.gitLog.split("\n").filter((l) => l.trim() !== "");
-  const prefix = input.linkPrefix ?? "";
-  const lines = [
-    `# Evidence for ${input.task.id}: ${input.task.title}`,
+  return [
+    "<details>",
+    `<summary>${EVIDENCE_DETAILS_SUMMARY}</summary>`,
     "",
     "## Factory facts",
     "",
@@ -350,6 +549,7 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
           "",
         ]
       : []),
+    ...renderBaseComparison(input.baseComparison, prefix),
     ...(input.review
       ? ["## Review", "", reviewStandingLine(input.review), "", input.review.markdown.trim() || "(the review is empty)", ""]
       : []),
@@ -377,6 +577,72 @@ export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
           "",
         ]
       : []),
+    "</details>",
+    "",
+  ];
+}
+
+type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison">;
+
+function pageInputOf(input: PageInputSource): PageInput {
+  return {
+    report: input.report,
+    verify: input.verify,
+    review: input.review && { problems: input.review.problems ?? [], decisions: input.review.decisions ?? [] },
+    results: input.results,
+    walkthrough: input.walkthrough ?? [],
+    baseComparison: input.baseComparison,
+  };
+}
+
+/** The lines the page's Check after merge section shows for this input; each becomes a follow-up task on merge. */
+export function checkAfterMergeLinesOf(input: PageInputSource): { requirements: string[]; check: string }[] {
+  return checkAfterMergeLines(buildProblems(pageInputOf(input)));
+}
+
+/**
+ * The evidence.md the web app renders, in the order of evidence-presentation.md: header, scorecard, problems,
+ * check after merge, decisions, walkthrough, coverage, then one collapsed block of narrative and factory facts.
+ * Verify's and review's output is merged and never attributed. Links are relative to the evidence folder.
+ */
+export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
+  const prefix = input.linkPrefix ?? "";
+  const page = pageInputOf(input);
+  const problems = buildProblems(page);
+  const decisions = mergeDecisions(input.report, page.review);
+  const scorecard = computeScorecard(problems, decisions);
+  const afterMerge = checkAfterMergeLines(problems);
+  const commits = input.gitLog.split("\n").filter((l) => l.trim() !== "").length;
+  const size = input.diffStat ? parseDiffStat(input.diffStat) : undefined;
+  const header = [
+    `Run ${input.runId}`,
+    cell(input.projectSlug),
+    `branch \`${(input.branch ?? "(none)").replace(BACKTICKS, "'")}\``,
+    `${commits} commit${commits === 1 ? "" : "s"}`,
+    ...(size ? [`${size.files} file${size.files === 1 ? "" : "s"}, +${size.added} / -${size.removed}`] : []),
+  ].join(PAGE_DOT_SEPARATOR);
+  const lines = [
+    `# ${cell(input.task.id)}: ${cell(input.task.title)}`,
+    "",
+    header,
+    "",
+    `| ${scorecard.map((c) => c.name).join(" | ")} |`,
+    `| ${scorecard.map(() => "---").join(" | ")} |`,
+    `| ${scorecard.map((c) => cell(c.text)).join(" | ")} |`,
+    "",
+    ...problemsLines(problems),
+    ...(afterMerge.length > 0
+      ? [
+          "## Check after merge",
+          "",
+          ...afterMerge.map((a) => `- **${a.requirements.length > 0 ? a.requirements.map(cell).join(", ") : NO_REQUIREMENT_TEXT}**: ${cell(a.check)}`),
+          "",
+        ]
+      : []),
+    ...decisionLines(decisions),
+    ...walkthroughLines(input.walkthrough ?? [], prefix),
+    ...coverageLines(buildCoverage(page, problems)),
+    ...narrativeLines(input, prefix),
   ];
   return lines.join("\n");
 }

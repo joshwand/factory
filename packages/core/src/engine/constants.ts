@@ -76,6 +76,8 @@ export const STEP_ROLE = {
   verify: "verify",
   /** The reviewer's step; it saves its review on the step row for the evidence step and the run page. */
   review: "review",
+  /** The small agent that reruns the verify step's failing tests on the base commit; it saves a BaseComparison on the step row. */
+  baseTests: "base-tests",
   evidence: "evidence",
   /** Merges the run branch into base after an approve and closes the task; it saves a MergeStepOutput on the step row. */
   merge: "merge",
@@ -101,6 +103,10 @@ export const ENGINE_EVENT = {
   mergeTested: "run.mergeTested",
   /** The task's close-out writes (checked items, final summary, comment, done status) were all attempted, whether or not each succeeded; keeps a restart from repeating them. */
   closeWritten: "run.closeWritten",
+  /** The evidence step stored the round's Check after merge lines (possibly none); the payload has the run, the round and the lines. The merge close-out reads the newest one for the run's round. */
+  checkAfterMerge: "run.checkAfterMerge",
+  /** The merge close-out created the follow-up task for one Check after merge line; the payload has the run, the line's index and the new task id. Keeps a restart from creating it again. */
+  followUpCreated: "run.followUpCreated",
   /** The feature branch close-out ran (deleted, already gone, or kept with unmerged commits); the payload has the run and the outcome. Keeps a restart from repeating it. */
   featureBranchFinished: "run.featureBranchFinished",
   /** The close-out commit step finished; the payload has the commit (null when there was nothing to commit). */
@@ -268,7 +274,7 @@ export const NO_RESULT_NOTE = "no result reported";
 /** Text stored for a report entry that names an acceptance criterion or DoD item the task does not have. */
 export const UNMATCHED_ITEM_TEXT = "(no such item in the task)";
 /** Note on a report entry for an item the task does not have; keeps what the agent claimed. */
-export const UNMATCHED_ITEM_NOTE = (claimed: "pass" | "fail", note: string): string =>
+export const UNMATCHED_ITEM_NOTE = (claimed: string, note: string): string =>
   `the task has no such item (the report claimed ${claimed}${note ? `: ${note}` : ""})`;
 
 /** Host and URL pattern of the run page in the factory web app, used in links written to task notes. */
@@ -299,6 +305,33 @@ export const OPERATOR_QUESTION_ARG_DESCRIPTION = "The question for the operator,
 /** Tool result telling the agent to stop; the reply arrives as its next message. */
 export const OPERATOR_QUESTION_RECORDED_TEXT =
   "Your question was recorded. End your turn now; the operator's reply will be your next message. If a structured summary is required, give it with `left` saying you are waiting on the operator.";
+
+/** The factory tool that runs a check command and saves its log with the command and exit code. */
+export const SAVE_CHECK_TOOL = "save_check";
+export const SAVE_CHECK_TOOL_DESCRIPTION =
+  "Run a check command (tests, typecheck, lint) in the worktree through factory and save its output as a log file in the evidence folder. Factory writes the command first and the exit code last, so an empty output is still distinguishable from a check that never ran. Returns the exit code.";
+export const SAVE_CHECK_COMMAND_DESCRIPTION = "The shell command to run, as you would type it";
+export const SAVE_CHECK_LOG_DESCRIPTION = "Name of the log file to write, relative to the evidence folder (for example typecheck.log)";
+/** A saved check command is stopped after this long. */
+export const SAVE_CHECK_TIMEOUT_MS = 30 * 60_000;
+/** A check log whose last line starts like this records the command's exit code (runSetupCommand writes it). */
+export const CHECK_LOG_EXIT_PREFIX = "[exit code: ";
+/** The first line of a check log starts like this, followed by the command. */
+export const CHECK_LOG_COMMAND_PREFIX = "$ ";
+export const EMPTY_LOG_NOTE = "not reported: the log is empty and records neither the command nor its exit code";
+
+/** Folder under the run's folder where the temporary worktree at the base commit is made. */
+export const BASE_WORKTREE_DIR = "base-worktree";
+/** Prefix of the evidence-folder logs the base-tests agent saves. */
+export const BASE_LOG_PREFIX = "base-";
+/** The base-tests session is a small agent: it gets at most this many turns and this long. */
+export const BASE_TESTS_MAX_TURNS = 40;
+export const BASE_TESTS_WALL_CLOCK_MS = 20 * 60_000;
+export const BASE_TESTS_NO_REPORT_NOTE = "the base-tests agent reported nothing for this test";
+
+/** How a failing test of the verify rerun compares with the run's base commit. */
+export const FAILURE_STATUS = { alreadyFailing: "already failing on base", new: "new", notChecked: "not checked on base" } as const;
+export type FailureStatus = (typeof FAILURE_STATUS)[keyof typeof FAILURE_STATUS];
 
 /** Event kind appended when the operator replies to a run's open question. */
 export const RUN_REPLIED_EVENT = "run.replied";
@@ -388,10 +421,86 @@ export const VERIFY_BLOCK = {
   noReport: (failure: string | undefined): string =>
     `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
   testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,
+  testFailuresNotListed: (command: string, exitCode: number): string =>
+    `the test rerun \`${command}\` exited with code ${exitCode} and the report lists no failing tests (testRun.failures), so none could be compared with the base commit`,
+  testFailureNotInTranscript: (names: readonly string[]): string =>
+    `failing tests listed in testRun.failures do not appear in the transcript: ${names.join(", ")}`,
+  newTestFailures: (command: string, exitCode: number, newFailures: readonly string[]): string =>
+    `the test rerun \`${command}\` exited with code ${exitCode}; failing now and not shown to fail on the base commit: ${newFailures.join(", ")}`,
+  testExitCodeMismatch: (reported: number, logged: number | null): string =>
+    `the verify report says the test rerun exited ${reported}, but its transcript records ${logged === null ? "no exit code" : `exit code ${logged}`}`,
+  baseTestsNoReport: (failure: string | undefined): string => `the base-tests session did not return a valid report${failure ? ` (${failure})` : ""}`,
+  baseTestsAsked: (questions: readonly string[]): string => `the base-tests agent asked a question instead of checking the tests: ${questions.join(" / ")}`,
+  baseTestsFailed: (message: string): string => `could not rerun the failing tests on the base commit: ${message}`,
   testRunFailed: (command: string, exitCode: number): string => `the test rerun \`${command}\` exited with code ${exitCode}`,
   testTranscript: (cited: string, reason: string): string => `the test rerun transcript "${cited}" is not usable: ${reason}`,
   devServer: (message: string): string => `the dev server did not start: ${message}`,
+  noDriveGuidance: (missing: string): string =>
+    `the repo gives verify no documented way to drive the real app: ${missing}. Add a verification skill under ${VERIFICATION_SKILL_DIR}, or instructions in CLAUDE.md or AGENTS.md, or set verify.app.instructions in the project config`,
+  agentFoundNoGuidance: (detail: string): string =>
+    `the verify agent found no documented way to drive the real app${detail ? `: ${detail}` : ""}. Add a verification skill under ${VERIFICATION_SKILL_DIR}, or instructions in CLAUDE.md or AGENTS.md`,
 } as const;
+
+/** Where the repo keeps skills that tell an agent how to verify its app. */
+export const VERIFICATION_SKILL_DIR = ".claude/skills";
+/** Name of a skill's definition file inside its folder. */
+export const SKILL_FILE = "SKILL.md";
+/** Repo files whose instructions can tell verify how to drive the app. */
+export const GUIDANCE_FILES = ["CLAUDE.md", "AGENTS.md"] as const;
+
+/** The status vocabulary of a verify report entry (evidence-presentation.md, Coverage). */
+export const REQUIREMENT_STATUSES = ["pass", "fail", "not met", "not reported", "not applicable", "flaky", "reason wrong", "qualified pass"] as const;
+export type RequirementStatus = (typeof REQUIREMENT_STATUSES)[number];
+/** Statuses that claim the requirement is met and so need proof. */
+export const CLAIMS_MET: readonly RequirementStatus[] = ["pass", "qualified pass"];
+/** Statuses stored as a pass: a claim of met, or a requirement that does not apply. */
+export const STORED_AS_PASS: readonly RequirementStatus[] = ["pass", "qualified pass", "not applicable"];
+/** How a result was shown (evidence-presentation.md, Coverage). */
+export const PROOF_METHODS = ["observed", "test", "read", "none"] as const;
+export type ProofMethod = (typeof PROOF_METHODS)[number];
+/** Severity of an agent decision, on the design's three-level scale. */
+export const DECISION_SEVERITIES = ["red", "yellow", "green"] as const;
+export type DecisionSeverity = (typeof DECISION_SEVERITIES)[number];
+export const DECISION_DOT: Readonly<Record<DecisionSeverity, string>> = { red: "🔴", yellow: "🟡", green: "🟢" };
+/** The evidence page's scorecard (evidence-presentation.md, Scorecard). */
+export const SCORECARD_CELLS = ["Correctness", "Completeness", "Verification", "Compliance"] as const;
+export type ScorecardCell = (typeof SCORECARD_CELLS)[number];
+export const SCORECARD_DECISIONS_CELL = "Agent decisions";
+/** What a scorecard cell says when none of its items is a problem. */
+export const SCORECARD_CLEAN_TEXT: Readonly<Record<ScorecardCell, string>> = {
+  Correctness: "no bugs found",
+  Completeness: "all criteria met in full",
+  Verification: "all results shown",
+  Compliance: "all items met",
+};
+export const SCORECARD_NO_DECISIONS_TEXT = "none";
+/** A problem title in a scorecard cell is cut to this many characters. */
+export const SCORECARD_TITLE_MAX_CHARS = 60;
+/** A requirement's text in a label is cut to this many characters. */
+export const REQUIREMENT_NAME_MAX_CHARS = 60;
+/** The separator in a decisions count and between a problem's title and its requirements. */
+export const PAGE_DOT_SEPARATOR = " · ";
+/** The headings of the problem groups on the evidence page. */
+export const PROBLEM_GROUP_HEADINGS = {
+  "wrong or missing": "Wrong or missing",
+  incomplete: "Incomplete",
+  "unobserved or weakly checked": "Unobserved or weakly checked",
+} as const;
+export const PROBLEMS_INTRO = "Proposed fixes have not been made. Adopt them in a send-back, or leave them.";
+export const NO_REQUIREMENT_TEXT = "no requirement";
+export const DECISIONS_INTRO = "These are in the change as built. Overrule any you disagree with.";
+export const DECISION_NOT_ASKED_FOR = "Not asked for.";
+/** The walkthrough scenario that counts as the main user flow: the first one in the approved plan. */
+export const MAIN_FLOW_SCENARIO_INDEX = 0;
+/** A proof excerpt in the coverage table is cut to this many characters. */
+export const PROOF_QUOTE_MAX_CHARS = 500;
+export const EVIDENCE_DETAILS_SUMMARY = "Verifier and reviewer narrative, steps and cost, files";
+
+/** Note added when a diff hunk cited as proof is checked. */
+export const HUNK_DROPPED_NOTE = (label: string, reason: string): string => `diff hunk ${label} dropped: ${reason}`;
+export const NO_PROOF_NOTE = "reported as pass but cites no valid artifact or diff hunk";
+/** What a walkthrough step with a missing frame file says it needed to show. */
+export const FRAME_DROPPED_NOTE = (cited: string, reason: string): string => `frame "${cited}" dropped: ${reason}`;
 
 /** Built-in tools the review session gets: read-only, so it cannot change the worktree. */
 export const REVIEW_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];
@@ -500,12 +609,36 @@ export const mergeRefusedComment = (runId: number, reason: string, detail: strin
 export const mergedComment = (runId: number, mergeSha: string, testsRan: boolean, targetBranch: string): string =>
   `executor: factory\nrun: ${runId}\nmerged: ${mergeSha}\nbranch: ${targetBranch}\nmerge-time tests: ${testsRan ? "passed" : "not run"}`;
 
+/** Start of the title of a follow-up task made from a Check after merge line. */
+export const FOLLOW_UP_TITLE_PREFIX = "Check after merge: ";
+/** Longest check text kept in a follow-up task's title; the description has the full text. */
+export const FOLLOW_UP_TITLE_CHECK_MAX = 80;
+/** Text used in a follow-up's description when its line names no requirement. */
+export const FOLLOW_UP_NO_REQUIREMENT = "(no requirement named)";
+
+/** Title of the follow-up task for a Check after merge line. */
+export const followUpTitle = (check: string): string => {
+  const flat = check.replace(/\s+/g, " ").trim();
+  return `${FOLLOW_UP_TITLE_PREFIX}${flat.length > FOLLOW_UP_TITLE_CHECK_MAX ? `${flat.slice(0, FOLLOW_UP_TITLE_CHECK_MAX - 1).trimEnd()}…` : flat}`;
+};
+
+/** Description of the follow-up task for a Check after merge line. */
+export const followUpDescription = (line: { requirements: readonly string[]; check: string }, taskId: string, runId: number): string =>
+  [
+    line.check,
+    "",
+    `Requirement: ${line.requirements.length > 0 ? line.requirements.join(", ") : FOLLOW_UP_NO_REQUIREMENT}`,
+    `Follow-up of ${taskId}, run ${runId}. This could not be checked before the merge.`,
+  ].join("\n");
+
 /** Run outcome text after a merge. */
 export const mergedOutcome = (mergeSha: string, problems: readonly string[]): string =>
   problems.length === 0 ? `merged ${mergeSha}` : `merged ${mergeSha}; close-out incomplete: ${problems.join("; ")}`;
 
 /** Folder under the run's prepare folder holding the logs of setup commands the sync step reran. */
 export const SYNC_SETUP_DIR = "sync";
+/** Folder under the run's prepare folder for the setup logs of the base-commit worktree. */
+export const BASE_TESTS_SETUP_DIR = "base-tests";
 /** Lines a merge conflict leaves at the start and end of a conflicted block. */
 export const CONFLICT_MARKER_PATTERN = "^(<<<<<<<|>>>>>>>)( |$)";
 

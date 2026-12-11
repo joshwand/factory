@@ -64,9 +64,10 @@ describe("buildVerifyPrompt", () => {
     expect(prompt).toContain("2. Prove nothing else broke, and that the working agreements in the repo's CLAUDE.md and AGENTS.md");
     expect(prompt).toContain("If the repo has neither file, say so in your write-up and do not report a working-agreement check");
     expect(prompt).toContain("3. Package that proof as evidence");
-    expect(prompt).toContain("A result without an artifact counts as fail");
+    expect(prompt).toContain("A pass with neither counts as fail");
+    expect(prompt).toContain("a diff hunk (file and line range at the run's commit)");
     expect(prompt).toContain("a verification skill under .claude/skills, CLAUDE.md and AGENTS.md");
-    expect(prompt).toContain("say so in your write-up, and suggest adding a verification skill");
+    expect(prompt).toContain("set `driveGuidance.found` to false");
   });
 
   it("names the evidence folder as the only place to write, the unchanged worktree and the reserved names", () => {
@@ -88,7 +89,8 @@ describe("buildVerifyPrompt", () => {
     );
     expect(full).toContain("It answers at http://127.0.0.1:5123/");
     expect(full).toContain("`pnpm -r test`");
-    expect(full).toContain("Factory blocks the run when the exit code is not 0");
+    expect(full).toContain("`save_check`");
+    expect(full).toContain("list every failing test in `testRun.failures`");
     expect(full).toContain("## Project instructions for exercising the app\nUse the verify-studio skill.");
     expect(buildVerifyPrompt(input({ appUrl: "http://localhost:3000/" }))).toContain("The app is reachable at http://localhost:3000/.");
   });
@@ -146,7 +148,7 @@ describe("devServerRestartedNote", () => {
 });
 
 describe("verify report schema with testRun", () => {
-  const base = { writeUp: "w", criteria: [], checks: [] };
+  const base = { writeUp: "w", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] };
 
   it("takes a report with or without testRun", () => {
     expect(verifyReportSchema.safeParse(base).success).toBe(true);

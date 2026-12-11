@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -35,6 +35,13 @@ export async function makeGitRepo(prefix = "factory-watcher-"): Promise<string> 
   await git("init", "-q", "-b", "main");
   await git("commit", "-q", "--allow-empty", "-m", "initial");
   return dir;
+}
+
+/** Commits a CLAUDE.md that says how to drive the app, so verify finds repo guidance. */
+export async function commitDriveGuidance(dir: string): Promise<void> {
+  await writeFile(join(dir, "CLAUDE.md"), "Run the app with `pnpm dev` and drive it in a browser.\n");
+  await gitIn(dir, "add", "CLAUDE.md");
+  await gitIn(dir, "commit", "-q", "-m", "add CLAUDE.md");
 }
 
 export function gitIn(dir: string, ...args: string[]): Promise<unknown> {

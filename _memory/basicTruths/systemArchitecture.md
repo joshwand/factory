@@ -17,7 +17,7 @@ evidence; `startRound(runId, "fix", {text, source})` starts at the fix step. The
 checks, latest verify report, verify baseline, evidence-notes guard and attempt limit use the
 current round, and a restart resumes it. Round 1 keeps its evidence in the run's evidence folder,
 later rounds in `evidence/round-<n>/`. The fix loop, the sync step's conflict handling and `RunEngine.sendBack` call `startRound`. The evidence folder's `evidence.md` (the file the web app shows) is the
-final round's bundle and links the earlier rounds.
+final round's bundle and links the earlier rounds. The evidence step (TASK-82.5) builds that page from the merged verify and review reports in the order of `evidence-presentation.md`: header, scorecard, problems, check after merge, decisions, walkthrough, coverage, then one collapsed block with the narrative, step costs, results and captured files. The merge, de-duplication, severity and scorecard rules are pure functions in `engine/evidence-page.ts`; the page never says which step raised an item, only that verify and review disagree. A requirement that can only be checked after merge is flagged by the optional `checkAfterMerge` field on a verify entry or a review problem. The web app rewrites the rendered evidence page after sanitizing it (severity dots, problem blocks with a reply slot, walkthrough figures, a collapsed file list); every rewrite fails open to plain markdown when a marker from the generator is missing (TASK-82.6).
 
 **Target branch** (TASK-72.1, decision-2): the worktree step resolves the run's target with
 `resolveTargetBranch` (`engine/target-branch.ts`): `feature/<parent id>` when the task has a parent
@@ -121,7 +121,12 @@ close-out ticks criteria whose stored evidence result is `pass` and whose text s
 summary as step output), sets the task done, commits the task file alone (`commitPaths`, message
 `Close TASK-N`), removes the worktree and branch and marks the run `done`. Events `run.merged`,
 `run.closeWritten` and `run.closed`, plus `findMergeCommit` and an ancestor check, keep a restart
-from merging or closing twice. Close-out problems after the merge do not block the run; they go in
+from merging or closing twice. The evidence step stores the round's Check after merge lines as a
+`run.checkAfterMerge` event (empty list when none); the close-out then creates one follow-up task per
+line of the final round (`BacklogAdapter.createTask`, title `Check after merge: ...`, unassigned, To Do,
+linked to the run's task by `--dep`, never `--parent`), guarded by one `run.followUpCreated` event per
+line, and commits the new task files in the same `Close TASK-N` commit. Create failures go in the
+close-out problems. Close-out problems after the merge do not block the run; they go in
 the run outcome. `POST /api/runs/:id/approve` calls it with actor `web`, or `cli` from an optional body `{"actor"}`
 (only `web` and `cli` are accepted); the open-question refusal uses `hasReplyableQuestion`, the same
 rule as the run summary's `openQuestion`; run detail has `merge`
@@ -755,15 +760,21 @@ notes say the review still blocks and quote it.
   `verify.tests` command with the instruction to rerun it and report `testRun`, the evidence
   folder as the only place file tools may write (guard verify mode), the reserved names, the
   ask instruction, the three jobs, and the instruction to work out how to exercise the app from
-  the repo's guidance and to say so and suggest a verification skill when there is none. The
-  structured output is `verifyReportSchema` (write-up, criteria, checks, optional `testRun
-  {command, exitCode, transcript}`). After the session, in the step: the worktree is compared
+  the repo's guidance, and to set `driveGuidance.found` false when it gives no documented way to drive the real app. The
+  structured output is `verifyReportSchema`: write-up, `driveGuidance {found, source}`, criteria and checks (each with a
+  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a `qualifier`,
+  a method of observed, test, read or none, a quoted `proof`, `artifacts`, `diffHunks` {path, startLine, endLine} and a note),
+  `walkthrough` (per scenario, steps each with exactly one of `frame` and `notObserved`), `decisions` (severity red,
+  yellow or green, text, optional requirement) and an optional `testRun
+  {command, exitCode, transcript}`. Before the session (before the dev server starts) `checkDriveGuidance`
+  (`engine/drive-guidance.ts`) blocks the run with `VERIFY_BLOCK.noDriveGuidance` when the worktree has no
+  `verify.app.instructions`, no non-empty `.claude/skills/<name>/SKILL.md` and no non-empty CLAUDE.md or AGENTS.md. After the session, in the step: the worktree is compared
   with the run's baseline snapshot (taken after the dev server is ready by the first verify attempt and stored as
   the event `run.verifyBaseline`, then reused by every later attempt, except that when factory's own backlog revert commit is the only change, `adoptFactoryCommits` stores a newer baseline at the new HEAD; the comparison also runs when the session
   fails, hits a limit or returns no valid report, and its paths are added to that reason; any change blocks the run, listing up to 20 paths; the check runs before the
   backlog revert so the revert cannot hide it), `checkBacklogUntouched` runs as after implement,
   a result without a valid structured report blocks the run, the valid report is saved on the
-  step (`saveStepOutput`), and when `verify.tests` is set a missing `testRun`, a non-zero exit
+  step (`saveStepOutput`), a report with `driveGuidance.found` false blocks the run (`VERIFY_BLOCK.agentFoundNoGuidance`), and when `verify.tests` is set a missing `testRun`, a non-zero exit
   code, a `testRun.command` that differs from `verify.tests` (after trimming), or a transcript that is
   not a real file inside the evidence folder (`checkArtifact`), is empty, was last written before the
   first verify attempt started, or is `dev-server.log` or `verification-plan.md`, blocks the run. In verify
@@ -779,9 +790,9 @@ notes say the review still blocks and quote it.
   DoD, the approved verification plan from the plan step's stored output (a note when the run has none), the verify
   results (`formatVerifyResults`: write-up capped at `REVIEW_VERIFY_WRITEUP_MAX_CHARS`, per-item
   results, checks, test rerun), the diff against `baseSha` (capped like verify's), and five jobs:
-  check the diff against the task, check CLAUDE.md and AGENTS.md, call out unrequested changes,
-  note what the plan missed, look for bugs. Output is `reviewReportSchema` `{review (markdown),
-  blocking (boolean), summary}`; it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
+  check the diff against the task for gaps only (no verdict per criterion; disagreements with verify are stated), check CLAUDE.md and AGENTS.md, call out unrequested changes,
+  note what the plan missed, look for bugs. Output is `reviewReportSchema` `{problems, decisions, review (markdown),
+  blocking (boolean), summary}` (problems and decisions in the evidence page's shape; both default to empty so older stored reports parse); it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
   appends `Review of run N by <model>: blocks merging | nothing blocks merging` plus the summary to
   the task notes. A failed session, a limit, a missing or invalid report or a changed worktree
   blocks the run; a done review step is never rerun, an interrupted one reruns with the
@@ -794,8 +805,11 @@ notes say the review still blocks and quote it.
   evidence folder that is itself a symlink, or sits below one, blocks the run); (2) reads the
   newest finished `verify` step's `output` (`verifyReportSchema`, read back with
   `storedVerifyReportSchema`; a `testRun` is shown in `evidence.md` under "Test rerun"), checks each cited artifact (relative, real path
-  inside the evidence folder, regular file), drops bad ones with the reason in the note and turns
-  a pass without a valid artifact into a fail, and adds a fail "no result reported" for every
+  inside the evidence folder, regular file) and each cited diff hunk (`checkDiffHunk` in `engine/diff-hunks.ts`: plain
+  repo-relative path, file exists at HEAD, cited lines include a line changed in `git diff -U0 <base> HEAD`), drops bad ones with the reason in the note and turns
+  a pass or qualified pass with neither a valid artifact nor a valid hunk into a fail. Only pass, qualified pass and not applicable are stored as `pass`;
+  the status (when not plain pass or fail), method and a proof excerpt (cut at 500 characters) are appended to the stored note. Frames of the walkthrough
+  are checked like artifacts (`checkWalkthrough`; a bad one becomes Not observed) and `evidence.md` gets "Decisions the agent made" and "Walkthrough" sections. It also adds a fail "no result reported" for every
   acceptance criterion and DoD item the report omits (matched by kind and 1-based number, text
   taken from the task at that moment); (3) replaces the run's `evidence_results` rows; (4) writes
   `evidence.md` (facts, write-up, results table, links to captured files; all links relative to
@@ -818,7 +832,7 @@ notes say the review still blocks and quote it.
   `alwaysLoad: true`, so the tool is in the first prompt and not deferred behind
   tool search), stores the text in a per-step
   collector and answers that the question was recorded and the agent should end its
-  turn. The step prompt also tells the agent to ask rather than guess, narrow scope
+  turn. Implement, fix and verify sessions also get a second tool on that server, `save_check` (arguments `command`, `log`): it runs the command in the step's worktree through `runSetupCommand` and writes the log in the evidence folder as `$ command`, the output and `[exit code: N]`, so an empty log still proves the command ran (`check-log.ts`; verify refuses to overwrite an existing file, and the base-tests session must name logs with the `base-` prefix). The step prompt also tells the agent to ask rather than guess, narrow scope
   or substitute an easier task. After the session, the collected questions are
   written to `questions`. If there are any, the step ends `asked` (not `done`), the run goes to
   `awaiting-human` first and then the task gets a comment (a failed comment write is
@@ -877,3 +891,17 @@ notes say the review still blocks and quote it.
   the operator's wording in the result. A run cost about $0.09 to $0.13. factoryd
   started from a directory without a `.tool-versions` file needs `ASDF_NODEJS_VERSION`
   set, or the backlog watcher fails with "No version is set for command backlog".
+
+**Failing tests compared with base** (TASK-82.2): when `verify.tests` is set and the verify
+report's `testRun.exitCode` is not 0, `RunEngine.recordVerifyOutcome` needs
+`testRun.failures` (each name must appear in the transcript), then
+`compareFailuresWithBase` makes a detached worktree at `run.baseSha`
+(`addDetachedWorktree`, under `runs/<id>/base-worktree`), runs the project's setup commands
+there and starts a small `base-tests` agent session (prompt in `base-tests.ts`, guard in
+verify mode, `save_check` tool, no run-worktree access) that works out how to run those
+tests and reports which still fail. `classifyFailures` marks each "already failing on
+base", "new" or "not checked on base" (a test the agent did not report); the result is the
+output of a `base-tests` step row and a "Test failures compared with base" section of
+evidence.md. The run continues only when every failure already fails on base; otherwise it
+blocks naming the new failures. Check results whose only cited logs are empty fail with
+"not reported" (`judge` in `evidence.ts`).

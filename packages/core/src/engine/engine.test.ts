@@ -9,8 +9,9 @@ import { git as gitOut } from "../git/exec.js";
 import { diffRun } from "../git/worktrees.js";
 import { FACTORY_ABORTED_SUBTYPE, type SDKMessage, type SessionResult, type SessionRunInput, type SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
-import { gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
+import { commitDriveGuidance, gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import {
+  ENGINE_EVENT,
   INTERRUPTED_NOTE,
   MAX_STEP_ATTEMPTS,
   OPERATOR_QUESTION_RECORDED_TEXT,
@@ -33,8 +34,8 @@ import {
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { fixSummarySchema } from "./fix.js";
-import { planOutputSchema } from "./plan.js";
-import { ASK_OPERATOR_INSTRUCTION, implementSummarySchema } from "./prompt.js";
+import { planOutputSchema, planStepOutputSchema } from "./plan.js";
+import { ASK_OPERATOR_INSTRUCTION, buildVerifyPrompt, implementSummarySchema } from "./prompt.js";
 import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
@@ -57,7 +58,7 @@ function okResult(overrides: Partial<SessionResult> = {}): SessionResult {
 
 /** A verify session's default result: a valid report with nothing to say. */
 function emptyVerifyResult(): SessionResult {
-  return okResult({ sessionId: "sess-verify", output: { ok: true, value: { writeUp: "verified", criteria: [], checks: [] } } });
+  return okResult({ sessionId: "sess-verify", output: { ok: true, value: { writeUp: "verified", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] } } });
 }
 
 /** A review session's default result: a valid review that blocks nothing. */
@@ -105,6 +106,10 @@ class FakeRunner implements SessionRunner {
   fixInputs: SessionRunInput[] = [];
   /** Inputs of plan sessions. */
   planInputs: SessionRunInput[] = [];
+  /** Inputs of the base-tests sessions. */
+  baseInputs: SessionRunInput[] = [];
+  /** What a base-tests session returns; the default reports nothing. */
+  baseBehavior: FakeRunner["behavior"] = () => okResult({ output: { ok: true, value: { results: [], summary: "" } } });
   active = 0;
   maxActive = 0;
   /** Sessions with step "implement" use `behavior`; sessions with step "verify" use `verifyBehavior`. */
@@ -116,13 +121,13 @@ class FakeRunner implements SessionRunner {
     private planBehavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = () => planResult(),
   ) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    const inputsByStep: Record<string, SessionRunInput[]> = { review: this.reviewInputs, verify: this.verifyInputs, fix: this.fixInputs, plan: this.planInputs };
+    const inputsByStep: Record<string, SessionRunInput[]> = { review: this.reviewInputs, verify: this.verifyInputs, fix: this.fixInputs, plan: this.planInputs, "base-tests": this.baseInputs };
     (inputsByStep[input.step] ?? this.inputs).push(input as SessionRunInput);
     this.active++;
     this.maxActive = Math.max(this.maxActive, this.active);
     try {
       await new Promise((r) => setTimeout(r, 1));
-      const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior, plan: this.planBehavior };
+      const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior, plan: this.planBehavior, "base-tests": this.baseBehavior };
       const behavior = behaviors[input.step] ?? this.behavior;
       const result = await behavior(input as SessionRunInput);
       if (result.sessionId) store.recordSessionMetrics(input.stepId, { sessionId: result.sessionId });
@@ -134,6 +139,7 @@ class FakeRunner implements SessionRunner {
 }
 
 class FakeBacklog implements EngineBacklog {
+  async createTask(): Promise<{ id: string }> { throw new Error("createTask is not expected in this test"); }
   statuses: Array<{ taskId: string; status: string }> = [];
   comments: Array<{ taskId: string; text: string; author: string }> = [];
   failComment = false;
@@ -208,6 +214,7 @@ let backlog: FakeBacklog;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "factory-engine-home-"));
   repo = await makeGitRepo("factory-engine-repo-");
+  await commitDriveGuidance(repo);
   store = Store.open(join(home, "state.db"));
   project = store.upsertProject({ mainPath: repo, slug: "proj" });
   backlog = new FakeBacklog();
@@ -1429,11 +1436,12 @@ describe("evidence step", () => {
   const WRITE_UP = "# What I verified\n\nEverything, twice.";
   const reportWith = (overrides: Record<string, unknown> = {}) => ({
     writeUp: WRITE_UP,
+    driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [],
     criteria: [
-      { kind: "ac", number: 1, result: "pass", artifacts: ["tests/out.log"], note: "ran the suite" },
-      { kind: "dod", number: 1, result: "pass", artifacts: ["docs.txt"], note: "docs read" },
+      { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "ran the suite" },
+      { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["docs.txt"], note: "docs read" },
     ],
-    checks: [{ name: "lint", result: "pass", artifacts: ["tests/out.log"], note: "clean" }],
+    checks: [{ name: "lint", status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "clean" }],
     ...overrides,
   });
 
@@ -1464,9 +1472,10 @@ describe("evidence step", () => {
 
     const dir = evidenceDirOf(run);
     const md = await readFile(join(dir, "evidence.md"), "utf8");
-    expect(md).toContain("# Evidence for TASK-80: Title TASK-80");
-    expect(md).toContain(`Branch: factory/TASK-80-r1`);
-    expect(md).toContain(`Base commit: ${finished!.baseSha}`);
+    expect(md).toContain("# TASK-80: Title TASK-80");
+    expect(md).toContain(`Run ${run.id} · `);
+    expect(md).toContain("branch `factory/TASK-80-r1`");
+    expect(md).toContain(`- Base commit: ${finished!.baseSha}`);
     expect(md).toContain("work done");
     expect(md).toContain(WRITE_UP);
     expect(md).toContain("[tests/out.log](tests/out.log)");
@@ -1485,15 +1494,15 @@ describe("evidence step", () => {
     const run = queue("TASK-81");
     await engine(new FakeRunner(sessionWith(reportWith()))).processNext();
     expect(store.listEvidenceResults(run.id)).toMatchObject([
-      { kind: "ac", number: 1, text: "It works", result: "pass", artifacts: ["tests/out.log"], note: "ran the suite" },
-      { kind: "dod", number: 1, text: "Docs updated", result: "pass", artifacts: ["docs.txt"], note: "docs read" },
-      { kind: "check", number: null, name: "lint", result: "pass", artifacts: ["tests/out.log"], note: "clean" },
+      { kind: "ac", number: 1, text: "It works", result: "pass", artifacts: ["tests/out.log"], note: expect.stringContaining("ran the suite") },
+      { kind: "dod", number: 1, text: "Docs updated", result: "pass", artifacts: ["docs.txt"], note: expect.stringContaining("docs read") },
+      { kind: "check", number: null, name: "lint", result: "pass", artifacts: ["tests/out.log"], note: expect.stringContaining("clean") },
     ]);
   });
 
   it("turns a pass that cites a missing file into a fail with the reason", async () => {
     const run = queue("TASK-82");
-    const report = reportWith({ criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: ["nope.log"], note: "claimed" }] });
+    const report = reportWith({ criteria: [{ kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["nope.log"], note: "claimed" }] });
     await engine(new FakeRunner(sessionWith(report))).processNext();
     const ac = store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!;
     expect(ac).toMatchObject({ result: "fail", artifacts: [] });
@@ -1503,17 +1512,148 @@ describe("evidence step", () => {
 
   it("turns a pass that cites no artifact into a fail", async () => {
     const run = queue("TASK-83");
-    const report = reportWith({ criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: [], note: "trust me" }] });
+    const report = reportWith({ criteria: [{ kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: [], note: "trust me" }] });
     await engine(new FakeRunner(sessionWith(report))).processNext();
     expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")).toMatchObject({ result: "fail" });
+  });
+
+  describe("diff hunks as proof", () => {
+    const commitDoc = async (_evidenceDir: string, cwd: string) => {
+      await mkdir(join(cwd, "docs"), { recursive: true });
+      await writeFile(join(cwd, "docs", "guide.md"), "one\ntwo\nthree\nfour\n");
+      await gitIn(cwd, "add", "docs/guide.md");
+      await gitIn(cwd, "commit", "-q", "-m", "add guide");
+    };
+    const docsReport = (hunk: { path: string; startLine: number; endLine: number }, extra: Record<string, unknown> = {}) =>
+      reportWith({
+        criteria: [
+          { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "ran" },
+          { kind: "dod", number: 1, status: "pass", method: "read", proof: "+two", artifacts: [], diffHunks: [hunk], note: "docs read", ...extra },
+        ],
+      });
+
+    it("accepts a cited hunk that the run's diff contains as proof for a pass with no artifact", async () => {
+      const run = queue("TASK-HUNK1");
+      await engine(new FakeRunner(sessionWith(docsReport({ path: "docs/guide.md", startLine: 2, endLine: 3 }), undefined, commitDoc))).processNext();
+      const dod = store.listEvidenceResults(run.id).find((r) => r.kind === "dod")!;
+      expect(dod).toMatchObject({ result: "pass", artifacts: [] });
+      expect(dod.note).toContain("diff hunk accepted: docs/guide.md:2-3");
+      expect(dod.note).toContain("method: read");
+      expect(dod.note).toContain('proof: "+two"');
+    });
+
+    it.each([
+      ["lines the diff did not change", { path: "docs/guide.md", startLine: 40, endLine: 50 }, "no changed lines"],
+      ["a file the diff does not have", { path: "docs/nope.md", startLine: 1, endLine: 2 }, "does not exist"],
+      ["a path that leaves the repo", { path: "../outside.md", startLine: 1, endLine: 2 }, "not a plain path"],
+    ])("fails a pass that cites a hunk for %s", async (_label, hunk, reason) => {
+      const run = queue("TASK-HUNK2");
+      await engine(new FakeRunner(sessionWith(docsReport(hunk), undefined, commitDoc))).processNext();
+      const dod = store.listEvidenceResults(run.id).find((r) => r.kind === "dod")!;
+      expect(dod.result).toBe("fail");
+      expect(dod.note).toContain("dropped");
+      expect(dod.note).toContain(reason);
+      expect(dod.note).toContain("cites no valid artifact or diff hunk");
+    });
+
+    it("stores a qualified pass as a pass and keeps its status and qualifier in the note", async () => {
+      const run = queue("TASK-HUNK3");
+      const report = docsReport({ path: "docs/guide.md", startLine: 1, endLine: 1 }, { status: "qualified pass", qualifier: "not observed in the real app" });
+      await engine(new FakeRunner(sessionWith(report, undefined, commitDoc))).processNext();
+      const dod = store.listEvidenceResults(run.id).find((r) => r.kind === "dod")!;
+      expect(dod.result).toBe("pass");
+      expect(dod.note).toContain("status: qualified pass (not observed in the real app)");
+    });
+
+    it.each(["fail", "not met", "not reported", "flaky", "reason wrong"])("stores status %s as a fail even with valid proof", async (status) => {
+      const run = queue("TASK-HUNK4");
+      const report = docsReport({ path: "docs/guide.md", startLine: 1, endLine: 4 }, { status });
+      await engine(new FakeRunner(sessionWith(report, undefined, commitDoc))).processNext();
+      const dod = store.listEvidenceResults(run.id).find((r) => r.kind === "dod")!;
+      expect(dod.result).toBe("fail");
+      if (status !== "fail") expect(dod.note).toContain(`status: ${status}`);
+    });
+
+    it("stores not applicable as a pass without proof", async () => {
+      const run = queue("TASK-HUNK5");
+      const report = reportWith({
+        criteria: [
+          { kind: "ac", number: 1, status: "not applicable", method: "none", proof: "", artifacts: [], note: "no UI" },
+          { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["docs.txt"], note: "ok" },
+        ],
+      });
+      await engine(new FakeRunner(sessionWith(report))).processNext();
+      expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")).toMatchObject({ result: "pass" });
+    });
+  });
+
+  const storedLines = (runId: number) => {
+    const run = store.getRun(runId)!;
+    return store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => e.kind === ENGINE_EVENT.checkAfterMerge && (e.payload as { runId?: number }).runId === runId)
+      .map((e) => e.payload as { round: number; lines: { requirements: string[]; check: string }[] });
+  };
+
+  it("stores the Check after merge lines of a requirement flagged for after merge", async () => {
+    const run = queue("TASK-LATER");
+    const report = reportWith({
+      criteria: [
+        { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "ran", checkAfterMerge: "see the next real implement step" },
+        { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["docs.txt"], note: "docs read" },
+      ],
+    });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    const stored = storedLines(run.id);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.lines).toHaveLength(1);
+    expect(stored[0]!.lines[0]!.check).toBe("see the next real implement step");
+    expect(stored[0]!.lines[0]!.requirements).toHaveLength(1);
+  });
+
+  it("stores an empty list of Check after merge lines when nothing is flagged", async () => {
+    const run = queue("TASK-NOLATER");
+    await engine(new FakeRunner(sessionWith(reportWith()))).processNext();
+    expect(storedLines(run.id).map((e) => e.lines)).toEqual([[]]);
+  });
+
+  it("writes the walkthrough and the agent's decisions into evidence.md, showing a missing frame as Not observed", async () => {
+    const run = queue("TASK-WALK");
+    const report = reportWith({
+      walkthrough: [
+        {
+          scenario: "Open the board",
+          spec: "The board lists tasks",
+          steps: [
+            { step: "Open it", frame: "shots/board.txt", caption: "the board" },
+            { step: "Reload it", frame: "shots/gone.png", caption: "the board after reload" },
+            { step: "Break it", caption: "", notObserved: "the error banner" },
+          ],
+        },
+      ],
+      decisions: [
+        { severity: "yellow", text: "Kept the old format", requirement: "AC 1: schema" },
+        { severity: "green", text: "Renamed a helper" },
+      ],
+    });
+    await engine(new FakeRunner(sessionWith(report, { "tests/out.log": "ok\n", "docs.txt": "d\n", "shots/board.txt": "frame\n" }))).processNext();
+    const md = await readFile(join(evidenceDirOf(store.getRun(run.id)!), "evidence.md"), "utf8");
+    expect(md).toContain("## Walkthrough");
+    expect(md).toContain("### Open the board");
+    expect(md).toContain("| Open it | [shots/board.txt](shots/board.txt) | the board |");
+    expect(md).toContain('**Not observed**: the board after reload (frame "shots/gone.png" dropped: the file does not exist)');
+    expect(md).toContain("**Not observed**: the error banner");
+    expect(md).toContain("## Decisions the agent made");
+    expect(md).toContain("- 🟡 **Kept the old format** · AC 1: schema");
+    expect(md).toContain("- 🟢 **Renamed a helper** · Not asked for.");
   });
 
   it("keeps a fail a fail and drops only the invalid artifact of a pass that also cites a valid one", async () => {
     const run = queue("TASK-84");
     const report = reportWith({
       criteria: [
-        { kind: "ac", number: 1, result: "fail", artifacts: ["tests/out.log", "gone.log"], note: "broke" },
-        { kind: "dod", number: 1, result: "pass", artifacts: ["gone.log", "docs.txt"], note: "ok" },
+        { kind: "ac", number: 1, status: "fail", method: "test", proof: "", artifacts: ["tests/out.log", "gone.log"], note: "broke" },
+        { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["gone.log", "docs.txt"], note: "ok" },
       ],
     });
     await engine(new FakeRunner(sessionWith(report))).processNext();
@@ -1567,8 +1707,8 @@ describe("evidence step", () => {
     await writeFile(join(outside, "secret.txt"), "secret");
     const report = reportWith({
       criteria: [
-        { kind: "ac", number: 1, result: "pass", artifacts: ["../../../state.db"], note: "" },
-        { kind: "dod", number: 1, result: "pass", artifacts: ["/etc/passwd", "~/x", "link/secret.txt", "linkfile.txt"], note: "" },
+        { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["../../../state.db"], note: "" },
+        { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["/etc/passwd", "~/x", "link/secret.txt", "linkfile.txt"], note: "" },
       ],
       checks: [],
     });
@@ -1598,9 +1738,9 @@ describe("evidence step", () => {
     const run = queue("TASK-89");
     const report = reportWith({
       criteria: [
-        { kind: "ac", number: 1, result: "pass", artifacts: ["tests/out.log"], note: "" },
-        { kind: "dod", number: 1, result: "pass", artifacts: ["docs.txt"], note: "" },
-        { kind: "ac", number: 7, result: "pass", artifacts: ["tests/out.log"], note: "extra" },
+        { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "" },
+        { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["docs.txt"], note: "" },
+        { kind: "ac", number: 7, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "extra" },
       ],
       checks: [],
     });
@@ -1619,8 +1759,8 @@ describe("evidence step", () => {
   it("appends a summary with counts, failing items and the run page link, and no absolute or home paths", async () => {
     const run = queue("TASK-91");
     const report = reportWith({
-      criteria: [{ kind: "ac", number: 1, result: "fail", artifacts: ["tests/out.log"], note: `broke in ${home}` }],
-      checks: [{ name: "lint", result: "fail", artifacts: [], note: "x" }],
+      criteria: [{ kind: "ac", number: 1, status: "fail", method: "test", proof: "", artifacts: ["tests/out.log"], note: `broke in ${home}` }],
+      checks: [{ name: "lint", status: "fail", method: "test", proof: "", artifacts: [], note: "x" }],
     });
     const finished = await engine(new FakeRunner(sessionWith(report))).processNext();
     const text = evidenceNote();
@@ -1827,23 +1967,24 @@ describe("evidence step", () => {
   it("lists a failing check by position in the notes, whatever name the agent gave it, and keeps the name on one table row", async () => {
     const run = queue("TASK-111");
     const name = "/Users/x/secret\n# injected heading";
-    const report = reportWith({ checks: [{ name, result: "fail", artifacts: [], note: "n" }] });
+    const report = reportWith({ checks: [{ name, status: "fail", method: "test", proof: "", artifacts: [], note: "n" }] });
     await engine(new FakeRunner(sessionWith(report))).processNext();
     const text = evidenceNote();
     expect(text).toContain("check 1");
     expect(text).not.toContain("/Users/x");
     expect(text).not.toContain("injected");
     const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
-    expect(md.split("\n").filter((l) => l.includes("/Users/x"))).toHaveLength(1);
-    const checkRow = md.split("\n").find((l) => l.includes("/Users/x"))!;
-    expect(checkRow.split("/Users/x")).toHaveLength(2);
+    const named = md.split("\n").filter((l) => l.includes("/Users/x"));
+    expect(named.length).toBeGreaterThan(0);
+    for (const line of named) expect(line).toContain("/Users/x/secret # injected heading");
+    expect(named.some((l) => l.startsWith("| check"))).toBe(true);
     expect(md).not.toMatch(/^# injected heading/m);
   });
 
   it("counts a report entry for an item the task does not have as a fail", async () => {
     const run = queue("TASK-112");
     const report = reportWith({
-      criteria: [...reportWith().criteria, { kind: "ac", number: 9, result: "pass", artifacts: ["tests/out.log"], note: "" }],
+      criteria: [...reportWith().criteria, { kind: "ac", number: 9, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "" }],
     });
     await engine(new FakeRunner(sessionWith(report))).processNext();
     expect(store.listEvidenceResults(run.id).filter((r) => r.result === "fail")).toHaveLength(1);
@@ -1863,7 +2004,7 @@ describe("evidence step", () => {
       { index: undefined as never, text: "second by position", checked: false },
     ];
     const report = reportWith({
-      criteria: [{ kind: "ac", number: 4, result: "pass", artifacts: ["tests/out.log"], note: "" }],
+      criteria: [{ kind: "ac", number: 4, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "" }],
       checks: [],
     });
     const runner = new FakeRunner(sessionWith(report));
@@ -1893,8 +2034,8 @@ describe("evidence step", () => {
     const run = queue("TASK-115");
     const report = reportWith({
       criteria: [
-        { kind: "ac", number: 1, result: "pass", artifacts: ["factory/git-log.txt"], note: "" },
-        { kind: "dod", number: 1, result: "pass", artifacts: ["evidence.md"], note: "" },
+        { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["factory/git-log.txt"], note: "" },
+        { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["evidence.md"], note: "" },
       ],
       checks: [],
     });
@@ -1919,9 +2060,9 @@ describe("evidence step", () => {
     const run = queue("TASK-117");
     const report = reportWith({
       criteria: [
-        { kind: "ac", number: 1, result: "pass", artifacts: ["tests/out.log"], note: "first" },
-        { kind: "ac", number: 1, result: "fail", artifacts: [], note: "second" },
-        { kind: "dod", number: 1, result: "pass", artifacts: ["docs.txt"], note: "" },
+        { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "first" },
+        { kind: "ac", number: 1, status: "fail", method: "test", proof: "", artifacts: [], note: "second" },
+        { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["docs.txt"], note: "" },
       ],
     });
     await engine(new FakeRunner(sessionWith(report))).processNext();
@@ -1977,9 +2118,10 @@ describe("verify step", () => {
 
   const report = (overrides: Record<string, unknown> = {}) => ({
     writeUp: "# Verified\n\nChecked it.",
+    driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [],
     criteria: [
-      { kind: "ac", number: 1, result: "pass", artifacts: [PROOF], note: "worked" },
-      { kind: "dod", number: 1, result: "pass", artifacts: [PROOF], note: "read" },
+      { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: [PROOF], note: "worked" },
+      { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: [PROOF], note: "read" },
     ],
     checks: [],
     ...overrides,
@@ -2098,13 +2240,53 @@ describe("verify step", () => {
     expect(existsSync(join(evidenceOutputDir(home, finished!.id), "dev-server.log"))).toBe(false);
   });
 
-  it("tells the agent to say so and suggest a verification skill when the repo has no guidance", async () => {
+  it("tells the agent to report missing guidance with driveGuidance", async () => {
     queue("TASK-V3B");
     const runner = new FakeRunner(undefined, verifySession());
     await engine(runner, {}).processNext();
     const prompt = runner.verifyInputs[0]!.prompt;
     expect(prompt).toContain("a verification skill under .claude/skills, CLAUDE.md and AGENTS.md");
-    expect(prompt).toContain("say so in your write-up, and suggest adding a verification skill");
+    expect(prompt).toContain("set `driveGuidance.found` to false");
+  });
+
+  describe("guidance for driving the app", () => {
+    const removeClaudeMd = async () => {
+      await gitIn(repo, "rm", "-q", "CLAUDE.md");
+      await gitIn(repo, "commit", "-q", "-m", "drop CLAUDE.md");
+    };
+
+    it("blocks the run before the session and names what is missing when the repo has no guidance", async () => {
+      await removeClaudeMd();
+      const run = queue("TASK-G1");
+      const runner = new FakeRunner(undefined, verifySession());
+      const finished = await engine(runner, {}).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(runner.verifyInputs).toHaveLength(0);
+      expect(finished!.outcome).toContain("no documented way to drive the real app");
+      expect(finished!.outcome).toContain("no skill with a SKILL.md under .claude/skills");
+      expect(finished!.outcome).toContain("CLAUDE.md or AGENTS.md");
+      expect(lastComment()).toContain("blocked: verify");
+      expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+    });
+
+    it("runs verify when the project config gives instructions for the app", async () => {
+      await removeClaudeMd();
+      queue("TASK-G2");
+      const runner = new FakeRunner(undefined, verifySession());
+      const finished = await engine(runner, { verify: { app: { url: "http://127.0.0.1:9/", instructions: "Open the page and click." } } }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(runner.verifyInputs).toHaveLength(1);
+    });
+
+    it("blocks the run, keeping the report, when the agent reports it found no way to drive the app", async () => {
+      const run = queue("TASK-G3");
+      const value = report({ driveGuidance: { found: false, source: "CLAUDE.md only covers unit tests" } });
+      const finished = await engine(new FakeRunner(undefined, verifySession(value)), {}).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("found no documented way to drive the real app: CLAUDE.md only covers unit tests");
+      expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+      expect(store.listSteps(run.id).find((s) => s.role === "verify")!.state).toBe(STEP_STATE.failed);
+    });
   });
 
   describe("dev server", () => {
@@ -2369,6 +2551,117 @@ describe("verify step", () => {
       expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
       expect(stepsOf(run.id, "evidence")).toHaveLength(0);
       expect(store.listEvidenceResults(run.id)).toHaveLength(0);
+    });
+
+    describe("failing tests compared with the base commit", () => {
+      const FAILED = "src/a.test.ts > adds numbers";
+      const FAIL_FILES = { [PROOF]: "proof\n", "tests.log": `FAIL ${FAILED}\nFAIL src/b.test.ts > subtracts\n` };
+      const failing = (failures: string[]) => report(testRun({ exitCode: 1, failures }));
+      const baseReport = (results: Array<{ test: string; failsOnBase: boolean }>) => () =>
+        okResult({ output: { ok: true, value: { results: results.map((r) => ({ ...r, note: "ran it" })), summary: "ran on base" } } });
+
+      it("lets the run continue and records the failures when every one also fails on base", async () => {
+        const run = queue("TASK-V6D");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, "src/b.test.ts > subtracts"]), { files: FAIL_FILES }));
+        runner.baseBehavior = baseReport([
+          { test: FAILED, failsOnBase: true },
+          { test: "src/b.test.ts > subtracts", failsOnBase: true },
+        ]);
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        const baseStep = stepsOf(run.id, "base-tests");
+        expect(baseStep).toHaveLength(1);
+        expect(baseStep[0]!.state).toBe(STEP_STATE.done);
+        expect(runner.baseInputs[0]!.cwd).not.toBe(store.getRun(run.id)!.worktreePath);
+        expect(runner.baseInputs[0]!.prompt).toContain(FAILED);
+        expect(runner.baseInputs[0]!.prompt).toContain(store.getRun(run.id)!.baseSha!);
+        expect(existsSync(runner.baseInputs[0]!.cwd)).toBe(false);
+        const markdown = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+        expect(markdown).toContain("## Test failures compared with base");
+        expect(markdown).toContain("| src/a.test.ts \\> adds numbers | already failing on base |");
+      });
+
+      it("blocks the run for a failure that does not fail on base and names it", async () => {
+        const run = queue("TASK-V6E");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, "src/b.test.ts > subtracts"]), { files: FAIL_FILES }));
+        runner.baseBehavior = baseReport([
+          { test: FAILED, failsOnBase: true },
+          { test: "src/b.test.ts > subtracts", failsOnBase: false },
+        ]);
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("not shown to fail on the base commit: src/b.test.ts > subtracts");
+        expect(finished!.outcome).not.toContain(`commit: ${FAILED}`);
+        expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+      });
+
+      it("treats a test the base agent did not report on as not checked, which blocks", async () => {
+        queue("TASK-V6F");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain(FAILED);
+      });
+
+      it("blocks without a base check when a listed failure is not in the transcript", async () => {
+        const run = queue("TASK-V6G");
+        const runner = new FakeRunner(undefined, verifySession(failing(["src/zzz.test.ts > invented"]), { files: FAIL_FILES }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("do not appear in the transcript: src/zzz.test.ts > invented");
+        expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
+      });
+
+      it("blocks when the report lists no failing tests for a failed rerun", async () => {
+        const run = queue("TASK-V6H");
+        const runner = new FakeRunner(undefined, verifySession(failing([]), { files: FAIL_FILES }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("lists no failing tests");
+        expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
+      });
+
+      it("blocks when the base agent asked a question instead of reporting", async () => {
+        queue("TASK-V6J");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        runner.baseBehavior = () => okResult({ output: { ok: true, value: { results: [], summary: "" } } });
+        const orig = runner.run.bind(runner);
+        runner.run = (async (input: SessionRunInput) => {
+          if (input.step === "base-tests") await (input.mcpServers as never as Record<string, { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<unknown> }> } }>).factory!.instance._registeredTools.ask_operator!.handler({ question: "which runner?" }, {});
+          return orig(input);
+        }) as never;
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("asked a question");
+      });
+
+      it("gives the base session limits no larger than the small-agent caps", async () => {
+        queue("TASK-V6K");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        runner.baseBehavior = baseReport([{ test: FAILED, failsOnBase: true }]);
+        await engine(runner, { verify: tests }).processNext();
+        expect(runner.baseInputs[0]!.limits.maxTurns).toBeLessThanOrEqual(40);
+        expect(runner.baseInputs[0]!.limits.wallClockMs).toBeLessThanOrEqual(20 * 60_000);
+      });
+
+      it("blocks when the reported exit code differs from the one the transcript records", async () => {
+        queue("TASK-V6L");
+        const files = { [PROOF]: "proof\n", "tests.log": "$ pnpm -r test\nok\n\n[exit code: 0] [duration: 5 ms]\n" };
+        const runner = new FakeRunner(undefined, verifySession(report(testRun({ exitCode: 1, failures: ["ok"] })), { files }));
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("transcript records exit code 0");
+      });
+
+      it("blocks and records the failed step when the base session fails", async () => {
+        const run = queue("TASK-V6I");
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        runner.baseBehavior = () => okResult({ output: { ok: false, kind: "missing", message: "no output" } });
+        const finished = await engine(runner, { verify: tests }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("could not rerun the failing tests on the base commit");
+        expect(stepsOf(run.id, "base-tests")[0]!.state).toBe(STEP_STATE.failed);
+      });
     });
 
     it("does not look at a rerun when the project configures no test command", async () => {
@@ -2916,7 +3209,8 @@ describe("rounds", () => {
         ok: true,
         value: {
           writeUp: `write-up ${label}`,
-          criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: ["check.log"], note: label }],
+          driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [],
+          criteria: [{ kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["check.log"], note: label }],
           checks: [],
         },
       },
@@ -2993,10 +3287,10 @@ describe("rounds", () => {
     const run = queue("TASK-R3");
     const eng = engine(runner());
     await eng.processNext();
-    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toBe("one");
+    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toContain("one");
     eng.startRound(run.id, "verify");
     await eng.processNext();
-    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toBe("two");
+    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toContain("two");
   });
 
   it("resumes after a restart in round 2 without redoing round 1 or the finished verify", async () => {
@@ -3169,7 +3463,8 @@ describe("fix loop", () => {
           ok: true,
           value: {
             writeUp: `write-up round ${step.round}`,
-            criteria: [{ kind: "ac", number: 1, result: "pass", artifacts: ["check.log"], note: `round ${step.round}` }],
+            driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [],
+            criteria: [{ kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["check.log"], note: `round ${step.round}` }],
             checks: [],
             testRun: undefined,
           },
@@ -3978,6 +4273,19 @@ describe("plan step", () => {
       ],
       missingContext: ["gone/file.ts", "outside/hosts"],
     });
+  });
+
+  it("stores the scenarios and methods of the verification plan and gives them to the verify prompt", async () => {
+    const verificationPlan = "### Scenarios\n1. Empty list: open the page, see the empty message\n### Expected methods\n- AC1: observed\n- DoD1: read";
+    const run = queueUnclaimed("TASK-P3B");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult({ verificationPlan }));
+    await engine(runner).processNext();
+    expect(runner.planInputs[0]!.prompt).toContain("### Expected methods");
+    const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { verificationPlan: string };
+    expect(stored.verificationPlan).toBe(verificationPlan);
+    expect(planStepOutputSchema.parse(stored).verificationPlan).toBe(verificationPlan);
+    const verifyPrompt = buildVerifyPrompt({ task: { id: "TASK-P3B", title: "t", acceptanceCriteria: [], definitionOfDone: [] } as never, evidenceDir: "/e", baseSha: "abc", liveCheckUsd: 2, diff: "", verificationPlan: stored.verificationPlan });
+    expect(verifyPrompt).toContain(`## Verification plan\n${verificationPlan}`);
   });
 
   it("parks in awaiting-plan when one context path is invalid, keeping the usable paths and storing the rejected ones", async () => {

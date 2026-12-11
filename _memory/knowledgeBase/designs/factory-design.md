@@ -672,10 +672,52 @@ with a screenshot, CLI transcript or HTTP response, even for a change with no UI
 is a preference: a plan with tests only says why, and the operator can send it back
 (2026-12-09, after the TASK-82.4 verify relied on unit tests alone).
 
-Planned (decision-3): the verification plan also lists the user scenarios the
-change affects, including error and empty cases, each with its steps. The
-operator approves them with the plan, and the verify step captures one frame per
-step for the evidence page's walkthrough (`evidence-presentation.md`).
+Built (TASK-82.1, decision-3): the plan step's prompt and output schema
+(`VERIFICATION_PLAN_CONTENT_INSTRUCTION` in `engine/plan.ts`) require the verification
+plan to hold a `### Scenarios` list (user flows including error and empty cases, each with
+its steps) and a `### Expected methods` list naming observed, test or read for every
+acceptance criterion and DoD item. The plan stays one markdown field, so the operator
+sees and approves it as before and verify and the evidence step read it from the stored
+plan output. Factory does not parse the sections yet: the verify step capturing one frame
+per scenario step and the coverage colors reading the methods
+(`evidence-presentation.md`) are later tasks.
+
+Built (TASK-82.4): the review step's output schema (`reviewReportSchema` in `engine/review.ts`)
+adds `problems` (title, severity, group, requirements, expected, actual, comments, proposed
+fix) and `decisions` (sentence, severity, requirement or "not asked for", context). The review
+prompt no longer asks for a verdict per criterion and asks the reviewer to state any
+disagreement with the verify report in that problem's comments. `review` (markdown),
+`blocking` and `summary` stay, since the fix loop and notes read them; both new arrays
+default to empty so reports stored earlier still parse. Merging verify and review output
+into the page is TASK-82.5, below.
+
+Built (TASK-82.5): the evidence step writes evidence.md in the order of
+`evidence-presentation.md`. Review's problems pass through; verify results, the
+walkthrough and the base-test comparison produce further problems, which fold into the
+review problem naming the same requirement (the more serious severity and group win).
+A pass with no accepted proof, a qualified pass, a pass by method none, a flaky or
+unreported result, a wholly unobserved walkthrough scenario (red for the first scenario,
+the main flow, yellow for later ones) and failures not compared with base are 🟡 under
+Unobserved or weakly checked. Where verify reported a pass and review found a bug or gap
+on the same requirement, the problem's Comments say so without naming an agent. A
+requirement that can only be checked after merge is flagged by the optional
+`checkAfterMerge` field (verify entry or review problem) and becomes a 🟡 problem under
+Unobserved or weakly checked (also when review gave it another severity) and one Check
+after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Not yet built: comparing the method with the one the approved
+plan names (factory does not parse the plan's `### Expected methods`; Coverage marks only
+a pass by method none or a qualified pass as weak), and one Coverage row for the plan's
+edge cases (each reported check has its own row). The web app's view of the page is
+TASK-82.6.
+
+Built (TASK-82.7): follow-up tasks for the Check after merge lines. The evidence step stores
+the lines as a `run.checkAfterMerge` event. They become tasks at merge close-out, after the
+merge succeeds and not inside `approveRun`, so a refused merge leaves no tasks behind and a
+second Approve cannot duplicate them. Each line makes one To Do task with no assignee (no agent
+run starts), titled `Check after merge: <check>`, linked to the run's task by a dependency.
+`--parent` is not used because it would turn the original task into a feature parent and change
+its merge target. A `run.followUpCreated` event per line keeps a restart from creating a task
+twice, and the new task files go in the `Close TASK-N` commit so the main checkout stays clean.
+A failed create is listed in the close-out problems, with the check text so it is not lost, and does not stop the run finishing; it is not retried. Runs that were already awaiting approval before this was built have no stored lines and get no follow-ups.
 
 An agent's claim that a check passed is never accepted on its own; each result
 cites an artifact. The evidence reports a result per acceptance criterion and
@@ -730,11 +772,15 @@ browser, a VM, a terminal, API only) or how the related features and state are
 tracked. That is the repo's responsibility, stated in a verification skill or
 its own agent guidance (CLAUDE.md, AGENTS.md). The verify agent reads the task
 and the repo to decide what evidence to produce and how. When the repo has no
-such guidance, the agent does its best from the code and says in its write-up
-that the repo would benefit from a verification skill. Planned (decision-3): a
+such guidance, verify blocks the run and says what is missing (TASK-82.3): a
 repo that gives verify no documented way to drive the real app (a verification
 skill, or instructions in CLAUDE.md or AGENTS.md) cannot produce the walkthrough of
-user scenarios, so verify blocks the run and says what is missing; that guidance
+user scenarios. Factory checks this twice. Before the session it looks for
+`verify.app.instructions`, a non-empty `SKILL.md` under `.claude/skills/<name>/`, or a
+non-empty CLAUDE.md or AGENTS.md in the worktree (it cannot tell which skill is a
+verification skill, so any skill passes). After the session it blocks when the report's
+`driveGuidance.found` is false, which is how the agent says the guidance it found did not
+tell it how to drive the app. That guidance
 also decides how each scenario is captured (screenshot, recording, terminal
 session, log excerpt). The verify-factory skill's scratch project seeds its own
 CLAUDE.md for this reason, so a seeded agent task passes verify without edits. The project's config
@@ -745,15 +791,35 @@ MCP servers the session gets.
 
 The verify agent reruns the test suite as a backstop and cites an artifact
 (screenshot, recording, transcript, test output) for each result; a result
-without one is `fail`. Planned (decision-3): a diff hunk (file and line range at
-the run's commit) counts as proof for a requirement about docs, config or code
-structure (TASK-63), and factory reruns failing tests on the base commit to report
-them as old or new. The rerun is reported in the report's `testRun` (command,
-exit code and the transcript's path in the evidence folder). When `verify.tests`
-is set, factory blocks the run if `testRun` is missing, the exit code is not 0
-or the transcript is not a real file in the evidence folder, regardless of
-anything else; factory running the command itself may come later (user,
-2026-12-01). The agent may write only to the run's evidence folder, never to the
+without one is `fail`. A diff hunk (file and line range at the run's commit) also
+counts as proof (TASK-63, resolved in TASK-82.3): factory accepts it when the path is a plain
+repo-relative path, the file exists at HEAD and the cited lines include a line changed since
+the base commit (`git diff -U0 base HEAD`); an uncited pass, or one whose hunks do not check
+out, is a `fail` with the reason in the note. Factory does not decide which requirements are
+about docs, config or code structure; the verify prompt says so and the reviewer judges it.
+Each report entry carries a status (pass, fail, not met, not reported, not applicable, flaky,
+reason wrong, qualified pass with a qualifier), a method (observed, test, read, none), a
+quoted proof excerpt and a note. The stored result stays pass or fail (pass, qualified pass
+and not applicable are stored as pass; every other status as fail), with status, method and
+proof in the note, so no database migration was needed. The report also carries the
+walkthrough (per scenario, a frame per step or a Not observed text) and the agent's
+decisions; factory checks each frame file like an artifact, turns a bad one into Not observed
+and writes both into evidence.md. The rerun is reported in the report's `testRun` (command,
+exit code, the transcript's path in the evidence folder and, when the exit code is
+not 0, `failures`: each failing test as named in the transcript). Agents run checks
+through the factory `save_check` tool, which writes the command first and the exit
+code last into the log, so an empty typecheck log still shows the check ran; a check
+whose only logs are empty is reported "not reported". When the rerun failed, factory
+reruns the listed failures on the run's base commit (TASK-82.2, operator decision
+2026-12-09): a small `base-tests` agent works in a detached worktree at the base commit,
+reads the repo's own files to learn how to run a subset of tests and reports which still
+fail, and factory records each failure as "already failing on base" or "new" (a test the
+agent did not report is "not checked on base" and blocks like a new one). The run blocks only for new failures; failures that
+already fail on base show in a "Test failures compared with base" section of evidence.md.
+When `verify.tests` is set, factory also blocks the run if `testRun` is missing, the
+failures are not listed or not in the transcript, or the transcript is not a real file
+in the evidence folder, regardless of anything else; factory running the command itself
+for the verify rerun may come later (user, 2026-12-01). The agent may write only to the run's evidence folder, never to the
 worktree: the guard hook limits its file tools to that folder, and because Bash
 cannot be limited by pattern, factory compares the worktree before and after the
 session (HEAD, and every changed or untracked file that git does not ignore) and
@@ -868,6 +934,15 @@ checked, so other pages open in the browser cannot trigger a merge.
   `evidence-presentation.md`: scorecard, problems, check after merge, decisions the agent made,
   walkthrough, coverage, then the narrative and costs collapsed. It is read-only;
   per-item replies arrive with the batched inline comments below.
+  Built (TASK-82.6): the web app rewrites the rendered page after sanitizing (`presentEvidenceHtml`
+  in `packages/web/src/lib/evidence.ts`): severity dots become labelled spans, each problem
+  becomes a block ending in an empty reply slot (for TASK-37), and walkthrough image frames
+  become figures with a caption that open the full-size file in a new tab. The file list sits
+  in a closed `details` block (open when there is no evidence.md). Every rewrite fails open: if
+  a marker from the core generator is not found, that part stays plain markdown. The drift
+  trade-off: a format change in core's `renderEvidenceMarkdown` drops the layout with no error
+  until the web markers are updated, and `evidenceGenerator.test.ts` in web runs the real generator output through the layout and catches it. The
+  sturdier option, not taken, is core emitting structured data or HTML for the page.
 - No notifications outside the app for now (decisions in this section: user,
   2026-11-28).
 - **Metrics**: per-step and per-run time and cost, grouped by factory version and
