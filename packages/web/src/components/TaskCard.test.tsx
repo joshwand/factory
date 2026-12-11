@@ -41,3 +41,13 @@ describe("TaskCard run colour", () => {
     }
   });
 });
+
+describe("TaskCard header", () => {
+  it("links the task id and title without a project chip", () => {
+    const html = renderToString(<TaskCard projectSlug="alpha" task={task({ taskId: "TASK-9", title: "Do the thing" })} />);
+    expect(html).toContain("TASK-9");
+    expect(html).toContain("Do the thing");
+    expect(html).not.toContain("chip-project");
+    expect(html).not.toContain(">alpha<");
+  });
+});

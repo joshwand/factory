@@ -91,7 +91,7 @@ Stable handles taken from `packages/web/src` (there are no `data-testid` attribu
 | Cards | `li.card`, title `.card-title`, id link `a.task-id`, run chip `.card-run .chip` |
 | Sort | select labelled `Sort` with options Backlog order, Priority, Recently updated |
 | Needs you strip | region labelled `Needs you`, heading `Needs you (N)` |
-| Task page | `.task-header h2`; level 3 headings `Run`, `Evidence`, `Diff`, `Description`, `Steps`, `Questions`, `Decisions`; checkboxes named by the criterion text |
+| Task page | `nav[aria-label=Breadcrumb]`; `.task-header h2`; level 3 headings `Run`, `Evidence`, `Diff`, `Description`, `Steps`, `Questions`, `Decisions`; checkboxes named by the criterion text |
 | Reply form | textarea labelled `Your reply`, button `Send`, confirmation role `status` containing `Reply sent` |
 | Blocked run | group labelled `Blocked run actions`, text `Blocked because`, buttons `Abort` and `Retry` |
 | Evidence and diff | region labelled `Evidence`, region labelled `Diff`, `details.diff-file`, `.diff-line-add` and `.diff-line-del` |

@@ -16,7 +16,7 @@ The board shows each configured project as a lane with one column per Backlog st
 
 - Open the URL printed by `factory open --print` (lands on `/`).
 - Choose the `Board` link in the top bar from any page.
-- Choose a task page's `Back to the <project> board` link.
+- Choose the project name in a task page's breadcrumbs.
 - Open `/p/vf-demo` directly.
 
 ## Driving it with Playwright

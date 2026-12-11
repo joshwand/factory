@@ -1,10 +1,10 @@
 # Task page
 
-The task page shows one task: header with id, title, project and status, the run summary, any open question, the evidence panel, the diff of the run's branch, Backlog's description and checklists, the step timeline and decisions.
+The task page shows one task: header with breadcrumbs, id, title and status, the run summary, any open question, the evidence panel, the diff of the run's branch, Backlog's description and checklists, the step timeline and decisions.
 
 ## Sub-features
 
-- `task-header` id, title, project chip, status chip, a purple `.chip-factory` `@factory` chip when `@factory` is among the assignees, a hold warning when the task is held, and a back link to the project board.
+- `task-header` breadcrumbs (`nav[aria-label=Breadcrumb]`: `Board` link, project link, task id as the current item), id, title, status chip, a purple `.chip-factory` `@factory` chip when `@factory` is among the assignees, a hold warning when the task is held.
 - `task-run-summary` the `Run` section: run number, state chip, outcome, branch, run time, cost, and a list of earlier runs when there is more than one.
 - `task-evidence` the `Evidence` section: the run's evidence markdown rendered, and an `Evidence files` list; `?artifact=<path>` opens one file.
 - `task-diff` the `Diff` section: a file list with status, +/- counts and a collapsible hunk table per file.

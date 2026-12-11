@@ -285,8 +285,8 @@ def journey_task_page(run, page):
     expect(heading).to_contain_text("Seed: waiting for review")
     page.shot("task-page", focus=[page.page.locator(".task-header"), page.page.get_by_role("heading", name="Description", level=3),
                                         page.page.get_by_text("A task with a description, for the task page.")])
-    run.check("header shows id, title, project and status",
-              all(t in heading.inner_text() for t in ("TASK-5", "Seed: waiting for review", run.slug, "Pending Review")), heading.inner_text())
+    run.check("header shows id, title and status",
+              all(t in heading.inner_text() for t in ("TASK-5", "Seed: waiting for review", "Pending Review")), heading.inner_text())
     run.check("Run section says 'No runs yet.'", page.page.get_by_role("heading", name="Run", level=3).count() == 1
               and page.page.get_by_text("No runs yet.").count() == 1)
     run.check("description text and checkboxes named 'First criterion' and 'Second criterion' come from Backlog",
@@ -297,9 +297,12 @@ def journey_task_page(run, page):
     status, body = run.api(f"/api/projects/{run.slug}/tasks/TASK-5")
     json_dump(run, "task-page-api-task.json", body)
     run.check("API task detail agrees", status == 200 and body["task"]["title"] == "Seed: waiting for review")
-    page.page.get_by_role("link", name=f"Back to the {run.slug} board").click()
+    crumbs = page.page.locator("nav[aria-label=Breadcrumb]")
+    run.check("breadcrumbs read Board, project, task id", all(t in crumbs.inner_text() for t in ("Board", run.slug, "TASK-5")), crumbs.inner_text())
+    run.check("project name is not in the header title", run.slug not in heading.inner_text(), heading.inner_text())
+    crumbs.get_by_role("link", name=run.slug, exact=True).click()
     page.page.locator("section.column").first.wait_for()
-    run.check("back link returns to the project board", page.page.url.rstrip("/").endswith(f"/p/{run.slug}"), page.page.url)
+    run.check("project breadcrumb returns to the project board", page.page.url.rstrip("/").endswith(f"/p/{run.slug}"), page.page.url)
 
 
 def journey_runs(run, page):
