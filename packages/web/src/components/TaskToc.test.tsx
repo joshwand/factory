@@ -79,6 +79,28 @@ describe("TaskToc", () => {
     expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(labels);
   });
 
+  it("keeps the same links and current link when a section's rendered content is replaced", async () => {
+    const { host, content } = mount();
+    const doc = document.createElement("div");
+    doc.className = "evidence-markdown";
+    doc.innerHTML = "<h2>Scorecard</h2><h2>Problems</h2>";
+    const evidence = content.querySelectorAll("section")[1]!;
+    const settle = (): Promise<void> => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    await act(async () => {
+      evidence.append(doc);
+      await settle();
+    });
+    const before = [...host.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+    expect(before.map((b) => b[0])).toEqual(["Run", "Evidence", "Scorecard", "Problems", "Description", "Steps", "Diff"]);
+    const current = host.querySelector('[aria-current="true"]')?.textContent;
+    await act(async () => {
+      doc.innerHTML = "<h2>Scorecard</h2><h2>Problems</h2>";
+      await settle();
+    });
+    expect([...host.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")])).toEqual(before);
+    expect(host.querySelector('[aria-current="true"]')?.textContent).toBe(current);
+  });
+
   it("keeps the clicked link current after the scroll ends until the reader scrolls by hand", () => {
     const tops: Record<string, number> = {};
     const { host } = mount(tops);

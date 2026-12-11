@@ -35,6 +35,16 @@ describe("scanToc", () => {
     expect(ids[0]).toBe("mine");
     expect(new Set(ids).size).toBe(3);
   });
+  it("lists the artifact view's section once although the viewer adds a second heading", () => {
+    const root = page(`<section class="task-section"><h3>Artifact</h3><h3 id="artifact-title">notes/plan.md</h3><pre>text</pre></section>`);
+    expect(scanToc(root).map((e) => [e.label, e.id.startsWith("toc-") || e.id === "artifact-title"])).toEqual([["Artifact", true]]);
+  });
+  it("gives a replaced document the same ids when its headings are rendered again", () => {
+    const root = page(`<section class="task-section"><h3>Evidence</h3><div class="evidence-markdown"><h2>Scorecard</h2><h2>Problems</h2></div></section>`);
+    const first = scanToc(root).map((e) => e.id);
+    root.querySelector(".evidence-markdown")!.innerHTML = "<h2>Scorecard</h2><h2>Problems</h2>";
+    expect(scanToc(root).map((e) => e.id)).toEqual(first);
+  });
   it("is empty for a page without sections", () => {
     expect(scanToc(page("<p>Loading</p>"))).toEqual([]);
   });
