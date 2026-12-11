@@ -73,8 +73,8 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   package.json.
 - `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,
   Doctor, Drive, Evidence, Cleanup, Helpers), `scripts/` (`launch.sh`, `doctor.sh`, `cleanup.sh`,
-  `seed-project.sh`, `seed-agent-task.sh`, `drive.py` Python Playwright journeys, `lib.sh`), and
-  `features/` (README index plus board, task page, runs view, agent question reply, abort, retry and resume,
+  `seed-project.sh` with its `scratch-CLAUDE.md` template, `seed-agent-task.sh` (question, blocked, plain), `drive.py` Python Playwright journeys including plan-to-review, `lib.sh`), and
+  `features/` (README index plus board, task page, runs view, agent question reply, plan approval, abort, retry and resume,
   sign-in persistence). It starts a scratch factoryd with its own FACTORY_HOME, project and port
   under `/tmp/verify-factory` and never touches the user's instance on 4747.
 - `backlog/`: this project's own tasks (Backlog.md).

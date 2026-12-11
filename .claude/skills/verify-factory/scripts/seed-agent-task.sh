@@ -5,11 +5,13 @@ set -euo pipefail
 
 KIND="${1:-}"
 case "$KIND" in
-  question|blocked) ;;
+  question|blocked|plain) ;;
   -h|--help|"")
     cat <<USAGE
-usage: seed-agent-task.sh question|blocked
+usage: seed-agent-task.sh question|blocked|plain
 
+plain     Creates 'Write hello.txt' in Up Next for @factory: write hello.txt containing the word hello. It never asks
+          the operator, so the run goes plan approval, implement, verify, review, awaiting-human. About \$0.1 to \$0.5.
 question  Creates 'Pick the project slogan' in Up Next, assigned to @factory. Its text says the slogan wording is the
           operator's decision and is not written anywhere, so the implement step asks and the run reaches
           awaiting-human. Spends agent money: about \$0.07 to \$0.20 with $VF_AGENT_MODEL (the project caps a run at \$$VF_PER_RUN_USD).
@@ -31,11 +33,18 @@ if [ "$KIND" = blocked ]; then
   sleep 2   # let the watcher reload factory.yml before the task becomes ready
   TITLE="Setup that fails"
   BODY="Any change. The run never reaches the agent because worktree setup fails."
+elif [ "$KIND" = plain ]; then
+  TITLE="Write hello.txt"
+  BODY="Create hello.txt in the repo root containing the single word hello."
 else
   TITLE="Pick the project slogan"
   BODY="Write slogan.txt containing the project slogan. The wording of the slogan is the operator's decision and is not written anywhere in this repo, so ask the operator for it before writing the file."
 fi
-backlog task create "$TITLE" -s "Up Next" -a "@factory" -d "$BODY" >/dev/null
+if [ "$KIND" = plain ]; then
+  backlog task create "$TITLE" -s "Up Next" -a "@factory" -d "$BODY" --ac "hello.txt exists in the repo root" --ac "hello.txt contains the word hello" >/dev/null
+else
+  backlog task create "$TITLE" -s "Up Next" -a "@factory" -d "$BODY" >/dev/null
+fi
 git add -A
 git commit -q -m "verify-factory: seed agent task '$TITLE'"
 echo "created '$TITLE' in Up Next for @factory; factoryd picks it up from the watcher"
