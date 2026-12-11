@@ -26,6 +26,17 @@ import {
  */
 export const LOCK_COLLISION_MESSAGE = "is being modified by another process";
 
+/** Matches the line `backlog task create --plain` prints for the new task: `Task <id> - <title>`. */
+export const CREATED_TASK_LINE = /^Task (\S+) - /m;
+
+export interface NewTaskInput {
+  title: string;
+  description: string;
+  labels?: readonly string[];
+  /** Ids of tasks the new task depends on. */
+  dependsOn?: readonly string[];
+}
+
 export interface RetryPolicy {
   /** Total attempts including the first. */
   maxAttempts: number;
@@ -158,6 +169,26 @@ export class BacklogAdapter {
   async checkItems(taskId: string, items: { ac: readonly number[]; dod: readonly number[] }): Promise<WriteResult> {
     if (items.ac.length === 0 && items.dod.length === 0) return { status: "applied" };
     return this.write({ kind: "check-items", taskId, ac: items.ac, dod: items.dod });
+  }
+
+  /**
+   * Creates a task in the default status, unassigned, and returns its id. It cannot be held for later
+   * because the caller needs the id, so it throws BacklogCheckoutError when the main checkout is off base.
+   */
+  createTask(input: NewTaskInput): Promise<{ id: string }> {
+    return this.withCheckout(async () => {
+      const branch = await this.currentBranch();
+      if (branch !== this.baseBranch) {
+        throw new BacklogCheckoutError(`cannot create a task: ${this.projectPath} is on ${branch}, not ${this.baseBranch}`);
+      }
+      const args = createArgs(input);
+      const result = await this.runWithLockRetry(() => args);
+      const match = CREATED_TASK_LINE.exec(result.stdout);
+      if (!match?.[1]) {
+        throw new BacklogParseError(args, `could not read the new task id from: ${result.stdout.slice(0, 200)}`);
+      }
+      return { id: match[1] };
+    });
   }
 
   /**
@@ -326,6 +357,14 @@ function listFilterArgs(filter: TaskListFilter): string[] {
   if (filter.parent !== undefined) args.push("--parent", filter.parent);
   if (filter.ready) args.push("--ready");
   if (filter.search !== undefined) args.push("--search", filter.search);
+  return args;
+}
+
+/** Arguments of `backlog task create`; `-a ""` keeps the project's default assignee off the new task. */
+function createArgs(input: NewTaskInput): string[] {
+  const args = ["task", "create", input.title, "-d", input.description, "-a", "", "--plain"];
+  if (input.labels && input.labels.length > 0) args.push("-l", input.labels.join(","));
+  if (input.dependsOn && input.dependsOn.length > 0) args.push("--dep", input.dependsOn.join(","));
   return args;
 }
 

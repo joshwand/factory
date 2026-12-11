@@ -21,6 +21,8 @@ const TASK_FILE = "backlog/tasks/task-1.md";
 const ACTOR = "web";
 const TESTS_PASS_ON_MERGED_TREE = "test -f feature.txt && test -f base.txt && echo merged-tree-ok";
 
+const followUpFile = (id: string): string => `backlog/tasks/${id.toLowerCase()}.md`;
+
 interface Item {
   index: number;
   text: string;
@@ -47,6 +49,10 @@ class FileBacklog {
   /** Makes the final summary write fail. */
   failFinalSummary = false;
   finalSummaryCalls = 0;
+  /** Tasks created through createTask, in order. */
+  created: { id: string; title: string; description: string; dependsOn: readonly string[] }[] = [];
+  /** Makes the next createTask calls fail, and how many are left to fail. */
+  failCreates = 0;
 
   constructor(private readonly repo: string) {}
 
@@ -58,6 +64,16 @@ class FileBacklog {
       JSON.stringify({ status: this.status, ac: this.acceptanceCriteria, dod: this.definitionOfDone, summary: this.finalSummary, comments: this.comments }, null, 1),
     );
   }
+  async createTask(input: { title: string; description: string; dependsOn?: readonly string[] }) {
+    if (this.failCreates > 0) {
+      this.failCreates--;
+      throw new Error("backlog create failed");
+    }
+    const id = `TASK-${100 + this.created.length}`;
+    this.created.push({ id, title: input.title, description: input.description, dependsOn: input.dependsOn ?? [] });
+    await writeFile(join(this.repo, followUpFile(id)), JSON.stringify(input));
+    return { id };
+  }
   async getTask(taskId: string) {
     if (!this.readable) throw new Error("task file is missing");
     return {
@@ -67,7 +83,7 @@ class FileBacklog {
       assignees: [],
       labels: [],
       dependencies: [],
-      path: this.taskPath,
+      path: taskId === TASK_ID ? this.taskPath : followUpFile(taskId),
       comments: [],
       acceptanceCriteria: this.acceptanceCriteria,
       definitionOfDone: this.definitionOfDone,
@@ -912,5 +928,105 @@ describe("merge step: the final summary covers every round", () => {
     expect(summary).toContain("Round 2:");
     expect(summary.indexOf("Changed: added feature.txt")).toBeGreaterThan(-1);
     expect(summary.indexOf("Changed: added feature.txt")).toBeLessThan(summary.indexOf("Changed: fixed the review finding"));
+  });
+});
+
+/** Stores the Check after merge lines the evidence step would have stored for the run's current round. */
+function storeLines(run: Run, lines: { requirements: string[]; check: string }[], round: number = run.round): void {
+  store.appendEvent({ projectId: project.id, taskId: TASK_ID, kind: ENGINE_EVENT.checkAfterMerge, payload: { runId: run.id, round, lines } });
+}
+
+describe("merge step: follow-up tasks for Check after merge lines (TASK-82.7)", () => {
+  const LINES = [
+    { requirements: ["AC4 next implement step"], check: "Confirm the next real implement step uses the new prompt" },
+    { requirements: [], check: 'Look at "quoted" text; it\'s fine' },
+  ];
+
+  it("creates one task per line, linked to the run's task, and commits their files with the close commit", async () => {
+    const run = await awaitingRun();
+    storeLines(run, LINES);
+    await approveAndWait(run);
+    const output = mergeOutput(run.id);
+    if (output.status !== "merged") throw new Error("expected merged");
+    expect(backlog.created).toHaveLength(2);
+    expect(backlog.created.map((t) => t.dependsOn)).toEqual([[TASK_ID], [TASK_ID]]);
+    expect(backlog.created[0]!.title).toBe(`Check after merge: ${LINES[0]!.check}`);
+    expect(backlog.created[0]!.description).toContain(LINES[0]!.check);
+    expect(backlog.created[0]!.description).toContain("AC4 next implement step");
+    expect(backlog.created[0]!.description).toContain(`Follow-up of ${TASK_ID}, run ${run.id}`);
+    expect(backlog.created[1]!.description).toContain(LINES[1]!.check);
+    expect(output.closeOutProblems).toBeUndefined();
+    const committed = (await runGit(repo, "show", "--name-only", "--format=", output.closeSha!)).split("\n").sort();
+    expect(committed).toEqual([TASK_FILE, followUpFile("TASK-100"), followUpFile("TASK-101")].sort());
+    expect(await runGit(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("creates no task when the stored lines are empty", async () => {
+    const run = await awaitingRun();
+    storeLines(run, []);
+    await approveAndWait(run);
+    expect(mergeOutput(run.id)).toMatchObject({ status: "merged" });
+    expect(backlog.created).toEqual([]);
+    expect(await runGit(repo, "show", "--name-only", "--format=", "HEAD")).toBe(TASK_FILE);
+  });
+
+  it("creates no task when the evidence stored nothing", async () => {
+    const run = await awaitingRun();
+    await approveAndWait(run);
+    expect(backlog.created).toEqual([]);
+  });
+
+  it("uses only the lines of the run's final round", async () => {
+    const run = await awaitingRun();
+    store.updateRun(run.id, { round: 2 });
+    storeLines(run, [{ requirements: ["old"], check: "stale check" }], 1);
+    storeLines(run, [{ requirements: ["new"], check: "final check" }], 2);
+    await approveAndWait(store.getRun(run.id)!);
+    expect(backlog.created.map((t) => t.title)).toEqual(["Check after merge: final check"]);
+  });
+
+  it("clips a long check in the title and keeps the whole text in the description", async () => {
+    const run = await awaitingRun();
+    const long = "x".repeat(300);
+    storeLines(run, [{ requirements: ["R1"], check: long }]);
+    await approveAndWait(run);
+    expect(backlog.created[0]!.title.length).toBeLessThan(120);
+    expect(backlog.created[0]!.description).toContain(long);
+  });
+
+  it("does not create a task again for a line an earlier attempt already created", async () => {
+    const run = await awaitingRun();
+    storeLines(run, LINES);
+    backlog.failCreates = 0;
+    await backlog.createTask({ title: "first", description: "d" });
+    store.appendEvent({ projectId: project.id, taskId: TASK_ID, kind: ENGINE_EVENT.followUpCreated, payload: { runId: run.id, index: 0, taskId: "TASK-100" } });
+    await approveAndWait(run);
+    expect(backlog.created.map((t) => t.id)).toEqual(["TASK-100", "TASK-101"]);
+    expect(backlog.created[1]!.description).toContain(LINES[1]!.check);
+  });
+
+  it("still finishes the run done when a create fails, and lists the failure", async () => {
+    const run = await awaitingRun();
+    storeLines(run, LINES);
+    backlog.failCreates = 1;
+    const finished = await approveAndWait(run);
+    expect(finished.state).toBe(RUN_STATE.done);
+    const output = mergeOutput(run.id);
+    if (output.status !== "merged") throw new Error("expected merged");
+    expect(output.closeOutProblems?.join("\n")).toContain(`creating a follow-up task for "${LINES[0]!.check}": backlog create failed`);
+    expect(backlog.created).toHaveLength(1);
+    expect(await runGit(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("creates nothing when the merge is refused, and one set after the merge that follows", async () => {
+    const run = await awaitingRun();
+    storeLines(run, LINES);
+    await runGit(repo, "checkout", "-q", "-b", "elsewhere");
+    await approveAndWait(run);
+    expect(refusal(run.id).reason).toBeDefined();
+    expect(backlog.created).toEqual([]);
+    await runGit(repo, "checkout", "-q", "main");
+    await approveAndWait(store.getRun(run.id)!);
+    expect(backlog.created).toHaveLength(2);
   });
 });

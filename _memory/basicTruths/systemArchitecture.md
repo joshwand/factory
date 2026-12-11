@@ -121,7 +121,12 @@ close-out ticks criteria whose stored evidence result is `pass` and whose text s
 summary as step output), sets the task done, commits the task file alone (`commitPaths`, message
 `Close TASK-N`), removes the worktree and branch and marks the run `done`. Events `run.merged`,
 `run.closeWritten` and `run.closed`, plus `findMergeCommit` and an ancestor check, keep a restart
-from merging or closing twice. Close-out problems after the merge do not block the run; they go in
+from merging or closing twice. The evidence step stores the round's Check after merge lines as a
+`run.checkAfterMerge` event (empty list when none); the close-out then creates one follow-up task per
+line of the final round (`BacklogAdapter.createTask`, title `Check after merge: ...`, unassigned, To Do,
+linked to the run's task by `--dep`, never `--parent`), guarded by one `run.followUpCreated` event per
+line, and commits the new task files in the same `Close TASK-N` commit. Create failures go in the
+close-out problems. Close-out problems after the merge do not block the run; they go in
 the run outcome. `POST /api/runs/:id/approve` calls it with actor `web`, or `cli` from an optional body `{"actor"}`
 (only `web` and `cli` are accepted); the open-question refusal uses `hasReplyableQuestion`, the same
 rule as the run summary's `openQuestion`; run detail has `merge`

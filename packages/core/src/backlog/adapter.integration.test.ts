@@ -71,6 +71,17 @@ describe("backlog adapter against the real CLI", () => {
     expect(task.path).toContain("Read-me");
   });
 
+  it("creates an unassigned task that depends on another, with the description and special characters intact", async () => {
+    const adapter = newAdapter();
+    const parent = await createTask("Parent of a follow-up");
+    const title = `Check after merge: it's "quoted" & $HOME`;
+    const { id } = await adapter.createTask({ title, description: "first line\nsecond line", dependsOn: [parent] });
+    const task = await adapter.getTask(id);
+    expect(task).toMatchObject({ id, title, status: "To Do", assignees: [], dependencies: [parent] });
+    expect(task.description).toContain("second line");
+    expect((await adapter.getTask(parent)).dependencies).toEqual([]);
+  });
+
   it("applies each write kind", async () => {
     const adapter = newAdapter();
     const id = await createTask("Write me");

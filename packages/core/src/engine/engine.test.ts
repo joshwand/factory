@@ -11,6 +11,7 @@ import { FACTORY_ABORTED_SUBTYPE, type SDKMessage, type SessionResult, type Sess
 import { Store, type Project, type Run } from "../store/index.js";
 import { commitDriveGuidance, gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import {
+  ENGINE_EVENT,
   INTERRUPTED_NOTE,
   MAX_STEP_ATTEMPTS,
   OPERATOR_QUESTION_RECORDED_TEXT,
@@ -138,6 +139,7 @@ class FakeRunner implements SessionRunner {
 }
 
 class FakeBacklog implements EngineBacklog {
+  async createTask(): Promise<{ id: string }> { throw new Error("createTask is not expected in this test"); }
   statuses: Array<{ taskId: string; status: string }> = [];
   comments: Array<{ taskId: string; text: string; author: string }> = [];
   failComment = false;
@@ -1573,6 +1575,36 @@ describe("evidence step", () => {
       await engine(new FakeRunner(sessionWith(report))).processNext();
       expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")).toMatchObject({ result: "pass" });
     });
+  });
+
+  const storedLines = (runId: number) => {
+    const run = store.getRun(runId)!;
+    return store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId })
+      .filter((e) => e.kind === ENGINE_EVENT.checkAfterMerge && (e.payload as { runId?: number }).runId === runId)
+      .map((e) => e.payload as { round: number; lines: { requirements: string[]; check: string }[] });
+  };
+
+  it("stores the Check after merge lines of a requirement flagged for after merge", async () => {
+    const run = queue("TASK-LATER");
+    const report = reportWith({
+      criteria: [
+        { kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["tests/out.log"], note: "ran", checkAfterMerge: "see the next real implement step" },
+        { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: ["docs.txt"], note: "docs read" },
+      ],
+    });
+    await engine(new FakeRunner(sessionWith(report))).processNext();
+    const stored = storedLines(run.id);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.lines).toHaveLength(1);
+    expect(stored[0]!.lines[0]!.check).toBe("see the next real implement step");
+    expect(stored[0]!.lines[0]!.requirements).toHaveLength(1);
+  });
+
+  it("stores an empty list of Check after merge lines when nothing is flagged", async () => {
+    const run = queue("TASK-NOLATER");
+    await engine(new FakeRunner(sessionWith(reportWith()))).processNext();
+    expect(storedLines(run.id).map((e) => e.lines)).toEqual([[]]);
   });
 
   it("writes the walkthrough and the agent's decisions into evidence.md, showing a missing frame as Not observed", async () => {
