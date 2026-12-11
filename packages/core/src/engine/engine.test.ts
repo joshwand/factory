@@ -163,12 +163,15 @@ class FakeBacklog implements EngineBacklog {
   criteriaEdits: Array<{ taskId: string; remove: unknown[]; amend: unknown[]; add: string[] }> = [];
   /** When set, editCriteria rejects with this message. */
   failEditCriteria: string | undefined;
+  /** When set, editCriteria holds the write the way the adapter does while the main checkout is off its base branch. */
+  holdEditCriteria: string | undefined;
   /** Applies the edit to `acceptanceCriteria` the way the real adapter does: stale changes are skipped and the list keeps its order. */
   async editCriteria(
     taskId: string,
     changes: { remove: readonly { number: number; text: string }[]; amend: readonly { number: number; text: string; newText: string }[]; add: readonly string[] },
   ) {
     if (this.failEditCriteria) throw new Error(this.failEditCriteria);
+    if (this.holdEditCriteria) return { status: "held", held: {} as never, branch: this.holdEditCriteria } as const;
     const args = criteriaEditArgs({ kind: "edit-criteria", taskId, ...changes }, numberItems("ac", this.acceptanceCriteria));
     if (args.length === 0) return { status: "applied" } as const;
     this.criteriaEdits.push({ taskId, remove: [...changes.remove], amend: [...changes.amend], add: [...changes.add] });
@@ -4929,9 +4932,9 @@ describe("approvePlan", () => {
       expect(stored.criteriaChanges).toEqual(proposal);
       expect(stored.criteriaRejected).toEqual([]);
       await eng.approvePlan(run.id, "cli");
-      expect(backlog.comments[0]!.text).toContain("acceptance criteria added:\n- It reports errors");
-      expect(backlog.comments[0]!.text).toContain("acceptance criteria amended:\n- 2. It is fast -> It starts in under a second");
-      expect(backlog.comments[0]!.text).toContain("acceptance criteria removed:\n- 1. It works");
+      expect(backlog.comments[0]!.text).toContain("acceptance criteria proposed to add:\n- It reports errors");
+      expect(backlog.comments[0]!.text).toContain("acceptance criteria proposed to amend:\n- 2. It is fast -> It starts in under a second");
+      expect(backlog.comments[0]!.text).toContain("acceptance criteria proposed to remove:\n- 1. It works");
       await eng.stop();
     });
 
@@ -5003,6 +5006,23 @@ describe("approvePlan", () => {
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(logs.some((m) => m.includes("could not apply the approved acceptance criteria changes") && m.includes("backlog is unavailable"))).toBe(true);
       expect(backlog.criteriaEdits).toEqual([]);
+    });
+
+    it("blocks the run when the write is held because the main checkout is off its base branch, and applies it once after resume", async () => {
+      const { run, eng, runner } = await parked("TASK-C9", withCriteria());
+      backlog.holdEditCriteria = "feature-x";
+      await eng.approvePlan(run.id, "cli");
+      const blocked = await eng.processNext();
+      expect(blocked!.state).toBe(RUN_STATE.blocked);
+      expect(runner.inputs).toHaveLength(0);
+      expect(backlog.comments.some((c) => c.text.includes("blocked: claim") && c.text.includes("main checkout is on feature-x"))).toBe(true);
+      expect(texts()).toEqual(["It works", "It is fast", "It is documented"]);
+      backlog.holdEditCriteria = undefined;
+      await eng.resumeRun(run.id, "web");
+      const finished = await eng.processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(backlog.criteriaEdits).toHaveLength(1);
+      expect(texts()).toEqual(["It starts in under a second", "It is documented", "It reports errors"]);
     });
 
     it("shows a sent-back plan its previous proposal", async () => {

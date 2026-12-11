@@ -89,6 +89,7 @@ import {
   planAbortedComment,
   planApprovedComment,
   criteriaNotAppliedComment,
+  CRITERIA_BLOCK,
   type ApprovePlanErrorCode,
   AGENT_STEP_ROLES,
   LIMIT_EXIT_NAMES,
@@ -1177,7 +1178,8 @@ export class RunEngine {
    * base branch, so the criteria are the task's definition for every later step and for the run branch's next sync. The proposal is
    * checked against the task's current criteria first (read from the main checkout, so operator edits made since the plan are kept);
    * a change that no longer fits is left out and the task gets a comment saying so. Applying it again after a crash changes
-   * nothing. A failure is logged and does not block the run, as for the plan text.
+   * nothing. An error is logged and does not block the run, as for the plan text; a write the adapter holds (main checkout off its base branch) blocks it,
+   * because the criteria would still be the old ones and the item numbers checked at close would not match.
    */
   private async writeApprovedCriteria(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
@@ -1187,12 +1189,14 @@ export class RunEngine {
     try {
       const task = await ctx.backlog.getTask(run.taskId);
       const resolved = resolveCriteriaChanges(plan.data.criteriaChanges, numberItems("ac", task.acceptanceCriteria));
-      await ctx.backlog.editCriteria(run.taskId, { remove: resolved.remove, amend: resolved.amend, add: resolved.add });
+      const written = await ctx.backlog.editCriteria(run.taskId, { remove: resolved.remove, amend: resolved.amend, add: resolved.add });
+      if (written.status === "held") throw new BlockRun(CRITERIA_BLOCK.held(written.branch));
       if (resolved.rejected.length > 0) {
         this.options.log?.(`criteria changes of run ${runId} left out on ${run.taskId}: ${resolved.rejected.map((r) => `${r.number} (${r.reason})`).join("; ")}`);
         await ctx.backlog.addComment(run.taskId, criteriaNotAppliedComment(runId, resolved.rejected), COMMENT_AUTHOR);
       }
     } catch (err) {
+      if (err instanceof BlockRun) throw err;
       this.options.log?.(`could not apply the approved acceptance criteria changes to ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
   }

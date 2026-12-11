@@ -281,6 +281,18 @@ describe("editCriteria", () => {
     ]);
   });
 
+  it("drops a held write whose task cannot be read so the writes behind it still apply", async () => {
+    const missing: ExecResult = { exitCode: 1, stdout: "", stderr: "Task not found" };
+    const held = scriptedPlan([], [], offBase);
+    await held.adapter.editCriteria("TASK-1", { ...none, add: ["d"] });
+    await held.adapter.setStatus("TASK-1", "Done");
+    const back = scriptedPlan([missing], []);
+    for (const entry of await held.queue.list()) await back.queue.enqueue(entry.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect(back.dropped).toHaveLength(1);
+    expect(edits(back.calls)).toEqual([["task", "edit", "TASK-1", "--status", "Done"]]);
+  });
+
   describe("commit on the base branch", () => {
     /** A fake where `git diff --cached --quiet` reports a difference (exit 1) unless `clean` is set. */
     function withGit(views: ExecResult[], clean: boolean, failCommit = false) {

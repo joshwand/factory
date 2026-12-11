@@ -324,7 +324,10 @@ implements. Runs claimed before the plan step existed continue without a plan or
   that no longer fits at approval is left out and the task gets a comment. The edit re-reads the task inside each attempt and the
   commit step also runs when the edit has nothing left to change, so a replay after a crash or a held write adds no duplicate,
   changes nothing that changed meanwhile and finishes the commit. A failed write is logged and does not block the run, the
-  same as the plan text. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step.
+  same as the plan text (the operator asked for this in review); a write held because the main checkout is off its base
+  branch blocks the run at claim, since the criteria would still be the old ones, and resuming applies it. A held edit whose
+  task cannot be read is dropped on replay, as for the plan text. A criterion is matched by number and text, so with two
+  criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step.
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base

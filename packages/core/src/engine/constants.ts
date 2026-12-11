@@ -177,6 +177,12 @@ export const PLAN_BLOCK = {
   noPlan: (detail?: string): string => `the plan session did not return a valid plan${detail ? ` (${detail})` : ""}`,
 } as const;
 
+/** Why the claim step blocked the run on the approved acceptance criteria changes. */
+export const CRITERIA_BLOCK = {
+  held: (branch: string): string =>
+    `the approved acceptance criteria changes are held because the main checkout is on ${branch}, not its base branch; put it back on the base branch and resume the run`,
+} as const;
+
 /** Why RunEngine.approvePlan refused. */
 export const APPROVE_PLAN_ERROR_CODE = {
   notFound: "not-found",
@@ -222,9 +228,9 @@ export const planApprovedComment = (
     `plan: approved by ${actor}`,
     ...(missingContext.length > 0 ? ["missing context paths:", ...missingContext.map((p) => `- ${p}`)] : []),
     ...(rejectedContext.length > 0 ? ["rejected context paths:", ...rejectedContext.map((r) => `- ${r.path} (${r.reason})`)] : []),
-    ...(criteriaChanges && criteriaChanges.add.length > 0 ? ["acceptance criteria added:", ...criteriaChanges.add.map((a) => `- ${a}`)] : []),
-    ...(criteriaChanges?.amend && criteriaChanges.amend.length > 0 ? ["acceptance criteria amended:", ...criteriaChanges.amend.map((a) => `- ${a.number}. ${a.text} -> ${a.newText}`)] : []),
-    ...(criteriaChanges && criteriaChanges.remove.length > 0 ? ["acceptance criteria removed:", ...criteriaChanges.remove.map((r) => `- ${r.number}. ${r.text}`)] : []),
+    ...(criteriaChanges && criteriaChanges.add.length > 0 ? ["acceptance criteria proposed to add:", ...criteriaChanges.add.map((a) => `- ${a}`)] : []),
+    ...(criteriaChanges?.amend && criteriaChanges.amend.length > 0 ? ["acceptance criteria proposed to amend:", ...criteriaChanges.amend.map((a) => `- ${a.number}. ${a.text} -> ${a.newText}`)] : []),
+    ...(criteriaChanges && criteriaChanges.remove.length > 0 ? ["acceptance criteria proposed to remove:", ...criteriaChanges.remove.map((r) => `- ${r.number}. ${r.text}`)] : []),
   ].join("\n");
 
 /** Comment on the task listing proposed criteria changes that were left out at approval because the task's criteria no longer match. */

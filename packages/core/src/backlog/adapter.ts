@@ -289,7 +289,7 @@ export class BacklogAdapter {
   }
 
   /**
-   * Replays one held write. A merge-plan write whose task cannot be read (missing, archived, or a
+   * Replays one held write. A merge-plan or edit-criteria write whose task cannot be read (missing, archived, or a
    * view that fails validation) is logged and dropped so it cannot block the writes behind it.
    */
   private async applyHeld(op: WriteOp): Promise<void> {
@@ -301,6 +301,16 @@ export class BacklogAdapter {
     }
   }
 
+  /** Reads the task a read-modify-write op works on; a task that cannot be read (missing, archived, invalid view) throws PlanTaskUnreadableError. */
+  private async readTaskForWrite(taskId: string): Promise<TaskDetail> {
+    try {
+      return await this.readTask(taskId);
+    } catch (error) {
+      if (error instanceof BacklogCommandError || error instanceof BacklogParseError) throw new PlanTaskUnreadableError(error.message);
+      throw error;
+    }
+  }
+
   /**
    * Applies one write; the caller holds the checkout mutex. A merge-plan op reads the task's
    * current plan, merges and writes inside every attempt, so a retry after a lock collision does
@@ -309,15 +319,7 @@ export class BacklogAdapter {
   private async applyWrite(op: WriteOp): Promise<void> {
     if (op.kind === "merge-plan") {
       await this.runWithLockRetry(async () => {
-        let current: TaskDetail;
-        try {
-          current = await this.readTask(op.taskId);
-        } catch (error) {
-          if (error instanceof BacklogCommandError || error instanceof BacklogParseError) {
-            throw new PlanTaskUnreadableError(error.message);
-          }
-          throw error;
-        }
+        const current = await this.readTaskForWrite(op.taskId);
         const text = mergeRunPlan(current.implementationPlan, op.runId, op.text);
         return editArgs({ kind: "set-plan", taskId: op.taskId, text });
       });
@@ -326,7 +328,7 @@ export class BacklogAdapter {
     if (op.kind === "edit-criteria") {
       let taskPath: string | null | undefined;
       await this.runWithLockRetry(async () => {
-        const current = await this.readTask(op.taskId);
+        const current = await this.readTaskForWrite(op.taskId);
         taskPath = current.path;
         return criteriaEditArgs(op, numberItems("ac", current.acceptanceCriteria));
       });
@@ -389,7 +391,7 @@ export class BacklogAdapter {
   }
 }
 
-/** A merge-plan write found that its task could not be read. */
+/** A merge-plan or edit-criteria write found that its task could not be read. */
 class PlanTaskUnreadableError extends Error {
   constructor(message: string) {
     super(message);
@@ -429,7 +431,8 @@ function createArgs(input: NewTaskInput): string[] {
 /**
  * The `backlog task edit` arguments for an edit-criteria write against the task's current criteria, or an empty list when
  * nothing is left to do. A removal or amendment stays only when the criterion with that number still has that text; an
- * addition stays only when no remaining criterion has that text. The result replaces the whole list, in the original
+ * addition stays only when no remaining criterion has that text. A criterion is matched by number and text, so when two
+ * criteria have the same text a replay of a removal can match the second one after the first is gone. The result replaces the whole list, in the original
  * order with amended items in place and additions last; Backlog keeps the checks of items whose text is unchanged.
  */
 export function criteriaEditArgs(op: Extract<WriteOp, { kind: "edit-criteria" }>, current: readonly NumberedItem[]): string[] {
