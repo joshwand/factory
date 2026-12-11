@@ -11,6 +11,10 @@ describe("renderPlanHtml", () => {
     expect(renderPlanHtml("just some words").trim()).toBe("<p>just some words</p>");
   });
 
+  it("turns single newlines into line breaks", () => {
+    expect(renderPlanHtml("line one\nline two")).toContain("line one<br>line two");
+  });
+
   it("shows raw HTML as text", () => {
     const html = renderPlanHtml("use <b>a.ts</b> here");
     expect(html).toContain("&lt;b&gt;a.ts&lt;/b&gt;");

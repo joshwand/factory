@@ -14,6 +14,7 @@ function escapeHtml(text: string): string {
 /** A separate parser so the global `marked` used for evidence keeps its own settings. Raw HTML in the source is shown as text. */
 const planMarked = new Marked({
   gfm: true,
+  breaks: true,
   async: false,
   renderer: {
     html: ({ text }) => escapeHtml(text),
