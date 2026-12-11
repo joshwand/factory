@@ -60,7 +60,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   `src/lib/` holds the data logic (API client, route parsing, SSE state reducer,
   run classification, warnings, formatting) with unit tests in `lib.test.ts` and
   test-only fixtures; `lib/evidence.ts` (evidence markdown rendering and link
-  rewriting) and `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
+  rewriting) and `lib/assignee.ts` (the `@factory` assignee check behind the card and header chip) with `assignee.test.ts`, `lib/diff.ts` (unified diff parsing) with `evidence.test.ts` and
   `diff.test.ts`; `lib/useRoute.tsx` (router hook and links) with
   `useRoute.test.tsx`; `src/components/` the views, including the task page
   (`TaskPage.tsx`, `TaskParts.tsx`, `BlockedActions.tsx` (block reason, Abort, Retry and Resume with limit fields), `ApproveActions.tsx` (Approve with confirm, merging state, merge outcome), `PlanReview.tsx` (plan view and Approve plan, Send back or Abort for an awaiting-plan run), `ReviewActions.tsx` (Send back with a comment box and Abort with confirm; `SendBackBox` is shared with `PlanActions`), `NeedsYou.tsx` (the board strip, with the inline reply), `EvidencePanel.tsx`, `ArtifactViewer.tsx`,
@@ -73,8 +73,8 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   package.json.
 - `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,
   Doctor, Drive, Evidence, Cleanup, Helpers), `scripts/` (`launch.sh`, `doctor.sh`, `cleanup.sh`,
-  `seed-project.sh`, `seed-agent-task.sh`, `drive.py` Python Playwright journeys, `lib.sh`), and
-  `features/` (README index plus board, task page, runs view, agent question reply, abort, retry and resume,
+  `seed-project.sh` with its `scratch-CLAUDE.md` template, `seed-agent-task.sh` (question, blocked, plain), `drive.py` Python Playwright journeys including plan-to-review, `lib.sh`), and
+  `features/` (README index plus board, task page, runs view, agent question reply, plan approval, abort, retry and resume,
   sign-in persistence). It starts a scratch factoryd with its own FACTORY_HOME, project and port
   under `/tmp/verify-factory` and never touches the user's instance on 4747.
 - `backlog/`: this project's own tasks (Backlog.md).

@@ -4,6 +4,7 @@ import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, QuestionRecord, ResumeRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
 import { isActive, stateLabel } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
+import { FACTORY_ASSIGNEE } from "../lib/assignee.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
 
 export const NO_RUNS_MESSAGE = "No runs yet.";
@@ -31,6 +32,11 @@ export const runNumberLabel = (runNumber: number, runId: number): string => `#${
 type TaskRoute = Extract<Route, { page: "task" }>;
 
 /** The URL target for a run of this task; the latest run needs no `run` parameter. */
+/** Chip marking a task assigned to @factory; shared by the board card and the task page header. */
+export function FactoryChip() {
+  return <span className="chip chip-factory" title={`Assigned to ${FACTORY_ASSIGNEE}`}>{FACTORY_ASSIGNEE}</span>;
+}
+
 export function runRoute(base: TaskRoute, runId: number | undefined): TaskRoute {
   const { run: _run, artifact: _artifact, ...rest } = base;
   return runId === undefined ? rest : { ...rest, run: runId };
