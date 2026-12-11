@@ -59,7 +59,19 @@ expect_eq "$PARALLEL_PICKS parallel picks return $PARALLEL_PICKS ports" "$(echo 
 expect_eq "parallel picks are distinct" "$(echo "$PORTS" | sort -u | wc -l | tr -d ' ')" "$PARALLEL_PICKS"
 BAD="$(echo "$PORTS" | awk '$1==4747 || $1<4800 || $1>4999')"
 expect_eq "picked ports are in 4800-4999 and not 4747" "$BAD" ""
-[ ! -d "$VERIFY_FACTORY_BASE/locks/launch.lock" ] && ok "launch lock released" || bad "launch lock left behind"
+[ ! -e "$VERIFY_FACTORY_BASE/locks/launch.lock" ] && [ ! -L "$VERIFY_FACTORY_BASE/locks/launch.lock" ] && ok "launch lock released" || bad "launch lock left behind"
+
+# A lock left by a SIGKILLed holder is broken; a lock held by a live process is respected.
+LOCK="$VERIFY_FACTORY_BASE/locks/launch.lock"
+bash -c ". \"$HERE/lib.sh\"; vf_lock_launch; exec sleep 60" & HOLDER=$!
+sleep 1
+expect_eq "lock names its holder's pid" "$(readlink "$LOCK")" "$HOLDER"
+bash -c ". \"$HERE/lib.sh\"; VF_LOCK_TIMEOUT_S=2; vf_lock_launch" >/dev/null 2>&1 && bad "live holder's lock was taken" || ok "lock held by a live process is not broken"
+kill -9 "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
+[ -L "$LOCK" ] && ok "SIGKILL left the lock behind" || bad "expected a leftover lock"
+bash -c ". \"$HERE/lib.sh\"; VF_LOCK_TIMEOUT_S=5; vf_lock_launch; echo got" 2>"$TMP/stale.err" | grep -q got && ok "stale lock from a killed holder is broken and re-taken" || bad "stale lock not recovered"
+grep -q "stale launch lock" "$TMP/stale.err" && ok "stale lock removal is reported" || bad "no stale lock message"
+[ ! -L "$LOCK" ] && ok "lock released after recovery" || bad "lock left after recovery"
 
 [ "$FAILS" -eq 0 ] && { echo "all passed"; exit 0; }
 echo "$FAILS failed"; exit 1

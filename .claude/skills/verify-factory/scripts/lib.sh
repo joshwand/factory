@@ -36,7 +36,7 @@ vf_checkout_key() {
   echo "$name-$sum"
 }
 VF_STATE_FILE="${VERIFY_FACTORY_STATE:-$VF_BASE/$VF_STATE_DIR_NAME/$(vf_checkout_key).env}"
-VF_LOCK_DIR="$VF_BASE/$VF_LOCK_DIR_NAME/launch.lock"
+VF_LOCK_FILE="$VF_BASE/$VF_LOCK_DIR_NAME/launch.lock"   # symlink to the holder's pid
 VF_WEB_DIST="${VERIFY_FACTORY_WEB_DIST:-$VF_REPO/packages/web/dist/index.html}"   # override only to test doctor
 
 # Node is managed by asdf and its shims are not always on PATH.
@@ -74,19 +74,45 @@ vf_recorded_ports() {
   done
 }
 
-# Takes the launch lock (atomic mkdir, bounded wait) and releases it on exit. Call once per launch.
+# Takes the launch lock and releases it on exit. Call once per launch.
+# The lock is a symlink whose target is the holder's pid, so creating it records the owner in one atomic step.
+# A lock whose holder is dead (killed without running its EXIT trap) is stale and is broken automatically.
 vf_lock_launch() {
-  mkdir -p "$(dirname "$VF_LOCK_DIR")"
-  local deadline=$(( $(date +%s) + VF_LOCK_TIMEOUT_S ))
-  until mkdir "$VF_LOCK_DIR" 2>/dev/null; do
-    [ "$(date +%s)" -lt "$deadline" ] || vf_die "could not take launch lock $VF_LOCK_DIR within ${VF_LOCK_TIMEOUT_S}s; remove it if no launch is running"
+  mkdir -p "$(dirname "$VF_LOCK_FILE")"
+  local deadline=$(( $(date +%s) + VF_LOCK_TIMEOUT_S )) holder
+  until ln -s "$$" "$VF_LOCK_FILE" 2>/dev/null; do
+    holder="$(readlink "$VF_LOCK_FILE" 2>/dev/null || true)"
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      vf_break_stale_lock "$holder"
+      continue
+    fi
+    [ "$(date +%s)" -lt "$deadline" ] || vf_die "launch lock $VF_LOCK_FILE is held by running pid ${holder:-unknown} and did not clear within ${VF_LOCK_TIMEOUT_S}s"
     sleep 0.2
   done
   VF_LOCK_HELD=1
   trap vf_unlock_launch EXIT
 }
+
+# Removes the lock held by dead pid $1. The lock is first renamed to a name only this process uses, so of several
+# waiters only one removes it; if the renamed lock turns out to name a different pid it is put back.
+vf_break_stale_lock() {
+  local tmp="$VF_LOCK_FILE.stale.$$" moved
+  mv "$VF_LOCK_FILE" "$tmp" 2>/dev/null || return 0
+  moved="$(readlink "$tmp" 2>/dev/null || true)"
+  if [ "$moved" = "$1" ]; then
+    echo "verify-factory: removed stale launch lock held by dead pid $1" >&2
+    rm -f "$tmp"
+  else
+    ln -s "$moved" "$VF_LOCK_FILE" 2>/dev/null || true
+    rm -f "$tmp"
+  fi
+}
+
 vf_unlock_launch() {
-  if [ "${VF_LOCK_HELD:-}" = 1 ]; then rmdir "$VF_LOCK_DIR" 2>/dev/null || true; VF_LOCK_HELD=""; fi
+  if [ "${VF_LOCK_HELD:-}" = 1 ]; then
+    [ "$(readlink "$VF_LOCK_FILE" 2>/dev/null)" != "$$" ] || rm -f "$VF_LOCK_FILE"
+    VF_LOCK_HELD=""
+  fi
 }
 
 # Picks a free port in the scratch range that no other recorded run uses.
