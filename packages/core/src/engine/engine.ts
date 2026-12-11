@@ -1084,6 +1084,16 @@ export class RunEngine {
     }
   }
 
+  /** Moves a task waiting for review back to the active status when a fix step begins; any other status is left alone and failures are logged. */
+  private async reactivateForFix(taskId: string, ctx: EngineProject): Promise<void> {
+    try {
+      const { statusMap } = ctx.config;
+      if ((await ctx.backlog.getTask(taskId)).status === statusMap.review) await ctx.backlog.setStatus(taskId, statusMap.active);
+    } catch (err) {
+      this.options.log?.(`could not move ${taskId} back to the active status for the fix step: ${describe(err)}`);
+    }
+  }
+
   /**
    * Writes the approved plan into the task's Implementation Plan in the run's own marked section. Rewriting it after
    * a crash replaces that section. A write the backlog adapter holds (main checkout off base) is replayed with its other held writes.
@@ -1187,6 +1197,7 @@ export class RunEngine {
    */
   private async fix(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
+    await this.reactivateForFix(store.getRun(runId)!.taskId, ctx);
     return this.runAskableStep<FixSummary>(runId, ctx, {
       role: STEP_ROLE.fix,
       runState: RUN_STATE.fix,
