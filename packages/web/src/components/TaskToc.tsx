@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import type { MouseEvent } from "react";
-import type { TocEntry } from "../lib/toc.js";
+import type { MouseEvent, RefObject } from "react";
+import { scanToc, type TocEntry } from "../lib/toc.js";
 
 export const TOC_LABEL = "On this page";
 export const TOC_NAV_LABEL = "Page sections";
@@ -10,6 +10,10 @@ const ACTIVE_LINE_FRACTION = 0.25;
 /** Events that show the reader is scrolling by hand, which ends the pin on the link they clicked. */
 const USER_SCROLL_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
+function tocKey(entries: TocEntry[]): string {
+  return entries.map((e) => `${e.depth}:${e.id}:${e.label}`).join("|");
+}
+
 /** The id of the last section whose top is above the active line, or the first one when none is. */
 export function activeSectionId(tops: { id: string; top: number }[], line: number): string | undefined {
   let active = tops[0]?.id;
@@ -18,11 +22,32 @@ export function activeSectionId(tops: { id: string; top: number }[], line: numbe
 }
 
 /** Jump links to the sections of the task page; the link of the section near the top of the window is marked current. */
-export function TaskToc({ entries }: { entries: TocEntry[] }) {
-  const [active, setActive] = useState<string | undefined>(entries[0]?.id);
+export function TaskToc({ contentRef }: { contentRef: RefObject<HTMLElement | null> }) {
+  const [entries, setEntries] = useState<TocEntry[]>([]);
+  const [active, setActive] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    let pending = 0;
+    const rescan = (): void => {
+      pending = 0;
+      const next = scanToc(content);
+      setEntries((previous) => (tocKey(previous) === tocKey(next) ? previous : next));
+    };
+    rescan();
+    // Sections load and change after the first render, so the list follows the content.
+    const observer = new MutationObserver(() => {
+      if (pending === 0) pending = window.requestAnimationFrame(rescan);
+    });
+    observer.observe(content, { childList: true, subtree: true, characterData: true });
+    return () => {
+      observer.disconnect();
+      window.cancelAnimationFrame(pending);
+    };
+  }, [contentRef]);
   /** The id of the link the reader clicked; it stays current until the reader scrolls by hand. */
   const pinnedRef = useRef<string | undefined>(undefined);
-  const key = entries.map((e) => e.id).join("|");
+  const key = tocKey(entries);
   useEffect(() => {
     const update = (): void => {
       if (pinnedRef.current !== undefined && entries.some((e) => e.id === pinnedRef.current)) return;
@@ -62,7 +87,7 @@ export function TaskToc({ entries }: { entries: TocEntry[] }) {
       <p className="task-toc-label">{TOC_LABEL}</p>
       <ul>
         {entries.map((e) => (
-          <li key={e.id}>
+          <li key={e.id} className={e.depth > 0 ? "toc-sub" : undefined}>
             <a href={`#${e.id}`} className={e.id === active ? "active" : undefined} aria-current={e.id === active ? "true" : undefined} onClick={(event) => onClick(event, e.id)}>
               {e.label}
             </a>

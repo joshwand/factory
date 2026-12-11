@@ -1,34 +1,41 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { buildToc, sectionId, type TocInput } from "./toc.js";
+import { scanToc, slugify } from "./toc.js";
 
-const base: TocInput = { planHeading: null, openQuestionCount: 0, hasRun: false, isArtifact: false, hasSubtasksSection: false, detail: "detail", hasReferences: false, hasClosedQuestions: false };
-const labels = (over: Partial<TocInput>): string[] => buildToc({ ...base, ...over }).map((e) => e.label);
+function page(html: string): HTMLElement {
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  return root;
+}
 
-describe("sectionId", () => {
-  it("makes a lowercase dashed id", () => {
-    expect(sectionId("Definition of done")).toBe("section-definition-of-done");
-    expect(sectionId("Plan to approve")).toBe("section-plan-to-approve");
+describe("slugify", () => {
+  it("makes a lowercase dashed slug", () => {
+    expect(slugify("Definition of done!")).toBe("definition-of-done");
   });
 });
 
-describe("buildToc", () => {
-  it("lists only the task sections when there is no run", () => {
-    expect(labels({})).toEqual(["Run", "Description", "Acceptance criteria", "Definition of done"]);
+describe("scanToc", () => {
+  it("lists the first heading of each section in page order and gives it an id", () => {
+    const root = page(`<section class="task-section"><h3>Run</h3></section><section class="task-section"><h3>Description</h3><h3>Other</h3></section>`);
+    const entries = scanToc(root);
+    expect(entries.map((e) => e.label)).toEqual(["Run", "Description"]);
+    expect(entries.map((e) => root.querySelector(`#${e.id}`)?.textContent)).toEqual(["Run", "Description"]);
   });
-  it("lists every section of a run in page order", () => {
-    expect(labels({ hasRun: true, planHeading: "Plan to approve", openQuestionCount: 2, hasSubtasksSection: true, hasReferences: true, hasClosedQuestions: true })).toEqual([
-      "Run", "Plan to approve", "Questions from the agent", "Evidence", "Subtasks", "Description", "Acceptance criteria", "Definition of done", "References", "Steps", "Questions", "Decisions", "Diff",
-    ]);
+  it("skips sections without a heading and nests rendered-document headings under their section", () => {
+    const root = page(`<section class="task-section"></section><section class="task-section"><h3>Evidence</h3><div class="evidence-markdown"><h2>Scorecard</h2><h3>Detail</h3><h2>Problems</h2></div></section>`);
+    expect(scanToc(root).map((e) => [e.label, e.depth])).toEqual([["Evidence", 0], ["Scorecard", 1], ["Problems", 1]]);
   });
-  it("words the open-questions entry by count and omits it when none are open", () => {
-    expect(labels({ openQuestionCount: 1 })).toContain("Question from the agent");
-    expect(labels({ openQuestionCount: 0 })).not.toContain("Question from the agent");
+  it("uses the shallowest heading level of a rendered document", () => {
+    const root = page(`<section class="task-section"><h3>Evidence</h3><div class="evidence-markdown"><h1>Page title</h1><h2>Sub</h2></div></section>`);
+    expect(scanToc(root).map((e) => e.label)).toEqual(["Evidence", "Page title"]);
   });
-  it("names the artifact view's section Artifact", () => {
-    expect(labels({ hasRun: true, isArtifact: true })).toContain("Artifact");
-    expect(labels({ hasRun: true, isArtifact: true })).not.toContain("Evidence");
+  it("keeps existing ids and makes generated ids unique", () => {
+    const root = page(`<section class="task-section"><h3 id="mine">Steps</h3></section><section class="task-section"><h3>Steps</h3></section><section class="task-section"><h3>Steps</h3></section>`);
+    const ids = scanToc(root).map((e) => e.id);
+    expect(ids[0]).toBe("mine");
+    expect(new Set(ids).size).toBe(3);
   });
-  it("shows Task detail alone when the detail could not be read", () => {
-    expect(labels({ detail: "error" })).toEqual(["Run", "Task detail"]);
+  it("is empty for a page without sections", () => {
+    expect(scanToc(page("<p>Loading</p>"))).toEqual([]);
   });
 });

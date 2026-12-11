@@ -1,4 +1,3 @@
-import { OPEN_QUESTION_TITLE_MANY, OPEN_QUESTION_TITLE_ONE, SECTION_TITLES, sectionId } from "../lib/toc.js";
 import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
@@ -24,8 +23,8 @@ const AWAITING_HUMAN_STATE = "awaiting-human";
 export const ADMONITION_ATTENTION_CLASS = "admonition admonition-attention";
 export const REPLY_SENT_MESSAGE = "Reply sent.";
 export const REPLY_SENDING_MESSAGE = "Sending reply...";
-export const QUESTION_TITLE_ONE = OPEN_QUESTION_TITLE_ONE;
-export const QUESTION_TITLE_MANY = OPEN_QUESTION_TITLE_MANY;
+export const QUESTION_TITLE_ONE = "Question from the agent";
+export const QUESTION_TITLE_MANY = "Questions from the agent";
 /** Run cell text: the run number within the task, then factory's global run id, which `factory reply` takes. */
 export const runNumberLabel = (runNumber: number, runId: number): string => `#${runNumber} (factory run ${runId})`;
 
@@ -130,7 +129,7 @@ export function RunsList(props: { runs: RunSummary[]; shownId: number | undefine
 
 function Checklist(props: { title: string; items: ChecklistItem[] }) {
   return (
-    <section className="task-section" id={sectionId(props.title)}>
+    <section className="task-section">
       <h3>{props.title}</h3>
       {props.items.length === 0 ? (
         <p className="muted">None.</p>
@@ -153,7 +152,7 @@ export function TaskDetailSections(props: { detail: TaskDetail | null; detailErr
   const { detail, detailError } = props;
   if (detail === null) {
     return (
-      <section className="task-section" id={sectionId(SECTION_TITLES.taskDetail)}>
+      <section className="task-section">
         <h3>Task detail</h3>
         <p className="error">Task detail is unavailable: {detailError ?? "unknown reason"}</p>
       </section>
@@ -161,14 +160,14 @@ export function TaskDetailSections(props: { detail: TaskDetail | null; detailErr
   }
   return (
     <>
-      <section className="task-section" id={sectionId(SECTION_TITLES.description)}>
+      <section className="task-section">
         <h3>Description</h3>
         {detail.description ? <p className="task-description">{detail.description}</p> : <p className="muted">{NO_DESCRIPTION_MESSAGE}</p>}
       </section>
-      <Checklist title={SECTION_TITLES.acceptanceCriteria} items={detail.acceptanceCriteria} />
-      <Checklist title={SECTION_TITLES.definitionOfDone} items={detail.definitionOfDone} />
+      <Checklist title="Acceptance criteria" items={detail.acceptanceCriteria} />
+      <Checklist title="Definition of done" items={detail.definitionOfDone} />
       {detail.references.length > 0 ? (
-        <section className="task-section" id={sectionId(SECTION_TITLES.references)}>
+        <section className="task-section">
           <h3>References</h3>
           <ul>
             {detail.references.map((reference) => (

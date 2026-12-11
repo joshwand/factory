@@ -895,3 +895,14 @@ table.runs {
     padding: 0;
   }
 }
+
+.task-toc li.toc-sub a {
+  padding-left: 1.4rem;
+  font-size: 0.9em;
+}
+
+@media (max-width: 800px) {
+  .task-toc li.toc-sub a {
+    padding-left: 0;
+  }
+}
