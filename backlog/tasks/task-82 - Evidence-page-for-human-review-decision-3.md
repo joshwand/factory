@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-09T05:13:44Z'
-updated_date: '2026-12-11T04:50:11Z'
+updated_date: '2026-12-11T04:54:36Z'
 labels:
   - evidence
 dependencies: []
@@ -24,7 +24,6 @@ The evidence page is slow to review: facts are scattered and repeated, items tha
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A run on this repo ends with an evidence page in the order and shape _memory/knowledgeBase/designs/evidence-presentation.md describes
-- [ ] #2 The first run produced in the new format is reviewed against the happy-path assumption and the result is recorded in _memory/knowledgeBase/designs/evidence-presentation.md
 <!-- AC:END -->
 
 ## Definition of Done
@@ -144,6 +143,8 @@ None of these block, and none are new since round 3:
 
 **Blocking:** acceptance criterion 2 only. The operator needs to review a new-format run and record the result in `evidence-presentation.md`. No code problem blocks.
 Run page: http://127.0.0.1:4747/p/factory/t/TASK-82?run=71
+
+Acceptance criterion 2 (review the first new-format run against the happy-path assumption and record the result in evidence-presentation.md) moved to TASK-113: only the operator can do it, after the run. It blocked review rounds 3 and 4 of run 71.
 <!-- SECTION:NOTES:END -->
 
 ## Comments
