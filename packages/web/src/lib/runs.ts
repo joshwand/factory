@@ -44,6 +44,22 @@ export const canApprovePlan = (run: { state: string }): boolean => run.state ===
 export const needsHuman = (state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
 export const isActive = (state: string): boolean => !TERMINAL_STATES.includes(state);
 
+/** Run state of a run that waits its turn for the project's engine slot. */
+export const QUEUED_STATE = "queued";
+
+/**
+ * True when an agent or the engine is doing work now: the run is open, does not wait on the human and is not queued.
+ * `claimed` counts as working because the engine has taken the run and is starting it.
+ */
+export const isWorking = (state: string): boolean => isActive(state) && !needsHuman(state) && state !== QUEUED_STATE;
+
+/** Chip class for a run's state: orange when it waits on the human, teal while working, green when finished, blue for queued. */
+export function runChipClass(state: string): string {
+  if (needsHuman(state)) return "chip-needs-you";
+  if (isWorking(state)) return "chip-active";
+  return isActive(state) ? "chip-run" : "chip-done";
+}
+
 export interface NeedsYouItem {
   projectSlug: string;
   task: TaskItem;
