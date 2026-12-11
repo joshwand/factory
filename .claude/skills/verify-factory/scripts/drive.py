@@ -3,7 +3,7 @@
 
 usage:
   drive.py journeys                          list the built-in journeys
-  drive.py journey NAME                      run one: board, task-page, runs, signin-persistence, agent-question, agent-question-cli, blocked-run
+  drive.py journey NAME                      run one: board, task-page, runs, signin-persistence, agent-question, agent-question-cli, blocked-run, plan-to-review
   drive.py snap PATH NAME [--focus SEL ...]  sign in, open PATH (for example /p/vf-demo/t/TASK-5), save NAME.png, NAME.aria.txt, NAME.html;
                                              each --focus (a Playwright selector, repeatable) crops the PNG to the union of those
                                              elements plus padding and also saves NAME-full.png; without --focus the PNG is the full page
@@ -441,6 +441,65 @@ def journey_blocked_run(run, page):
     json_dump(run, "blocked-board-tasks-after-abort.json", tasks)
 
 
+PLAN_STAGES = ("implement", "verify", "review", "awaiting-human")   # states the plan-to-review journey photographs, in order
+PLAN_FAILED_STATES = {"blocked", "aborted"}
+PLAN_APPROVE_LABEL = "Approve plan"                 # packages/web/src/components/PlanReview.tsx APPROVE_PLAN_LABEL
+PLAN_CONFIRM_LABEL = "Confirm approve plan"         # CONFIRM_APPROVE_PLAN_LABEL
+PLAN_CHIP_TEXT = "Plan to approve"                  # board card chip for an awaiting-plan run
+REVIEW_CHIP_TEXT = "Ready for review"               # board card chip for an awaiting-human run
+PLAN_POLL_S = 1
+
+
+def run_section(page):
+    """The task page's Run panel: the first task section, which holds the Run heading, its facts and the run actions."""
+    return page.page.locator("section.task-section").first
+
+
+def journey_plan_to_review(run, page):
+    """Approves the plan in the browser, then follows one run through implement, verify and review to awaiting-human.
+    Needs ./seed-agent-task.sh plain first (agent spend). Fails if the run blocks or aborts, for example at verify."""
+    page.sign_in()
+    parked = wait_for_run_state(run, {"awaiting-plan"})
+    run_id, task_id = parked["id"], parked["taskId"]
+    page.page.goto(f"{run.base}/")
+    strip = page.page.get_by_label("Needs you")
+    strip.wait_for()
+    run.check("Needs you strip lists the awaiting-plan task", task_id in strip.inner_text(), strip.inner_text())
+    run.check("Needs you strip says Plan to approve", PLAN_CHIP_TEXT in strip.inner_text(), strip.inner_text())
+    page.shot("awaiting-plan-board", focus=strip)
+    page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
+    actions = page.page.get_by_role("group", name="Plan actions")
+    actions.wait_for()
+    page.shot("awaiting-plan-task", focus=[run_section(page), actions])
+    page.page.get_by_role("button", name=PLAN_APPROVE_LABEL, exact=True).click()
+    confirm = page.page.get_by_role("button", name=PLAN_CONFIRM_LABEL, exact=True)
+    confirm.wait_for()
+    page.shot("plan-confirm", focus=actions)
+    confirm.click()
+    page.page.get_by_role("status").filter(has_text="approved").first.wait_for()
+    page.shot("plan-approved", focus=[run_section(page), actions])
+    seen, deadline = [], time.time() + 3 * AGENT_TIMEOUT_S
+    while PLAN_STAGES[-1] not in seen and time.time() < deadline:
+        status, body = run.api(f"/api/runs/{run_id}")
+        state = body["run"]["state"]
+        if state in PLAN_FAILED_STATES:
+            run.check(f"run {run_id} did not stop in {state}", False, json.dumps(body["run"]))
+        if state in PLAN_STAGES and state not in seen:
+            seen.append(state)
+            page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
+            page.page.get_by_role("heading", name="Run", level=3).wait_for()
+            page.shot(f"stage-{state}", focus=run_section(page))
+        time.sleep(PLAN_POLL_S)
+    run.check("run reached awaiting-human", PLAN_STAGES[-1] in seen, f"stages seen: {seen}")
+    run.say(f"stages photographed: {seen}")
+    page.page.goto(f"{run.base}/")
+    page.page.get_by_label("Needs you").wait_for()
+    page.shot("ready-for-review-board", focus=page.page.get_by_label("Needs you"))
+    run.check("board says Ready for review", REVIEW_CHIP_TEXT in page.page.get_by_label("Needs you").inner_text())
+    status, body = run.api(f"/api/runs/{run_id}")
+    json_dump(run, "plan-to-review-run.json", body)
+
+
 JOURNEYS = {
     "board": journey_board,
     "task-page": journey_task_page,
@@ -449,6 +508,7 @@ JOURNEYS = {
     "agent-question": journey_agent_question,
     "agent-question-cli": journey_agent_question_cli,
     "blocked-run": journey_blocked_run,
+    "plan-to-review": journey_plan_to_review,
 }
 
 
