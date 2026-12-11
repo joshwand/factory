@@ -7,8 +7,8 @@ export const TOC_NAV_LABEL = "Page sections";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 /** A section counts as current once its top is within this fraction of the window height from the top. */
 const ACTIVE_LINE_FRACTION = 0.25;
-/** Longest time after a click during which scroll events do not change the current link, for browsers without `scrollend`. */
-const CLICK_SCROLL_LOCK_MS = 1000;
+/** Events that show the reader is scrolling by hand, which ends the pin on the link they clicked. */
+const USER_SCROLL_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
 /** The id of the last section whose top is above the active line, or the first one when none is. */
 export function activeSectionId(tops: { id: string; top: number }[], line: number): string | undefined {
@@ -20,36 +20,29 @@ export function activeSectionId(tops: { id: string; top: number }[], line: numbe
 /** Jump links to the sections of the task page; the link of the section near the top of the window is marked current. */
 export function TaskToc({ entries }: { entries: TocEntry[] }) {
   const [active, setActive] = useState<string | undefined>(entries[0]?.id);
-  const lockedRef = useRef(false);
-  const unlockRef = useRef<() => void>(() => undefined);
-  const lockTimer = useRef<number | undefined>(undefined);
+  /** The id of the link the reader clicked; it stays current until the reader scrolls by hand. */
+  const pinnedRef = useRef<string | undefined>(undefined);
   const key = entries.map((e) => e.id).join("|");
   useEffect(() => {
     const update = (): void => {
-      if (lockedRef.current) return;
+      if (pinnedRef.current !== undefined && entries.some((e) => e.id === pinnedRef.current)) return;
       const tops = entries.flatMap((e) => {
         const element = document.getElementById(e.id);
         return element ? [{ id: e.id, top: element.getBoundingClientRect().top }] : [];
       });
       setActive(activeSectionId(tops, window.innerHeight * ACTIVE_LINE_FRACTION));
     };
+    const onUserScroll = (): void => {
+      pinnedRef.current = undefined;
+    };
     update();
     window.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
-    const unlock = (): void => {
-      window.clearTimeout(lockTimer.current);
-      if (lockedRef.current) {
-        lockedRef.current = false;
-        update();
-      }
-    };
-    unlockRef.current = unlock;
-    window.addEventListener("scrollend", unlock);
+    for (const name of USER_SCROLL_EVENTS) window.addEventListener(name, onUserScroll, { passive: true });
     return () => {
-      window.removeEventListener("scrollend", unlock);
-      window.clearTimeout(lockTimer.current);
       window.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
+      for (const name of USER_SCROLL_EVENTS) window.removeEventListener(name, onUserScroll);
     };
     // `key` identifies the entries; the array itself is rebuilt every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -60,9 +53,7 @@ export function TaskToc({ entries }: { entries: TocEntry[] }) {
     if (!target) return;
     event.preventDefault();
     const reduced = window.matchMedia?.(REDUCED_MOTION_QUERY).matches === true;
-    lockedRef.current = true;
-    window.clearTimeout(lockTimer.current);
-    lockTimer.current = window.setTimeout(() => unlockRef.current(), CLICK_SCROLL_LOCK_MS);
+    pinnedRef.current = id;
     target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
     setActive(id);
   };

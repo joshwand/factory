@@ -49,7 +49,7 @@ describe("TaskToc", () => {
     expect(links[3]!.getAttribute("aria-current")).toBe("true");
   });
 
-  it("keeps the clicked link current while the scroll runs and recomputes after scrollend", () => {
+  it("keeps the clicked link current after the scroll ends until the reader scrolls by hand", () => {
     container = document.createElement("div");
     document.body.append(container);
     const tops: Record<string, number> = {};
@@ -66,11 +66,14 @@ describe("TaskToc", () => {
     act(() => root!.render(<TaskToc entries={entries} />));
     const links = [...host.querySelectorAll("a")];
     act(() => links[1]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
-    // The clicked section is short, so the next one is already above the active line.
+    // The clicked section is short or near the page end, so another section sits above the active line.
     entries.forEach((e, i) => (tops[e.id] = (i - 2) * 100));
     act(() => window.dispatchEvent(new Event("scroll")));
-    expect(links[1]!.getAttribute("aria-current")).toBe("true");
     act(() => window.dispatchEvent(new Event("scrollend")));
+    act(() => window.dispatchEvent(new Event("scroll")));
+    expect(links[1]!.getAttribute("aria-current")).toBe("true");
+    act(() => window.dispatchEvent(new Event("wheel")));
+    act(() => window.dispatchEvent(new Event("scroll")));
     expect(links[1]!.getAttribute("aria-current")).toBeNull();
     expect(links[3]!.getAttribute("aria-current")).toBe("true");
   });
