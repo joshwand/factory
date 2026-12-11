@@ -24,6 +24,15 @@ export const RUN_STATE = {
   done: "done",
 } as const;
 
+/** Run states that end a run; the task carries no run label once its run is in one of them. */
+export const RUN_LABEL_TERMINAL_STATES: readonly string[] = [RUN_STATE.done, RUN_STATE.aborted];
+
+/** Prefix of the task label that names the state of the task's open run, such as `factory:plan`. */
+export const RUN_LABEL_PREFIX = "factory:";
+
+/** How long a run label write waits for the backlog CLI to read a task before giving up. */
+export const RUN_LABEL_READ_TIMEOUT_MS = 10_000;
+
 /** Run states the engine resumes after a restart (the run was mid-flight). */
 export const RESUMABLE_RUN_STATES: readonly string[] = [
   RUN_STATE.claimed,
@@ -195,13 +204,19 @@ export const APPROVE_PLAN_DECISION_KIND = "approve-plan";
 /** Decision comment recording who approved a plan. */
 export const approvePlanDecisionComment = (actor: string): string => `plan approved by ${actor}`;
 
-/** Comment on the task saying a plan was approved and by whom; lists the context paths the plan named that are missing from the worktree. */
-export const planApprovedComment = (runId: number, actor: string, missingContext: readonly string[]): string =>
+/** Comment on the task saying a plan was approved and by whom; lists the context paths the plan named that are missing from the worktree and those that were left out as unusable. */
+export const planApprovedComment = (
+  runId: number,
+  actor: string,
+  missingContext: readonly string[],
+  rejectedContext: readonly { path: string; reason: string }[] = [],
+): string =>
   [
     "executor: factory",
     `run: ${runId}`,
     `plan: approved by ${actor}`,
     ...(missingContext.length > 0 ? ["missing context paths:", ...missingContext.map((p) => `- ${p}`)] : []),
+    ...(rejectedContext.length > 0 ? ["rejected context paths:", ...rejectedContext.map((r) => `- ${r.path} (${r.reason})`)] : []),
   ].join("\n");
 
 /** The text factory writes into the task's Implementation Plan for an approved plan: the implementation plan and the verification plan under their own headings. */

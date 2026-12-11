@@ -8,7 +8,8 @@ if [ $# -ne 1 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
 usage: seed-project.sh <new-project-dir>
 
 Creates <new-project-dir> (must not exist) as a git repo on main with Backlog.md statuses $VF_STATUSES,
-factory.yml (models $VF_AGENT_MODEL, per-run cap \$$VF_PER_RUN_USD) and six seed tasks, one per column.
+a CLAUDE.md (copied from scratch-CLAUDE.md next to this script) that tells the verify step to check files with cat, ls and git diff,
+factory.yml (models $VF_AGENT_MODEL and review $VF_REVIEW_MODEL, $VF_PER_STEP_TURNS turns per step, per-run cap \$$VF_PER_RUN_USD) and six seed tasks, one per column.
 No seed task is assigned to @factory, so no agent run starts. launch.sh calls this; it does not register
 the project or start anything.
 USAGE
@@ -41,6 +42,7 @@ baseBranch: main
 models: { implement: $VF_AGENT_MODEL, review: $VF_REVIEW_MODEL }
 budgets: { perRunUsd: $VF_PER_RUN_USD, perStepTurns: $VF_PER_STEP_TURNS, perStepMinutes: $VF_PER_STEP_MINUTES }
 YML
+cp "$VF_SCRIPTS_DIR/scratch-CLAUDE.md" CLAUDE.md
 backlog task create "Seed: write the intro" -s "To Do" --priority low >/dev/null
 backlog task create "Seed: plan the release" -s "To Do" --priority high >/dev/null
 backlog task create "Seed: queued work, no agent" -s "Up Next" --priority medium >/dev/null
@@ -48,5 +50,5 @@ backlog task create "Seed: work in progress" -s "In Progress" --priority high >/
 backlog task create "Seed: waiting for review" -s "Pending Review" --priority medium -d "A task with a description, for the task page." --ac "First criterion" --ac "Second criterion" >/dev/null
 backlog task create "Seed: finished" -s "Done" >/dev/null
 git add -A
-git commit -q -m "seed backlog and factory.yml"
+git commit -q -m "seed backlog, factory.yml and CLAUDE.md"
 echo "seeded $DIR"

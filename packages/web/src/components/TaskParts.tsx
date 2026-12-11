@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { formatCost,formatDuration, formatTime, runElapsedMs } from "../lib/format.js";
 import type { Route } from "../lib/route.js";
 import type { ChecklistItem, DecisionRecord, QuestionRecord, ResumeRecord, RunResponse, RunSummary, StepRecord, TaskDetail } from "../lib/types.js";
-import { isActive, stateLabel } from "../lib/runs.js";
+import { isActive, runChipClass, stateLabel } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
+import { FACTORY_ASSIGNEE } from "../lib/assignee.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
 
 export const NO_RUNS_MESSAGE = "No runs yet.";
@@ -31,6 +32,11 @@ export const runNumberLabel = (runNumber: number, runId: number): string => `#${
 type TaskRoute = Extract<Route, { page: "task" }>;
 
 /** The URL target for a run of this task; the latest run needs no `run` parameter. */
+/** Chip marking a task assigned to @factory; shared by the board card and the task page header. */
+export function FactoryChip() {
+  return <span className="chip chip-factory" title={`Assigned to ${FACTORY_ASSIGNEE}`}>{FACTORY_ASSIGNEE}</span>;
+}
+
 export function runRoute(base: TaskRoute, runId: number | undefined): TaskRoute {
   const { run: _run, artifact: _artifact, ...rest } = base;
   return runId === undefined ? rest : { ...rest, run: runId };
@@ -75,7 +81,7 @@ export function RunFacts(props: { run: RunSummary; now: number; steps?: StepReco
       <dd>{runNumberLabel(run.runNumber, run.id)}</dd>
       <dt>State</dt>
       <dd>
-        <span className="chip chip-run">{stateLabel(run)}</span>
+        <span className={`chip ${runChipClass(run.state)}`}>{stateLabel(run)}</span>
       </dd>
       <dt>Outcome</dt>
       <dd>{run.outcome ?? EMPTY_CELL}</dd>
@@ -295,6 +301,14 @@ export function StepTimeline(props: { steps: StepRecord[]; now?: number; onCopy?
   );
 }
 
+/** What each decision kind is called on the page; a kind not listed shows as it is. */
+export const DECISION_LABELS: Readonly<Record<string, string>> = {
+  approve: "Approved",
+  "approve-plan": "Plan approved",
+  send_back: "Sent back",
+  abort: "Aborted",
+};
+
 /** Human decisions on the run: kind, comment and time. */
 export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
   if (props.decisions.length === 0) return <p className="muted">{NO_DECISIONS_MESSAGE}</p>;
@@ -302,7 +316,7 @@ export function DecisionHistory(props: { decisions: DecisionRecord[] }) {
     <ul className="decision-list">
       {props.decisions.map((d) => (
         <li key={d.id}>
-          <span className="chip chip-run">{d.kind}</span> <span className="muted">{formatTime(d.at)}</span>
+          <span className="chip chip-run">{DECISION_LABELS[d.kind] ?? d.kind}</span> <span className="muted">{formatTime(d.at)}</span>
           {d.waitedMs !== undefined && d.waitedMs !== null ? <span className="muted"> after waiting {formatDuration(d.waitedMs)}</span> : null}
           {d.comment ? <p className="decision-comment">{d.comment}</p> : null}
         </li>

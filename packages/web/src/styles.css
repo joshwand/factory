@@ -19,6 +19,10 @@
   --info-bg: #eef1f5;
   --needs-bg: #fff0e0;
   --needs-border: #e8590c;
+  /* Working run: white text on --active-border is 5.4:1. */
+  --active-bg: #e0f5f5;
+  --active-border: #0b7285;
+  --active-text: #ffffff;
   --ok-bg: #e3f4e8;
   --ok-text: #1f5c33;
   --attention-bg: #fff3d6;
@@ -120,6 +124,19 @@ main.main-wide {
 .chip-run {
   background: #e1f0fb;
   border-color: #9cc8ea;
+}
+
+.chip-active {
+  background: var(--active-border);
+  border-color: var(--active-border);
+  color: var(--active-text);
+  font-weight: 600;
+}
+
+.chip-factory {
+  background: #efe7fb;
+  border-color: #c9b6ee;
+  color: #3f2a73;
 }
 
 .chip-done {
@@ -226,6 +243,10 @@ main.main-wide {
 .card-needs-you {
   background: var(--needs-bg);
   border: 2px solid var(--needs-border);
+}
+
+.card-active {
+  border-left: 4px solid var(--active-border);
 }
 
 .card-head,
@@ -875,4 +896,26 @@ table.runs {
   background: #b3261e;
   border-color: #b3261e;
   color: #ffffff;
+}
+
+.review-actions {
+  margin: 0.5rem 0;
+}
+.review-actions .error {
+  margin: 0.4rem 0 0;
+}
+.send-back-form {
+  display: block;
+  margin: 0.4rem 0;
+}
+.send-back-form label {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+.needs-you-question {
+  margin: 0.4rem 0 0.4rem 1rem;
+}
+.needs-you-question .question-text {
+  margin: 0.25rem 0;
+  white-space: pre-wrap;
 }

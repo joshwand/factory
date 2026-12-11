@@ -99,6 +99,19 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
     expect(apply([task("TASK-1", { status: "Done" }), task("TASK-3")]).changes).toEqual([]);
   });
 
+  it("treats a change of labels alone as no change: no event, no run, no run state change", () => {
+    apply([task("TASK-1", { status: "Next Up" })]);
+    const id = store.createRun({ projectId, taskId: "TASK-1", state: "awaiting-plan", factoryVersion: "v1" }).id;
+    const events = store.listEvents({ projectId }).length;
+    const result = apply([task("TASK-1", { status: "Next Up", labels: ["factory:awaiting-plan", "keep-me"] })]);
+    expect(result.changes).toEqual([]);
+    expect(result.queuedRuns).toEqual([]);
+    expect(result.planApprovals).toEqual([]);
+    expect(store.listEvents({ projectId }).length).toBe(events);
+    expect(store.getRun(id)!.state).toBe("awaiting-plan");
+    expect(store.listRunsForTask(projectId, "TASK-1")).toHaveLength(1);
+  });
+
   describe("closing runs of done tasks", () => {
     const openRunIn = (taskId: string, state: string) => {
       const run = store.createRun({ projectId, taskId, state, factoryVersion: "v1" });

@@ -159,6 +159,25 @@ export const VERIFY_REPORT_INSTRUCTION = [
   "In `decisions`, list the choices visible in the diff that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for. Leave out plain bugs and unchanged behavior.",
 ].join("\n");
 
+/**
+ * The operator's standing approval for live checks that spend money outside the verify session,
+ * for example agent runs inside a scratch copy of the app. The amount applies to each verify session, fix rounds included.
+ * The plan step reads it so it plans those checks without cost conditions; the verify step reads it so it runs them.
+ */
+export function liveCheckSpendInstruction(usd: number, role: "plan" | "verify"): string {
+  if (role === "plan") {
+    return [
+      `The operator approves spending up to $${usd} in each verify session on live checks that cost money outside that session, for example agent runs inside a scratch copy of the app. Nobody needs to ask for this spend.`,
+      "Plan such checks without conditions: do not write that a check depends on approval of its cost. Give the expected cost of each such check. If the ones you plan add up to more than the allowance, say so in the verification plan, so the operator can decide when they approve it.",
+    ].join("\n");
+  }
+  return [
+    `The operator approves spending up to $${usd} in this verify session on live checks that cost money outside your own session, for example agent runs inside a scratch copy of the app. You do not need to ask for this spend, and nothing else tracks it, so keep your own running total.`,
+    "Estimate the cost of each such check before you run it. If the checks you plan add up to at most this amount, run all of them without asking. Where the verification plan says a check depends on approval of its cost, this statement is that approval.",
+    "A check skipped for cost while the total stays within this amount counts as fail. Before a check that would take the total past this amount, call the `ask_operator` tool.",
+  ].join("\n");
+}
+
 /** Tells the verify agent where it may write. */
 export function verifyWriteInstruction(evidenceDir: string): string {
   return [
@@ -192,6 +211,8 @@ export interface VerifyPromptInput {
   testCommand?: string;
   /** Project config `verify.app.instructions`. */
   appInstructions?: string;
+  /** Project config `verify.liveCheckUsd`: the approved spend on live checks outside the session. */
+  liveCheckUsd: number;
   /** The verification plan the operator approved at the plan step. */
   verificationPlan?: string;
   /** Added when an earlier attempt of the step was interrupted. */
@@ -237,6 +258,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
   }
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
   lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "");
+  lines.push(liveCheckSpendInstruction(input.liveCheckUsd, "verify"), "");
   if (input.testCommand) lines.push(verifyTestInstruction(input.testCommand), "");
   lines.push(
     verifyWriteInstruction(input.evidenceDir),

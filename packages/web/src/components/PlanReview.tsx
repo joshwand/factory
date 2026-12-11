@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, postRunAction, type RunAction } from "../lib/api.js";
+import { ApiError, type ResumeBody, type RunAction, type SendBackBody } from "../lib/api.js";
 import { APPROVE_PLAN_NOT_AWAITING_CODE, canApprovePlan } from "../lib/runs.js";
 import type { PlanDetail, RunResponse } from "../lib/types.js";
 import { CANCEL_LABEL } from "./ApproveActions.js";
 import { ABORT_LABEL, WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
+import { PLAN_SENT_BACK_MESSAGE, SendBackBox, postWithBody, reviewActionErrorMessage } from "./ReviewActions.js";
 
 export const PLAN_HEADING = "Plan to approve";
 export const IMPLEMENTATION_PLAN_HEADING = "Implementation plan";
@@ -11,6 +12,8 @@ export const VERIFICATION_PLAN_HEADING = "Verification plan";
 export const EXISTING_PLAN_HEADING = "The task's existing plan";
 export const CONTEXT_HEADING = "Context to load first";
 export const MISSING_PATH_LABEL = "missing";
+export const REJECTED_PATH_LABEL = "rejected";
+export const REJECTED_CONTEXT_LEAD = "Left out of the context (not usable):";
 export const NO_CONTEXT_MESSAGE = "The plan lists no context files.";
 export const NO_EXISTING_PLAN_MESSAGE = "The task had no implementation plan when this plan was made.";
 export const TASK_CHANGED_MESSAGE = "The task changed after this plan was made (title, description, criteria, definition of done, references or implementation plan). Check that the plan still fits before approving.";
@@ -32,10 +35,10 @@ export const NOT_AWAITING_PLAN_MESSAGE = "The run is no longer waiting for plan 
 /** The text shown for a failed plan action; branches on the server's error code, never on message text. */
 export function planActionErrorMessage(error: unknown): string {
   if (error instanceof ApiError && (error.code === APPROVE_PLAN_NOT_AWAITING_CODE || error.code === "not-blocked")) return NOT_AWAITING_PLAN_MESSAGE;
-  return actionErrorMessage(error);
+  return reviewActionErrorMessage(error);
 }
 
-export type PostPlanAction = (runId: number, action: RunAction) => Promise<RunResponse>;
+export type PostPlanAction = (runId: number, action: RunAction, body?: ResumeBody | SendBackBody) => Promise<RunResponse>;
 
 /**
  * Approve plan (with a Confirm step, as Approve has) and Abort for a run waiting for plan approval.
@@ -43,7 +46,7 @@ export type PostPlanAction = (runId: number, action: RunAction) => Promise<RunRe
  * Renders nothing for a run in any other state, unless an outcome is still on show.
  */
 export function PlanActions(props: { runId: number; state: string; post?: PostPlanAction; onDone?: (action: RunAction, response: RunResponse) => void }) {
-  const post = props.post ?? postRunAction;
+  const post = props.post ?? postWithBody;
   const [confirming, setConfirming] = useState(false);
   const [working, setWorking] = useState<RunAction | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,19 +64,21 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
   }, [open]);
   if (!open && outcome === null) return null;
 
-  const run = async (action: RunAction): Promise<void> => {
-    if (working !== null) return;
+  const run = async (action: RunAction, body?: SendBackBody): Promise<boolean> => {
+    if (working !== null) return false;
     setWorking(action);
     setError(null);
     try {
-      const response = await post(props.runId, action);
+      const response = body === undefined ? await post(props.runId, action) : await post(props.runId, action, body);
       if (mounted.current) {
         setConfirming(false);
-        setOutcome(action === "abort" ? PLAN_ABORTED_MESSAGE : PLAN_APPROVED_MESSAGE);
+        setOutcome(action === "abort" ? PLAN_ABORTED_MESSAGE : action === "send-back" ? PLAN_SENT_BACK_MESSAGE : PLAN_APPROVED_MESSAGE);
       }
       props.onDone?.(action, response);
+      return true;
     } catch (err) {
       if (mounted.current) setError(planActionErrorMessage(err));
+      return false;
     } finally {
       if (mounted.current) setWorking(null);
     }
@@ -102,6 +107,11 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
         )
       ) : null}
       {open ? (
+        <>
+          <SendBackBox runId={props.runId} disabled={busy} working={working === "send-back"} onSend={(text) => run("send-back", { text })} />{" "}
+        </>
+      ) : null}
+      {open ? (
         <button type="button" disabled={busy} onClick={() => void run("abort")} aria-describedby={error ? errorId : undefined}>
           {working === "abort" ? WORKING_LABEL : ABORT_LABEL}
         </button>
@@ -128,6 +138,7 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
 export function PlanView(props: { plan: PlanDetail }) {
   const { plan } = props;
   const missing = new Set(plan.missingContext);
+  const rejected = plan.rejectedContext ?? [];
   const earlier = (plan.versions ?? []).filter((v) => v.version !== plan.version);
   const latestComment = plan.versions?.find((v) => v.version === plan.version)?.comment ?? null;
   return (
@@ -176,6 +187,20 @@ export function PlanView(props: { plan: PlanDetail }) {
           ))}
         </ul>
       )}
+      {rejected.length > 0 ? (
+        <>
+          <p className="muted">{REJECTED_CONTEXT_LEAD}</p>
+          <ul className="plan-context plan-context-rejected">
+            {rejected.map((entry, index) => (
+              <li key={`${index}:${entry.path}`}>
+                <code>{entry.path}</code>
+                <span className="chip chip-missing">{REJECTED_PATH_LABEL}</span>
+                <span className="muted"> {entry.reason}</span>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : null}
       {earlier.length > 0 ? (
         <>
           <h4>{EARLIER_VERSIONS_HEADING}</h4>

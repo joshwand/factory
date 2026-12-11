@@ -9,7 +9,9 @@ export type WriteOp =
   | { kind: "append-notes"; taskId: string; text: string }
   | { kind: "set-final-summary"; taskId: string; text: string }
   /** Checks acceptance criteria and Definition of Done items by their 1-based numbers. */
-  | { kind: "check-items"; taskId: string; ac: readonly number[]; dod: readonly number[] };
+  | { kind: "check-items"; taskId: string; ac: readonly number[]; dod: readonly number[] }
+  /** Adds and removes individual labels; labels not named are left alone. */
+  | { kind: "set-labels"; taskId: string; add: readonly string[]; remove: readonly string[] };
 
 export interface QueuedWrite {
   /** Unique, increasing in enqueue order. */

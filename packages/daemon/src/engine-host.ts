@@ -5,6 +5,7 @@ import {
   type Models,
   type Project,
   RunEngine,
+  RunLabelSync,
   SdkSessionRunner,
   type SessionRunner,
   type Store,
@@ -32,9 +33,10 @@ export interface EngineHostOptions {
 /**
  * Builds the run engine for factoryd. A project is loaded from its main checkout each time it is
  * resolved, so edits to factory.yml apply from the next run step; the backlog adapter (and its
- * write queue of held writes) is kept per checkout and base branch.
+ * write queue of held writes) is kept per checkout and base branch. The run label sync shares
+ * those adapters, so its writes queue behind the engine's and are held with them.
  */
-export function createEngine(options: EngineHostOptions): RunEngine {
+export function createEngine(options: EngineHostOptions): { engine: RunEngine; runLabels: RunLabelSync } {
   const { store, log } = options;
   const adapters = new Map<string, BacklogAdapter>();
   const adapterFor = (projectPath: string, baseBranch: string): BacklogAdapter => {
@@ -51,7 +53,25 @@ export function createEngine(options: EngineHostOptions): RunEngine {
     }
     return adapter;
   };
-  return new RunEngine({
+  const resolveProject = async (project: Project): Promise<EngineProject | undefined> => {
+    const loaded = await loadProject(project.mainPath);
+    if (!loaded.enabled) {
+      log.warn("project unavailable to the engine", { path: project.mainPath, errors: loaded.errors.map((e) => e.message) });
+      return undefined;
+    }
+    return {
+      path: loaded.path,
+      config: loaded.config,
+      backlogDir: loaded.backlogDir,
+      backlog: adapterFor(loaded.path, loaded.config.baseBranch),
+    };
+  };
+  const runLabels = new RunLabelSync({
+    store,
+    backlogFor: async (project) => (await resolveProject(project))?.backlog,
+    warn: (message, fields) => log.warn(message, fields),
+  });
+  const engine = new RunEngine({
     store,
     runner: options.runner ?? new SdkSessionRunner({ store }),
     factoryHome: options.home,
@@ -62,18 +82,7 @@ export function createEngine(options: EngineHostOptions): RunEngine {
     models: options.models ?? modelsSchema.parse({}),
     log: (message) => log.warn(message),
     logger: log,
-    resolveProject: async (project: Project): Promise<EngineProject | undefined> => {
-      const loaded = await loadProject(project.mainPath);
-      if (!loaded.enabled) {
-        log.warn("project unavailable to the engine", { path: project.mainPath, errors: loaded.errors.map((e) => e.message) });
-        return undefined;
-      }
-      return {
-        path: loaded.path,
-        config: loaded.config,
-        backlogDir: loaded.backlogDir,
-        backlog: adapterFor(loaded.path, loaded.config.baseBranch),
-      };
-    },
+    resolveProject,
   });
+  return { engine, runLabels };
 }

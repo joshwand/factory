@@ -136,6 +136,7 @@ verify:
     start: "./dev-webui.sh --port {port}"
     url: "http://127.0.0.1:{port}"
     instructions: "Use the verify-studio skill."
+  liveCheckUsd: 2                # approved spend per verify session on live checks outside it, default 2
 steps:                           # per-step settings; MCP servers are found by name, see section 7
   implement: { mcp: { allow: [], deny: [] } }
   verify: { mcp: { allow: [chrome-devtools] } }
@@ -145,6 +146,15 @@ steps:                           # per-step settings; MCP servers are found by n
 `url` as is. An old `verify` written as a list of steps is rejected with a message that
 says so. In `steps.<role>.mcp`, `allow: ["*"]` means every discovered server and `deny`
 removes names from that; with no setting a step gets no MCP server besides factory's own.
+
+`verify.liveCheckUsd` is money the operator approves in advance for live checks that spend
+outside the verify session, such as agent runs in a scratch copy of the app. The amount
+applies to each verify session, fix rounds included. The plan and verify prompts state it:
+the planner gives each such check's expected cost and does not make checks depend on cost
+approval, and the verify agent estimates costs, keeps a running total, runs the checks and
+counts a check skipped for cost within the amount as a fail. Before going past the amount
+it calls `ask_operator`. The run budget (`budgets.perRunUsd`) does not count this spend,
+since it happens in other processes.
 
 `{port}` is a free port allocated per run, so a run's dev server does not collide
 with the user's own server or another run.
@@ -274,8 +284,11 @@ implements. Runs claimed before the plan step existed continue without a plan or
   source, tests, memory docs, design sections). When it judges the existing plan
   sufficient it says so and why. It can ask the operator a question like implement.
   Factory checks that each context path exists in the worktree and lists missing ones
-  on the approval page. Context paths must be relative to the worktree and inside it, and an empty list
-  needs the agent's reason (the schema rejects anything else). The session has read-only tools (Read, Grep,
+  on the approval page. Context paths should be relative to the worktree and inside it, or absolute inside a run evidence
+  folder (`<home>/runs/<id>/evidence`; implement and verify can read those, since they run with
+  bypassPermissions and a guard that blocks only writes). A path that is neither no longer fails the plan (TASK-104):
+  factory drops it from the context, stores it as `rejectedContext` with a reason and shows it on the
+  approval page. An empty list needs the agent's reason (the schema rejects anything else). The session has read-only tools (Read, Grep,
   Glob). A path that resolves outside the worktree through a symlink is reported as missing. The stored
   output is the plan step's row output with a `missingContext` list. When the step ends factory comments
   `plan: waiting for approval` with the run id on the task.
@@ -652,6 +665,13 @@ against it, checks the standing rules (4) against the diff, and says what the pl
 missed. Built (TASK-71.4): implement no longer saves `verification-plan.md` or
 returns a plan, and the `Plan file:` notes line is gone.
 
+Before it writes the verification plan, the plan step reads the repo's verification
+skills under `.claude/skills`, CLAUDE.md and AGENTS.md, so it knows how the repo can
+exercise its running app. It strongly prefers at least one check in the running app
+with a screenshot, CLI transcript or HTTP response, even for a change with no UI. That
+is a preference: a plan with tests only says why, and the operator can send it back
+(2026-12-09, after the TASK-82.4 verify relied on unit tests alone).
+
 Built (TASK-82.1, decision-3): the plan step's prompt and output schema
 (`VERIFICATION_PLAN_CONTENT_INSTRUCTION` in `engine/plan.ts`) require the verification
 plan to hold a `### Scenarios` list (user flows including error and empty cases, each with
@@ -762,7 +782,8 @@ verification skill, so any skill passes). After the session it blocks when the r
 `driveGuidance.found` is false, which is how the agent says the guidance it found did not
 tell it how to drive the app. That guidance
 also decides how each scenario is captured (screenshot, recording, terminal
-session, log excerpt). The project's config
+session, log excerpt). The verify-factory skill's scratch project seeds its own
+CLAUDE.md for this reason, so a seeded agent task passes verify without edits. The project's config
 supplies only what factory itself has to act on: the test command, under
 `verify.app` an optional dev server command that factory starts first (with its
 URL) and a pointer to the repo's guidance, and, under `steps.verify.mcp`, which
@@ -876,7 +897,9 @@ checked, so other pages open in the browser cannot trigger a merge.
   next restart.
 - **Live events**: `/api/events` sends one SSE message per committed store write,
   named `run`, `step` or `event`. Run and step messages carry the row summary the
-  UI shows, so it does not refetch; event messages use the store event id as the
+  UI shows, so it does not refetch, except that a `run` message with state
+  `awaiting-human` makes the board refetch that project's tasks, because the message
+  has no question text (TASK-20); event messages use the store event id as the
   SSE id.
 
 - **Multi-project**: every view spans all configured projects by default and can
@@ -900,9 +923,10 @@ checked, so other pages open in the browser cannot trigger a merge.
   prove, and open full size in a viewer. An open agent question, with a reply
   box, sits at the top. Task description, step timeline (session ids, model,
   duration, cost) and decision history follow below. Actions: Approve (merge),
-  Send back (comment, starts a fix round), Abort. The engine side and `POST /api/runs/:id/send-back` are built
-  (TASK-31); the comment box is TASK-20. Each decision shows how long the run had waited for the human.
-  Planned (decision-1): a run waiting for plan approval shows the plan as
+  Send back (comment box, starts a fix round), Abort (with a confirm step, offered for any open run that is
+  not blocked, waiting for plan approval or merging). Built: engine and `POST /api/runs/:id/send-back` (TASK-31),
+  buttons (TASK-20). The Needs you strip on the board shows an agent question with a reply box. Each decision shows how long the run had waited for the human.
+  Built (decision-1, TASK-20 adds Send back with a comment): a run waiting for plan approval shows the plan as
   evidence (the plan, the agent's verdict on any existing plan and why, the context
   list with missing paths flagged) with Approve plan and Abort. The board marks it
   as waiting for plan approval, apart from runs ready for merge review.

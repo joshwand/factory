@@ -1,9 +1,10 @@
 ---
 id: TASK-40
-title: Factory writes the task-record parts of the Definition of Done
+title: Factory should write the task-record parts of the Definition of Done
 status: To Do
 assignee: []
 created_date: '2026-11-29T07:31:10Z'
+updated_date: '2026-12-10T04:12:21Z'
 labels:
   - m2
   - engine

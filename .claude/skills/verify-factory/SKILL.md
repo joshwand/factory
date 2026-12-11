@@ -27,8 +27,8 @@ What it does, in order:
 
 1. Refuses when a state file already exists (`/tmp/verify-factory/current.env`; run Cleanup first), when an exported `FACTORY_HOME` is `~/.factory`, or when the chosen port is 4747 or already listening. It never uses `FACTORY_HOME` from the environment: it creates `/tmp/verify-factory/runs/<id>/home` and exports that to every `factory` command itself. It never stops or restarts a factoryd it did not start.
 2. Builds the checkout with `pnpm -r build` (skip with `--no-build` only when the build is current; Doctor checks the version).
-3. Creates the scratch project `/tmp/verify-factory/runs/<id>/projects/vf-demo` with `seed-project.sh`: a git repo on `main`, `backlog init`, statuses To Do, Up Next, In Progress, Pending Review, Done, a `factory.yml` (haiku model, `perRunUsd` 0.5, `perStepTurns` 12), and six seed tasks (TASK-1 to TASK-6, one per column, none assigned to `@factory`, so no agent run starts).
-4. Writes `home/config.yml` (`projects`, a free `webPort` from 4800 to 4999, haiku models and the same caps).
+3. Creates the scratch project `/tmp/verify-factory/runs/<id>/projects/vf-demo` with `seed-project.sh`: a git repo on `main`, `backlog init`, statuses To Do, Up Next, In Progress, Pending Review, Done, a `CLAUDE.md` (from `scripts/scratch-CLAUDE.md`) that tells the verify step the repo has no app and to check files with `cat`, `ls` and `git diff main...HEAD`, a `factory.yml` (implement model `claude-haiku-4-5`, review model `claude-haiku-4-5-20251001` so the two differ as the config check requires, `perRunUsd` 0.5, `perStepTurns` 30), and six seed tasks (TASK-1 to TASK-6, one per column, none assigned to `@factory`, so no agent run starts).
+4. Writes `home/config.yml` (`projects`, a free `webPort` from 4800 to 4999, the same two Haiku models and the same caps). Before starting the daemon it runs `factory projects list` against the scratch home and stops with the config errors if `config.yml` is invalid, because factoryd would otherwise fall back to port 4747. After start it checks that `factoryd.json` names the scratch port, and the ready wait stops early if the log says `config.yml is invalid`.
 5. Starts `FACTORY_HOME=<home> node packages/daemon/dist/cli.js start --detach`.
 6. Waits up to 60 s for ready, which means `GET /api/projects` answers 200 with the bearer token from `home/factoryd.json`, lists `vf-demo` as enabled, and reports its watcher as `running`. A process that answers is not enough.
 7. Records `RUN_ID`, `ROOT`, `FACTORY_HOME`, `PROJECT`, `PORT`, `PID`, `EVIDENCE_DIR` in the state file. A failed launch copies the daemon logs to `<evidence>/launch-failure-logs/` and runs Cleanup itself.
@@ -68,11 +68,17 @@ $S/drive.py journey signin-persistence     # restarts the scratch factoryd
 $S/drive.py journey blocked-run            # after: $S/seed-agent-task.sh blocked   (no spend)
 $S/drive.py journey agent-question         # after: $S/seed-agent-task.sh question  (agent spend)
 $S/drive.py journey agent-question-cli
+$S/drive.py journey plan-to-review         # after: $S/seed-agent-task.sh plain     (agent spend, no question)
 $S/drive.py snap /p/vf-demo/t/TASK-5 task5 # sign in, open a path, save screenshot, ARIA snapshot and HTML
+$S/drive.py snap /p/vf-demo/t/TASK-5 t5 --focus ".task-header"   # same, cropped to the changed area (repeat --focus for several)
 $S/drive.py api /api/runs                  # authenticated API call; --method POST --json '{}' for writes
 ```
 
-Each step saves a full-page PNG and an ARIA snapshot, logs PASS or FAIL lines to `<journey>.log`, and exits 1 on the first failure.
+Each step saves a PNG and an ARIA snapshot, logs PASS or FAIL lines to `<journey>.log`, and exits 1 on the first failure.
+
+Crop to the changed area. A reviewer should find the change at a glance, so a shot of a local change passes `focus` (one Playwright locator or a list; on `snap`, `--focus SELECTOR`, repeatable) to `Page.shot`. The PNG is then cropped to the union of the focus elements plus 16 px of padding, and the whole page is saved next to it as `<stem>-full.png`. Choose locators that cover the changed region and nothing else; a locator that is missing or hidden fails the shot instead of falling back to the full page. Keep a shot full-page (no focus) when the whole page is the subject, such as sign-in and persistence checks and the first baseline view of a page.
+
+A crop cannot show a regression elsewhere on the page, so every shot (cropped or not) also logs page-wide health lines (`.error-banner` count, console errors, page errors, failed or 4xx/5xx requests) and fails on an unexpected `.error-banner`. Pass `allow_error_banner=True` (`snap --allow-error-banner`) when the banner is the expected result. The `-full.png` file and the ARIA snapshot (always the whole body) are the regression reference.
 
 Stable handles taken from `packages/web/src` (there are no `data-testid` attributes; use these):
 
@@ -99,7 +105,7 @@ To write a new journey, import the helpers from `drive.py` (`Run`, `Page`, `with
 Proof standards:
 
 - Exercise the real user path: the browser, the `factory` CLI or the HTTP API with the token. Do not write to `state.db`, call engine functions, or edit task files to fake a state the user could not reach.
-- Capture the action and the resulting state, not only the final screen: a screenshot before and after, the ARIA snapshot, and the API response that backs it.
+- Capture the action and the resulting state, not only the final screen: a screenshot before and after (cropped to the changed area, with its `-full.png` companion), the ARIA snapshot, and the API response that backs it. The evidence page features the cropped image and lists the full-page file as the regression reference.
 - Check the side effects next to the screen: Backlog task files (`<project>/backlog/tasks/*.md`), store rows (`sqlite3 -readonly <home>/state.db "select id, task_id, state from runs"`; tables are `runs`, `steps`, `questions`, `decisions`, `events`, `evidence_results`, `task_snapshots`), and git refs (`git -C <project> branch --list 'factory/*'`, `git -C <project> worktree list`).
 - A dry run or a seeded state proves only what you observed it do. Say which entry point you used; do not report a skipped entry point as covered by another.
 - If a journey's precondition is missing (for example no agent run available), report the failure and the missing precondition. Do not weaken the journey.
@@ -132,16 +138,30 @@ Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the roo
 | `launch.sh` | `$S/launch.sh [--no-build] [--evidence-dir DIR]` | Build, create scratch home and project, start, wait for ready |
 | `doctor.sh` | `$S/doctor.sh` | Read-only health check, exit 1 on any failure |
 | `drive.py` | `$S/drive.py journey NAME`, `snap PATH NAME`, `api PATH` | Headless Playwright journeys, snapshots, API calls |
-| `seed-agent-task.sh` | `$S/seed-agent-task.sh question\|blocked` | Create a task that starts an agent run (`question` spends about $0.2, `blocked` is free) |
+| `seed-agent-task.sh` | `$S/seed-agent-task.sh question\|blocked\|plain` | Create a task that starts an agent run (`question` spends about $0.2, `plain` about $0.2, `blocked` is free) |
 | `cleanup.sh` | `$S/cleanup.sh` | Stop our factoryd and any pending `factory restart`, remove scratch state, keep evidence |
 | `seed-project.sh` | `$S/seed-project.sh <new dir>` | Called by launch; creates the scratch Backlog project |
 | `lib.sh` | sourced by the others | Constants (ports, timeouts, models, caps) and guards |
 
 Every script prints its usage with `--help`. Constants (port range, timeouts, model, caps, default evidence location) are at the top of `lib.sh` and `drive.py`.
 
+## Plan approval
+
+Every scratch run first parks at `awaiting-plan` (a `Plan to approve` chip on the board card and in the Needs you strip) and waits for the operator. Nothing moves until someone approves.
+
+- CLI: `. /tmp/verify-factory/current.env; FACTORY_HOME=$FACTORY_HOME node packages/daemon/dist/cli.js approve <run-id>`. On an awaiting-plan run it approves the plan and returns at once. On a run in any other state it prints a one-line error and exits 1.
+- Web app: open the task page (`/p/vf-demo/t/<TASK-ID>`), then in the `Plan actions` group choose `Approve plan`, then `Confirm approve plan` (the control has a confirm step and a `Cancel`). The group also has `Send back` and `Abort`.
+- API: `POST /api/runs/<id>/approve-plan`.
+
+After approval the run goes implement, verify, review, then `awaiting-human` (a `Ready for review` chip). The merge needs a second approval: `factory approve <run-id>` or the `Approve` button. Leave it unapproved unless the check needs the merge.
+
+`drive.py journey plan-to-review` does the whole path with a screenshot per stage (see `features/plan-approval.md`).
+
 ## Agent runs and cost
 
-A run starts when a task is in `Up Next` and assigned to `@factory`. The scratch project uses `claude-haiku-4-5` for every role, `perRunUsd: 0.5` and `perStepTurns: 12`. Seen on this repo: the `question` task reaches awaiting-human after about 30 s and $0.09; after the reply the run continues through implement and verify and had cost about $0.21 when it was torn down mid-verify. The cap stops a run at $0.50. The `blocked` task costs nothing because worktree setup fails before any agent starts. Tear the instance down as soon as the proof is captured to stop spend.
+A run starts when a task is in `Up Next` and assigned to `@factory`, and then waits at `awaiting-plan` until you approve the plan (see Plan approval). The scratch project uses `claude-haiku-4-5` for implement (plan and verify follow it) and `claude-haiku-4-5-20251001` for review, `perRunUsd: 0.5` and `perStepTurns: 30` (Haiku hit 12 turns on 3 of 5 earlier runs). Seen on this repo: with the plan approved, the `question` task reaches awaiting-human after about 30 s and $0.09; after the reply the run continues through implement and verify and had cost about $0.21 when it was torn down mid-verify. The `plain` task (write `hello.txt`) goes from plan approval to awaiting-human in about 90 s for about $0.22. The cap stops a run at $0.50. The `blocked` task costs nothing because worktree setup fails before any agent starts. Tear the instance down as soon as the proof is captured to stop spend.
+
+This spend is approved in advance. Factory's plan and verify prompts state the project's `verify.liveCheckUsd` allowance (default $2 per verify session). One agent journey here costs at most $0.50 because of the scratch cap, so the default covers four. Do not skip an agent journey, or make it depend on approval, because it costs money. If a check would cost more than the allowance, ask the operator first.
 
 ## Unverified here
 

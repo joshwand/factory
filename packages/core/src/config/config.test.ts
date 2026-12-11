@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_CONCURRENCY_LIMIT,
+  DEFAULT_LIVE_CHECK_USD,
   ensureFactoryHome,
   loadGlobalConfig,
   loadProject,
@@ -103,6 +104,7 @@ describe("loadProject", () => {
       expect(r.config.verify).toEqual({
         tests: "pytest -q",
         app: { start: "./dev.sh --port {port}", url: "http://127.0.0.1:{port}", instructions: "log in as the demo user" },
+        liveCheckUsd: DEFAULT_LIVE_CHECK_USD,
       });
       expect(r.config.steps.implement?.mcp).toEqual({ allow: ["*"], deny: ["slack"] });
       expect(r.config.steps.verify?.mcp).toEqual({ allow: ["chrome-devtools"], deny: [] });
@@ -188,6 +190,19 @@ describe("loadProject", () => {
     }
   });
 
+  it("defaults verify.liveCheckUsd to $2, takes a positive amount and rejects zero or less", async () => {
+    expect(DEFAULT_LIVE_CHECK_USD).toBe(2);
+    const set = await loadProject(await project("livecheck", { backlogAt: "backlog/config.yml", factory: `${STATUS_MAP_YML}verify: { liveCheckUsd: 5 }\n` }));
+    expect(set.enabled && set.config.verify.liveCheckUsd).toBe(5);
+    const unset = await loadProject(await project("livecheckdefault", { backlogAt: "backlog/config.yml", factory: STATUS_MAP_YML }));
+    expect(unset.enabled && unset.config.verify.liveCheckUsd).toBe(DEFAULT_LIVE_CHECK_USD);
+    for (const amount of [0, -1]) {
+      const bad = await loadProject(await project(`livecheckbad${amount}`, { backlogAt: "backlog/config.yml", factory: `${STATUS_MAP_YML}verify: { liveCheckUsd: ${amount} }\n` }));
+      expect(bad.enabled).toBe(false);
+      if (!bad.enabled) expect(bad.errors[0]).toMatchObject({ code: "invalid-schema", field: "verify.liveCheckUsd" });
+    }
+  });
+
   it("requires a url when verify.app is given, and makes start optional", async () => {
     const noUrl = await loadProject(
       await project("nourl", { backlogAt: "backlog/config.yml", factory: `${STATUS_MAP_YML}verify:\n  app:\n    start: "npm start"\n` }),
@@ -243,9 +258,9 @@ describe("loadProject", () => {
     expect(ok.enabled).toBe(true);
   });
 
-  it("defaults verify to empty and steps to none when absent", async () => {
+  it("defaults verify to the live-check allowance alone and steps to none when absent", async () => {
     const r = await loadProject(await project("bare", { backlogAt: "backlog/config.yml", factory: STATUS_MAP_YML }));
-    expect(r.enabled && r.config.verify).toEqual({});
+    expect(r.enabled && r.config.verify).toEqual({ liveCheckUsd: DEFAULT_LIVE_CHECK_USD });
     expect(r.enabled && r.config.steps).toEqual({});
     expect(r.enabled && r.config.models).toBeUndefined();
   });

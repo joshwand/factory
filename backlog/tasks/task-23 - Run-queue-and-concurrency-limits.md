@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@factory'
 created_date: '2026-11-28T06:37:54Z'
-updated_date: '2026-12-06T08:12:22Z'
+updated_date: '2026-12-10 02:17'
 labels:
   - m4
   - engine

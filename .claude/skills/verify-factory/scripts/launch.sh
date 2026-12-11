@@ -89,17 +89,26 @@ models: { implement: $VF_AGENT_MODEL, review: $VF_REVIEW_MODEL }
 budgets: { perRunUsd: $VF_PER_RUN_USD, perStepTurns: $VF_PER_STEP_TURNS, perStepMinutes: $VF_PER_STEP_MINUTES }
 YML
 
+# factoryd only logs a warning for an invalid config.yml and then binds the default port (the user's 4747), so
+# validate the config first; 'projects list' loads it and exits non-zero with the errors.
+CONFIG_OUT="$(vf_factory projects list 2>&1)" || { echo "$CONFIG_OUT" >&2; fail_launch "scratch config.yml is invalid: $CONFIG_OUT"; }
+
 vf_guard_port "$PORT"
 START_OUT="$(FACTORY_HOME="$FACTORY_HOME" node "$VF_CLI" start --detach 2>&1)" || { echo "$START_OUT" >&2; fail_launch "factory start --detach"; }
 echo "$START_OUT"
 PID="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).pid))' "$FACTORY_HOME/factoryd.json")"
 write_state
 
+# The daemon must be on the scratch port; anything else means it fell back to a default.
+ACTUAL_PORT="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).port))' "$FACTORY_HOME/factoryd.json" 2>/dev/null || true)"
+[ "$ACTUAL_PORT" = "$PORT" ] || fail_launch "factoryd is on port '${ACTUAL_PORT}', not the scratch port $PORT"
+
 # Ready means: the API answers 200 with the token and lists the scratch project with its watcher running.
 READY_JS='const r=JSON.parse(require("fs").readFileSync(0,"utf8"));const p=r.projects.find(x=>x.slug===process.argv[1]);process.exit(p&&p.enabled&&p.watcher==="running"?0:1)'
 deadline=$(( $(date +%s) + VF_READY_TIMEOUT_S ))
 while :; do
   if body="$(vf_api /api/projects 2>/dev/null)" && echo "$body" | node -e "$READY_JS" "$VF_PROJECT_NAME"; then break; fi
+  if grep -qs "config.yml is invalid" "$FACTORY_HOME"/logs/* 2>/dev/null; then fail_launch "factoryd reports config.yml is invalid; see $FACTORY_HOME/logs/"; fi
   [ "$(date +%s)" -lt "$deadline" ] || fail_launch "not ready after ${VF_READY_TIMEOUT_S}s (GET /api/projects with the project listed and watcher running); see $FACTORY_HOME/logs/"
   sleep 1
 done

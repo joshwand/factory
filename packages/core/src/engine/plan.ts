@@ -4,8 +4,8 @@ import path from "node:path";
 import { z } from "zod";
 import { labelPreviousRunPlans } from "../backlog/plan.js";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { PLAN_VERDICT, planRevisionNote } from "./constants.js";
-import { ASK_OPERATOR_INSTRUCTION } from "./prompt.js";
+import { EVIDENCE_DIR, PLAN_VERDICT, RUNS_DIR, VERIFICATION_SKILL_DIR, planRevisionNote } from "./constants.js";
+import { ASK_OPERATOR_INSTRUCTION, liveCheckSpendInstruction } from "./prompt.js";
 import { numberItems } from "./task-items.js";
 
 const NUL = "\0";
@@ -27,8 +27,69 @@ export function isWorktreeRelativePath(candidate: string): boolean {
 
 const contextPathSchema = z
   .string()
-  .refine(isWorktreeRelativePath, "must be a path relative to the worktree that stays inside it")
-  .describe("Path of a file or folder, relative to the worktree root");
+  .describe("Path of a file or folder, relative to the worktree root; or an absolute path inside a run evidence folder under the factory home");
+
+/** Why a context path was left out of the plan's context. */
+export const CONTEXT_REJECTED = {
+  empty: "empty path",
+  absolute: "absolute path outside the worktree and the run evidence folders",
+  home: "starts with ~",
+  escapes: "leaves the worktree through ..",
+  other: "not a path inside the worktree",
+} as const;
+
+/** A context path the plan named that factory left out, with the reason. */
+export interface RejectedContextPath {
+  path: string;
+  reason: string;
+}
+
+const RUN_ID_SEGMENT_PATTERN = /^\d+$/;
+
+/**
+ * True when the path is absolute, has no `..` segment in its text and, once normalized, lies inside
+ * `<factoryHome>/runs/<run id>/evidence`. Implement and verify run with bypassPermissions and a guard
+ * that blocks only writes, so they can read such a path. A symlink inside the folder is checked by missingContextPaths.
+ */
+export function isEvidenceContextPath(candidate: string, factoryHome: string): boolean {
+  if (candidate.includes(NUL) || candidate.includes(BACKSLASH) || !path.posix.isAbsolute(candidate)) return false;
+  if (candidate.split("/").includes(PARENT_SEGMENT)) return false;
+  return evidenceFolderOf(candidate, factoryHome) !== undefined;
+}
+
+/** The evidence folder (`<home>/runs/<id>/evidence`) a normalized absolute path lies in, or undefined. */
+function evidenceFolderOf(candidate: string, factoryHome: string): string | undefined {
+  const runsRoot = path.posix.normalize(path.join(factoryHome, RUNS_DIR));
+  const normalized = path.posix.normalize(candidate);
+  if (!normalized.startsWith(`${runsRoot}/`)) return undefined;
+  const [runId, folder] = normalized.slice(runsRoot.length + 1).split("/");
+  if (runId === undefined || folder !== EVIDENCE_DIR || !RUN_ID_SEGMENT_PATTERN.test(runId)) return undefined;
+  return `${runsRoot}/${runId}/${EVIDENCE_DIR}`;
+}
+
+/** The reason a path that is neither worktree-relative nor an evidence path is left out. */
+export function contextRejectionReason(candidate: string): string {
+  if (candidate.trim().length === 0) return CONTEXT_REJECTED.empty;
+  if (candidate === "~" || candidate.startsWith("~/")) return CONTEXT_REJECTED.home;
+  if (path.posix.isAbsolute(candidate) || WINDOWS_DRIVE_PATTERN.test(candidate)) return CONTEXT_REJECTED.absolute;
+  const normalized = path.posix.normalize(candidate);
+  if (normalized === PARENT_SEGMENT || normalized.startsWith(`${PARENT_SEGMENT}/`)) return CONTEXT_REJECTED.escapes;
+  return CONTEXT_REJECTED.other;
+}
+
+/** Splits context entries into those usable as context and those left out, each rejected one with its reason. Order is kept. */
+export function splitContextEntries<T extends { path: string }>(
+  entries: readonly T[],
+  factoryHome: string,
+): { valid: T[]; rejected: RejectedContextPath[] } {
+  const valid: T[] = [];
+  const rejected: RejectedContextPath[] = [];
+  for (const entry of entries) {
+    if (isWorktreeRelativePath(entry.path) || isEvidenceContextPath(entry.path, factoryHome)) valid.push(entry);
+    else rejected.push({ path: entry.path, reason: contextRejectionReason(entry.path) });
+  }
+  return { valid, rejected };
+}
 
 /** Methods a verification plan may name for a requirement, from weakest to strongest evidence of user-visible behavior. */
 export const VERIFICATION_METHODS = ["observed", "test", "read"] as const;
@@ -78,8 +139,8 @@ export const planOutputSchema = z
   });
 export type PlanOutput = z.infer<typeof planOutputSchema>;
 
-/** What factory stores on the plan step: the agent's output plus the context paths that are not in the worktree. */
-export type PlanStepOutput = PlanOutput & { missingContext: string[]; taskDigest?: string };
+/** What factory stores on the plan step: the agent's output plus the context paths that are not usable and the ones left out. */
+export type PlanStepOutput = PlanOutput & { missingContext: string[]; rejectedContext: RejectedContextPath[]; taskDigest?: string };
 
 /** The task fields a plan is made from; the run's status, assignees and comments are left out because factory itself changes them. */
 type PlanTaskFields = Pick<TaskDetail, "title" | "description" | "acceptanceCriteria" | "definitionOfDone" | "references" | "implementationPlan">;
@@ -105,21 +166,27 @@ export const planStepOutputSchema = z.object({
   contextEmptyReason: z.string().optional(),
   existingPlan: z.object({ verdict: z.enum([PLAN_VERDICT.none, PLAN_VERDICT.sufficient, PLAN_VERDICT.insufficient]), reason: z.string() }),
   missingContext: z.array(z.string()),
+  rejectedContext: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
   taskDigest: z.string().optional(),
 });
 
 /**
- * The context paths that are not usable in the worktree: not present, or resolving (through a symlink)
- * to somewhere outside it. Order and duplicates follow the input.
+ * The context paths that are not usable: not present, or resolving (through a symlink) to somewhere outside
+ * the worktree. An absolute evidence path is checked against the real evidence folder it names instead.
+ * Order and duplicates follow the input.
  */
-export async function missingContextPaths(worktreePath: string, paths: readonly string[]): Promise<string[]> {
+export async function missingContextPaths(worktreePath: string, paths: readonly string[], factoryHome: string): Promise<string[]> {
   const root = await realpath(worktreePath);
   const missing: string[] = [];
   for (const rel of paths) {
     let inside = false;
     try {
-      const real = await realpath(path.join(root, rel));
-      inside = real === root || real.startsWith(`${root}${path.sep}`);
+      if (isEvidenceContextPath(rel, factoryHome)) {
+        const folder = await realpath(evidenceFolderOf(rel, factoryHome)!);
+        inside = isInsideOrSame(folder, await realpath(rel));
+      } else {
+        inside = isInsideOrSame(root, await realpath(path.join(root, rel)));
+      }
     } catch {
       inside = false;
     }
@@ -128,13 +195,24 @@ export async function missingContextPaths(worktreePath: string, paths: readonly 
   return missing;
 }
 
+function isInsideOrSame(root: string, real: string): boolean {
+  return real === root || real.startsWith(`${root}${path.sep}`);
+}
+
 export const PLAN_JOBS_INSTRUCTION = [
   "You are the plan step. You work in a git worktree of the project and have read-only tools: you cannot change files, and nothing you write is saved except your structured result. The operator reads your plan and approves it before anyone writes code.",
   "Read the task and the repo. Judge whether the task's existing implementation plan (if it has one) is enough for this run as it stands, and say why. Either way, return the plan for this run.",
 ].join("\n");
 
+/** Points the planner at the repo's verification skills and asks it to prefer a check in the running app. */
+export const PLAN_PROOF_INSTRUCTION = [
+  `Before you write the verification plan, read the repo's verification skills (each SKILL.md under ${VERIFICATION_SKILL_DIR} and the files it points to), CLAUDE.md and AGENTS.md, so you know which ways of exercising the running app the repo supports.`,
+  "Strongly prefer at least one check that exercises the change in the running app the way a user reaches it, and that produces a screenshot, a CLI transcript or an HTTP response. This applies even when the diff has no UI change: drive the step or feature the change affects. Name the skill or recipe each such check uses.",
+  "If you plan no check in the running app, say why in the verification plan, so the operator can disagree when they approve it.",
+].join("\n");
+
 export const PLAN_OUTPUT_INSTRUCTION =
-  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root, inside it), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed) and \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}).`;
+  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed) and \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}).`;
 
 /** Heading of the task's existing plan in the plan prompt. */
 export const PLAN_EXISTING_HEADING = "## Existing implementation plan";
@@ -157,7 +235,7 @@ export const PLAN_REVISION_PREVIOUS_HEADING = "## Your previous plan";
  * The plan prompt: the task as the implementer will see it, its existing plan with earlier factory runs labelled,
  * and what to return. A revision adds the version the operator sent back and the comment on it.
  */
-export function buildPlanPrompt(task: TaskDetail, resumeNote?: string, revision?: PlanRevision): string {
+export function buildPlanPrompt(task: TaskDetail, liveCheckUsd: number, resumeNote?: string, revision?: PlanRevision): string {
   const lines = [`Plan ${task.id}: ${task.title}`, "", PLAN_JOBS_INSTRUCTION, ""];
   if (task.description) lines.push("## Description", task.description, "");
   const criteria = numberItems("ac", task.acceptanceCriteria);
@@ -185,6 +263,10 @@ export function buildPlanPrompt(task: TaskDetail, resumeNote?: string, revision?
   lines.push(
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     ASK_OPERATOR_INSTRUCTION,
+    "",
+    PLAN_PROOF_INSTRUCTION,
+    "",
+    liveCheckSpendInstruction(liveCheckUsd, "plan"),
     "",
     PLAN_OUTPUT_INSTRUCTION,
   );

@@ -1,5 +1,6 @@
 import { ApproveAction, MergeStatus } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
+import { ReviewActions } from "./ReviewActions.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
@@ -7,11 +8,12 @@ import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
 import { AWAITING_PLAN_STATE, DONE_STATE } from "../lib/runs.js";
 import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
+import { isAssignedToFactory } from "../lib/assignee.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
 import { PLAN_HEADING, PlanActions, PlanView } from "./PlanReview.js";
 import { ArtifactViewer } from "./ArtifactViewer.js";
-import { DecisionHistory, NO_RUNS_MESSAGE, RunFacts, QuestionHistory, QuestionList, ResumeNotice, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
+import { DecisionHistory, FactoryChip, NO_RUNS_MESSAGE, RunFacts, QuestionHistory, QuestionList, ResumeNotice, RunsList, StepTimeline, TaskDetailSections, runRoute } from "./TaskParts.js";
 import { DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 
@@ -104,7 +106,7 @@ function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): [Loade
   return [state, reload];
 }
 
-function Header(props: { project: string; taskId: string; task?: TaskResponse }) {
+export function Header(props: { project: string; taskId: string; task?: TaskResponse }) {
   const { project, taskId, task } = props;
   return (
     <header className="task-header">
@@ -112,6 +114,7 @@ function Header(props: { project: string; taskId: string; task?: TaskResponse })
         {taskId}
         {task ? <> {task.task.title}</> : null} <span className="chip chip-project">{project}</span>
         {task ? <span className="chip">{task.task.status}</span> : null}
+        {task && isAssignedToFactory(task.task.assignees) ? <FactoryChip /> : null}
       </h2>
       {task?.hold ? <p className="warning">On hold: {task.hold.message}</p> : null}
       <Link to={{ page: "board", project }}>Back to the {project} board</Link>
@@ -209,6 +212,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {shownRun !== undefined ? <BlockedActions runId={shownRun.id} state={shownRun.state} reason={shownRun.outcome} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <ResumeNotice resumes={runData.kind === "ready" ? runData.data.resumes : undefined} state={shownRun.state} /> : null}
         {shownRun !== undefined ? <ApproveAction runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
+        {shownRun !== undefined ? <ReviewActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <PlanActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <MergeStatus state={shownRun.state} merge={runData.kind === "ready" ? runData.data.merge : undefined} steps={runData.kind === "ready" ? runData.data.steps : undefined} testLogHref={artifactHref} /> : null}
         {task.refreshError !== undefined ? <p className="error">Could not refresh the task: {task.refreshError}</p> : null}

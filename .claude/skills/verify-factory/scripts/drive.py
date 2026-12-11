@@ -3,10 +3,16 @@
 
 usage:
   drive.py journeys                          list the built-in journeys
-  drive.py journey NAME                      run one: board, task-page, runs, signin-persistence, agent-question, agent-question-cli, blocked-run
-  drive.py snap PATH NAME                    sign in, open PATH (for example /p/vf-demo/t/TASK-5), save NAME.png, NAME.aria.txt, NAME.html
+  drive.py journey NAME                      run one: board, task-page, runs, signin-persistence, agent-question, agent-question-cli, blocked-run, plan-to-review
+  drive.py snap PATH NAME [--focus SEL ...]  sign in, open PATH (for example /p/vf-demo/t/TASK-5), save NAME.png, NAME.aria.txt, NAME.html;
+                                             each --focus (a Playwright selector, repeatable) crops the PNG to the union of those
+                                             elements plus padding and also saves NAME-full.png; without --focus the PNG is the full page
   drive.py api PATH [--method M] [--json J]  call the HTTP API with the bearer token, print the status and body, save NAME.api.json
   drive.py --help
+
+Screenshots: a shot with focus locators is cropped to the changed area (NAME.png) and the whole page is kept next to it
+(NAME-full.png) as the regression record. Every shot also logs the page-wide health checks (error banner, console errors,
+page errors, failed requests) and fails when an unexpected .error-banner is present, so a crop cannot hide a broken page.
 
 Reads the run from the state file (VERIFY_FACTORY_STATE, default /tmp/verify-factory/current.env) and writes
 every artifact to the run's evidence folder (override with --evidence-dir DIR; it must be outside the scratch root).
@@ -36,6 +42,9 @@ UI_TIMEOUT_MS = 10_000
 RESTART_READY_TIMEOUT_S = 60
 SNAP_SETTLE_MS = 700                        # let the board or table render after the first data arrives
 AGENT_TIMEOUT_S = 240                       # how long an agent journey waits for a run to reach a state
+SHOT_PAD_PX = 16                            # margin around the focused area in a cropped screenshot
+FULL_SUFFIX = "-full"                       # the whole-page companion saved next to a cropped screenshot
+ERROR_BANNER = ".error-banner"              # packages/web error banner (role alert)
 STATE_KEYS = ("RUN_ID", "ROOT", "FACTORY_HOME", "PROJECT", "PORT", "PID", "EVIDENCE_DIR")
 
 
@@ -151,6 +160,11 @@ class Page:
     def __init__(self, run, name, context):
         self.run, self.name, self.page = run, name, context.new_page()
         self.page.set_default_timeout(UI_TIMEOUT_MS)
+        self.console_errors, self.page_errors, self.bad_requests = [], [], []
+        self.page.on("console", lambda m: self.console_errors.append(m.text) if m.type == "error" else None)
+        self.page.on("pageerror", lambda e: self.page_errors.append(str(e)))
+        self.page.on("requestfailed", lambda r: self.bad_requests.append(f"{r.method} {r.url} {r.failure}"))
+        self.page.on("response", lambda r: self.bad_requests.append(f"{r.request.method} {r.url} {r.status}") if r.status >= 400 else None)
 
     def sign_in(self):
         url = self.run.open_url()
@@ -158,13 +172,58 @@ class Page:
         self.page.goto(url)
         self.page.get_by_role("heading", name=APP_TITLE, level=1).wait_for()
 
-    def shot(self, label):
+    def crop_box(self, focus, pad):
+        """Union of the focus elements in document coordinates, padded and clamped to the document."""
+        locators = focus if isinstance(focus, (list, tuple)) else [focus]
+        boxes = []
+        for loc in locators:
+            self.run.check(f"focus element is visible: {loc}", loc.first.is_visible() or self._wait_visible(loc))
+            box = loc.first.bounding_box()
+            self.run.check(f"focus element has a box: {loc}", box is not None and box["width"] > 0 and box["height"] > 0)
+            boxes.append(box)
+        scroll_x, scroll_y, doc_w, doc_h = self.page.evaluate(
+            "() => [window.scrollX, window.scrollY, document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
+        left = max(0, min(b["x"] for b in boxes) + scroll_x - pad)
+        top = max(0, min(b["y"] for b in boxes) + scroll_y - pad)
+        right = min(doc_w, max(b["x"] + b["width"] for b in boxes) + scroll_x + pad)
+        bottom = min(doc_h, max(b["y"] + b["height"] for b in boxes) + scroll_y + pad)
+        return {"x": left, "y": top, "width": right - left, "height": bottom - top}
+
+    def _wait_visible(self, loc):
+        try:
+            loc.first.wait_for(state="visible")
+            return True
+        except Exception:
+            return False
+
+    def shot(self, label, focus=None, pad=SHOT_PAD_PX, allow_error_banner=False):
+        """Saves <stem>.png and the ARIA snapshot. With focus (a locator or a list of them) the PNG is cropped to
+        those elements plus pad and the whole page goes to <stem>-full.png. Fails on an unexpected error banner."""
         self.run.n += 1
         stem = f"{self.name}-{self.run.n:02d}-{label}"
-        self.page.screenshot(path=self.run.path(stem + ".png"), full_page=True)
+        png = self.run.path(stem + ".png")
+        crop = None
+        if focus is not None:
+            crop = self.crop_box(focus, pad)
+            self.page.screenshot(path=png, full_page=True, clip=crop)
+            self.page.screenshot(path=self.run.path(stem + FULL_SUFFIX + ".png"), full_page=True)
+        else:
+            self.page.screenshot(path=png, full_page=True)
         aria = self.page.locator("body").aria_snapshot()
         self.run.save_text(stem + ".aria.txt", f"url: {self.page.url}\n{aria}\n")
-        self.run.say(f"screenshot {self.run.path(stem + '.png')} at {self.page.url}")
+        where = "" if crop is None else (
+            f" cropped to x={crop['x']:.0f} y={crop['y']:.0f} w={crop['width']:.0f} h={crop['height']:.0f}"
+            f", full page {self.run.path(stem + FULL_SUFFIX + '.png')}")
+        self.run.say(f"screenshot {png}{where} at {self.page.url}")
+        banners = self.page.locator(ERROR_BANNER).count()
+        self.run.say(f"health {stem}: error banners {banners}, console errors {len(self.console_errors)}, "
+                     f"page errors {len(self.page_errors)}, failed requests {len(self.bad_requests)}")
+        for line in self.console_errors + self.page_errors + self.bad_requests:
+            self.run.say(f"health {stem}: {line}")
+        self.console_errors, self.page_errors, self.bad_requests = [], [], []
+        if not allow_error_banner:
+            self.run.check(f"no error banner on {stem}", banners == 0,
+                           self.page.locator(ERROR_BANNER).first.inner_text() if banners else "")
 
     def texts(self, selector):
         return [t.strip() for t in self.page.locator(selector).all_inner_texts()]
@@ -193,7 +252,7 @@ def journey_board(run, page):
     run.check("Needs you strip absent while no run waits", page.page.get_by_label("Needs you").count() == 0)
     page.page.get_by_label("Sort").select_option(label="Priority")
     page.page.wait_for_url(re.compile(r"sort=priority"))
-    page.shot("board-sorted-priority")
+    page.shot("board-sorted-priority", focus=page.page.locator('section.column[aria-label="To Do"]'))
     todo = column_cards(page, "To Do")
     run.check("Priority sort puts the high-priority card first", todo[0] == "Seed: plan the release", str(todo))
     status, body = run.api(f"/api/projects/{run.slug}/tasks")
@@ -213,7 +272,8 @@ def journey_task_page(run, page):
     heading.wait_for()
     page.page.get_by_role("heading", name="Description", level=3).wait_for()   # task and detail loaded
     expect(heading).to_contain_text("Seed: waiting for review")
-    page.shot("task-page")
+    page.shot("task-page", focus=[page.page.locator(".task-header"), page.page.get_by_role("heading", name="Description", level=3),
+                                        page.page.get_by_text("A task with a description, for the task page.")])
     run.check("header shows id, title, project and status",
               all(t in heading.inner_text() for t in ("TASK-5", "Seed: waiting for review", run.slug, "Pending Review")), heading.inner_text())
     run.check("Run section says 'No runs yet.'", page.page.get_by_role("heading", name="Run", level=3).count() == 1
@@ -235,7 +295,7 @@ def journey_runs(run, page):
     page.sign_in()
     page.page.get_by_role("link", name="Runs", exact=True).click()
     page.page.wait_for_url(re.compile(r"/runs$"))
-    page.shot("runs-view")
+    page.shot("runs-view", focus=page.page.locator("table.runs, :text(\"No runs yet\")"))
     empty = page.page.get_by_text("No runs yet").count() == 1
     rows = page.page.locator("table.runs tbody tr").count()
     status, body = run.api("/api/runs")
@@ -270,7 +330,7 @@ def journey_signin_persistence(run, page):
     other = Page(run, "signin-persistence", fresh)
     other.page.goto(run.base + "/")
     other.page.locator(".error-banner").wait_for()
-    other.shot("fresh-context-signed-out")
+    other.shot("fresh-context-signed-out", allow_error_banner=True)
     run.check("a browser without the cookie sees the error banner", other.page.locator(".error-banner").count() == 1,
               other.page.locator(".error-banner").inner_text())
     fresh.close()
@@ -296,7 +356,7 @@ def open_question(run, page):
     page.page.goto(f"{run.base}/")
     strip = page.page.get_by_label("Needs you")
     strip.wait_for()
-    page.shot("question-board-strip")
+    page.shot("question-board-strip", focus=strip)
     run.check("Needs you strip lists the task", waiting["taskId"] in strip.inner_text(), strip.inner_text())
     return waiting["id"], waiting["taskId"]
 
@@ -318,12 +378,12 @@ def journey_agent_question(run, page):
     page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
     box = page.page.get_by_label("Your reply")
     box.wait_for()
-    page.shot("question-open")
+    page.shot("question-open", focus=box)
     box.fill("Ship it fast.")
-    page.shot("question-typed")
+    page.shot("question-typed", focus=box)
     page.page.get_by_role("button", name="Send").click()
     page.page.get_by_role("status").filter(has_text="Reply sent").wait_for()
-    page.shot("question-sent")
+    page.shot("question-sent", focus=page.page.get_by_role("status").filter(has_text="Reply sent"))
     body = wait_run_resumed(run, run_id)
     json_dump(run, "question-run-after-reply.json", body)
     run.check("run left awaiting-human after the web reply", body["run"]["state"] != "awaiting-human", body["run"]["state"])
@@ -352,7 +412,7 @@ def journey_blocked_run(run, page):
     page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
     group = page.page.get_by_role("group", name="Blocked run actions")
     group.wait_for()
-    page.shot("blocked-open")
+    page.shot("blocked-open", focus=group)
     run.check("block reason is shown", "Blocked because" in group.inner_text(), group.inner_text())
     group.get_by_role("button", name="Retry").click()
     deadline = time.time() + AGENT_TIMEOUT_S
@@ -370,7 +430,7 @@ def journey_blocked_run(run, page):
     page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
     group = page.page.get_by_role("group", name="Blocked run actions")
     group.wait_for()
-    page.shot("blocked-after-retry")
+    page.shot("blocked-after-retry", focus=group)
     group.get_by_role("button", name="Abort").click()
     group.wait_for(state="detached")
     page.shot("blocked-aborted")
@@ -381,6 +441,65 @@ def journey_blocked_run(run, page):
     json_dump(run, "blocked-board-tasks-after-abort.json", tasks)
 
 
+PLAN_STAGES = ("implement", "verify", "review", "awaiting-human")   # states the plan-to-review journey photographs, in order
+PLAN_FAILED_STATES = {"blocked", "aborted"}
+PLAN_APPROVE_LABEL = "Approve plan"                 # packages/web/src/components/PlanReview.tsx APPROVE_PLAN_LABEL
+PLAN_CONFIRM_LABEL = "Confirm approve plan"         # CONFIRM_APPROVE_PLAN_LABEL
+PLAN_CHIP_TEXT = "Plan to approve"                  # board card chip for an awaiting-plan run
+REVIEW_CHIP_TEXT = "Ready for review"               # board card chip for an awaiting-human run
+PLAN_POLL_S = 1
+
+
+def run_section(page):
+    """The task page's Run panel: the first task section, which holds the Run heading, its facts and the run actions."""
+    return page.page.locator("section.task-section").first
+
+
+def journey_plan_to_review(run, page):
+    """Approves the plan in the browser, then follows one run through implement, verify and review to awaiting-human.
+    Needs ./seed-agent-task.sh plain first (agent spend). Fails if the run blocks or aborts, for example at verify."""
+    page.sign_in()
+    parked = wait_for_run_state(run, {"awaiting-plan"})
+    run_id, task_id = parked["id"], parked["taskId"]
+    page.page.goto(f"{run.base}/")
+    strip = page.page.get_by_label("Needs you")
+    strip.wait_for()
+    run.check("Needs you strip lists the awaiting-plan task", task_id in strip.inner_text(), strip.inner_text())
+    run.check("Needs you strip says Plan to approve", PLAN_CHIP_TEXT in strip.inner_text(), strip.inner_text())
+    page.shot("awaiting-plan-board", focus=strip)
+    page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
+    actions = page.page.get_by_role("group", name="Plan actions")
+    actions.wait_for()
+    page.shot("awaiting-plan-task", focus=[run_section(page), actions])
+    page.page.get_by_role("button", name=PLAN_APPROVE_LABEL, exact=True).click()
+    confirm = page.page.get_by_role("button", name=PLAN_CONFIRM_LABEL, exact=True)
+    confirm.wait_for()
+    page.shot("plan-confirm", focus=actions)
+    confirm.click()
+    page.page.get_by_role("status").filter(has_text="approved").first.wait_for()
+    page.shot("plan-approved", focus=[run_section(page), actions])
+    seen, deadline = [], time.time() + 3 * AGENT_TIMEOUT_S
+    while PLAN_STAGES[-1] not in seen and time.time() < deadline:
+        status, body = run.api(f"/api/runs/{run_id}")
+        state = body["run"]["state"]
+        if state in PLAN_FAILED_STATES:
+            run.check(f"run {run_id} did not stop in {state}", False, json.dumps(body["run"]))
+        if state in PLAN_STAGES and state not in seen:
+            seen.append(state)
+            page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
+            page.page.get_by_role("heading", name="Run", level=3).wait_for()
+            page.shot(f"stage-{state}", focus=run_section(page))
+        time.sleep(PLAN_POLL_S)
+    run.check("run reached awaiting-human", PLAN_STAGES[-1] in seen, f"stages seen: {seen}")
+    run.say(f"stages photographed: {seen}")
+    page.page.goto(f"{run.base}/")
+    page.page.get_by_label("Needs you").wait_for()
+    page.shot("ready-for-review-board", focus=page.page.get_by_label("Needs you"))
+    run.check("board says Ready for review", REVIEW_CHIP_TEXT in page.page.get_by_label("Needs you").inner_text())
+    status, body = run.api(f"/api/runs/{run_id}")
+    json_dump(run, "plan-to-review-run.json", body)
+
+
 JOURNEYS = {
     "board": journey_board,
     "task-page": journey_task_page,
@@ -389,6 +508,7 @@ JOURNEYS = {
     "agent-question": journey_agent_question,
     "agent-question-cli": journey_agent_question_cli,
     "blocked-run": journey_blocked_run,
+    "plan-to-review": journey_plan_to_review,
 }
 
 
@@ -415,6 +535,9 @@ def main():
     sn = sub.add_parser("snap")
     sn.add_argument("path")
     sn.add_argument("name")
+    sn.add_argument("--focus", action="append", default=[], metavar="SELECTOR",
+                    help="Playwright selector (CSS, role=..., text=...); crop the PNG to these elements plus padding; repeatable")
+    sn.add_argument("--allow-error-banner", action="store_true", help="do not fail when the page shows .error-banner")
     a = sub.add_parser("api")
     a.add_argument("path")
     a.add_argument("--method", default="GET")
@@ -443,9 +566,14 @@ def main():
             page.page.get_by_role("main").wait_for()
             page.page.wait_for_function("() => !document.querySelector('main').innerText.trim().startsWith('Loading')")
             page.page.wait_for_timeout(SNAP_SETTLE_MS)
-            page.shot(args.name)
+            focus = [page.page.locator(sel) for sel in args.focus] or None
+            page.shot(args.name, focus=focus, allow_error_banner=args.allow_error_banner)
             run.save_text(f"{args.name}.html", page.page.content())
-        with_browser(run, args.name, snap)
+        try:
+            with_browser(run, args.name, snap)
+        except AssertionError as err:
+            run.say(f"SNAP FAILED: {err}")
+            sys.exit(1)
         return
     try:
         with_browser(run, args.name, lambda page: JOURNEYS[args.name](run, page))

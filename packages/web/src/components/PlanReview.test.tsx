@@ -9,6 +9,7 @@ import type { PlanDetail, RunResponse } from "../lib/types.js";
 import { NeedsYou } from "./NeedsYou.js";
 import {
   NOT_AWAITING_PLAN_MESSAGE,
+  NO_CONTEXT_MESSAGE,
   PLAN_ABORTED_MESSAGE,
   PLAN_APPROVED_MESSAGE,
   PlanActions,
@@ -114,6 +115,40 @@ describe("PlanView", () => {
     expect(container.textContent).not.toContain(TASK_CHANGED_MESSAGE);
   });
 
+  it("lists the rejected context paths with their reasons, as text", () => {
+    mount(
+      <PlanView
+        plan={{
+          ...plan,
+          rejectedContext: [
+            { path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" },
+            { path: "<img src=x>", reason: "not a path inside the worktree" },
+          ],
+        }}
+      />,
+    );
+    const items = [...container.querySelectorAll(".plan-context-rejected li")];
+    expect(items).toHaveLength(2);
+    expect(items[0]!.textContent).toContain("/etc/passwd");
+    expect(items[0]!.textContent).toContain("rejected");
+    expect(items[0]!.textContent).toContain("absolute path outside the worktree");
+    expect(items[1]!.querySelector("code")!.textContent).toBe("<img src=x>");
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("shows rejected paths and the empty-context message when every entry was rejected", () => {
+    mount(<PlanView plan={{ ...plan, context: [], missingContext: [], rejectedContext: [{ path: "../out", reason: "leaves the worktree through .." }] }} />);
+    expect(container.textContent).toContain(NO_CONTEXT_MESSAGE);
+    expect(container.querySelectorAll(".plan-context-rejected li")).toHaveLength(1);
+  });
+
+  it("shows no rejected section when there are none, or when the daemon sends no field", () => {
+    mount(<PlanView plan={{ ...plan, rejectedContext: [] }} />);
+    expect(container.querySelector(".plan-context-rejected")).toBeNull();
+    act(() => root!.render(<PlanView plan={plan} />));
+    expect(container.querySelector(".plan-context-rejected")).toBeNull();
+  });
+
   it("shows the reason an empty context list gives", () => {
     mount(<PlanView plan={{ ...plan, context: [], missingContext: [], contextEmptyReason: "a one-line change" }} />);
     expect(container.textContent).toContain("a one-line change");
@@ -123,11 +158,26 @@ describe("PlanView", () => {
 describe("PlanActions", () => {
   it("offers Approve plan and Abort for a run awaiting plan approval, and nothing for other states", () => {
     mount(<PlanActions runId={7} state="awaiting-plan" />);
-    expect(labels()).toEqual(["Approve plan", "Abort"]);
+    expect(labels()).toEqual(["Approve plan", "Send back", "Abort"]);
     for (const state of ["awaiting-human", "blocked", "implement", "done"]) {
       act(() => root!.render(<PlanActions runId={7} state={state} />));
       expect(container.innerHTML).toBe("");
     }
+  });
+
+  it("Send back opens a comment box and posts {text} to send-back with a plan outcome", async () => {
+    const post = vi.fn<PostPlanAction>().mockResolvedValue(response);
+    mount(<PlanActions runId={7} state="awaiting-plan" post={post} />);
+    await click(button("Send back"));
+    const area = container.querySelector("textarea")!;
+    expect(button("Send").disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, "Cover the error path");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button("Send"));
+    expect(post).toHaveBeenCalledExactlyOnceWith(7, "send-back", { text: "Cover the error path" });
+    expect(container.querySelector("[role=status]")!.textContent).toBe("Sent back. The plan is being revised.");
   });
 
   it("sends nothing on the first click; Confirm approve plan posts approve-plan and shows the outcome", async () => {
@@ -136,9 +186,9 @@ describe("PlanActions", () => {
     mount(<PlanActions runId={7} state="awaiting-plan" post={post} onDone={onDone} />);
     await click(button("Approve plan"));
     expect(post).not.toHaveBeenCalled();
-    expect(labels()).toEqual(["Confirm approve plan", "Cancel", "Abort"]);
+    expect(labels()).toEqual(["Confirm approve plan", "Cancel", "Send back", "Abort"]);
     await click(button("Cancel"));
-    expect(labels()).toEqual(["Approve plan", "Abort"]);
+    expect(labels()).toEqual(["Approve plan", "Send back", "Abort"]);
     await click(button("Approve plan"));
     await click(button("Confirm approve plan"));
     expect(post).toHaveBeenCalledExactlyOnceWith(7, "approve-plan");

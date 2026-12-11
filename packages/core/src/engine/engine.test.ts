@@ -34,7 +34,7 @@ import {
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { fixSummarySchema } from "./fix.js";
-import { planStepOutputSchema } from "./plan.js";
+import { planOutputSchema, planStepOutputSchema } from "./plan.js";
 import { ASK_OPERATOR_INSTRUCTION, buildVerifyPrompt, implementSummarySchema } from "./prompt.js";
 import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
@@ -167,6 +167,9 @@ class FakeBacklog implements EngineBacklog {
     return { status: "applied" } as const;
   }
   async checkItems() {
+    return { status: "applied" } as const;
+  }
+  async setLabels() {
     return { status: "applied" } as const;
   }
   async getTask(taskId: string) {
@@ -754,6 +757,13 @@ describe("RunEngine", () => {
       expect(prompt).not.toContain("README.md (missing");
       expect(backlog.notes[0]!.text).toContain("context paths from the approved plan missing from the worktree:\n- src/a.ts");
       expect(backlog.notes[0]!.text).not.toContain("README.md");
+    });
+
+    it("does not list the rejected context paths of the stored plan in the implement prompt", async () => {
+      queueWithPlan("TASK-34R", { rejectedContext: [{ path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" }] });
+      const runner = new FakeRunner();
+      await engine(runner).processNext();
+      expect(runner.inputs[0]!.prompt).not.toContain("/etc/passwd");
     });
 
     it("adds no missing-context note when every context path exists", async () => {
@@ -2169,6 +2179,7 @@ describe("verify step", () => {
     expect(input.prompt).toContain("## Definition of done\n1. Docs updated");
     expect(input.prompt).toContain("- check the thing");
     expect(input.prompt).toContain("+v1");
+    expect(input.prompt).toContain("The operator approves spending up to $2 in this verify session on live checks");
     expect(input.prompt).toContain(`The evidence folder is: ${evidenceOutputDir(home, run.id)}`);
 
     expect(store.listSteps(run.id).map((s) => s.role)).toEqual(["plan", "worktree", "prepare", "claim", "base-sync", "implement", "sync", "verify", "review", "evidence"]);
@@ -2196,6 +2207,13 @@ describe("verify step", () => {
     expect(logged.some((l) => l.includes("verify session ended by factory after it returned its output"))).toBe(true);
     const note = backlog.notes.find((n) => n.text.startsWith("Verify session:"));
     expect(note?.text).toContain("The session was ended by factory after it returned its output");
+  });
+
+  it("states the project's verify.liveCheckUsd in the verify prompt", async () => {
+    queue("TASK-V9");
+    const runner = new FakeRunner(undefined, verifySession());
+    await engine(runner, { verify: { liveCheckUsd: 5 } }).processNext();
+    expect(runner.verifyInputs[0]!.prompt).toContain("The operator approves spending up to $5 in this verify session on live checks");
   });
 
   it("uses models.verify when set and falls back to the implement model otherwise", async () => {
@@ -4206,10 +4224,18 @@ describe("plan step", () => {
     expect(runner.planInputs[0]!.cwd).toBe(finished!.worktreePath);
     expect(runner.planInputs[0]!.tools).toEqual(["Read", "Grep", "Glob"]);
     expect(runner.planInputs[0]!.prompt).toContain("Plan TASK-P1");
+    expect(runner.planInputs[0]!.prompt).toContain("The operator approves spending up to $2 in each verify session on live checks");
     expect(backlog.statuses).toEqual([]);
     expect(backlog.comments).toEqual([
       { taskId: "TASK-P1", text: `executor: factory\nrun: ${run.id}\nplan: waiting for approval`, author: "factory" },
     ]);
+  });
+
+  it("states the project's verify.liveCheckUsd in the plan prompt", async () => {
+    queueUnclaimed("TASK-P9");
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult());
+    await engine(runner, { verify: { liveCheckUsd: 5 } }).processNext();
+    expect(runner.planInputs[0]!.prompt).toContain("The operator approves spending up to $5 in each verify session on live checks");
   });
 
   it("is not picked up again while it waits for approval", async () => {
@@ -4258,8 +4284,37 @@ describe("plan step", () => {
     const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { verificationPlan: string };
     expect(stored.verificationPlan).toBe(verificationPlan);
     expect(planStepOutputSchema.parse(stored).verificationPlan).toBe(verificationPlan);
-    const verifyPrompt = buildVerifyPrompt({ task: { id: "TASK-P3B", title: "t", acceptanceCriteria: [], definitionOfDone: [] } as never, evidenceDir: "/e", baseSha: "abc", diff: "", verificationPlan: stored.verificationPlan });
+    const verifyPrompt = buildVerifyPrompt({ task: { id: "TASK-P3B", title: "t", acceptanceCriteria: [], definitionOfDone: [] } as never, evidenceDir: "/e", baseSha: "abc", liveCheckUsd: 2, diff: "", verificationPlan: stored.verificationPlan });
     expect(verifyPrompt).toContain(`## Verification plan\n${verificationPlan}`);
+  });
+
+  it("parks in awaiting-plan when one context path is invalid, keeping the usable paths and storing the rejected ones", async () => {
+    const run = queueUnclaimed("TASK-P3B");
+    const evidenceFile = join(evidenceOutputDir(home, run.id), "a.md");
+    const context = [
+      { path: "present.md", why: "it exists" },
+      { path: evidenceFile, why: "evidence of an earlier run" },
+      { path: "/etc/passwd", why: "absolute" },
+      { path: "../out", why: "escapes" },
+    ];
+    expect(planOutputSchema.safeParse((planResult({ context }).output as { value: unknown }).value).success).toBe(true);
+    const created = await engine(
+      new FakeRunner(() => okResult(), undefined, undefined, undefined, async (input) => {
+        await writeFile(join(input.cwd, "present.md"), "x\n");
+        await mkdir(dirname(evidenceFile), { recursive: true });
+        await writeFile(evidenceFile, "x\n");
+        return planResult({ context });
+      }),
+    ).processNext();
+    expect(created!.state).toBe(RUN_STATE.awaitingPlan);
+    const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as Record<string, unknown>;
+    expect(stored.context).toEqual([context[0], context[1]]);
+    expect(stored.rejectedContext).toEqual([
+      { path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" },
+      { path: "../out", reason: "leaves the worktree through .." },
+    ]);
+    expect(stored.missingContext).toEqual([]);
+    expect(backlog.comments.at(-1)!.text).toContain("plan: waiting for approval");
   });
 
   it("still parks in awaiting-plan when the agent judges the existing plan sufficient", async () => {
@@ -4872,6 +4927,23 @@ describe("abort of a run with a live session", () => {
     expect(store.getOpenRun(project.id, "TASK-L1")).toBeUndefined();
     // Nothing starts the aborted run again.
     expect(await eng.processNext()).toBeNull();
+  });
+
+  it("keeps the run aborted when the scheduler loop runs again after the session ends", async () => {
+    const run = queueApproved("TASK-L5");
+    const { behavior, running } = hangingImplement();
+    const runner = new FakeRunner(behavior);
+    const eng = engine(runner);
+    eng.start();
+    await running;
+    await eng.abortRun(run.id, "web");
+    await eng.idle();
+    await new Promise((r) => setTimeout(r, 100));
+    await eng.idle();
+    expect(store.getRun(run.id)!.state).toBe(RUN_STATE.aborted);
+    expect(store.listSteps(run.id).filter((s) => s.role === "implement")).toHaveLength(1);
+    expect(runner.inputs).toHaveLength(1);
+    await eng.stop();
   });
 
   it("retries a run with a live session: the session stops and a fresh run is queued", async () => {

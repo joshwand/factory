@@ -80,11 +80,19 @@ const verifyAppSchema = z
       }),
   );
 
+/** Default for `verify.liveCheckUsd`. */
+export const DEFAULT_LIVE_CHECK_USD = 2;
+
 const verifyObjectSchema = z.strictObject({
   /** Command the verify agent reruns as a backstop; its exit code and transcript go in the verify report. */
   tests: z.string().min(1).optional(),
   /** How to run the app for the verify agent. `start` is optional when the app is already reachable at `url`. */
   app: verifyAppSchema.optional(),
+  /**
+   * Dollars the operator approves in advance, per run, for live checks that spend money outside the step's own
+   * session (for example agent runs inside a scratch copy of the app). The plan and verify prompts state it.
+   */
+  liveCheckUsd: z.number().positive().default(DEFAULT_LIVE_CHECK_USD),
 });
 
 export const verifySchema = z

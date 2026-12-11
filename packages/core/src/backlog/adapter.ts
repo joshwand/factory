@@ -171,6 +171,12 @@ export class BacklogAdapter {
     return this.write({ kind: "check-items", taskId, ac: items.ac, dod: items.dod });
   }
 
+  /** Adds and removes the named labels, leaving the task's other labels alone; does nothing when both lists are empty. */
+  async setLabels(taskId: string, labels: { add: readonly string[]; remove: readonly string[] }): Promise<WriteResult> {
+    if (labels.add.length === 0 && labels.remove.length === 0) return { status: "applied" };
+    return this.write({ kind: "set-labels", taskId, add: labels.add, remove: labels.remove });
+  }
+
   /**
    * Creates a task in the default status, unassigned, and returns its id. It cannot be held for later
    * because the caller needs the id, so it throws BacklogCheckoutError when the main checkout is off base.
@@ -388,6 +394,12 @@ function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" }>): string[] {
         ...head,
         ...op.ac.flatMap((n) => ["--check-ac", String(n)]),
         ...op.dod.flatMap((n) => ["--check-dod", String(n)]),
+      ];
+    case "set-labels":
+      return [
+        ...head,
+        ...op.add.flatMap((label) => ["--add-label", label]),
+        ...op.remove.flatMap((label) => ["--remove-label", label]),
       ];
   }
 }

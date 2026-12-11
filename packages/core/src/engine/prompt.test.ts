@@ -35,6 +35,7 @@ const input = (overrides: Partial<VerifyPromptInput> = {}): VerifyPromptInput =>
   baseSha: BASE_SHA,
   diff: "diff --git a/x b/x\n+added line",
   verificationPlan: "### Run 7 plan\n- exercise the page",
+  liveCheckUsd: 2,
   ...overrides,
 });
 
@@ -92,6 +93,17 @@ describe("buildVerifyPrompt", () => {
     expect(full).toContain("list every failing test in `testRun.failures`");
     expect(full).toContain("## Project instructions for exercising the app\nUse the verify-studio skill.");
     expect(buildVerifyPrompt(input({ appUrl: "http://localhost:3000/" }))).toContain("The app is reachable at http://localhost:3000/.");
+  });
+
+  it("states the approved live-check spend, the running total, that a check skipped for cost fails, and to ask past the amount", () => {
+    const prompt = buildVerifyPrompt(input({ liveCheckUsd: 3.5 }));
+    expect(prompt).toContain("The operator approves spending up to $3.5 in this verify session on live checks");
+    expect(prompt).toContain("You do not need to ask for this spend, and nothing else tracks it, so keep your own running total.");
+    expect(prompt).toContain("Estimate the cost of each such check before you run it.");
+    expect(prompt).toContain("add up to at most this amount, run all of them without asking");
+    expect(prompt).toContain("Where the verification plan says a check depends on approval of its cost, this statement is that approval.");
+    expect(prompt).toContain("A check skipped for cost while the total stays within this amount counts as fail.");
+    expect(prompt).toContain("call the `ask_operator` tool");
   });
 
   it("names the base commit in full wherever it mentions the base, including the truncation note", () => {

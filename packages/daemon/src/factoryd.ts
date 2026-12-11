@@ -6,6 +6,7 @@ import {
   DEFAULT_CONCURRENCY_LIMIT,
   DEFAULT_WEB_PORT,
   type RunEngine,
+  type RunLabelSync,
   type SessionRunner,
   Store,
   WatcherManager,
@@ -76,6 +77,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   const config = new ConfigWatcher(home, log);
   const statusRegistry = new ProjectStatusRegistry();
   let engine: RunEngine | undefined;
+  let runLabels: RunLabelSync | undefined;
   let http: FactoryHttpServer | undefined;
   const watchers =
     options.watchers ??
@@ -98,7 +100,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     const loaded = await loadGlobalConfig(home);
     if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
     let concurrencyLimit = loaded.ok ? loaded.value.concurrencyLimit : DEFAULT_CONCURRENCY_LIMIT;
-    engine = createEngine({
+    ({ engine, runLabels } = createEngine({
       concurrencyLimit: () => concurrencyLimit,
       store,
       home,
@@ -107,7 +109,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       webPort: () => http!.port,
       runner: options.runner,
       ...(loaded.ok ? { budgets: loaded.value.budgets, models: loaded.value.models } : {}),
-    });
+    }));
     const orphans = await cleanupOrphans(store, log);
     if (loaded.ok) await syncProjects(loaded.value, store, watchers, log, statusRegistry);
     // Binds the port before any run work starts, so a taken port fails startup cleanly.
@@ -133,7 +135,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     });
     await writeInstanceAtomic(home, { ...instance, port: http.port, token });
     // Resumes interrupted runs, then handles runs queued while factoryd was down.
+    runLabels.start();
     engine.start();
+    // Labels runs that sit parked across the restart, which produce no store change of their own.
+    runLabels.reconcile().catch((err: unknown) => log.warn("run label reconcile failed", { error: err instanceof Error ? err.message : String(err) }));
     log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;
@@ -148,6 +153,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     config.start();
   } catch (err) {
     await http?.close();
+    await runLabels?.stop();
     await engine?.stop();
     await watchers.stopAll();
     store.close();
@@ -155,10 +161,12 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     throw err;
   }
   const runEngine = engine!;
+  const runLabelSync = runLabels!;
   const httpServer = http!;
   registry.register("http-server", () => httpServer.close());
   registry.register("config-watcher", () => config.stop());
   registry.register("run-engine", () => runEngine.stop());
+  registry.register("run-labels", () => runLabelSync.stop());
   registry.register("project-watchers", () => watchers.stopAll());
 
   let shuttingDown: Promise<void> | undefined;

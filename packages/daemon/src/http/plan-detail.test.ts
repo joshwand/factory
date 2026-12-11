@@ -16,6 +16,7 @@ const plan: PlanStepOutput = {
   ],
   existingPlan: { verdict: "insufficient", reason: "it names no files" },
   missingContext: ["docs/gone.md"],
+  rejectedContext: [{ path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" }],
   taskDigest: taskPlanDigest(task),
 };
 
@@ -74,6 +75,7 @@ describe("run detail plan field", () => {
       verificationPlan: "### AC1\nwill test",
       existingPlan: { verdict: "insufficient", reason: "it names no files" },
       missingContext: ["docs/gone.md"],
+      rejectedContext: [{ path: "/etc/passwd", reason: "absolute path outside the worktree and the run evidence folders" }],
     });
     expect(shown.context).toHaveLength(2);
     expect(shown).not.toHaveProperty("taskDigest");

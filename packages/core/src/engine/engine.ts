@@ -38,6 +38,7 @@ import {
   type SessionRunner,
 } from "../runner/types.js";
 import type { NewEvidenceResult, Project, Resume, Run, Step, Store } from "../store/index.js";
+import { TERMINAL_RUN_STATES } from "../store/store.js";
 import {
   BLOCK_NO_IMPLEMENT_SESSION,
   CONFLICT_MARKER_PATTERN,
@@ -125,6 +126,8 @@ import {
   RUN_ABORTED_EVENT,
   RUN_REPLIED_EVENT,
   RUN_RETRIED_EVENT,
+  RUN_LABEL_PREFIX,
+  RUN_LABEL_READ_TIMEOUT_MS,
   RUN_STATE,
   RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
@@ -180,7 +183,7 @@ import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
 import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -232,7 +235,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary" | "createTask"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary" | "createTask" | "setLabels"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -295,6 +298,8 @@ export class RunEngine {
   /** Set by start(); the next drain first removes the merge worktrees an earlier process left behind. */
   private sweepPending = false;
   /** The runs being processed now, with the work that processes each. */
+  /** Runs whose abort is in progress; the scheduler skips them. */
+  private readonly aborting = new Set<number>();
   private readonly active = new Map<number, { abort: AbortController; done: Promise<void> }>();
   /** Holds the abort controller of the run whose work is executing, so step code finds its own run's signal. */
   private readonly runScope = new AsyncLocalStorage<AbortController>();
@@ -453,7 +458,7 @@ export class RunEngine {
     this.resumeAllPending = false;
     const open = this.options.store.listOpenRuns();
     if (open.length === 0) return [];
-    const ordered = this.orderedRuns(open).filter((run) => !this.active.has(run.id));
+    const ordered = this.orderedRuns(open).filter((run) => !this.active.has(run.id) && !this.aborting.has(run.id));
     if (ordered.length === 0) return [];
     const limits = await this.concurrencyLimits(open);
     const perProject = new Map<number, number>();
@@ -486,6 +491,8 @@ export class RunEngine {
 
   private async process(initial: Run): Promise<void> {
     const { store } = this.options;
+    // The run may have been aborted between the scheduling pass that picked it and this start.
+    if (TERMINAL_RUN_STATES.includes(store.getRun(initial.id)?.state ?? RUN_STATE.aborted)) return;
     let currentStep: string = STEP_ROLE.worktree;
     const project = store.getProject(initial.projectId);
     try {
@@ -1016,7 +1023,7 @@ export class RunEngine {
           taskId: run.taskId,
           role: STEP_ROLE.plan,
           title: s.task.title,
-          prompt: s.composePrompt((resumeNote) => buildPlanPrompt(s.task, resumeNote, this.pendingPlanRevision(run))),
+          prompt: s.composePrompt((resumeNote) => buildPlanPrompt(s.task, ctx.config.verify.liveCheckUsd, resumeNote, this.pendingPlanRevision(run))),
           cwd: worktreePath,
           model,
           resumeSessionId: s.resumeSessionId,
@@ -1029,11 +1036,16 @@ export class RunEngine {
         if (result.kind === "result") {
           const output = result.result.output;
           if (output?.ok !== true) throw new BlockRun(PLAN_BLOCK.noPlan(output && !output.ok ? output.message : undefined));
+          const { valid, rejected } = splitContextEntries(output.value.context, this.options.factoryHome);
+          if (rejected.length > 0) {
+            this.options.log?.(`plan of run ${runId} named context paths that were left out: ${rejected.map((r) => `${r.path} (${r.reason})`).join("; ")}`);
+          }
           const missingContext = await missingContextPaths(
             worktreePath,
-            output.value.context.map((c) => c.path),
+            valid.map((c) => c.path),
+            this.options.factoryHome,
           );
-          const stored: PlanStepOutput = { ...output.value, missingContext, taskDigest: taskPlanDigest(s.task) };
+          const stored: PlanStepOutput = { ...output.value, context: valid, rejectedContext: rejected, missingContext, taskDigest: taskPlanDigest(s.task) };
           store.saveStepOutput(step.id, stored);
         }
         return result;
@@ -1155,6 +1167,7 @@ export class RunEngine {
     const missingContext = await missingContextPaths(
       worktreePath,
       plan.context.map((c) => c.path),
+      this.options.factoryHome,
     );
     if (fresh && missingContext.length > 0) {
       const run = this.options.store.getRun(runId)!;
@@ -1423,6 +1436,7 @@ export class RunEngine {
                 devServerStarted: devServer !== undefined,
                 testCommand: config.verify.tests,
                 appInstructions: app?.instructions,
+                liveCheckUsd: config.verify.liveCheckUsd,
                 resumeNote,
                 featureMerge,
               }),
@@ -2045,6 +2059,16 @@ export class RunEngine {
    * again and the run moves to aborted in one transaction with the decision and, for a retry, the fresh run.
    */
   private async abortBlocked(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
+    // Until the aborted state is committed the scheduler must not start the run again from a stale snapshot of its open state.
+    this.aborting.add(runId);
+    try {
+      return await this.abortRunNow(runId, actor, retry);
+    } finally {
+      this.aborting.delete(runId);
+    }
+  }
+
+  private async abortRunNow(runId: number, actor: string, retry: boolean): Promise<Run | undefined> {
     const { store } = this.options;
     if (this.stopping) throw new AbortError(ABORT_ERROR_CODE.stopping, "the engine is shutting down");
     const first = store.getRun(runId);
@@ -2265,7 +2289,7 @@ export class RunEngine {
       const project = store.getProject(run.projectId);
       const ctx = project && (await this.options.resolveProject(project));
       const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
-      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : []), COMMENT_AUTHOR);
+      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : [], plan.success ? plan.data.rejectedContext : []), COMMENT_AUTHOR);
     } catch (err) {
       this.options.log?.(`could not comment the plan approval on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
@@ -2611,6 +2635,12 @@ export class RunEngine {
           COMMENT_AUTHOR,
         ),
       );
+      await attempt("clearing the run label", async () => {
+        // Read again: the label changes while the run merges, so the read made at the start of the merge can be stale.
+        const current = await ctx.backlog.getTask(run.taskId, { timeoutMs: RUN_LABEL_READ_TIMEOUT_MS });
+        const runLabels = current.labels.filter((label) => label.startsWith(RUN_LABEL_PREFIX));
+        return ctx.backlog.setLabels(run.taskId, { add: [], remove: runLabels });
+      });
       if (task.status !== ctx.config.statusMap.done) {
         await attempt("setting the task done", () => ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.done));
       }
