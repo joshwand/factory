@@ -1,13 +1,12 @@
 ---
 id: TASK-114
 title: remove unneeded project name pill
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-11T05:07:00Z'
-updated_date: '2026-12-11T13:38:24Z'
-labels:
-  - factory:awaiting-human
+updated_date: '2026-12-12T05:25:54Z'
+labels: []
 dependencies: []
 ---
 
@@ -194,4 +193,37 @@ resumed by: web
 from step: verify
 
 ---
+
+author: factory
+created: 2026-12-12T05:25:54Z
+
+---
+
+executor: factory
+run: 73
+merged: 2531880d3238398c26332297bb8a141e81d5a86e
+branch: main
+merge-time tests: passed
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 73 (branch factory/TASK-114-r1) into main as commit 2531880d3238398c26332297bb8a141e81d5a86e.
+
+Round 1:
+Changed: Removed the project pill from board cards (TaskCard.tsx) and from the task page h2 (TaskPage.tsx). The task page Header now has a breadcrumb nav (aria-label "Breadcrumb"): Board, the project, then the task id as aria-current="page". It also shows in the loading and not-found states. I removed the old "Back to the {project} board" link and added breadcrumb styles in styles.css. The pill is still on the Needs you strip (NeedsYou.tsx) and in the Runs table's Project column (RunsView.tsx), because the pill is the only project label there. The `.chip-project` CSS rule stays for those two. The verify-factory skill is updated: drive.py's task-page journey clicks the project breadcrumb, and features/task-page.md, features/board.md and SKILL.md match. Committed on the branch.
+Verified: Web package tests, `pnpm -r typecheck` and `pnpm -r build` all exit 0, with logs saved. New tests cover the card (no project chip, id and title still render) and the header (nav label, Board and project hrefs, aria-current task id, no project in the h2, no back link). drive.py compiles. I did not run lint, since the repo has no lint script. I did not run the live verify-factory scenarios (scratch daemon, screenshots, breadcrumb click-through, journeys); the task says to leave those to the verify step.
+Left: The live verify-factory scenarios, including the updated `task-page` journey (not run yet).
+
+Round 2:
+Changed: I added a `project-pill` journey to the verify-factory skill's drive.py. After the existing free seed `seed-agent-task.sh blocked` runs, the journey checks that board cards have no project pill. It also checks that the Needs you strip and the Runs table still show it, and that the task header has none. It saves screenshots of each. I documented the journey in SKILL.md and features/board.md. I did not change `seed-project.sh`, because open runs and Needs you items come from a live factoryd run, which the static seed can't hold. The free blocked seed already gives an open run on a card, a Needs you item and a Runs row at $0. If you want the baseline seed itself to include them, say so.
+Verified: drive.py compiles, `test-isolation.sh` passes and the web package tests pass; the saved log has exit 0. I did not run the new journey against a live scratch daemon, so it is untested end to end. It is left for the verify step.
+Left: The verify step should run `seed-agent-task.sh blocked`, wait about 15 s, then run `drive.py journey project-pill`.
+
+Review: nothing blocked merging. The change meets the task. The project pill is gone from board cards and the task page header, the header has Board / project / task id breadcrumbs, and the Needs you strip and Runs table keep the pill. Round 1 had no blocking findings, and its two minor findings are still open in the worktree: the CSS fallback colour `var(--muted, #6b7280)` and the missing unit test for the header with a task loaded. Neither blocks the merge.
+
+Merge-time tests passed (`pnpm -r test`); log: merge/attempt-1-tests.log in the run's evidence folder.
+<!-- SECTION:FINAL_SUMMARY:END -->
