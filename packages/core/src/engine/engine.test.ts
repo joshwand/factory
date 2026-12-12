@@ -4994,18 +4994,20 @@ describe("approvePlan", () => {
       expect(backlog.criteriaEdits).toHaveLength(1);
     });
 
-    it("logs a failed write and goes on, as for the plan text", async () => {
-      const logs: string[] = [];
-      const runner = withCriteria();
-      const run = queueUnclaimed("TASK-C6");
-      const eng = engine(runner, {}, undefined, (m: string) => logs.push(m));
-      await eng.processNext();
+    it("blocks the run when the write fails and applies the changes once when resumed", async () => {
+      const { run, eng, runner } = await parked("TASK-C6", withCriteria());
       backlog.failEditCriteria = "backlog is unavailable";
       await eng.approvePlan(run.id, "cli");
+      const blocked = await eng.processNext();
+      expect(blocked!.state).toBe(RUN_STATE.blocked);
+      expect(runner.inputs).toHaveLength(0);
+      expect(backlog.comments.some((c) => c.text.includes("blocked: claim") && c.text.includes("backlog is unavailable"))).toBe(true);
+      backlog.failEditCriteria = undefined;
+      await eng.resumeRun(run.id, "web");
       const finished = await eng.processNext();
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
-      expect(logs.some((m) => m.includes("could not apply the approved acceptance criteria changes") && m.includes("backlog is unavailable"))).toBe(true);
-      expect(backlog.criteriaEdits).toEqual([]);
+      expect(backlog.criteriaEdits).toHaveLength(1);
+      expect(texts()).toEqual(["It starts in under a second", "It is documented", "It reports errors"]);
     });
 
     it("blocks the run when the write is held because the main checkout is off its base branch, and applies it once after resume", async () => {
@@ -5035,6 +5037,27 @@ describe("approvePlan", () => {
       expect(revision).toContain("- amend 2. It is fast -> It starts in under a second");
       expect(backlog.criteriaEdits).toEqual([]);
     });
+  });
+
+  it("blocks the run when writing the approved plan text fails, and writes it once resumed", async () => {
+    const { run, eng, runner } = await parked("TASK-A10");
+    const original = backlog.mergePlan.bind(backlog);
+    let failing = true;
+    backlog.mergePlan = async (taskId: string, runId: number, text: string) => {
+      if (failing) throw new Error("plan write failed");
+      return original(taskId, runId, text);
+    };
+    await eng.approvePlan(run.id, "cli");
+    const blocked = await eng.processNext();
+    expect(blocked!.state).toBe(RUN_STATE.blocked);
+    expect(runner.inputs).toHaveLength(0);
+    expect(backlog.statuses).toEqual([]);
+    expect(backlog.comments.some((c) => c.text.includes("blocked: claim") && c.text.includes("plan write failed"))).toBe(true);
+    failing = false;
+    await eng.resumeRun(run.id, "web");
+    const finished = await eng.processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(backlog.plans.at(0)!.text).toContain("### Implementation plan");
   });
 
   it("does not set the active status again when the task is already in it", async () => {

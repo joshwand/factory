@@ -323,9 +323,8 @@ implements. Runs claimed before the plan step existed continue without a plan or
   steps read the task from the main checkout, and the run branch gets the file with its base sync before implement. A change
   that no longer fits at approval is left out and the task gets a comment. The edit re-reads the task inside each attempt and the
   commit step also runs when the edit has nothing left to change, so a replay after a crash or a held write adds no duplicate,
-  changes nothing that changed meanwhile and finishes the commit. A failed write is logged and does not block the run, the
-  same as the plan text (the operator asked for this in review); a write held because the main checkout is off its base
-  branch blocks the run at claim, since the criteria would still be the old ones, and resuming applies it. A held edit whose
+  changes nothing that changed meanwhile and finishes the commit. A failed write of the criteria or of the plan text, and a criteria write held because the main checkout is off its base
+  branch, blocks the run at claim (the operator asked for this in review), since implement, verify and review need both; resuming the run writes them again. A held edit whose
   task cannot be read is dropped on replay, as for the plan text. A criterion is matched by number and text, so with two
   criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step.
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
