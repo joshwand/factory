@@ -38,7 +38,7 @@ const ALLOWED_EXTERNAL_SCHEMES: ReadonlySet<string> = new Set(["http", "https"])
  * else (such as `foo:bar.txt`) is a relative file name; link and image targets are then
  * rewritten or removed by the hook in renderEvidenceHtml.
  */
-const ALLOWED_URI_REGEXP = new RegExp(
+export const ALLOWED_URI_REGEXP = new RegExp(
   `^(?!(?:${[...KNOWN_URL_SCHEMES].filter((scheme) => !ALLOWED_EXTERNAL_SCHEMES.has(scheme)).join("|")}):)`,
   "i",
 );

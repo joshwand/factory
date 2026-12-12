@@ -8,7 +8,7 @@ import type { TaskItem } from "../lib/types.js";
 import { Link } from "../lib/useRoute.js";
 import { FactoryChip } from "./TaskParts.js";
 
-/** One task: id, title, project label, priority badge (high or medium), an @factory chip when assigned to factory, status (only when asked, since the column names it), hold, and the open run's state and step. A working run gets a teal chip and left border, a run that waits on the human an orange chip and border, a queued run the blue chip. */
+/** One task: id, title, priority badge (high or medium), an @factory chip when assigned to factory, status (only when asked, since the column names it), hold, and the open run's state and step. A working run gets a teal chip and left border, a run that waits on the human an orange chip and border, a queued run the blue chip. */
 export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatus?: boolean }) {
   const { task, projectSlug } = props;
   const run = task.openRun;
@@ -21,7 +21,6 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
         <Link to={{ page: "task", project: projectSlug, taskId: task.taskId }} className="task-id">
           {task.taskId}
         </Link>
-        <span className="chip chip-project">{projectSlug}</span>
         {priority ? <span className={`chip chip-priority-${priority}`}>{priority}</span> : null}
         {isAssignedToFactory(task.assignees) ? <FactoryChip /> : null}
         {props.showStatus ? <span className="chip chip-status">{task.status}</span> : null}
