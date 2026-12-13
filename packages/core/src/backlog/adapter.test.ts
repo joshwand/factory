@@ -204,6 +204,141 @@ describe("merge-plan writes", () => {
   });
 });
 
+function criteriaView(texts: string[]): ExecResult {
+  const task = {
+    id: "TASK-1",
+    title: "t",
+    status: "To Do",
+    path: "backlog/tasks/task-1 - t.md",
+    acceptanceCriteria: texts.map((text, i) => ({ index: i + 1, text, checked: false })),
+  };
+  return { exitCode: 0, stdout: JSON.stringify({ schemaVersion: 1, kind: "task-view", task }), stderr: "" };
+}
+
+describe("editCriteria", () => {
+  const edits = (calls: readonly (readonly string[])[]) => calls.filter((args) => args[1] === "edit");
+  const none = { remove: [], amend: [], add: [] };
+
+  it("replaces the list in order: removals dropped, amendments in place, additions last", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["a", "b", "c"])], []);
+    const change = { remove: [{ number: 1, text: "a" }], amend: [{ number: 3, text: "c", newText: "c2" }], add: ["d", "e"] };
+    expect(await adapter.editCriteria("TASK-1", change)).toEqual({ status: "applied" });
+    expect(edits(calls)).toEqual([
+      ["task", "edit", "TASK-1", "--acceptance-criteria", "b", "--acceptance-criteria", "c2", "--acceptance-criteria", "d", "--acceptance-criteria", "e"],
+    ]);
+  });
+
+  it("clears the list when every criterion is removed and nothing is added", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["a"])], []);
+    await adapter.editCriteria("TASK-1", { ...none, remove: [{ number: 1, text: "a" }] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--clear-ac"]]);
+  });
+
+  it("skips a removal or amendment whose text no longer sits at that number and an addition that already exists", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["operator rewrote this", "d"])], []);
+    await adapter.editCriteria("TASK-1", {
+      remove: [{ number: 1, text: "a" }],
+      amend: [{ number: 2, text: "other", newText: "x" }],
+      add: ["d", "e"],
+    });
+    expect(edits(calls)).toEqual([
+      ["task", "edit", "TASK-1", "--acceptance-criteria", "operator rewrote this", "--acceptance-criteria", "d", "--acceptance-criteria", "e"],
+    ]);
+  });
+
+  it("makes no edit when the change was already applied", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["b", "c2", "d"])], []);
+    const change = { remove: [{ number: 1, text: "a" }], amend: [{ number: 3, text: "c", newText: "c2" }], add: ["d"] };
+    expect(await adapter.editCriteria("TASK-1", change)).toEqual({ status: "applied" });
+    expect(edits(calls)).toEqual([]);
+  });
+
+  it("makes no call when all lists are empty", async () => {
+    const { adapter, calls } = scriptedPlan([], []);
+    await adapter.editCriteria("TASK-1", none);
+    expect(calls).toEqual([]);
+  });
+
+  it("reads the task again on every lock retry", async () => {
+    const { adapter, calls } = scriptedPlan([criteriaView(["a"]), criteriaView(["a", "d"])], [lockFailure, ok]);
+    await adapter.editCriteria("TASK-1", { ...none, add: ["d"] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--acceptance-criteria", "a", "--acceptance-criteria", "d"]]);
+    expect(calls.filter((args) => args[1] === "view")).toHaveLength(2);
+  });
+
+  it("holds the write while the checkout is off base and applies it on replay in order", async () => {
+    const held = scriptedPlan([], [], offBase);
+    expect(await held.adapter.editCriteria("TASK-1", { ...none, add: ["d"] })).toMatchObject({ status: "held" });
+    await held.adapter.setStatus("TASK-1", "Done");
+    expect((await held.queue.list()).map((q) => q.op.kind)).toEqual(["edit-criteria", "set-status"]);
+
+    const back = scriptedPlan([criteriaView(["a"])], []);
+    for (const entry of await held.queue.list()) await back.queue.enqueue(entry.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect(edits(back.calls)).toEqual([
+      ["task", "edit", "TASK-1", "--acceptance-criteria", "a", "--acceptance-criteria", "d"],
+      ["task", "edit", "TASK-1", "--status", "Done"],
+    ]);
+  });
+
+  it("drops a held write whose task cannot be read so the writes behind it still apply", async () => {
+    const missing: ExecResult = { exitCode: 1, stdout: "", stderr: "Task not found" };
+    const held = scriptedPlan([], [], offBase);
+    await held.adapter.editCriteria("TASK-1", { ...none, add: ["d"] });
+    await held.adapter.setStatus("TASK-1", "Done");
+    const back = scriptedPlan([missing], []);
+    for (const entry of await held.queue.list()) await back.queue.enqueue(entry.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect(back.dropped).toHaveLength(1);
+    expect(edits(back.calls)).toEqual([["task", "edit", "TASK-1", "--status", "Done"]]);
+  });
+
+  describe("commit on the base branch", () => {
+    /** A fake where `git diff --cached --quiet` reports a difference (exit 1) unless `clean` is set. */
+    function withGit(views: ExecResult[], clean: boolean, failCommit = false) {
+      const git: (readonly string[])[] = [];
+      const exec: ExecFn = async (file, args) => {
+        if (file === "git") {
+          git.push(args);
+          if (args.includes("branch")) return onBase;
+          if (args.includes("diff")) return { exitCode: clean ? 0 : 1, stdout: "", stderr: "" };
+          if (args.includes("commit") && failCommit) return { exitCode: 1, stdout: "", stderr: "hook failed" };
+          return ok;
+        }
+        return args[1] === "view" ? (views.shift() ?? views.at(-1)!) : ok;
+      };
+      const adapter = new BacklogAdapter({ projectPath: PROJECT, baseBranch: "main", exec, mutex: new KeyedMutex(), backlogExecutable: "backlog", sleep: async () => undefined });
+      return { adapter, git };
+    }
+    const commitCalls = (git: (readonly string[])[]) => git.filter((args) => args[2] === "add" || args.includes("commit") || args.includes("diff"));
+    const path = "backlog/tasks/task-1 - t.md";
+
+    it("stages and commits only the task file after the edit", async () => {
+      const { adapter, git } = withGit([criteriaView(["a"])], false);
+      await adapter.editCriteria("TASK-1", { remove: [], amend: [], add: ["d"] });
+      expect(commitCalls(git)).toEqual([
+        ["-C", PROJECT, "add", "--", path],
+        ["-C", PROJECT, "diff", "--cached", "--quiet", "--", path],
+        ["-C", PROJECT, "commit", "-m", "factory: update acceptance criteria of TASK-1", "--", path],
+      ]);
+    });
+
+    it("finishes the commit on a replay whose edit has nothing left to change, and commits nothing when the file is clean", async () => {
+      const dirty = withGit([criteriaView(["a", "d"])], false);
+      await dirty.adapter.editCriteria("TASK-1", { remove: [], amend: [], add: ["d"] });
+      expect(dirty.git.some((args) => args.includes("commit"))).toBe(true);
+      const clean = withGit([criteriaView(["a", "d"])], true);
+      await clean.adapter.editCriteria("TASK-1", { remove: [], amend: [], add: ["d"] });
+      expect(clean.git.some((args) => args.includes("commit"))).toBe(false);
+    });
+
+    it("rejects when the commit fails, so a held replay stays queued", async () => {
+      const { adapter } = withGit([criteriaView(["a"])], false, true);
+      await expect(adapter.editCriteria("TASK-1", { remove: [], amend: [], add: ["d"] })).rejects.toBeInstanceOf(BacklogCheckoutError);
+    });
+  });
+});
+
 describe("checkItems", () => {
   it("passes each number as --check-ac or --check-dod in one edit", async () => {
     const { adapter, calls } = scripted([]);

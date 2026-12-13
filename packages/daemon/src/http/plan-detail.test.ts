@@ -81,6 +81,20 @@ describe("run detail plan field", () => {
     expect(shown).not.toHaveProperty("taskDigest");
   });
 
+  it("carries the proposed criteria changes, for the latest plan and for each version", async () => {
+    const criteriaChanges = { remove: [{ number: 1, text: "a" }], amend: [], add: ["b"] };
+    const criteriaRejected = [{ number: 9, text: "z", reason: "no criterion has this number" }];
+    savePlan({ ...plan, criteriaChanges, criteriaRejected });
+    savePlan({ ...plan, implementationPlan: "second" });
+    const { plan: shown } = await getRun();
+    expect(shown.criteriaChanges).toBeUndefined();
+    expect(shown.versions[0].criteriaRejected).toEqual(criteriaRejected);
+    expect(shown.versions.map((v: { criteriaChanges?: unknown }) => v.criteriaChanges)).toEqual([criteriaChanges, undefined]);
+    store.updateRun(runId, { state: "awaiting-plan" });
+    savePlan({ ...plan, criteriaChanges });
+    expect((await getRun()).plan.criteriaChanges).toEqual(criteriaChanges);
+  });
+
   it("says the task is unchanged while it matches what the plan was made from", async () => {
     savePlan(plan);
     expect((await getRun()).plan.taskChanged).toBe(false);

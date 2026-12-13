@@ -11,6 +11,7 @@ import {
   type WriteOp,
   type WriteQueue,
 } from "./queue.js";
+import { numberItems, type NumberedItem } from "../engine/task-items.js";
 import { mergeRunPlan } from "./plan.js";
 import {
   taskListEnvelopeSchema,
@@ -86,6 +87,12 @@ export interface BacklogAdapterOptions {
   /** Called before each lock-collision retry sleep. */
   onLockRetry?: (info: { args: readonly string[]; attempt: number; delayMs: number; stderr: string }) => void;
 }
+
+/** The result of a write that turned out to have nothing to change. */
+const NO_COMMAND_RESULT: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
+
+/** Subject of the commit factory makes on the base branch when it changes a task's acceptance criteria; the task id follows. */
+export const CRITERIA_COMMIT_SUBJECT = "factory: update acceptance criteria of";
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -169,6 +176,23 @@ export class BacklogAdapter {
   async checkItems(taskId: string, items: { ac: readonly number[]; dod: readonly number[] }): Promise<WriteResult> {
     if (items.ac.length === 0 && items.dod.length === 0) return { status: "applied" };
     return this.write({ kind: "check-items", taskId, ac: items.ac, dod: items.dod });
+  }
+
+  /**
+   * Removes, rewords (in place) and adds acceptance criteria in one edit and commits the task file on the base branch, so the
+   * change is part of the task's definition on the main checkout. The task is read when the write is applied, so it is safe to
+   * apply twice; does nothing when all three lists are empty.
+   */
+  async editCriteria(
+    taskId: string,
+    changes: {
+      remove: readonly { number: number; text: string }[];
+      amend: readonly { number: number; text: string; newText: string }[];
+      add: readonly string[];
+    },
+  ): Promise<WriteResult> {
+    if (changes.remove.length === 0 && changes.amend.length === 0 && changes.add.length === 0) return { status: "applied" };
+    return this.write({ kind: "edit-criteria", taskId, remove: changes.remove, amend: changes.amend, add: changes.add });
   }
 
   /** Adds and removes the named labels, leaving the task's other labels alone; does nothing when both lists are empty. */
@@ -265,7 +289,7 @@ export class BacklogAdapter {
   }
 
   /**
-   * Replays one held write. A merge-plan write whose task cannot be read (missing, archived, or a
+   * Replays one held write. A merge-plan or edit-criteria write whose task cannot be read (missing, archived, or a
    * view that fails validation) is logged and dropped so it cannot block the writes behind it.
    */
   private async applyHeld(op: WriteOp): Promise<void> {
@@ -277,6 +301,16 @@ export class BacklogAdapter {
     }
   }
 
+  /** Reads the task a read-modify-write op works on; a task that cannot be read (missing, archived, invalid view) throws PlanTaskUnreadableError. */
+  private async readTaskForWrite(taskId: string): Promise<TaskDetail> {
+    try {
+      return await this.readTask(taskId);
+    } catch (error) {
+      if (error instanceof BacklogCommandError || error instanceof BacklogParseError) throw new PlanTaskUnreadableError(error.message);
+      throw error;
+    }
+  }
+
   /**
    * Applies one write; the caller holds the checkout mutex. A merge-plan op reads the task's
    * current plan, merges and writes inside every attempt, so a retry after a lock collision does
@@ -285,29 +319,49 @@ export class BacklogAdapter {
   private async applyWrite(op: WriteOp): Promise<void> {
     if (op.kind === "merge-plan") {
       await this.runWithLockRetry(async () => {
-        let current: TaskDetail;
-        try {
-          current = await this.readTask(op.taskId);
-        } catch (error) {
-          if (error instanceof BacklogCommandError || error instanceof BacklogParseError) {
-            throw new PlanTaskUnreadableError(error.message);
-          }
-          throw error;
-        }
+        const current = await this.readTaskForWrite(op.taskId);
         const text = mergeRunPlan(current.implementationPlan, op.runId, op.text);
         return editArgs({ kind: "set-plan", taskId: op.taskId, text });
       });
+      return;
+    }
+    if (op.kind === "edit-criteria") {
+      let taskPath: string | null | undefined;
+      await this.runWithLockRetry(async () => {
+        const current = await this.readTaskForWrite(op.taskId);
+        taskPath = current.path;
+        return criteriaEditArgs(op, numberItems("ac", current.acceptanceCriteria));
+      });
+      if (taskPath) await this.commitTaskFile(op.taskId, taskPath);
       return;
     }
     const args = editArgs(op);
     await this.runWithLockRetry(() => args);
   }
 
-  /** Runs the command that `buildArgs` returns, building it again for every attempt. */
+  /**
+   * Commits the task file (and nothing else) on the main checkout's current branch when it differs from HEAD or is untracked.
+   * It runs even when the edit had nothing left to change, so a replay after a crash between the edit and the commit finishes the commit.
+   */
+  private async commitTaskFile(taskId: string, taskPath: string): Promise<void> {
+    const git = async (args: string[]): Promise<ExecResult> => this.exec("git", ["-C", this.projectPath, ...args]);
+    const fail = (what: string, result: ExecResult): never => {
+      throw new BacklogCheckoutError(`cannot ${what} ${taskPath} in ${this.projectPath}: ${result.stderr.trim() || result.stdout.trim()}`);
+    };
+    const added = await git(["add", "--", taskPath]);
+    if (added.exitCode !== 0) fail("stage", added);
+    const diff = await git(["diff", "--cached", "--quiet", "--", taskPath]);
+    if (diff.exitCode === 0) return;
+    const committed = await git(["commit", "-m", `${CRITERIA_COMMIT_SUBJECT} ${taskId}`, "--", taskPath]);
+    if (committed.exitCode !== 0) fail("commit", committed);
+  }
+
+  /** Runs the command that `buildArgs` returns, building it again for every attempt; an empty argument list means there is nothing to run. */
   private async runWithLockRetry(buildArgs: () => readonly string[] | Promise<readonly string[]>): Promise<ExecResult> {
     let delayMs = this.retry.initialDelayMs;
     for (let attempt = 1; ; attempt++) {
       const args = await buildArgs();
+      if (args.length === 0) return NO_COMMAND_RESULT;
       const result = await this.run(args);
       if (result.exitCode === 0) return result;
       const init = { args, exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
@@ -337,7 +391,7 @@ export class BacklogAdapter {
   }
 }
 
-/** A merge-plan write found that its task could not be read. */
+/** A merge-plan or edit-criteria write found that its task could not be read. */
 class PlanTaskUnreadableError extends Error {
   constructor(message: string) {
     super(message);
@@ -374,7 +428,30 @@ function createArgs(input: NewTaskInput): string[] {
   return args;
 }
 
-function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" }>): string[] {
+/**
+ * The `backlog task edit` arguments for an edit-criteria write against the task's current criteria, or an empty list when
+ * nothing is left to do. A removal or amendment stays only when the criterion with that number still has that text; an
+ * addition stays only when no remaining criterion has that text. A criterion is matched by number and text, so when two
+ * criteria have the same text a replay of a removal can match the second one after the first is gone. The result replaces the whole list, in the original
+ * order with amended items in place and additions last; Backlog keeps the checks of items whose text is unchanged.
+ */
+export function criteriaEditArgs(op: Extract<WriteOp, { kind: "edit-criteria" }>, current: readonly NumberedItem[]): string[] {
+  const matches = (r: { number: number; text: string }): boolean => current.some((c) => c.number === r.number && c.text.trim() === r.text.trim());
+  const removed = new Set(op.remove.filter(matches).map((r) => r.number));
+  const amended = new Map(op.amend.filter((a) => matches(a) && !removed.has(a.number) && a.newText.trim().length > 0).map((a) => [a.number, a.newText.trim()]));
+  const final = current.filter((c) => !removed.has(c.number)).map((c) => amended.get(c.number) ?? c.text.trim());
+  const present = new Set(final);
+  for (const text of op.add.map((a) => a.trim())) {
+    if (text.length === 0 || present.has(text)) continue;
+    present.add(text);
+    final.push(text);
+  }
+  if (final.length === current.length && final.every((text, i) => text === current[i]!.text.trim())) return [];
+  const head = ["task", "edit", op.taskId];
+  return final.length === 0 ? [...head, "--clear-ac"] : [...head, ...final.flatMap((text) => ["--acceptance-criteria", text])];
+}
+
+function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" | "edit-criteria" }>): string[] {
   const head = ["task", "edit", op.taskId];
   switch (op.kind) {
     case "set-status":
