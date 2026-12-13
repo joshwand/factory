@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type ResumeBody, type RunAction, type SendBackBody } from "../lib/api.js";
+import { renderPlanHtml } from "../lib/planMarkdown.js";
 import { APPROVE_PLAN_NOT_AWAITING_CODE, canApprovePlan } from "../lib/runs.js";
-import type { PlanDetail, RunResponse } from "../lib/types.js";
+import type { CriteriaChanges, PlanDetail, RejectedCriterion, RunResponse } from "../lib/types.js";
 import { CANCEL_LABEL } from "./ApproveActions.js";
 import { ABORT_LABEL, WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
 import { PLAN_SENT_BACK_MESSAGE, SendBackBox, postWithBody, reviewActionErrorMessage } from "./ReviewActions.js";
@@ -10,6 +11,13 @@ export const PLAN_HEADING = "Plan to approve";
 export const IMPLEMENTATION_PLAN_HEADING = "Implementation plan";
 export const VERIFICATION_PLAN_HEADING = "Verification plan";
 export const EXISTING_PLAN_HEADING = "The task's existing plan";
+export const CRITERIA_CHANGES_HEADING = "Acceptance criteria changes";
+export const NO_CRITERIA_CHANGES_MESSAGE = "The plan proposes no changes to the acceptance criteria.";
+export const CRITERIA_CHANGES_NOTE = "Applied to the task when you approve this plan.";
+export const CRITERIA_REMOVED_LABEL = "removed";
+export const CRITERIA_ADDED_LABEL = "added";
+export const CRITERIA_AMENDED_LABEL = "amended";
+export const CRITERIA_REJECTED_LEAD = "Left out because they do not match the task's criteria (the plan's numbering may assume them):"
 export const CONTEXT_HEADING = "Context to load first";
 export const MISSING_PATH_LABEL = "missing";
 export const REJECTED_PATH_LABEL = "rejected";
@@ -130,10 +138,69 @@ export function PlanActions(props: { runId: number; state: string; post?: PostPl
   );
 }
 
+/** The acceptance criteria a plan proposes to remove and add, or a muted line when it proposes none. Text is shown as text. */
+function CriteriaChangesView(props: { changes: CriteriaChanges | undefined; rejected: RejectedCriterion[] | undefined }) {
+  const changes = props.changes;
+  const rejected = props.rejected ?? [];
+  const rejectedList =
+    rejected.length > 0 ? (
+      <>
+        <p className="muted">{CRITERIA_REJECTED_LEAD}</p>
+        <ul className="plan-criteria plan-criteria-rejected">
+          {rejected.map((r, index) => (
+            <li key={`${index}:${r.number}`}>
+              <span className="chip chip-missing">{r.newText !== undefined ? CRITERIA_AMENDED_LABEL : CRITERIA_REMOVED_LABEL}</span> {r.number}. {r.text}
+              {r.newText !== undefined ? ` -> ${r.newText}` : ""}
+              <span className="muted"> ({r.reason})</span>
+            </li>
+          ))}
+        </ul>
+      </>
+    ) : null;
+  if (!changes || (changes.remove.length === 0 && (changes.amend ?? []).length === 0 && changes.add.length === 0)) {
+    return (
+      <>
+        <p className="muted">{NO_CRITERIA_CHANGES_MESSAGE}</p>
+        {rejectedList}
+      </>
+    );
+  }
+  return (
+    <>
+      <p className="muted">{CRITERIA_CHANGES_NOTE}</p>
+      <ul className="plan-criteria">
+        {changes.remove.map((r) => (
+          <li key={`remove:${r.number}`} className="plan-criteria-removed">
+            <span className="chip chip-missing">{CRITERIA_REMOVED_LABEL}</span> <del>{r.number}. {r.text}</del>
+          </li>
+        ))}
+        {(changes.amend ?? []).map((a) => (
+          <li key={`amend:${a.number}`} className="plan-criteria-amended">
+            <span className="chip chip-run">{CRITERIA_AMENDED_LABEL}</span> <del>{a.number}. {a.text}</del> {a.newText}
+          </li>
+        ))}
+        {changes.add.map((text, index) => (
+          <li key={`add:${index}`} className="plan-criteria-added">
+            <span className="chip chip-run">{CRITERIA_ADDED_LABEL}</span> {text}
+          </li>
+        ))}
+      </ul>
+      {rejectedList}
+    </>
+  );
+}
+
+/** One plan text rendered from markdown to sanitized HTML. */
+function PlanText(props: { markdown: string }) {
+  const html = useMemo(() => renderPlanHtml(props.markdown), [props.markdown]);
+  return <div className="plan-text plan-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
 /**
  * The plan a run waits to have approved: implementation plan, verification plan, the agent's verdict on the
  * task's existing plan with its reason, and the context list with paths missing from the worktree flagged.
- * Says so when the task changed after the plan was made. Text is shown as text, never as HTML.
+ * Says so when the task changed after the plan was made. The plan texts are markdown: they are rendered and sanitized, and raw HTML in them is shown as text.
+ * The other fields are shown as plain text.
  */
 export function PlanView(props: { plan: PlanDetail }) {
   const { plan } = props;
@@ -167,9 +234,11 @@ export function PlanView(props: { plan: PlanDetail }) {
       </p>
       {plan.existingPlan.verdict === "none" ? <p className="muted">{plan.existingPlan.reason}</p> : null}
       <h4>{IMPLEMENTATION_PLAN_HEADING}</h4>
-      <pre className="plan-text">{plan.implementationPlan}</pre>
+      <PlanText markdown={plan.implementationPlan} />
       <h4>{VERIFICATION_PLAN_HEADING}</h4>
-      <pre className="plan-text">{plan.verificationPlan}</pre>
+      <PlanText markdown={plan.verificationPlan} />
+      <h4>{CRITERIA_CHANGES_HEADING}</h4>
+      <CriteriaChangesView changes={plan.criteriaChanges} rejected={plan.criteriaRejected} />
       <h4>{CONTEXT_HEADING}</h4>
       {plan.context.length === 0 ? (
         <p className="muted">
@@ -211,9 +280,11 @@ export function PlanView(props: { plan: PlanDetail }) {
                 {v.comment !== null ? ` (${SENT_BACK_WITH_LABEL} ${v.comment})` : ""}
               </summary>
               <h5>{IMPLEMENTATION_PLAN_HEADING}</h5>
-              <pre className="plan-text">{v.implementationPlan}</pre>
+              <PlanText markdown={v.implementationPlan} />
               <h5>{VERIFICATION_PLAN_HEADING}</h5>
-              <pre className="plan-text">{v.verificationPlan}</pre>
+              <PlanText markdown={v.verificationPlan} />
+              <h5>{CRITERIA_CHANGES_HEADING}</h5>
+              <CriteriaChangesView changes={v.criteriaChanges} rejected={v.criteriaRejected} />
             </details>
           ))}
         </>

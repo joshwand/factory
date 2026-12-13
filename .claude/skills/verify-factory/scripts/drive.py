@@ -285,8 +285,8 @@ def journey_task_page(run, page):
     expect(heading).to_contain_text("Seed: waiting for review")
     page.shot("task-page", focus=[page.page.locator(".task-header"), page.page.get_by_role("heading", name="Description", level=3),
                                         page.page.get_by_text("A task with a description, for the task page.")])
-    run.check("header shows id, title, project and status",
-              all(t in heading.inner_text() for t in ("TASK-5", "Seed: waiting for review", run.slug, "Pending Review")), heading.inner_text())
+    run.check("header shows id, title and status",
+              all(t in heading.inner_text() for t in ("TASK-5", "Seed: waiting for review", "Pending Review")), heading.inner_text())
     run.check("Run section says 'No runs yet.'", page.page.get_by_role("heading", name="Run", level=3).count() == 1
               and page.page.get_by_text("No runs yet.").count() == 1)
     run.check("description text and checkboxes named 'First criterion' and 'Second criterion' come from Backlog",
@@ -297,9 +297,38 @@ def journey_task_page(run, page):
     status, body = run.api(f"/api/projects/{run.slug}/tasks/TASK-5")
     json_dump(run, "task-page-api-task.json", body)
     run.check("API task detail agrees", status == 200 and body["task"]["title"] == "Seed: waiting for review")
-    page.page.get_by_role("link", name=f"Back to the {run.slug} board").click()
+    crumbs = page.page.locator("nav[aria-label=Breadcrumb]")
+    run.check("breadcrumbs read Board, project, task id", all(t in crumbs.inner_text() for t in ("Board", run.slug, "TASK-5")), crumbs.inner_text())
+    run.check("project name is not in the header title", run.slug not in heading.inner_text(), heading.inner_text())
+    crumbs.get_by_role("link", name=run.slug, exact=True).click()
     page.page.locator("section.column").first.wait_for()
-    run.check("back link returns to the project board", page.page.url.rstrip("/").endswith(f"/p/{run.slug}"), page.page.url)
+    run.check("project breadcrumb returns to the project board", page.page.url.rstrip("/").endswith(f"/p/{run.slug}"), page.page.url)
+
+
+def journey_project_pill(run, page):
+    """Needs a blocked run: ./seed-agent-task.sh blocked. Checks where the project pill is gone (board cards, task header) and where it stays (Needs you strip, Runs table)."""
+    page.sign_in()
+    blocked = wait_for_run_state(run, {"blocked"})
+    task_id = blocked["taskId"]
+    page.page.goto(f"{run.base}/")
+    page.page.locator("section.column").first.wait_for()
+    strip = page.page.get_by_label("Needs you")
+    strip.wait_for()
+    page.shot("pill-board", focus=[strip, page.page.locator("li.card").filter(has_text=task_id)])
+    card = page.page.locator("li.card").filter(has_text=task_id)
+    run.check("board card with an open run shows task id and run chip", card.count() == 1 and card.locator("a.task-id").count() == 1
+              and card.locator(".card-run").count() == 1, str(card.count()))
+    run.check("no project pill on any board card", page.page.locator("li.card .chip-project").count() == 0)
+    run.check("Needs you strip keeps the project pill", strip.locator(".chip-project", has_text=run.slug).count() >= 1, strip.inner_text())
+    page.page.goto(f"{run.base}/runs")
+    row = page.page.locator("table.runs tbody tr").filter(has_text=task_id)
+    row.first.wait_for()
+    page.shot("pill-runs", focus=page.page.locator("table.runs"))
+    run.check("Runs table keeps the project pill", row.first.locator(".chip-project", has_text=run.slug).count() == 1, row.first.inner_text())
+    page.page.goto(f"{run.base}/p/{run.slug}/t/{task_id}")
+    page.page.locator(".task-header").wait_for()
+    page.shot("pill-task-header", focus=page.page.locator(".task-header"))
+    run.check("task header has no project pill", page.page.locator(".task-header .chip-project").count() == 0)
 
 
 def journey_runs(run, page):
@@ -515,6 +544,7 @@ JOURNEYS = {
     "board": journey_board,
     "task-page": journey_task_page,
     "runs": journey_runs,
+    "project-pill": journey_project_pill,
     "signin-persistence": journey_signin_persistence,
     "agent-question": journey_agent_question,
     "agent-question-cli": journey_agent_question_cli,

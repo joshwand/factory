@@ -5,13 +5,15 @@ set -euo pipefail
 
 KIND="${1:-}"
 case "$KIND" in
-  question|blocked|plain) ;;
+  question|blocked|plain|no-criteria) ;;
   -h|--help|"")
     cat <<USAGE
-usage: seed-agent-task.sh question|blocked|plain
+usage: seed-agent-task.sh question|blocked|plain|no-criteria
 
 plain     Creates 'Write hello.txt' in Up Next for @factory: write hello.txt containing the word hello. It never asks
           the operator, so the run goes plan approval, implement, verify, review, awaiting-human. About \$0.1 to \$0.5.
+no-criteria Creates 'Add a greeting file' in Up Next for @factory: a description and no acceptance criteria, so the plan
+          step proposes some. Same cost as plain until the plan is approved; abort the run to stop spending.
 question  Creates 'Pick the project slogan' in Up Next, assigned to @factory. Its text says the slogan wording is the
           operator's decision and is not written anywhere, so the implement step asks and the run reaches
           awaiting-human. Spends agent money: about \$0.07 to \$0.20 with $VF_AGENT_MODEL (the project caps a run at \$$VF_PER_RUN_USD).
@@ -33,6 +35,9 @@ if [ "$KIND" = blocked ]; then
   sleep 2   # let the watcher reload factory.yml before the task becomes ready
   TITLE="Setup that fails"
   BODY="Any change. The run never reaches the agent because worktree setup fails."
+elif [ "$KIND" = no-criteria ]; then
+  TITLE="Add a greeting file"
+  BODY="Create greeting.txt in the repo root containing a one-line friendly greeting, and make sure the file ends with a newline."
 elif [ "$KIND" = plain ]; then
   TITLE="Write hello.txt"
   BODY="Create hello.txt in the repo root containing the single word hello."

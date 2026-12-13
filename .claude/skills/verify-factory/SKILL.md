@@ -64,6 +64,7 @@ $S/drive.py journeys                       # list built-in journeys
 $S/drive.py journey board                  # lanes, columns, sort, Needs you strip
 $S/drive.py journey task-page
 $S/drive.py journey runs
+$S/drive.py journey project-pill           # after: $S/seed-agent-task.sh blocked   (no spend); pill gone from cards and task header, kept in Needs you and Runs
 $S/drive.py journey signin-persistence     # restarts the scratch factoryd
 $S/drive.py journey blocked-run            # after: $S/seed-agent-task.sh blocked   (no spend)
 $S/drive.py journey agent-question         # after: $S/seed-agent-task.sh question  (agent spend)
@@ -91,7 +92,7 @@ Stable handles taken from `packages/web/src` (there are no `data-testid` attribu
 | Cards | `li.card`, title `.card-title`, id link `a.task-id`, run chip `.card-run .chip` |
 | Sort | select labelled `Sort` with options Backlog order, Priority, Recently updated |
 | Needs you strip | region labelled `Needs you`, heading `Needs you (N)` |
-| Task page | `.task-header h2`; level 3 headings `Run`, `Evidence`, `Diff`, `Description`, `Steps`, `Questions`, `Decisions`; checkboxes named by the criterion text |
+| Task page | `nav[aria-label=Breadcrumb]`; `.task-header h2`; level 3 headings `Run`, `Evidence`, `Diff`, `Description`, `Steps`, `Questions`, `Decisions`; checkboxes named by the criterion text |
 | Reply form | textarea labelled `Your reply`, button `Send`, confirmation role `status` containing `Reply sent` |
 | Blocked run | group labelled `Blocked run actions`, text `Blocked because`, buttons `Abort` and `Retry` |
 | Evidence and diff | region labelled `Evidence`, region labelled `Diff`, `details.diff-file`, `.diff-line-add` and `.diff-line-del` |

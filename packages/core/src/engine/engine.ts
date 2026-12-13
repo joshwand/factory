@@ -88,6 +88,8 @@ import {
   baseSyncConflictReason,
   planAbortedComment,
   planApprovedComment,
+  criteriaNotAppliedComment,
+  CRITERIA_BLOCK,
   type ApprovePlanErrorCode,
   AGENT_STEP_ROLES,
   LIMIT_EXIT_NAMES,
@@ -185,7 +187,7 @@ import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
 import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -207,7 +209,7 @@ import {
   type ImplementSummary,
 } from "./prompt.js";
 import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, type ReviewReport } from "./review.js";
-import { taskItems } from "./task-items.js";
+import { numberItems, taskItems } from "./task-items.js";
 import { checkDriveGuidance } from "./drive-guidance.js";
 import { storedVerifyReportSchema, verifyReportSchema, type VerifyReport } from "./verify-report.js";
 
@@ -237,7 +239,7 @@ export const SUBSCRIPTION_AUTH_SOURCES: readonly string[] = ["none", "oauth"];
 /** The slice of the backlog adapter the engine uses. */
 export type EngineBacklog = Pick<
   BacklogAdapter,
-  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "checkItems" | "setFinalSummary" | "createTask" | "setLabels"
+  "getTask" | "listTasks" | "setStatus" | "addComment" | "appendNotes" | "mergePlan" | "editCriteria" | "checkItems" | "setFinalSummary" | "createTask" | "setLabels"
 >;
 
 /** Everything the engine needs to act for one project. */
@@ -580,6 +582,7 @@ export class RunEngine {
         currentStep = STEP_ROLE.claim;
         await this.step(initial.id, STEP_ROLE.claim, RUN_STATE.claimed, async () => {
           await this.writeApprovedPlan(initial.id, ctx);
+          await this.writeApprovedCriteria(initial.id, ctx);
           // A task the operator moved to the active status by hand to approve the plan is already claimed.
           if (!(await this.taskIsActive(initial.taskId, ctx))) await ctx.backlog.setStatus(initial.taskId, ctx.config.statusMap.active);
           await ctx.backlog.addComment(
@@ -1090,7 +1093,22 @@ export class RunEngine {
             valid.map((c) => c.path),
             this.options.factoryHome,
           );
-          const stored: PlanStepOutput = { ...output.value, context: valid, rejectedContext: rejected, missingContext, taskDigest: taskPlanDigest(s.task) };
+          const criteria = resolveCriteriaChanges(output.value.criteriaChanges, numberItems("ac", s.task.acceptanceCriteria));
+          for (const r of criteria.rejected) {
+            this.options.log?.(`plan of run ${runId} proposed a change to criterion ${r.number} that was left out: ${r.reason}`);
+          }
+          const { criteriaChanges: _proposed, ...rest } = output.value;
+          const stored: PlanStepOutput = {
+            ...rest,
+            context: valid,
+            rejectedContext: rejected,
+            missingContext,
+            taskDigest: taskPlanDigest(s.task),
+            ...(criteria.remove.length > 0 || criteria.amend.length > 0 || criteria.add.length > 0
+              ? { criteriaChanges: { remove: criteria.remove, amend: criteria.amend, add: criteria.add } }
+              : {}),
+            criteriaRejected: criteria.rejected,
+          };
           store.saveStepOutput(step.id, stored);
         }
         return result;
@@ -1142,16 +1160,36 @@ export class RunEngine {
   /**
    * Writes the approved plan into the task's Implementation Plan in the run's own marked section. Rewriting it after
    * a crash replaces that section. A write the backlog adapter holds (main checkout off base) is replayed with its other held writes.
+   * A failed write throws, which blocks the run; resuming it writes the plan again.
    */
   private async writeApprovedPlan(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
     const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
     if (!plan.success) return;
     const run = store.getRun(runId)!;
-    try {
-      await ctx.backlog.mergePlan(run.taskId, runId, approvedPlanText(plan.data.implementationPlan, plan.data.verificationPlan));
-    } catch (err) {
-      this.options.log?.(`could not write the approved plan to ${run.taskId} for run ${runId}: ${describe(err)}`);
+    await ctx.backlog.mergePlan(run.taskId, runId, approvedPlanText(plan.data.implementationPlan, plan.data.verificationPlan));
+  }
+
+  /**
+   * Applies the acceptance criteria changes of the approved plan to the task and commits the task file on the main checkout's
+   * base branch, so the criteria are the task's definition for every later step and for the run branch's next sync. The proposal is
+   * checked against the task's current criteria first (read from the main checkout, so operator edits made since the plan are kept);
+   * a change that no longer fits is left out and the task gets a comment saying so. Applying it again after a crash changes
+   * nothing. A failed write blocks the run, as does a write the adapter holds (main checkout off its base branch): the criteria would still be the old ones
+   * and the item numbers checked at close would not match. Resuming the run applies the changes.
+   */
+  private async writeApprovedCriteria(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
+    if (!plan.success || !plan.data.criteriaChanges) return;
+    const run = store.getRun(runId)!;
+    const task = await ctx.backlog.getTask(run.taskId);
+    const resolved = resolveCriteriaChanges(plan.data.criteriaChanges, numberItems("ac", task.acceptanceCriteria));
+    const written = await ctx.backlog.editCriteria(run.taskId, { remove: resolved.remove, amend: resolved.amend, add: resolved.add });
+    if (written.status === "held") throw new BlockRun(CRITERIA_BLOCK.held(written.branch));
+    if (resolved.rejected.length > 0) {
+      this.options.log?.(`criteria changes of run ${runId} left out on ${run.taskId}: ${resolved.rejected.map((r) => `${r.number} (${r.reason})`).join("; ")}`);
+      await ctx.backlog.addComment(run.taskId, criteriaNotAppliedComment(runId, resolved.rejected), COMMENT_AUTHOR);
     }
   }
 
@@ -2282,6 +2320,7 @@ export class RunEngine {
       comment: event.comment,
       implementationPlan: plan.data.implementationPlan,
       verificationPlan: plan.data.verificationPlan,
+      criteriaChanges: plan.data.criteriaChanges,
     };
   }
 
@@ -2344,7 +2383,7 @@ export class RunEngine {
       const project = store.getProject(run.projectId);
       const ctx = project && (await this.options.resolveProject(project));
       const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
-      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : [], plan.success ? plan.data.rejectedContext : []), COMMENT_AUTHOR);
+      await ctx?.backlog.addComment(run.taskId, planApprovedComment(runId, actor, plan.success ? plan.data.missingContext : [], plan.success ? plan.data.rejectedContext : [], plan.success ? plan.data.criteriaChanges : undefined), COMMENT_AUTHOR);
     } catch (err) {
       this.options.log?.(`could not comment the plan approval on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }

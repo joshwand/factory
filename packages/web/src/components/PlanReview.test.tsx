@@ -69,7 +69,7 @@ describe("PlanView", () => {
   it("shows both plans, the verdict with its reason and the context list with the missing path flagged", () => {
     mount(<PlanView plan={plan} />);
     const text = container.textContent!;
-    expect(text).toContain("1. Change <b>a.ts</b>");
+    expect(text).toContain("Change <b>a.ts</b>");
     expect(container.querySelector(".plan-text b")).toBeNull();
     expect(text).toContain("I will run the tests");
     expect(text).toContain("Existing plan judged insufficient");
@@ -78,6 +78,40 @@ describe("PlanView", () => {
     expect(items.map((li) => li.querySelector("code")!.textContent)).toEqual(["src/a.ts", "docs/gone.md"]);
     expect(items[0]!.querySelector(".chip-missing")).toBeNull();
     expect(items[1]!.querySelector(".chip-missing")!.textContent).toBe("missing");
+  });
+
+  const render = (implementationPlan: string, verificationPlan = "v"): void => mount(<PlanView plan={{ ...plan, implementationPlan, verificationPlan }} />);
+
+  it("renders markdown structure inside the plan text", () => {
+    render("## Steps\n\n1. one\n   - nested\n2. two with `inline`\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode block\n```");
+    const md = container.querySelector(".plan-markdown")!;
+    expect(md.querySelector("h2")!.textContent).toBe("Steps");
+    expect(md.querySelectorAll("ol > li")).toHaveLength(2);
+    expect(md.querySelector("ol ul li")!.textContent).toBe("nested");
+    expect(md.querySelector("table td")!.textContent).toBe("1");
+    expect(md.querySelector("pre code")!.textContent).toContain("code block");
+    expect(md.querySelector("li code")!.textContent).toBe("inline");
+    expect(md.textContent).not.toContain("`");
+  });
+
+  it("keeps hostile content inert", () => {
+    render('<script>window.__x=1</script>\n\n<img src=x onerror="alert(1)">\n\n<iframe src="https://e.com"></iframe>\n\n[x](javascript:alert(1)) [ok](https://example.com)');
+    const md = container.querySelector(".plan-markdown")!;
+    expect(md.querySelector("script, img, iframe")).toBeNull();
+    expect(md.innerHTML).not.toContain("javascript:");
+    expect(md.querySelector("[onerror]")).toBeNull();
+    const links = [...md.querySelectorAll("a")];
+    expect(links.find((a) => a.textContent === "x")!.hasAttribute("href")).toBe(false);
+    expect(links.find((a) => a.textContent === "ok")!.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("renders earlier versions as markdown", () => {
+    const versions = [
+      { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "- **bold old**", verificationPlan: "old v" },
+      { version: 2, stepId: 9, madeAt: 2, comment: null, implementationPlan: "new", verificationPlan: "new v" },
+    ];
+    mount(<PlanView plan={{ ...plan, version: 2, versions }} />);
+    expect(container.querySelector(".plan-earlier .plan-markdown li strong")!.textContent).toBe("bold old");
   });
 
   it("tells plan versions apart: the version shown, its send-back comment and the earlier versions with theirs", () => {
@@ -92,6 +126,45 @@ describe("PlanView", () => {
     expect(earlier[0]!.querySelector("summary")!.textContent).toBe("Version 1");
     expect(earlier[0]!.textContent).toContain("first implementation");
     expect(container.textContent).toContain("Earlier versions");
+  });
+
+  it("lists removed criteria struck through with their number and added ones, as text", () => {
+    const criteriaChanges = { remove: [{ number: 2, text: "Works <i>well</i>" }], amend: [{ number: 1, text: "Fast", newText: "Starts in <b>1s</b>" }], add: ["Starts in a second"] };
+    mount(<PlanView plan={{ ...plan, criteriaChanges }} />);
+    expect(container.textContent).toContain("Acceptance criteria changes");
+    expect(container.querySelector(".plan-criteria-removed del")!.textContent).toBe("2. Works <i>well</i>");
+    expect(container.querySelector(".plan-criteria-removed i")).toBeNull();
+    expect(container.querySelector(".plan-criteria-amended del")!.textContent).toBe("1. Fast");
+    expect(container.querySelector(".plan-criteria-amended")!.textContent).toContain("Starts in <b>1s</b>");
+    expect(container.querySelector(".plan-criteria-amended b")).toBeNull();
+    expect(container.querySelector(".plan-criteria-added")!.textContent).toContain("Starts in a second");
+    expect(container.textContent).toContain("Applied to the task when you approve this plan.");
+  });
+
+  it("says when the plan proposes no criteria changes", () => {
+    mount(<PlanView plan={plan} />);
+    expect(container.textContent).toContain("Acceptance criteria changes");
+    expect(container.textContent).toContain("The plan proposes no changes to the acceptance criteria.");
+    expect(container.querySelector(".plan-criteria")).toBeNull();
+  });
+
+  it("lists the proposed changes that were left out, with the reason, even when nothing else is proposed", () => {
+    const criteriaRejected = [{ number: 4, text: "Gone", reason: "no criterion has this number" }, { number: 1, text: "Old", newText: "New", reason: "the criterion with this number has different text" }];
+    mount(<PlanView plan={{ ...plan, criteriaRejected }} />);
+    const items = [...container.querySelectorAll(".plan-criteria-rejected li")].map((li) => li.textContent);
+    expect(items[0]).toContain("4. Gone");
+    expect(items[0]).toContain("no criterion has this number");
+    expect(items[1]).toContain("1. Old -> New");
+    expect(container.textContent).toContain("The plan proposes no changes to the acceptance criteria.");
+  });
+
+  it("shows the criteria changes of an earlier version", () => {
+    const versions = [
+      { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "first", verificationPlan: "first v", criteriaChanges: { remove: [], amend: [], add: ["Earlier idea"] } },
+      { version: 2, stepId: 9, madeAt: 2, comment: "again", implementationPlan: "second", verificationPlan: "second v" },
+    ];
+    mount(<PlanView plan={{ ...plan, version: 2, versions }} />);
+    expect(container.querySelector(".plan-earlier")!.textContent).toContain("Earlier idea");
   });
 
   it("shows no version line for a daemon that predates plan versions", () => {

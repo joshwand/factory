@@ -19,6 +19,7 @@ import { DiffView } from "./DiffView.js";
 import { EvidencePanel } from "./EvidencePanel.js";
 
 const HTTP_NOT_FOUND = 404;
+export const BREADCRUMB_NAV_LABEL = "Breadcrumb";
 
 type TaskRoute = Extract<Route, { page: "task" }>;
 
@@ -111,14 +112,20 @@ export function Header(props: { project: string; taskId: string; task?: TaskResp
   const { project, taskId, task } = props;
   return (
     <header className="task-header">
+      <nav aria-label={BREADCRUMB_NAV_LABEL} className="breadcrumbs">
+        <ol>
+          <li><Link to={{ page: "board" }}>Board</Link></li>
+          <li><Link to={{ page: "board", project }}>{project}</Link></li>
+          <li aria-current="page">{taskId}</li>
+        </ol>
+      </nav>
       <h2>
         {taskId}
-        {task ? <> {task.task.title}</> : null} <span className="chip chip-project">{project}</span>
+        {task ? <> {task.task.title}</> : null}
         {task ? <span className="chip">{task.task.status}</span> : null}
         {task && isAssignedToFactory(task.task.assignees) ? <FactoryChip /> : null}
       </h2>
       {task?.hold ? <p className="warning">On hold: {task.hold.message}</p> : null}
-      <Link to={{ page: "board", project }}>Back to the {project} board</Link>
     </header>
   );
 }
