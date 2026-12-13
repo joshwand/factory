@@ -19,3 +19,4 @@ export * from "./human-wait.js";
 export * from "./check-log.js";
 export * from "./base-tests.js";
 export * from "./run-labels.js";
+export * from "./run-status.js";

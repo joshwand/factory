@@ -168,6 +168,31 @@ describe("SSE reducer", () => {
     expect(state.tasks.alpha?.[0]?.openRun?.state).toBe("awaiting-human");
   });
 
+  it("copies the status of a run message onto the run list and the task card", () => {
+    const status = { kind: "ready" as const, since: 5 };
+    const { state } = applyRunMessage(base, {
+      kind: "run", id: 1, projectSlug: "alpha", taskId: "TASK-1", state: "awaiting-human", outcome: null, updatedAt: 5, status,
+    });
+    expect(state.runs?.[0]?.status).toEqual(status);
+    expect(state.tasks.alpha?.[0]?.openRun?.status).toEqual(status);
+  });
+
+  it("keeps the status when a run message from an older daemon has none", () => {
+    const { state } = applyRunMessage(base, {
+      kind: "run", id: 1, projectSlug: "alpha", taskId: "TASK-1", state: "review", outcome: null, updatedAt: 5,
+    });
+    expect(state.runs?.[0]?.status).toEqual(base.runs[0]!.status);
+  });
+
+  it("updates the status from a step message so the working step stays current", () => {
+    const runStatus = { kind: "working" as const, role: "review", step: 4, startedAt: 9 };
+    const state = applyStepMessage(base, {
+      kind: "step", id: 4, runId: 1, role: "review", state: "running", model: null, costUsd: null, endedAt: null, runStatus,
+    });
+    expect(state.runs?.[0]?.status).toEqual(runStatus);
+    expect(state.tasks.alpha?.[0]?.openRun?.status).toEqual(runStatus);
+  });
+
   it("clears the open run when it finishes and freezes elapsed time", () => {
     const { state } = applyRunMessage(base, {
       kind: "run", id: 1, projectSlug: "alpha", taskId: "TASK-1", state: "done", outcome: "merged", updatedAt: 1_005_000,

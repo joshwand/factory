@@ -43,6 +43,7 @@ export function applyRunMessage(state: DataState, msg: RunMessage): { state: Dat
     state: msg.state,
     outcome: msg.outcome,
     updatedAt: msg.updatedAt,
+    ...(msg.status ? { status: msg.status } : {}),
     elapsedMs: isActive(msg.state) ? run.elapsedMs : Math.max(0, msg.updatedAt - run.createdAt),
   });
   const withRuns = mapRuns(state, msg.id, update);
@@ -60,6 +61,7 @@ export function applyStepMessage(state: DataState, msg: StepMessage): DataState 
   const update = (run: RunSummary): RunSummary => ({
     ...run,
     currentStepRole: msg.role,
+    ...(msg.runStatus ? { status: msg.runStatus } : {}),
     openQuestion: msg.state === ASKED_STEP_STATE,
     ...(msg.state === ASKED_STEP_STATE ? {} : { openQuestions: [] }),
   });

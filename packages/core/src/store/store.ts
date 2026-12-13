@@ -1099,7 +1099,7 @@ export class Store {
     return this.all(sql, ...(limit === undefined ? [] : [limit])).map(toEvent);
   }
 
-  listEvents(filter: { projectId?: number; taskId?: string; limit?: number } = {}): StoredEvent[] {
+  listEvents(filter: { projectId?: number; taskId?: string; kind?: string; limit?: number } = {}): StoredEvent[] {
     const clauses: string[] = [];
     const params: SQLInputValue[] = [];
     if (filter.projectId !== undefined) {
@@ -1109,6 +1109,10 @@ export class Store {
     if (filter.taskId !== undefined) {
       clauses.push("task_id = ?");
       params.push(filter.taskId);
+    }
+    if (filter.kind !== undefined) {
+      clauses.push("kind = ?");
+      params.push(filter.kind);
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     params.push(filter.limit ?? -1);

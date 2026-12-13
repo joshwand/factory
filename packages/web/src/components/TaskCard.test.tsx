@@ -1,5 +1,8 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { run, task } from "../lib/fixtures.js";
 import { TaskCard } from "./TaskCard.js";
 
@@ -19,26 +22,43 @@ describe("TaskCard target branch", () => {
 
 const withState = (state: string) => renderToString(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state }) })} />);
 
-describe("TaskCard run colour", () => {
-  it("marks a working run with the active chip and card", () => {
+describe("TaskCard status pill", () => {
+  it("shows a working run as a teal pill with a ring and the role once, with the active card", () => {
     const html = withState("implement");
-    expect(html).toContain("chip-active");
+    expect(html).toContain("status-teal");
+    expect(html).toContain("status-ring");
     expect(html).toContain("card-active");
+    expect(html).not.toContain("step: implement");
+    expect(html).not.toContain("chip-active");
   });
 
-  it("keeps a queued run blue with no active card", () => {
+  it("shows a queued run as a grey pill with no ring and no active card", () => {
     const html = withState("queued");
-    expect(html).toContain("chip-run");
-    expect(html).not.toContain("chip-active");
+    expect(html).toContain("status-grey");
+    expect(html).toContain("Queued");
+    expect(html).not.toContain("status-ring");
     expect(html).not.toContain("card-active");
   });
 
-  it("keeps blocked and awaiting runs orange", () => {
-    for (const state of ["blocked", "awaiting-human", "awaiting-plan"]) {
-      const html = withState(state);
-      expect(html).toContain("chip-needs-you");
-      expect(html).not.toContain("card-active");
-    }
+  it("shows an awaiting-human run as the orange Ready for your review pill", () => {
+    const html = withState("awaiting-human");
+    expect(html).toContain("status-orange");
+    expect(html).toContain("Ready for your review");
+    expect(html).toContain("step: implement");
+    expect(html).not.toContain("card-active");
+  });
+
+  it("shows a blocked run as a red pill naming the blocked step", () => {
+    const html = withState("blocked");
+    expect(html).toContain("status-red");
+    expect(html).toContain("Blocked");
+    expect(html).toContain("implement");
+  });
+
+  it("falls back to the state chip when the daemon sends no status", () => {
+    const html = renderToString(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state: "implement", status: undefined }) })} />);
+    expect(html).toContain("chip-active");
+    expect(html).not.toContain("status-pill");
   });
 });
 
@@ -49,5 +69,47 @@ describe("TaskCard header", () => {
     expect(html).toContain("Do the thing");
     expect(html).not.toContain("chip-project");
     expect(html).not.toContain(">alpha<");
+  });
+});
+
+describe("TaskCard clock", () => {
+  beforeAll(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  const waitText = (state: string, since: number): string => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const openRun = run({ state, status: state === "awaiting-human" ? { kind: "ready", since } : { kind: "blocked", step: "implement", at: since } });
+    act(() => root.render(<TaskCard projectSlug="alpha" task={task({ openRun })} />));
+    const read = () => container.querySelector(".status-pill")!.textContent ?? "";
+    vi.advanceTimersByTime(0);
+    const before = read();
+    act(() => void vi.advanceTimersByTime(65_000));
+    const after = read();
+    act(() => root.unmount());
+    return `${before}|${after}`;
+  };
+
+  it("advances the waiting time of a ready card", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000_000);
+      expect(waitText("awaiting-human", 10_000_000)).toBe("Ready for your review·waiting 0s|Ready for your review·waiting 1m 05s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts no timer for a blocked card", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000_000);
+      expect(vi.getTimerCount()).toBe(0);
+      waitText("blocked", 10_000_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
