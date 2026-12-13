@@ -1,13 +1,12 @@
 ---
 id: TASK-115
 title: plan step should also create/amend acceptance criteria
-status: Pending Review
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-11T05:09:00Z'
-updated_date: '2026-12-11T05:43:48Z'
-labels:
-  - factory:awaiting-human
+updated_date: '2026-12-13T07:14:14Z'
+labels: []
 dependencies: []
 ---
 
@@ -173,6 +172,129 @@ The diff does what the description asks: the plan step can propose additions and
 Evidence for run 72: 4 pass, 1 fail
 Failing: check 4
 Run page: http://127.0.0.1:4747/p/factory/t/TASK-115?run=72
+
+Fix round 3 (human comment), session 61234681-8bb6-46ca-9ddc-23c72fd69b4d:
+Changed: Approved criteria are now committed to main and read fresh from there. All the "reverse these decisions" points are done. All of it is committed.
+
+**Latest task on main**
+- The claim step re-reads the task from the main checkout, so operator edits made since the plan are kept. It then applies the changes and commits only that task file on main's base branch, with the subject `factory: update acceptance criteria of <id>`.
+- Before implement, the run branch's base sync brings the committed file into the worktree.
+- Implement, verify, review and evidence already read the task from the main checkout at the start of their step.
+- The commit step also runs when the edit has nothing left to change, so a replay after a crash finishes the commit.
+- If the commit fails, the error is thrown. A held replay then stays queued, and a live approval only logs it.
+- It commits the whole task file, so any other uncommitted operator edits to that same file go into the commit too.
+
+**Reversed decisions**
+- **Dropped removals are now visible.** Removals and amendments that don't match the task at plan time are stored as `criteriaRejected`, each with a reason. The plan review lists them under "Acceptance criteria changes", on earlier versions too, with a note that the plan's numbering may assume them.
+- **Changes that no longer fit at approval** are left out of the edit, and factory comments on the task saying so.
+- **A failed criteria write no longer blocks the run.** It is logged and the run continues, as for the plan text. A failed write means implement runs against the old criteria, so you may want a visible signal for that. I added none because you said not to.
+- **Amendments are now in-place edits.** The plan's `criteriaChanges` has a new `amend` list (number, current text, new text). The write replaces the whole criteria list with `--acceptance-criteria`, so order is kept, amended items stay in place and additions go last. Backlog keeps the check on any item whose text is unchanged. An empty result uses `--clear-ac`.
+- **Planner and review:** the planner prompt and the revision prompt cover `amend`, and the review shows an amendment as the old text struck through with the new text beside it.
+
+I also updated the design doc, the Backlog facts note and the `plan-criteria` recipe in `plan-approval.md`.
+
+**Verification that passed without following the plan**
+I did not investigate this. I can't tell from here whether the earlier pass came from an earlier round that the evidence writer didn't see. Nothing in this round changes what the verify step checks.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0 after the changes.
+
+- **Real Backlog CLI** (integration test): a new case adds, removes and amends in place, and an earlier check survives. After it the tree is clean, main has one commit per change with the expected subject, and replaying the same change adds no commit and leaves the list unchanged. Before writing it I confirmed with the CLI that `--acceptance-criteria` cannot be combined with `--check-ac` and that matching text keeps checks.
+- **Adapter unit tests** cover the arguments, skipping stale changes, empty lists, the lock-retry re-read, held and replayed writes, the commit commands, no commit when the file is clean, and a failed commit throwing.
+- **Engine tests** cover the proposal being stored with a rejected list, the task untouched until approval, in-place apply, operator edits kept with a "not applied" comment, abort, a crash replay, a failed write logged without blocking, and the send-back prompt.
+- **Schema, prompt, web and daemon tests** cover the resolver, amend and rejected display, and the daemon response.
+
+Not verified: no live scratch factoryd run, no real model run, and I did not check the commit on main end to end in the app.
+Left: The live demonstration is left to the verify step, using the `no-criteria` seed and the `plan-criteria` recipe. That recipe now also checks `git log -1` for the criteria commit and the left-out list.
+Evidence: /Users/josh/.factory/runs/72/evidence/round-3/build-typecheck.log: `pnpm -r build` and `pnpm -r typecheck`, exit 0
+/Users/josh/.factory/runs/72/evidence/round-3/tests.log: `pnpm -r test` across all packages, including the real-CLI criteria and commit test, exit 0
+
+Review of run 72 by opus: blocks merging
+The plan step can now propose criteria changes, and factory applies and commits them on approval; live runs and tests show adding and removing work. The round 2 blocking finding is not addressed: `writeApprovedCriteria` still ignores a held write, so a run can implement against the old criteria and later tick items by stale numbers. The review stays blocking.
+
+Fix round 4 (review), session 61234681-8bb6-46ca-9ddc-23c72fd69b4d:
+Changed: The held-write finding is fixed, with one deliberate disagreement on failed writes. Both are committed.
+
+- **Held write blocks the run.** `writeApprovedCriteria` now checks the result of `editCriteria`. If the main checkout is off its base branch and the write comes back `held`, the claim step throws `BlockRun` with a message naming the branch (`CRITERIA_BLOCK.held`). Resuming the run applies the changes once. This stops implement from running on the old criteria, and stops the replayed `check-items` from ticking the wrong numbers.
+- **Held edit on an unreadable task.** A held `edit-criteria` write whose task cannot be read is now dropped on replay, the same as `merge-plan`, so the writes behind it still apply. A shared helper, `readTaskForWrite`, does the read for both.
+- **Approval comment wording.** It now says "acceptance criteria proposed to add / amend / remove", since it lists the plan-time proposal. The claim step's "not applied" comment still covers what was left out.
+- **Duplicate criterion text.** I documented the limit in the adapter and the design doc instead of adding a fingerprint. With two criteria of the same text, a replayed removal can match the second one.
+- **Design doc.** Updated for the held-write block, the dropped unreadable-task edit and the duplicate-text limit.
+
+**Disagreement: a failed write still does not block.** The reviewer wants a block on any failed criteria write. The human reviewer in round 3 told me to reverse exactly that ("a failed criteria write blocks the run... not asked for"), so I kept it as log only. A held write is not a failed write, and the human's instruction did not cover it. If you want failures to block as well, it is a one-line change, but it reverses the round 3 decision.
+
+**Commits on the operator's main branch.** This is still a decision for the operator to confirm. The human asked for approved criteria to be committed to main in round 3, and that is what the commit step does.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0.
+
+New tests:
+- **Engine:** a held write blocks the run at claim with the branch in the comment. The task and criteria stay unchanged, implement does not start, and after `resumeRun` the changes apply once and the run reaches awaiting-human. The fake backlog gained a `holdEditCriteria` switch.
+- **Adapter:** a held `edit-criteria` write for an unreadable task is dropped on replay, and the status write behind it still applies.
+- **Existing engine tests:** the approval-comment ones were updated to the new "proposed" wording.
+
+Not verified: no live scratch factoryd run, since that is left to the verify step.
+Left: If the operator wants a failed criteria write to block the run, it is a one-line change that reverses a round 3 decision. The operator also needs to confirm that factory may commit on the main branch.
+Evidence: /Users/josh/.factory/runs/72/evidence/round-4/build-typecheck.log: `pnpm -r build` and `pnpm -r typecheck`, exit 0
+/Users/josh/.factory/runs/72/evidence/round-4/tests.log: `pnpm -r test` across all packages, including the new held-write tests, exit 0
+
+Review of run 72 by opus: nothing blocks merging
+The round 3 blocking finding is fixed: the claim step now blocks the run when the criteria write is held, and an engine test covers block and resume. Nothing else blocks the merge. A failed write still only logs and lets the run continue, which contradicts the approved plan. The design doc says the operator asked for this, but the repo has no record of that request, so the operator should confirm it.
+
+Evidence for run 72: 5 pass, 1 fail
+Failing: check 6
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-115?run=72
+
+Fix round 5 (human comment), session 61234681-8bb6-46ca-9ddc-23c72fd69b4d:
+Changed: A failed write of either kind now blocks the run at the claim step. Both writes now behave the same way, and the change is committed.
+
+- **Plan text:** `writeApprovedPlan` no longer catches and logs a failed `mergePlan`. The error blocks the run, and resuming writes the plan again.
+- **Criteria:** `writeApprovedCriteria` no longer catches and logs errors either, so a failed read of the task or a failed `editCriteria` blocks the run. A held criteria write still blocks it, as in round 4.
+- **Docs:** the design doc and the method comments now say that both failures block and that resuming retries.
+
+I did not change the plan text when the adapter holds the write (main checkout off its base branch). It is still replayed in order with the other held writes and does not block. You asked about failures, so say if you want held plan-text writes to block too.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0.
+
+- **Criteria write fails:** the engine test now expects the run to be blocked at claim, with the failure message in the comment and no implement session started. After `resumeRun` the changes apply once and the run reaches awaiting-human.
+- **Plan-text write fails (new test):** the run is blocked at claim, the task status is not changed, and the failure is in the blocked comment. After `resumeRun` the plan is written and the run reaches awaiting-human.
+- **Engine test file:** all 321 tests in `engine.test.ts` pass, including the existing ones, so no other test relied on the old log-only behaviour.
+
+Not verified: no live scratch factoryd run, which is left to the verify step.
+Left: 
+Evidence: /Users/josh/.factory/runs/72/evidence/round-5/build-typecheck.log: `pnpm -r build` and `pnpm -r typecheck`, exit 0
+/Users/josh/.factory/runs/72/evidence/round-5/tests.log: `pnpm -r test` across all packages, including the two new blocking tests, exit 0
+
+Fix round 6 (merge conflict), session 61234681-8bb6-46ca-9ddc-23c72fd69b4d:
+Changed: I resolved the merge conflict in `packages/web/src/components/PlanReview.tsx` and committed the merge. Main now renders the plan texts as markdown through a `PlanText` component. This branch added the "Acceptance criteria changes" section. I kept both: the section now sits after the markdown-rendered verification plan, for the current version and for earlier versions. No other code changed.
+Verified: I confirmed no conflict markers remain in the file. `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0 on the merged code, which includes the web tests for the criteria section and main's markdown rendering. Before the build I ran `pnpm install --frozen-lockfile`, with its output discarded, in case the merge brought in new dependencies. Not verified: no live app check.
+Left: 
+Evidence: /Users/josh/.factory/runs/72/evidence/round-6/build-typecheck.log: `pnpm -r build` and `pnpm -r typecheck` after the merge, exit 0
+/Users/josh/.factory/runs/72/evidence/round-6/tests.log: `pnpm -r test` after the merge, exit 0
+
+Review of run 72 by opus: nothing blocks merging
+The fix addresses round 4's open findings. A failed criteria write now blocks the run at claim, as does a held one, and resuming applies the change once. Engine tests cover both cases. Nothing blocks the merge. Two yellow items remain: Haiku proposed no criteria on one of the two live no-criteria runs, and a failed plan-text write now also blocks the run, which the design doc credits to an operator request the repo does not record.
+
+Evidence for run 72: 4 pass, 2 fail
+Failing: check 3, check 5
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-115?run=72
+
+Fix round 7 (human comment), session 61234681-8bb6-46ca-9ddc-23c72fd69b4d:
+Changed: I made the plan prompt require criteria when the task has none, and committed it. This is the likely cause of the failure: the old wording only said to "propose changes" when criteria were missing, so Haiku could skip it.
+
+- `buildPlanPrompt` appends a new `PLAN_NO_CRITERIA_INSTRUCTION` when the task has no acceptance criteria. It says the later steps cannot check the work without criteria, and that the planner must return `criteriaChanges.add` with at least one single-line, checkable criterion written from the description. A result without them is "incomplete". It also says to number them from 1 in the verification plan and mark them new.
+- `PLAN_OUTPUT_INSTRUCTION` now describes `criteriaChanges` as required when the task has no criteria, and optional otherwise.
+- Tasks that already have criteria get the same prompt as before. They are not pushed to propose changes.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0. A new prompt test checks that the requirement appears only for a task with no criteria. I did not run a live Haiku plan.
+
+I cannot show that the check passes. The earlier result was 1 of 2 runs proposing criteria, and a model's behaviour is not something tests can guarantee. The stronger instruction is the fix I could make, and the verify step has to run it live to confirm. I did not add code that forces a proposal, because it would have to invent criteria without the model.
+Left: The verify step needs to re-run `seed-agent-task.sh no-criteria` more than once and confirm Haiku proposes criteria each time. If it still sometimes skips them, the next step would be to have the engine re-ask the planner when a task with no criteria comes back with none. I have not built that.
+Evidence: /Users/josh/.factory/runs/72/evidence/round-7/build-typecheck.log: `pnpm -r build` and `pnpm -r typecheck`, exit 0
+/Users/josh/.factory/runs/72/evidence/round-7/tests.log: `pnpm -r test` across all packages, including the new prompt test, exit 0
+
+Review of run 72 by opus: nothing blocks merging
+The round 6 prompt-reliability finding is addressed: when the task has no criteria, buildPlanPrompt now adds PLAN_NO_CRITERIA_INSTRUCTION, a direct "you must return criteriaChanges.add" line, and a test checks it. That was the only open finding. Nothing blocks the merge. Some smaller items remain open: factory does not enforce the requirement when the planner skips it anyway, only one live run shows the new prompt working, and the design doc and the held-branch message items carry over from earlier rounds.
+
+Evidence for run 72: 4 pass, 0 fail
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-115?run=72
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -210,4 +332,288 @@ run: 72
 starting: implement
 
 ---
+
+author: factory
+created: 2026-12-11T13:52:02Z
+
+---
+
+executor: factory
+run: 72
+sent back by: web
+fix round: 3
+comment: we need the task to always operate against the updated task. approving the new ACs should commit those changes to their canonical home (main branch), and all operations must always be working against the latest task definition, including amendments that might come from the operator on main. 
+
+see also TASK-117 (on main branch)
+
+verification shouldn't have passed without actually following the plan! (unless perhaps such verification happened in an earlier round that the evidence writer didn't see? )
+
+reverse these decisions:
+ Removals that do not match the task at plan time are dropped and only logged in the daemon log; the operator does not see them in the review. · Description: plan step can add/amend acceptance criteria. The agent's verification plan may number criteria as if the removal happened, and the operator gets no sign that it was dropped.
+🟡 A failed criteria write blocks the run (resume re-applies it), whereas a failed plan-text write does not block. · Not asked for.
+ An amendment is modelled as one removal (by number and exact text) plus one addition; there is no in-place edit. · Description: plan step can add/amend acceptance criteria. The UI shows it as a struck-through removal plus an added line; reordering is lost because additions go to the end.
+ A failed criteria write blocks the run, whereas a failed plan-text write is only logged.
+
+---
+
+author: factory
+created: 2026-12-12T05:28:47Z
+
+---
+
+executor: factory
+run: 72
+sent back by: web
+fix round: 5
+comment: >  A failed criteria write blocks the run, whereas a failed plan-text write is only logged.
+the previous fix went the wrong direction by allowing both to continue-- **both types of write failures should block the run**
+
+---
+
+author: factory
+created: 2026-12-12T05:33:49Z
+
+---
+
+executor: factory
+run: 72
+blocked: fix
+reason: run budget of $14 is spent
+
+---
+
+author: factory
+created: 2026-12-12T06:45:17Z
+
+---
+
+executor: factory
+run: 72
+resumed by: web
+from step: fix
+limits: +$10 budget
+
+---
+
+author: factory
+created: 2026-12-13T06:56:25Z
+
+---
+
+executor: factory
+run: 72
+sent back by: web
+fix round: 7
+comment: 🔴 check "Prompt reliability on no-criteria task" failed 
+
+Actual: Haiku did not propose criteria in 1 of 2 runs; the plan says to record this as a prompt failure.
+Proposed fix: Make check "Prompt reliability on no-criteria task" pass, or record why it cannot.
+
+---
+
+author: factory
+created: 2026-12-13T06:59:43Z
+
+---
+
+executor: factory
+run: 72
+blocked: verify
+reason: run budget of $24 is spent
+
+---
+
+author: factory
+created: 2026-12-13T07:00:16Z
+
+---
+
+executor: factory
+run: 72
+resumed by: web
+from step: fix
+
+---
+
+author: factory
+created: 2026-12-13T07:00:17Z
+
+---
+
+executor: factory
+run: 72
+blocked: verify
+reason: run budget of $24 is spent
+
+---
+
+author: factory
+created: 2026-12-13T07:00:23Z
+
+---
+
+executor: factory
+run: 72
+resumed by: web
+from step: fix
+limits: +$10 budget
+
+---
+
+author: factory
+created: 2026-12-13T07:14:13Z
+
+---
+
+executor: factory
+run: 72
+merged: cfb5e3a23c97ccdfc9a9c12b01122e0358e9f92a
+branch: main
+merge-time tests: passed
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 72 (branch factory/TASK-115-r1) into main as commit cfb5e3a23c97ccdfc9a9c12b01122e0358e9f92a.
+
+Round 1:
+Changed: The plan step can now propose acceptance criteria changes. The plan session stays read-only and returns an optional `criteriaChanges` field: `remove` lists existing criteria by number and exact text, and `add` lists new single-line criteria. An amendment is one removal plus one addition. Factory checks the removals against the task's current criteria when the plan step ends and stores only the ones that match.
+
+- **Prompt** (`plan.ts`): a new `PLAN_CRITERIA_INSTRUCTION` says when to propose changes and that nothing is written until approval. It also says the verification plan numbers criteria as they will be after the changes, with new ones marked.
+- **Send back** (`plan.ts`, `engine.ts`): the previous proposal is shown again in the revision prompt.
+- **Apply on approval** (`engine.ts`): the claim step calls the new `writeApprovedCriteria` after the plan text is written. A failure there blocks the run, and resuming the run re-applies it. The task is untouched while the plan waits, and also after a send back or an abort.
+- **Backlog write** (`queue.ts`, `adapter.ts`): a new `edit-criteria` write and `adapter.editCriteria`. Inside each lock-retry attempt it re-reads the task and skips removals whose text no longer sits at that number and additions that already exist. It then makes one `backlog task edit` call with `--remove-ac` (highest number first) and `--ac`. A replay after a crash or a held write adds no duplicates and removes the wrong item never. It is held and replayed in order when the checkout is off base.
+- **Task comment** (`constants.ts`): the plan-approved comment lists the criteria added and removed.
+- **Daemon** (`api-routes.ts`): the plan version entries now carry `criteriaChanges`. The latest plan already did.
+- **Web** (`PlanReview.tsx`, `types.ts`): the plan review has an "Acceptance criteria changes" section. Removed items are struck through with their number, added items are listed, and a muted line shows when there are none. Earlier versions show it too, and the text is rendered as text.
+- **Docs and seed**: updated the factory design doc, the Backlog.md facts note (`--remove-ac` and `--ac` behaviour) and the `plan-criteria` sub-feature in `plan-approval.md`. Added a `no-criteria` variant to `seed-agent-task.sh`.
+
+Everything is committed on the branch as 29ae05c.
+
+Definition of Done items are not changed, as the plan scoped it.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0. The repo has no lint script, so no lint ran.
+
+I ran the three checks before editing the docs and the seed script, and did not re-run them afterwards. Those edits touch no code; I ran `bash -n` on the seed script.
+
+New automated tests:
+- **Real Backlog CLI** (`adapter.integration.test.ts`): add to a task with no criteria, remove two at once, amend, replay with no change, and a stale removal. This confirmed that several `--remove-ac` flags in one call all use the numbers from before the edit.
+- **Adapter** (`adapter.test.ts`): the arguments, skipping stale removals and existing additions, no call when empty, a re-read on each lock retry, and holding and replaying in order with other writes.
+- **Engine** (`engine.test.ts`, 7 cases):
+  - The proposal is stored, the task is untouched while the plan waits, and the comment lists the changes.
+  - The changes are applied at claim and implement sees the new criteria.
+  - An abort leaves the task alone.
+  - A mismatched removal is dropped, and nothing is stored if nothing is left.
+  - A claim step run again after a crash applies the changes once.
+  - A failed write blocks the run, and `resumeRun` applies the changes once.
+  - A send back shows the earlier proposal.
+- **Schema, prompt and validation helper** (`plan.test.ts`), the web view (`PlanReview.test.tsx`) and the daemon response (`plan-detail.test.ts`).
+
+I checked the `--remove-ac` behaviour against the installed Backlog CLI, with `backlog task edit --help` and the integration test.
+
+I made no change to how implement, verify and review read the task. Implement and review read it fresh each step and evidence reads it fresh when it runs, and the engine test confirms implement sees the new criteria.
+
+Not verified: the live checks in the plan. I did not run a scratch factoryd, headless Playwright, the `plan-to-review` journey, or any real model run. That means I have not checked that Haiku proposes criteria for a task without any, and the `plan-criteria` recipe is untested live. I also did not re-check the "task changed" warning and version chips live. Only the existing tests cover them, and they pass.
+Left: Leave the live demonstration to the verify step:
+- Use the verify-factory skill and the new `no-criteria` seed.
+- Check scenarios 1 to 3 in the scratch app.
+- Re-check the `plan-to-review` journey.
+- If Haiku proposes nothing on `no-criteria`, record that as a prompt failure.
+
+No background processes are running.
+
+Round 2:
+Changed: Resolved the one merge conflict, in `packages/core/src/engine/engine.test.ts`. Both sides had added an import there, so I kept `numberItems` (this task) and `storedVerifyReportSchema` (from main). I removed the conflict markers and committed the merge as 6bbd919. No other code changed.
+Verified: After the merge, `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0. I also checked that no conflict markers remain in the file's imports.
+
+Round 3:
+Changed: Approved criteria are now committed to main and read fresh from there. All the "reverse these decisions" points are done. All of it is committed.
+
+**Latest task on main**
+- The claim step re-reads the task from the main checkout, so operator edits made since the plan are kept. It then applies the changes and commits only that task file on main's base branch, with the subject `factory: update acceptance criteria of <id>`.
+- Before implement, the run branch's base sync brings the committed file into the worktree.
+- Implement, verify, review and evidence already read the task from the main checkout at the start of their step.
+- The commit step also runs when the edit has nothing left to change, so a replay after a crash finishes the commit.
+- If the commit fails, the error is thrown. A held replay then stays queued, and a live approval only logs it.
+- It commits the whole task file, so any other uncommitted operator edits to that same file go into the commit too.
+
+**Reversed decisions**
+- **Dropped removals are now visible.** Removals and amendments that don't match the task at plan time are stored as `criteriaRejected`, each with a reason. The plan review lists them under "Acceptance criteria changes", on earlier versions too, with a note that the plan's numbering may assume them.
+- **Changes that no longer fit at approval** are left out of the edit, and factory comments on the task saying so.
+- **A failed criteria write no longer blocks the run.** It is logged and the run continues, as for the plan text. A failed write means implement runs against the old criteria, so you may want a visible signal for that. I added none because you said not to.
+- **Amendments are now in-place edits.** The plan's `criteriaChanges` has a new `amend` list (number, current text, new text). The write replaces the whole criteria list with `--acceptance-criteria`, so order is kept, amended items stay in place and additions go last. Backlog keeps the check on any item whose text is unchanged. An empty result uses `--clear-ac`.
+- **Planner and review:** the planner prompt and the revision prompt cover `amend`, and the review shows an amendment as the old text struck through with the new text beside it.
+
+I also updated the design doc, the Backlog facts note and the `plan-criteria` recipe in `plan-approval.md`.
+
+**Verification that passed without following the plan**
+I did not investigate this. I can't tell from here whether the earlier pass came from an earlier round that the evidence writer didn't see. Nothing in this round changes what the verify step checks.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0 after the changes.
+
+- **Real Backlog CLI** (integration test): a new case adds, removes and amends in place, and an earlier check survives. After it the tree is clean, main has one commit per change with the expected subject, and replaying the same change adds no commit and leaves the list unchanged. Before writing it I confirmed with the CLI that `--acceptance-criteria` cannot be combined with `--check-ac` and that matching text keeps checks.
+- **Adapter unit tests** cover the arguments, skipping stale changes, empty lists, the lock-retry re-read, held and replayed writes, the commit commands, no commit when the file is clean, and a failed commit throwing.
+- **Engine tests** cover the proposal being stored with a rejected list, the task untouched until approval, in-place apply, operator edits kept with a "not applied" comment, abort, a crash replay, a failed write logged without blocking, and the send-back prompt.
+- **Schema, prompt, web and daemon tests** cover the resolver, amend and rejected display, and the daemon response.
+
+Not verified: no live scratch factoryd run, no real model run, and I did not check the commit on main end to end in the app.
+Left: The live demonstration is left to the verify step, using the `no-criteria` seed and the `plan-criteria` recipe. That recipe now also checks `git log -1` for the criteria commit and the left-out list.
+
+Round 4:
+Changed: The held-write finding is fixed, with one deliberate disagreement on failed writes. Both are committed.
+
+- **Held write blocks the run.** `writeApprovedCriteria` now checks the result of `editCriteria`. If the main checkout is off its base branch and the write comes back `held`, the claim step throws `BlockRun` with a message naming the branch (`CRITERIA_BLOCK.held`). Resuming the run applies the changes once. This stops implement from running on the old criteria, and stops the replayed `check-items` from ticking the wrong numbers.
+- **Held edit on an unreadable task.** A held `edit-criteria` write whose task cannot be read is now dropped on replay, the same as `merge-plan`, so the writes behind it still apply. A shared helper, `readTaskForWrite`, does the read for both.
+- **Approval comment wording.** It now says "acceptance criteria proposed to add / amend / remove", since it lists the plan-time proposal. The claim step's "not applied" comment still covers what was left out.
+- **Duplicate criterion text.** I documented the limit in the adapter and the design doc instead of adding a fingerprint. With two criteria of the same text, a replayed removal can match the second one.
+- **Design doc.** Updated for the held-write block, the dropped unreadable-task edit and the duplicate-text limit.
+
+**Disagreement: a failed write still does not block.** The reviewer wants a block on any failed criteria write. The human reviewer in round 3 told me to reverse exactly that ("a failed criteria write blocks the run... not asked for"), so I kept it as log only. A held write is not a failed write, and the human's instruction did not cover it. If you want failures to block as well, it is a one-line change, but it reverses the round 3 decision.
+
+**Commits on the operator's main branch.** This is still a decision for the operator to confirm. The human asked for approved criteria to be committed to main in round 3, and that is what the commit step does.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0.
+
+New tests:
+- **Engine:** a held write blocks the run at claim with the branch in the comment. The task and criteria stay unchanged, implement does not start, and after `resumeRun` the changes apply once and the run reaches awaiting-human. The fake backlog gained a `holdEditCriteria` switch.
+- **Adapter:** a held `edit-criteria` write for an unreadable task is dropped on replay, and the status write behind it still applies.
+- **Existing engine tests:** the approval-comment ones were updated to the new "proposed" wording.
+
+Not verified: no live scratch factoryd run, since that is left to the verify step.
+Left: If the operator wants a failed criteria write to block the run, it is a one-line change that reverses a round 3 decision. The operator also needs to confirm that factory may commit on the main branch.
+
+Round 5:
+Changed: A failed write of either kind now blocks the run at the claim step. Both writes now behave the same way, and the change is committed.
+
+- **Plan text:** `writeApprovedPlan` no longer catches and logs a failed `mergePlan`. The error blocks the run, and resuming writes the plan again.
+- **Criteria:** `writeApprovedCriteria` no longer catches and logs errors either, so a failed read of the task or a failed `editCriteria` blocks the run. A held criteria write still blocks it, as in round 4.
+- **Docs:** the design doc and the method comments now say that both failures block and that resuming retries.
+
+I did not change the plan text when the adapter holds the write (main checkout off its base branch). It is still replayed in order with the other held writes and does not block. You asked about failures, so say if you want held plan-text writes to block too.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0.
+
+- **Criteria write fails:** the engine test now expects the run to be blocked at claim, with the failure message in the comment and no implement session started. After `resumeRun` the changes apply once and the run reaches awaiting-human.
+- **Plan-text write fails (new test):** the run is blocked at claim, the task status is not changed, and the failure is in the blocked comment. After `resumeRun` the plan is written and the run reaches awaiting-human.
+- **Engine test file:** all 321 tests in `engine.test.ts` pass, including the existing ones, so no other test relied on the old log-only behaviour.
+
+Not verified: no live scratch factoryd run, which is left to the verify step.
+
+Round 6:
+Changed: I resolved the merge conflict in `packages/web/src/components/PlanReview.tsx` and committed the merge. Main now renders the plan texts as markdown through a `PlanText` component. This branch added the "Acceptance criteria changes" section. I kept both: the section now sits after the markdown-rendered verification plan, for the current version and for earlier versions. No other code changed.
+Verified: I confirmed no conflict markers remain in the file. `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0 on the merged code, which includes the web tests for the criteria section and main's markdown rendering. Before the build I ran `pnpm install --frozen-lockfile`, with its output discarded, in case the merge brought in new dependencies. Not verified: no live app check.
+
+Round 7:
+Changed: I made the plan prompt require criteria when the task has none, and committed it. This is the likely cause of the failure: the old wording only said to "propose changes" when criteria were missing, so Haiku could skip it.
+
+- `buildPlanPrompt` appends a new `PLAN_NO_CRITERIA_INSTRUCTION` when the task has no acceptance criteria. It says the later steps cannot check the work without criteria, and that the planner must return `criteriaChanges.add` with at least one single-line, checkable criterion written from the description. A result without them is "incomplete". It also says to number them from 1 in the verification plan and mark them new.
+- `PLAN_OUTPUT_INSTRUCTION` now describes `criteriaChanges` as required when the task has no criteria, and optional otherwise.
+- Tasks that already have criteria get the same prompt as before. They are not pushed to propose changes.
+Verified: `pnpm -r build`, `pnpm -r typecheck` and `pnpm -r test` all exited 0. A new prompt test checks that the requirement appears only for a task with no criteria. I did not run a live Haiku plan.
+
+I cannot show that the check passes. The earlier result was 1 of 2 runs proposing criteria, and a model's behaviour is not something tests can guarantee. The stronger instruction is the fix I could make, and the verify step has to run it live to confirm. I did not add code that forces a proposal, because it would have to invent criteria without the model.
+Left: The verify step needs to re-run `seed-agent-task.sh no-criteria` more than once and confirm Haiku proposes criteria each time. If it still sometimes skips them, the next step would be to have the engine re-ask the planner when a task with no criteria comes back with none. I have not built that.
+
+Review: nothing blocked merging. The round 6 prompt-reliability finding is addressed: when the task has no criteria, buildPlanPrompt now adds PLAN_NO_CRITERIA_INSTRUCTION, a direct "you must return criteriaChanges.add" line, and a test checks it. That was the only open finding. Nothing blocks the merge. Some smaller items remain open: factory does not enforce the requirement when the planner skips it anyway, only one live run shows the new prompt working, and the design doc and the held-branch message items carry over from earlier rounds.
+
+Merge-time tests passed (`pnpm -r test`); log: merge/attempt-1-tests.log in the run's evidence folder.
+<!-- SECTION:FINAL_SUMMARY:END -->
