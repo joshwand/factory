@@ -1,4 +1,15 @@
-import type { ProjectInfo, RunSummary, TaskItem } from "./types.js";
+import type { ProjectInfo, RunStatus, RunSummary, TaskItem } from "./types.js";
+
+/** The status a run in this state would have, for test data. */
+export const statusFor = (state: string): RunStatus => {
+  if (state === "queued") return { kind: "queued" };
+  if (state === "awaiting-plan") return { kind: "awaiting-plan", since: 1_000_000 };
+  if (state === "awaiting-human") return { kind: "ready", since: 1_000_000 };
+  if (state === "blocked") return { kind: "blocked", step: "implement", at: 1_000_000 };
+  if (state === "aborted") return { kind: "aborted", actor: "josh", fromState: "implement" };
+  if (state === "done") return { kind: "merged", mergedAt: 1_000_000 };
+  return { kind: "working", role: "implement", step: 3, startedAt: 1_000_000 };
+};
 
 /** Builders for test data, with overrides. */
 export const run = (over: Partial<RunSummary> = {}): RunSummary => ({
@@ -16,6 +27,7 @@ export const run = (over: Partial<RunSummary> = {}): RunSummary => ({
   updatedAt: 1_000_000,
   elapsedMs: 0,
   costUsd: 0.5,
+  status: statusFor(over.state ?? "implement"),
   ...over,
 });
 

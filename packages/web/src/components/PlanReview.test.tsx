@@ -314,10 +314,10 @@ describe("PlanActions", () => {
 describe("labels for runs that wait on the human", () => {
   it("TaskCard says Plan to approve for awaiting-plan with no merge Approve, and Ready for review for awaiting-human", () => {
     mount(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state: "awaiting-plan" }) })} />);
-    expect(container.querySelector(".chip-needs-you")!.textContent).toBe("Plan to approve");
+    expect(container.querySelector(".status-orange .status-label")!.textContent).toBe("Plan ready for you");
     expect(labels()).toEqual([]);
     act(() => root!.render(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state: "awaiting-human" }) })} />));
-    expect(container.querySelector(".chip-needs-you")!.textContent).toBe("Ready for review");
+    expect(container.querySelector(".status-orange .status-label")!.textContent).toBe("Ready for your review");
     expect(labels()).toEqual(["Approve"]);
   });
 

@@ -19,26 +19,43 @@ describe("TaskCard target branch", () => {
 
 const withState = (state: string) => renderToString(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state }) })} />);
 
-describe("TaskCard run colour", () => {
-  it("marks a working run with the active chip and card", () => {
+describe("TaskCard status pill", () => {
+  it("shows a working run as a teal pill with a ring and the role once, with the active card", () => {
     const html = withState("implement");
-    expect(html).toContain("chip-active");
+    expect(html).toContain("status-teal");
+    expect(html).toContain("status-ring");
     expect(html).toContain("card-active");
+    expect(html).not.toContain("step: implement");
+    expect(html).not.toContain("chip-active");
   });
 
-  it("keeps a queued run blue with no active card", () => {
+  it("shows a queued run as a grey pill with no ring and no active card", () => {
     const html = withState("queued");
-    expect(html).toContain("chip-run");
-    expect(html).not.toContain("chip-active");
+    expect(html).toContain("status-grey");
+    expect(html).toContain("Queued");
+    expect(html).not.toContain("status-ring");
     expect(html).not.toContain("card-active");
   });
 
-  it("keeps blocked and awaiting runs orange", () => {
-    for (const state of ["blocked", "awaiting-human", "awaiting-plan"]) {
-      const html = withState(state);
-      expect(html).toContain("chip-needs-you");
-      expect(html).not.toContain("card-active");
-    }
+  it("shows an awaiting-human run as the orange Ready for your review pill", () => {
+    const html = withState("awaiting-human");
+    expect(html).toContain("status-orange");
+    expect(html).toContain("Ready for your review");
+    expect(html).toContain("step: implement");
+    expect(html).not.toContain("card-active");
+  });
+
+  it("shows a blocked run as a red pill naming the blocked step", () => {
+    const html = withState("blocked");
+    expect(html).toContain("status-red");
+    expect(html).toContain("Blocked");
+    expect(html).toContain("implement");
+  });
+
+  it("falls back to the state chip when the daemon sends no status", () => {
+    const html = renderToString(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state: "implement", status: undefined }) })} />);
+    expect(html).toContain("chip-active");
+    expect(html).not.toContain("status-pill");
   });
 });
 
