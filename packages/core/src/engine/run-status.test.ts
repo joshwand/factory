@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Store, type Project, type Run } from "../store/index.js";
 import {
-  ABORT_DECISION_PREFIX,
   ENGINE_EVENT,
   MERGE_REFUSAL,
   RUN_STATE,
@@ -12,8 +11,7 @@ import {
   RUN_STATUS_KIND,
   STEP_ROLE,
   STEP_STATE,
-  abortActorOf,
-  abortDecisionComment,
+  RUN_ABORTED_EVENT,
 } from "./constants.js";
 import { computeRunStatus } from "./run-status.js";
 
@@ -69,7 +67,7 @@ describe("computeRunStatus", () => {
     const running = store.createStep({ runId: run.id, role: STEP_ROLE.implement, state: STEP_STATE.running, startedAt: 500 });
     expect(status(run)).toEqual({ kind: "working", role: "implement", step: running.ordinal, startedAt: 500 });
     store.updateStep(running.id, { state: STEP_STATE.done });
-    expect(status(run)).toEqual({ kind: "working", role: "implement", step: running.ordinal, startedAt: 500 });
+    expect(status(run)).toEqual({ kind: "working", role: "implement", step: running.ordinal, startedAt: null });
     expect(done.ordinal).toBeLessThan(running.ordinal);
   });
 
@@ -142,7 +140,8 @@ describe("computeRunStatus", () => {
 
   it("reports who aborted a run and the state it was aborted from", () => {
     const run = newRun(RUN_STATE.implement);
-    store.addDecision({ runId: run.id, kind: "abort", comment: abortDecisionComment("josh") });
+    event(RUN_ABORTED_EVENT, { runId: run.id + 99, actor: "other", from: "verify" }, 8_000);
+    event(RUN_ABORTED_EVENT, { runId: run.id, actor: "josh", from: "implement" }, 9_000);
     enter(run, RUN_STATE.aborted, 9_000);
     expect(status(run)).toEqual({ kind: "aborted", actor: "josh", fromState: "implement" });
   });
@@ -159,14 +158,5 @@ describe("computeRunStatus", () => {
     const run = newRun(RUN_STATE.queued);
     expect(Object.keys(status(run))).toEqual(["kind"]);
     expect(RUN_STATUS_KIND.queued).toBe("queued");
-  });
-});
-
-describe("abort decision comment", () => {
-  it("round-trips the actor through the shared prefix", () => {
-    expect(abortDecisionComment("josh")).toBe(`${ABORT_DECISION_PREFIX}josh`);
-    expect(abortActorOf(abortDecisionComment("josh"))).toBe("josh");
-    expect(abortActorOf("something else")).toBeUndefined();
-    expect(abortActorOf(null)).toBeUndefined();
   });
 });

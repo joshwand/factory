@@ -1,4 +1,4 @@
-import { ENGINE_EVENT, RUN_STATE, RUN_STATE_KIND, RUN_STATUS_KIND, STEP_ROLE, STEP_STATE, abortActorOf } from "./constants.js";
+import { ENGINE_EVENT, RUN_STATE, RUN_STATE_KIND, RUN_STATUS_KIND, STEP_ROLE, STEP_STATE, RUN_ABORTED_EVENT } from "./constants.js";
 import { runStateChanges } from "./human-wait.js";
 import type { MergeStepOutput } from "./merge.js";
 import { replyableQuestions } from "./open-questions.js";
@@ -42,29 +42,30 @@ export function computeRunStatus(store: RunStatusStore, run: Run, options: RunSt
     case RUN_STATUS_KIND.working: {
       const steps = store.listSteps(run.id);
       const step: Step | undefined = steps.filter((s) => s.state === STEP_STATE.running).at(-1) ?? steps.at(-1);
-      return { kind, role: step?.role ?? null, step: step?.ordinal ?? null, startedAt: step?.startedAt ?? null };
+      // A step that is not running has ended, so its start time would count time the run is not spending on it.
+      const running = step?.state === STEP_STATE.running;
+      return { kind, role: step?.role ?? null, step: step?.ordinal ?? null, startedAt: running ? (step.startedAt ?? null) : null };
     }
     case RUN_STATUS_KIND.awaitingPlan:
       return { kind, since };
     case RUN_STATUS_KIND.blocked: {
       const blocked = store
-        .listEvents({ projectId: run.projectId, taskId: run.taskId })
-        .find((e) => e.kind === ENGINE_EVENT.blocked && (e.payload as { runId?: number }).runId === run.id);
+        .listEvents({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.blocked })
+        .find((e) => (e.payload as { runId?: number }).runId === run.id);
       const step = (blocked?.payload as { step?: unknown } | undefined)?.step;
       return { kind, step: typeof step === "string" ? step : null, at: blocked?.at ?? since };
     }
     case RUN_STATUS_KIND.aborted: {
-      const decision = store
-        .listDecisions(run.id)
-        .filter((d) => d.kind === "abort")
-        .at(-1);
-      const from = (lastChange(RUN_STATE.aborted)?.payload as { from?: unknown } | undefined)?.from;
-      return { kind, actor: abortActorOf(decision?.comment ?? null) ?? null, fromState: typeof from === "string" ? from : null };
+      const aborted = store
+        .listEvents({ projectId: run.projectId, taskId: run.taskId, kind: RUN_ABORTED_EVENT })
+        .find((e) => (e.payload as { runId?: number }).runId === run.id);
+      const { actor, from } = (aborted?.payload ?? {}) as { actor?: unknown; from?: unknown };
+      return { kind, actor: typeof actor === "string" ? actor : null, fromState: typeof from === "string" ? from : null };
     }
     case RUN_STATUS_KIND.merged: {
       const merged = store
-        .listEvents({ projectId: run.projectId, taskId: run.taskId })
-        .find((e) => e.kind === ENGINE_EVENT.merged && (e.payload as { runId?: number }).runId === run.id);
+        .listEvents({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.merged })
+        .find((e) => (e.payload as { runId?: number }).runId === run.id);
       return { kind, mergedAt: merged?.at ?? run.updatedAt };
     }
     default:

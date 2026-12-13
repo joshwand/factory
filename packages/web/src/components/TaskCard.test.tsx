@@ -1,5 +1,8 @@
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { run, task } from "../lib/fixtures.js";
 import { TaskCard } from "./TaskCard.js";
 
@@ -66,5 +69,47 @@ describe("TaskCard header", () => {
     expect(html).toContain("Do the thing");
     expect(html).not.toContain("chip-project");
     expect(html).not.toContain(">alpha<");
+  });
+});
+
+describe("TaskCard clock", () => {
+  beforeAll(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  const waitText = (state: string, since: number): string => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const openRun = run({ state, status: state === "awaiting-human" ? { kind: "ready", since } : { kind: "blocked", step: "implement", at: since } });
+    act(() => root.render(<TaskCard projectSlug="alpha" task={task({ openRun })} />));
+    const read = () => container.querySelector(".status-pill")!.textContent ?? "";
+    vi.advanceTimersByTime(0);
+    const before = read();
+    act(() => void vi.advanceTimersByTime(65_000));
+    const after = read();
+    act(() => root.unmount());
+    return `${before}|${after}`;
+  };
+
+  it("advances the waiting time of a ready card", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000_000);
+      expect(waitText("awaiting-human", 10_000_000)).toBe("Ready for your review·waiting 0s|Ready for your review·waiting 1m 05s");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts no timer for a blocked card", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(10_000_000);
+      expect(vi.getTimerCount()).toBe(0);
+      waitText("blocked", 10_000_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

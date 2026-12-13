@@ -7,8 +7,8 @@ export const HUMAN_WAIT_STATES: readonly string[] = [RUN_STATE.awaitingHuman, RU
 /** The run's state changes, oldest first. */
 export function runStateChanges(store: Pick<Store, "listEvents">, run: Pick<Run, "id" | "projectId" | "taskId">): StoredEvent[] {
   return store
-    .listEvents({ projectId: run.projectId, taskId: run.taskId })
-    .filter((e) => e.kind === ENGINE_EVENT.stateChanged && (e.payload as { runId?: number }).runId === run.id)
+    .listEvents({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.stateChanged })
+    .filter((e) => (e.payload as { runId?: number }).runId === run.id)
     .reverse();
 }
 

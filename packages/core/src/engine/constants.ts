@@ -444,12 +444,7 @@ export const planAbortedComment = (runId: number, actor: string): string =>
   `executor: factory\nrun: ${runId}\nplan: aborted by ${actor}`;
 
 /** Decision comment recording who aborted a run. */
-export const ABORT_DECISION_PREFIX = "aborted by ";
-export const abortDecisionComment = (actor: string): string => `${ABORT_DECISION_PREFIX}${actor}`;
-
-/** The actor named by an abort decision comment (the inverse of abortDecisionComment); undefined for any other text. */
-export const abortActorOf = (comment: string | null): string | undefined =>
-  comment?.startsWith(ABORT_DECISION_PREFIX) ? comment.slice(ABORT_DECISION_PREFIX.length) : undefined;
+export const abortDecisionComment = (actor: string): string => `aborted by ${actor}`;
 
 /** exitSubtype of a session whose structured final output could not be produced. */
 export const STRUCTURED_OUTPUT_FAILURE_SUBTYPE = "error_max_structured_output_retries";

@@ -55,3 +55,9 @@ export function statusText(status: RunStatus, now: number): string {
 export function queuePositionText(position: number | null | undefined): string {
   return typeof position === "number" ? `#${position} in queue` : "";
 }
+
+/** Status kinds whose detail does not change with the time of day, so nothing needs to tick for them. */
+const STATIC_DETAIL_KINDS: readonly RunStatusKind[] = ["queued", "blocked", "aborted", "merged"];
+
+/** True when the status detail shows a time that grows (elapsed or waiting), so the view must refresh its clock. */
+export const statusTicks = (status: RunStatus | undefined): boolean => status !== undefined && !STATIC_DETAIL_KINDS.includes(status.kind);
