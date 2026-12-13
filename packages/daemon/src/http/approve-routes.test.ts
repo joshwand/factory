@@ -192,6 +192,27 @@ describe("run summary openQuestion", () => {
   });
 });
 
+describe("run summary status", () => {
+  it("is ready for an awaiting-human run, and a question once the verify step asked, on the run list and the run detail", async () => {
+    expect((await get(`/api/runs/${runId}`)).json.run.status.kind).toBe("ready");
+    expect((await get(`/api/runs`)).json.runs[0].status.kind).toBe("ready");
+    const step = store.createStep({ runId, role: "verify", state: "asked" });
+    store.addQuestion({ runId, stepId: step.id, question: "Which database?" });
+    const detail = (await get(`/api/runs/${runId}`)).json.run.status;
+    expect(detail).toMatchObject({ kind: "question", role: "verify" });
+    expect(Object.keys(detail).sort()).toEqual(["askedAt", "kind", "role"]);
+    expect((await get(`/api/runs`)).json.runs[0].status).toEqual(detail);
+  });
+
+  it("is on the task list's open run", async () => {
+    const run = store.getRun(runId)!;
+    const slug = store.getProject(run.projectId)!.slug;
+    store.upsertTaskSnapshot({ projectId: run.projectId, taskId: run.taskId, status: "In Progress", assignees: [], title: "t", raw: {} });
+    const tasks = (await get(`/api/projects/${slug}/tasks`)).json.tasks as { taskId: string; openRun: { status: { kind: string } } | null }[];
+    expect(tasks.find((t) => t.taskId === run.taskId)?.openRun?.status.kind).toBe("ready");
+  });
+});
+
 describe("run summary for a plan waiting for approval", () => {
   it("has state awaiting-plan and no open question, apart from a question asked during the plan step", async () => {
     const step = store.createStep({ runId, role: "plan", state: "done" });

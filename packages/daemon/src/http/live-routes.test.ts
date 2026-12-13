@@ -518,12 +518,14 @@ describe("GET /api/events", () => {
       state: "review",
       outcome: null,
       updatedAt: store.getRun(run.id)!.updatedAt,
+      status: { kind: "working", role: null, step: null, startedAt: null },
     });
 
-    const step = store.createStep({ runId: run.id, role: "review", state: "running", model: "sonnet" });
+    const step = store.createStep({ runId: run.id, role: "review", state: "running", model: "sonnet", startedAt: 4_000 });
     store.recordSessionMetrics(step.id, { costUsd: 0.75 });
     const stepMsg = await sse.next((m) => m.event === "step" && m.data.costUsd === 0.75);
     expect(stepMsg.data).toMatchObject({ kind: "step", id: step.id, runId: run.id, role: "review", state: "running", model: "sonnet", endedAt: null });
+    expect(stepMsg.data.runStatus).toEqual({ kind: "working", role: "review", step: step.ordinal, startedAt: 4_000 });
 
     const event = store.appendEvent({ projectId: alpha.id, kind: "task-changed", taskId: "TASK-1", payload: { runId: run.id } });
     const eventMsg = await sse.next((m) => m.event === "event");
@@ -588,6 +590,6 @@ describe("GET /api/events", () => {
     expect(formatSseMessage({ kind: "event", id: 7, runId: null, projectSlug: "a", taskId: null })).toBe(
       'event: event\nid: 7\ndata: {"kind":"event","id":7,"runId":null,"projectSlug":"a","taskId":null}\n\n',
     );
-    expect(formatSseMessage({ kind: "step", id: 1, runId: 2, role: "r", state: "s", model: null, costUsd: null, endedAt: null })).not.toContain("id: ");
+    expect(formatSseMessage({ kind: "step", id: 1, runId: 2, role: "r", state: "s", model: null, costUsd: null, endedAt: null, runStatus: null })).not.toContain("id: ");
   });
 });

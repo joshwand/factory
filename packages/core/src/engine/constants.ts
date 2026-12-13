@@ -24,6 +24,41 @@ export const RUN_STATE = {
   done: "done",
 } as const;
 
+/** The kinds of run status the operator sees (see run-status.ts); each run state maps to one of them, and awaiting-human splits into several. */
+export const RUN_STATUS_KIND = {
+  queued: "queued",
+  working: "working",
+  awaitingPlan: "awaiting-plan",
+  question: "question",
+  mergeRefused: "merge-refused",
+  reviewBlocks: "review-blocks",
+  ready: "ready",
+  blocked: "blocked",
+  aborted: "aborted",
+  merged: "merged",
+} as const;
+export type RunStatusKind = (typeof RUN_STATUS_KIND)[keyof typeof RUN_STATUS_KIND];
+
+/** The status kind of each run state except awaiting-human, which run-status.ts splits by what the run waits for. */
+export const RUN_STATE_KIND: Record<Exclude<(typeof RUN_STATE)[keyof typeof RUN_STATE], "awaiting-human">, RunStatusKind> = {
+  [RUN_STATE.queued]: RUN_STATUS_KIND.queued,
+  [RUN_STATE.claimed]: RUN_STATUS_KIND.working,
+  [RUN_STATE.worktree]: RUN_STATUS_KIND.working,
+  [RUN_STATE.prepare]: RUN_STATUS_KIND.working,
+  [RUN_STATE.plan]: RUN_STATUS_KIND.working,
+  [RUN_STATE.awaitingPlan]: RUN_STATUS_KIND.awaitingPlan,
+  [RUN_STATE.implement]: RUN_STATUS_KIND.working,
+  [RUN_STATE.fix]: RUN_STATUS_KIND.working,
+  [RUN_STATE.sync]: RUN_STATUS_KIND.working,
+  [RUN_STATE.verify]: RUN_STATUS_KIND.working,
+  [RUN_STATE.review]: RUN_STATUS_KIND.working,
+  [RUN_STATE.evidence]: RUN_STATUS_KIND.working,
+  [RUN_STATE.merging]: RUN_STATUS_KIND.working,
+  [RUN_STATE.blocked]: RUN_STATUS_KIND.blocked,
+  [RUN_STATE.aborted]: RUN_STATUS_KIND.aborted,
+  [RUN_STATE.done]: RUN_STATUS_KIND.merged,
+};
+
 /** Run states that end a run; the task carries no run label once its run is in one of them. */
 export const RUN_LABEL_TERMINAL_STATES: readonly string[] = [RUN_STATE.done, RUN_STATE.aborted];
 
@@ -409,7 +444,12 @@ export const planAbortedComment = (runId: number, actor: string): string =>
   `executor: factory\nrun: ${runId}\nplan: aborted by ${actor}`;
 
 /** Decision comment recording who aborted a run. */
-export const abortDecisionComment = (actor: string): string => `aborted by ${actor}`;
+export const ABORT_DECISION_PREFIX = "aborted by ";
+export const abortDecisionComment = (actor: string): string => `${ABORT_DECISION_PREFIX}${actor}`;
+
+/** The actor named by an abort decision comment (the inverse of abortDecisionComment); undefined for any other text. */
+export const abortActorOf = (comment: string | null): string | undefined =>
+  comment?.startsWith(ABORT_DECISION_PREFIX) ? comment.slice(ABORT_DECISION_PREFIX.length) : undefined;
 
 /** exitSubtype of a session whose structured final output could not be produced. */
 export const STRUCTURED_OUTPUT_FAILURE_SUBTYPE = "error_max_structured_output_retries";
