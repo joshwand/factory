@@ -17,6 +17,7 @@ import {
   planOutputSchema,
   planStepOutputSchema,
   PLAN_CRITERIA_INSTRUCTION,
+  PLAN_NO_CRITERIA_INSTRUCTION,
   CRITERION_REJECTED,
   resolveCriteriaChanges,
   splitContextEntries,
@@ -377,6 +378,14 @@ describe("criteriaChanges", () => {
     expect(PLAN_CRITERIA_INSTRUCTION).toContain("only when the operator approves");
     expect(PLAN_CRITERIA_INSTRUCTION).toContain("as they will be after your changes");
     expect(PLAN_OUTPUT_INSTRUCTION).toContain("criteriaChanges");
+  });
+
+  it("requires criteria in the prompt only when the task has none", () => {
+    const base = { id: "T", title: "t", description: "d", definitionOfDone: [], references: [], implementationPlan: null };
+    expect(buildPlanPrompt({ ...base, acceptanceCriteria: [] } as never, 2)).toContain(PLAN_NO_CRITERIA_INSTRUCTION);
+    expect(buildPlanPrompt({ ...base, acceptanceCriteria: [{ index: 1, text: "It works" }] } as never, 2)).not.toContain(PLAN_NO_CRITERIA_INSTRUCTION);
+    expect(PLAN_NO_CRITERIA_INSTRUCTION).toContain("You must return `criteriaChanges`");
+    expect(PLAN_OUTPUT_INSTRUCTION).toContain("required when the task has no acceptance criteria");
   });
 
   it("shows the previous proposal in a revision and omits the section when there was none", () => {

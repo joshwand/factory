@@ -327,8 +327,12 @@ export const PLAN_CRITERIA_INSTRUCTION = [
   "Number the criteria in the verification plan as they will be after your changes: the kept and amended ones in their current order (removed ones leave a gap that closes up), then the added ones; mark which are new or amended. Changes whose number or text do not match the task are left out and shown to the operator, so copy numbers and texts exactly.",
 ].join("\n");
 
+/** Added to the plan prompt when the task has no acceptance criteria: proposing some is required, not optional. */
+export const PLAN_NO_CRITERIA_INSTRUCTION =
+  "This task has no acceptance criteria, and the later steps cannot check the work without them. You must return `criteriaChanges` with `add` listing at least one criterion, written from the description: each a single line that can be checked by a test or by watching the running app, covering what the description asks for and its edge cases. A result without them is incomplete. Number them in the verification plan from 1, in the order you list them, and mark them new.";
+
 export const PLAN_OUTPUT_INSTRUCTION =
-  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed), \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}) and, only when the acceptance criteria need changing, \`criteriaChanges\` ({remove: [{number, text}], amend: [{number, text, newText}], add: [text]}).`;
+  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed), \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}) and \`criteriaChanges\` (required when the task has no acceptance criteria; otherwise only when they need changing) ({remove: [{number, text}], amend: [{number, text, newText}], add: [text]}).`;
 
 /** Heading of the task's existing plan in the plan prompt. */
 export const PLAN_EXISTING_HEADING = "## Existing implementation plan";
@@ -397,6 +401,7 @@ export function buildPlanPrompt(task: TaskDetail, liveCheckUsd: number, resumeNo
     ASK_OPERATOR_INSTRUCTION,
     "",
     PLAN_CRITERIA_INSTRUCTION,
+    ...(criteria.length === 0 ? [PLAN_NO_CRITERIA_INSTRUCTION] : []),
     "",
     PLAN_PROOF_INSTRUCTION,
     "",
