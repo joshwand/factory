@@ -1,0 +1,202 @@
+import { readdir, stat } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { detachedOutPath, spawnDetachedCli } from "./detach.js";
+import type { BuildStatus } from "./http/events.js";
+import type { Logger } from "./logger.js";
+import { RESTART_COMMAND_NAME, RESTART_WAIT_TIMEOUT_FLAG } from "./restart.js";
+
+/** How often the dist folders are scanned for a newer build. */
+export const BUILD_POLL_INTERVAL_MS = 30_000;
+/** How long the newest mtime must stay unchanged before the build counts as finished (a half-written `pnpm -r build` does not trigger a restart). */
+export const BUILD_SETTLE_MS = 10_000;
+/** The wait the spawned `factory restart` gives running work before it gives up. */
+export const BUILD_RESTART_WAIT_TIMEOUT = "30s";
+/** Build output ignored when looking for the newest file: TypeScript's incremental cache is rewritten without changing the code. */
+export const IGNORED_BUILD_FILE_SUFFIX = ".tsbuildinfo";
+/** Dist folders of the packages factoryd runs from, relative to the repository root. */
+export const BUILD_DIST_DIRS = ["packages/daemon/dist", "packages/core/dist", "packages/web/dist"];
+
+/** The dist roots of the checkout this module runs from (`packages/daemon/dist/` once built). */
+export function defaultBuildRoots(): string[] {
+  const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
+  return BUILD_DIST_DIRS.map((dir) => path.join(repoRoot, dir));
+}
+
+/** Newest mtime (ms) of any file under the roots, or undefined when no root holds a file. Missing folders are skipped. */
+export async function newestMtime(roots: string[]): Promise<number | undefined> {
+  let newest: number | undefined;
+  const visit = async (dir: string): Promise<void> => {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await visit(full);
+      } else if (!entry.name.endsWith(IGNORED_BUILD_FILE_SUFFIX)) {
+        try {
+          const { mtimeMs } = await stat(full);
+          if (newest === undefined || mtimeMs > newest) newest = mtimeMs;
+        } catch {
+          // The file vanished mid-scan (a build is rewriting it); the next poll sees it again.
+        }
+      }
+    }
+  };
+  for (const root of roots) await visit(root);
+  return newest;
+}
+
+export interface BuildWatcherOptions {
+  home: string;
+  log: Logger;
+  /** Read live on every poll, so editing config.yml takes effect without a restart. */
+  restartOnNewBuild: () => boolean;
+  pollMs?: number;
+  settleMs?: number;
+  roots?: string[];
+  now?: () => number;
+  newestMtime?: (roots: string[]) => Promise<number | undefined>;
+  /** True when no step is running; defaults to the check `factory restart` waits on. */
+  isIdle?: () => boolean | Promise<boolean>;
+  /** Starts the restart and resolves with the exit code of the child that runs it; defaults to a detached `factory restart`. */
+  requestRestart?: () => Promise<number | null>;
+}
+
+/**
+ * Notices when the build on disk is newer than the one factoryd started from. A build is
+ * pending once the newest dist mtime passes the one seen at start; it is ready once that mtime
+ * has stayed unchanged for the settle time. A ready build triggers one restart request when
+ * auto-restart is on and no step is running.
+ */
+export class BuildWatcher {
+  private readonly listeners = new Set<(status: BuildStatus) => void>();
+  private readonly roots: string[];
+  private readonly pollMs: number;
+  private readonly settleMs: number;
+  private readonly now: () => number;
+  private readonly scan: (roots: string[]) => Promise<number | undefined>;
+  private timer: NodeJS.Timeout | undefined;
+  private baseline: number | undefined;
+  private latest: number | undefined;
+  private lastChangeAt = 0;
+  private detectedAt: number | undefined;
+  private restarting = false;
+  private polling = false;
+  private stopped = false;
+  private lastPublished = "";
+
+  constructor(private readonly options: BuildWatcherOptions) {
+    this.roots = options.roots ?? defaultBuildRoots();
+    this.pollMs = options.pollMs ?? BUILD_POLL_INTERVAL_MS;
+    this.settleMs = options.settleMs ?? BUILD_SETTLE_MS;
+    this.now = options.now ?? Date.now;
+    this.scan = options.newestMtime ?? newestMtime;
+  }
+
+  /** Records the baseline build and starts polling. */
+  async start(): Promise<void> {
+    this.baseline = await this.scan(this.roots);
+    this.latest = this.baseline;
+    this.timer = setInterval(() => void this.poll(), this.pollMs);
+    this.timer.unref();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined;
+  }
+
+  getStatus(): BuildStatus {
+    return {
+      pending: this.detectedAt !== undefined,
+      detectedAt: this.detectedAt ?? null,
+      autoRestart: this.options.restartOnNewBuild(),
+      restarting: this.restarting,
+    };
+  }
+
+  onChange(listener: (status: BuildStatus) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** One scan and decision; exposed so tests can drive it without timers. */
+  async poll(): Promise<void> {
+    if (this.polling || this.stopped) return;
+    this.polling = true;
+    try {
+      await this.check();
+    } catch (err) {
+      this.options.log.warn("build check failed", { error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async check(): Promise<void> {
+    const newest = await this.scan(this.roots);
+    const now = this.now();
+    if (newest !== undefined && (this.baseline === undefined || newest > this.baseline)) {
+      if (newest !== this.latest) {
+        this.latest = newest;
+        this.lastChangeAt = now;
+      }
+      if (this.detectedAt === undefined) {
+        this.detectedAt = now;
+        this.options.log.info("newer build on disk", { newestMtime: new Date(newest).toISOString() });
+      }
+    }
+    this.publish();
+    if (this.detectedAt === undefined || this.restarting) return;
+    if (now - this.lastChangeAt < this.settleMs) return;
+    if (!this.options.restartOnNewBuild()) return;
+    const idle = await (this.options.isIdle ?? (() => false))();
+    if (!idle) return;
+    this.restarting = true;
+    void this.restart();
+  }
+
+  /** Runs the restart request; `restarting` is already set so a second poll cannot start another. */
+  private async restart(): Promise<void> {
+    this.options.log.info("restarting onto newer build");
+    this.publish();
+    try {
+      const request = this.options.requestRestart ?? (() => this.spawnRestart());
+      const code = await request();
+      if (code !== 0) this.restartFailed(`restart exited with code ${code}`);
+    } catch (err) {
+      this.restartFailed(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private restartFailed(reason: string): void {
+    this.restarting = false;
+    this.options.log.warn("restart onto newer build failed", { reason, output: detachedOutPath(this.options.home) });
+    this.publish();
+  }
+
+  private async spawnRestart(): Promise<number | null> {
+    const child = await spawnDetachedCli({
+      home: this.options.home,
+      args: [RESTART_COMMAND_NAME, `--${RESTART_WAIT_TIMEOUT_FLAG}`, BUILD_RESTART_WAIT_TIMEOUT],
+    });
+    return new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code) => resolve(code));
+    });
+  }
+
+  private publish(): void {
+    const status = this.getStatus();
+    const key = JSON.stringify(status);
+    if (key === this.lastPublished) return;
+    this.lastPublished = key;
+    for (const listener of this.listeners) listener(status);
+  }
+}

@@ -396,7 +396,17 @@ notes say the review still blocks and quote it.
   second instance; otherwise it starts detached and prints
   `restarted factoryd: <old version> (pid A) -> <new version> (pid B), port P`. Bad
   arguments (unknown flag, stray positional, invalid duration) fail with one line and
-  "run `factory help` for usage". Prune
+  "run `factory help` for usage". Self-reload (`build-watcher.ts`): `BuildWatcher` records the
+  newest mtime under `packages/{daemon,core,web}/dist` (ignoring `.tsbuildinfo`) at start and
+  polls every 30 s. A newer mtime logs `newer build on disk` once and marks the build pending; once
+  the mtime has stayed unchanged for 10 s (so a half-finished `pnpm -r build` does not trigger
+  it), global config `restartOnNewBuild` (default true, read live from config.yml) is true and
+  `isIdle(home)` (restart.ts, the same check `factory restart` waits on) says no step runs, it logs
+  `restarting onto newer build` and spawns a detached `cli.js restart --wait-timeout 30s`
+  (`spawnDetachedCli` in detach.ts, output to `logs/factoryd.out`), which stops this factoryd and
+  starts the new build through `runRestart`. One request at a time; a child that exits non-zero
+  clears the in-flight flag and logs a warning. Detection is by dist mtime, not git sha: a merge
+  without a build changes HEAD but not the running code. Prune
   uses a terminal run's `updated_at` as its end time. `factory reply` (`reply.ts`)
   reads `factoryd.json`, checks that the pid is a live factoryd and that port and
   token are present, then POSTs to `/api/runs/<id>/reply` on 127.0.0.1 with the
@@ -434,6 +444,7 @@ notes say the review still blocks and quote it.
   `statuses` (Backlog config order) and `doneStatus` (factory.yml `statusMap.done`),
   from a registry `syncProjects` refills on every sync (empty and null when disabled). Routes, all GET
   except the reply, abort and retry routes (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
+  `/api/factoryd` (`{version, build: {pending, detectedAt, autoRestart, restarting}}`),
   `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
   `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
   `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`, and
@@ -514,7 +525,11 @@ notes say the review still blocks and quote it.
   `run` and `step` messages to local state (the step label comes only from the
   run's highest step id), refetches projects on `project` messages, a project's
   tasks on `event` messages, the runs list when a run is unknown or a step reports
-  cost, and everything on each open (the first load waits for the first open).
+  cost, and everything on each open (the first load waits for the first open). It loads
+  `/api/factoryd` on each open and applies `factoryd` stream messages (pushed when the build
+  watcher's status changes); while a newer build is pending, a `role="status"` notice
+  (`build-notice`) under the topbar says factoryd will restart when no step is running, or
+  that auto-restart is off and to run `factory restart`. A failed status load shows no banner.
   When the browser closes the stream for good (a 401, for example after the session
   secret was deleted and factoryd restarted) a banner says to run `factory open` and a new stream is tried
   after 2 s, doubling to 30 s. `RequestSequence` drops fetch responses older than

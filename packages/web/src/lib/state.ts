@@ -1,10 +1,12 @@
 import { isActive } from "./runs.js";
-import type { ProjectInfo, RunMessage, RunSummary, StepMessage, TaskItem } from "./types.js";
+import type { BuildStatus, ProjectInfo, RunMessage, RunSummary, StepMessage, TaskItem } from "./types.js";
 
 export interface DataState {
   projects: ProjectInfo[] | null;
   tasks: Record<string, TaskItem[]>;
   runs: RunSummary[] | null;
+  /** Build watcher state; null until the first load, or when the daemon does not report it. */
+  build: BuildStatus | null;
   /** The highest step id seen in a `step` message, per run id. */
   highestStepId: Record<number, number>;
 }
@@ -12,7 +14,7 @@ export interface DataState {
 /** Step state of a step that ended by asking the operator a question (core STEP_STATE.asked). */
 export const ASKED_STEP_STATE = "asked";
 
-export const emptyState: DataState = { projects: null, tasks: {}, runs: null, highestStepId: {} };
+export const emptyState: DataState = { projects: null, tasks: {}, runs: null, build: null, highestStepId: {} };
 
 function mapTaskRuns(state: DataState, runId: number, change: (run: RunSummary) => RunSummary | null): DataState {
   const tasks: Record<string, TaskItem[]> = {};

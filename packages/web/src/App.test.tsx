@@ -1,6 +1,6 @@
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { APP_TITLE, App } from "./App.js";
+import { APP_TITLE, App, BuildNotice, NEWER_BUILD_AUTO_MESSAGE, NEWER_BUILD_MANUAL_MESSAGE } from "./App.js";
 import { Board } from "./components/Board.js";
 import { RunsView } from "./components/RunsView.js";
 import { project, run, task } from "./lib/fixtures.js";
@@ -12,6 +12,28 @@ describe("app shell", () => {
     expect(html).toContain(APP_TITLE);
     expect(html).toContain("Board");
     expect(html).toContain("All projects");
+  });
+});
+
+describe("build notice", () => {
+  const build = { pending: true, detectedAt: 1, autoRestart: true, restarting: false };
+  const html = (b: Parameters<typeof BuildNotice>[0]["build"]) => renderToString(<BuildNotice build={b} />).replaceAll("<!-- -->", "");
+
+  it("renders nothing without a pending build", () => {
+    expect(html(null)).toBe("");
+    expect(html({ ...build, pending: false })).toBe("");
+  });
+
+  it("says factoryd will restart when no step is running, as a status element", () => {
+    const out = html(build);
+    expect(out).toContain('role="status"');
+    expect(out).toContain('class="build-notice"');
+    expect(out).toContain(NEWER_BUILD_AUTO_MESSAGE);
+  });
+
+  it("tells the operator to run factory restart when auto-restart is off", () => {
+    const out = html({ ...build, autoRestart: false });
+    expect(out).toContain(NEWER_BUILD_MANUAL_MESSAGE);
   });
 });
 

@@ -37,6 +37,25 @@ export interface RestartOptions {
   write?: (line: string) => void;
 }
 
+/**
+ * True when no step is running and no run is in a mid-flight state, read through a read-only
+ * connection (the same check `factory restart` waits on). False when the database cannot be read.
+ */
+export function isIdle(home: string): boolean {
+  let db: ReturnType<typeof openDatabaseReadOnly>;
+  try {
+    db = openDatabaseReadOnly(path.join(home, STATE_DB_FILENAME));
+  } catch (err) {
+    if (err instanceof ReadOnlyDatabaseError) return false;
+    throw err;
+  }
+  try {
+    return listActiveWork(db).length === 0;
+  } finally {
+    db.close();
+  }
+}
+
 /** Elapsed time as `250ms`, `42s` or `3m05s`. */
 export function formatElapsed(ms: number): string {
   if (ms < MS_PER_SECOND) return `${Math.round(ms)}ms`;

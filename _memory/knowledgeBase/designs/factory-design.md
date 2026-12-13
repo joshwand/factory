@@ -505,6 +505,11 @@ implements. Runs claimed before the plan step existed continue without a plan or
   while its state is in `RESUMABLE_RUN_STATES`; queued, awaiting-human and blocked runs do
   not count. The global `concurrencyLimit` (config.yml, default 3) caps runs in flight
   overall and the project's `concurrencyLimit` (factory.yml, default 1) caps each project.
+  The global `restartOnNewBuild` (config.yml, default true) lets factoryd restart itself, through
+  the `factory restart` path, once the built code on disk (dist mtime under daemon, core and web,
+  unchanged for a 10 s settle time) is newer than the code it runs and no step is running; the web
+  app shows a notice while that build waits. mtime was chosen over the git sha because a merge
+  without a build changes HEAD but not the running code.
   Within a project a merging run goes first, then a mid-flight run to resume, then queued runs by
   task priority and ordinal (from the watcher's task snapshot), then run id. After a start, every
   mid-flight run resumes in the first pass even above the limits; later, a run a reply, approval or

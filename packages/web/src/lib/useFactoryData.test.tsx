@@ -40,6 +40,44 @@ function Probe() {
   return null;
 }
 
+describe("useFactoryData build status", () => {
+  it("loads the status when the stream opens and follows factoryd messages", async () => {
+    const pending = { pending: true, detectedAt: 5, autoRestart: true, restarting: false };
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", async (url: string) => {
+      const json = (body: unknown): Response => new Response(JSON.stringify(body));
+      if (url === "/api/factoryd") return json({ version: "v1", build: pending });
+      if (url.startsWith("/api/projects")) return json({ projects: [] });
+      return json({ runs: [] });
+    });
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root!.render(<Probe />));
+    expect(latest!.state.build).toBeNull();
+    await act(async () => FakeEventSource.last!.emit("open"));
+    expect(latest!.state.build).toEqual(pending);
+
+    const gone = { pending: false, detectedAt: null, autoRestart: true, restarting: false };
+    await act(async () => FakeEventSource.last!.emit("factoryd", { kind: "factoryd", build: gone }));
+    expect(latest!.state.build).toEqual(gone);
+  });
+
+  it("leaves the status unset without an error banner when the route fails", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (url === "/api/factoryd") return new Response("{}", { status: 404 });
+      if (url.startsWith("/api/projects")) return new Response(JSON.stringify({ projects: [] }));
+      return new Response(JSON.stringify({ runs: [] }));
+    });
+    container = document.createElement("div");
+    root = createRoot(container);
+    await act(async () => root!.render(<Probe />));
+    await act(async () => FakeEventSource.last!.emit("open"));
+    expect(latest!.state.build).toBeNull();
+    expect(latest!.error).toBeUndefined();
+  });
+});
+
 describe("useFactoryData", () => {
   it("refetches the project's tasks when a known run moves to awaiting-human, which brings the new question onto the board", async () => {
     const taskFetches: number[] = [];

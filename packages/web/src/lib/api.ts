@@ -1,4 +1,4 @@
-import type { ProjectInfo, RunResponse, RunSummary, TaskItem, TaskResponse } from "./types.js";
+import type { BuildStatus, ProjectInfo, RunResponse, RunSummary, TaskItem, TaskResponse } from "./types.js";
 
 export const API_PREFIX = "/api";
 export const EVENTS_PATH = `${API_PREFIX}/events`;
@@ -141,6 +141,11 @@ export async function getText(path: string, fetcher: Fetcher = fetch): Promise<s
 export function evidenceFileUrl(runId: number, path: string): string {
   const encoded = path.split("/").map(encodeURIComponent).join("/");
   return `${API_PREFIX}/runs/${runId}/evidence/${encoded}`;
+}
+
+/** The build watcher state from GET /api/factoryd. */
+export async function fetchFactorydStatus(fetcher?: Fetcher): Promise<BuildStatus> {
+  return (await getJson<{ build: BuildStatus }>(`${API_PREFIX}/factoryd`, fetcher)).build;
 }
 
 export async function fetchProjects(fetcher?: Fetcher): Promise<ProjectInfo[]> {

@@ -276,6 +276,12 @@ describe("loadProject", () => {
     }
   });
 
+  it("defaults restartOnNewBuild to true, accepts false and rejects non-booleans", () => {
+    expect(globalConfigSchema.parse({}).restartOnNewBuild).toBe(true);
+    expect(globalConfigSchema.parse({ restartOnNewBuild: false }).restartOnNewBuild).toBe(false);
+    for (const bad of ["no", 0, null]) expect(globalConfigSchema.safeParse({ restartOnNewBuild: bad }).success).toBe(false);
+  });
+
   it("keeps a models block with only implement and review valid; models.verify is optional", () => {
     const statusMap = { ready: "a", active: "b", review: "c", done: "d" };
     const withoutVerify = projectConfigSchema.parse({ statusMap, models: { implement: "x", review: "y" } });
