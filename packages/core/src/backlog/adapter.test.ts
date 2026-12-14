@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BacklogAdapter, LOCK_COLLISION_MESSAGE } from "./adapter.js";
+import { BacklogAdapter, DOD_COMMIT_SUBJECT, LOCK_COLLISION_MESSAGE } from "./adapter.js";
 import { BacklogCheckoutError, BacklogCommandError, BacklogLockError, BacklogParseError } from "./errors.js";
 import { resolveBacklogExecutable, type ExecFn, type ExecResult } from "./exec.js";
 import { InMemoryWriteQueue, flushWriteQueue } from "./queue.js";
@@ -335,6 +335,146 @@ describe("editCriteria", () => {
     it("rejects when the commit fails, so a held replay stays queued", async () => {
       const { adapter } = withGit([criteriaView(["a"])], false, true);
       await expect(adapter.editCriteria("TASK-1", { remove: [], amend: [], add: ["d"] })).rejects.toBeInstanceOf(BacklogCheckoutError);
+    });
+  });
+});
+
+function dodView(texts: string[]): ExecResult {
+  const task = {
+    id: "TASK-1",
+    title: "t",
+    status: "To Do",
+    path: "backlog/tasks/task-1 - t.md",
+    definitionOfDone: texts.map((text, i) => ({ index: i + 1, text, checked: false })),
+  };
+  return { exitCode: 0, stdout: JSON.stringify({ schemaVersion: 1, kind: "task-view", task }), stderr: "" };
+}
+
+describe("editDefinitionOfDone", () => {
+  const edits = (calls: readonly (readonly string[])[]) => calls.filter((args) => args[1] === "edit");
+  const none = { remove: [], add: [] };
+
+  it("adds items", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["a"])], []);
+    expect(await adapter.editDefinitionOfDone("TASK-1", { ...none, add: ["d", " e "] })).toEqual({ status: "applied" });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--dod", "d", "--dod", "e"]]);
+  });
+
+  it("removes items by their numbers before the edit", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["a", "b", "c"])], []);
+    await adapter.editDefinitionOfDone("TASK-1", { ...none, remove: [{ number: 3, text: "c" }, { number: 1, text: " a " }] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--remove-dod", "1", "--remove-dod", "3"]]);
+  });
+
+  it("removes and adds in one call", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["a", "b"])], []);
+    await adapter.editDefinitionOfDone("TASK-1", { remove: [{ number: 2, text: "b" }], add: ["z"] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--remove-dod", "2", "--dod", "z"]]);
+  });
+
+  it("skips a removal whose text is not at that number, in either direction, and an addition that exists", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["a", "d"])], []);
+    await adapter.editDefinitionOfDone("TASK-1", { remove: [{ number: 1, text: "wrong" }, { number: 1, text: "d" }, { number: 2, text: "a" }], add: ["d", "d", "e"] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--dod", "e"]]);
+  });
+
+  it("allows adding the text of an item removed in the same write", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["a"])], []);
+    await adapter.editDefinitionOfDone("TASK-1", { remove: [{ number: 1, text: "a" }], add: ["a"] });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--remove-dod", "1", "--dod", "a"]]);
+  });
+
+  it("ignores blank additions", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["a"])], []);
+    await adapter.editDefinitionOfDone("TASK-1", { ...none, add: ["", "   "] });
+    expect(edits(calls)).toEqual([]);
+  });
+
+  it("makes no edit when the change was already applied", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["b", "d"])], []);
+    await adapter.editDefinitionOfDone("TASK-1", { remove: [{ number: 1, text: "a" }], add: ["d"] });
+    expect(edits(calls)).toEqual([]);
+  });
+
+  it("makes no call when both lists are empty", async () => {
+    const { adapter, calls } = scriptedPlan([], []);
+    await adapter.editDefinitionOfDone("TASK-1", none);
+    expect(calls).toEqual([]);
+  });
+
+  it("reads the task again on every lock retry", async () => {
+    const { adapter, calls } = scriptedPlan([dodView(["a"]), dodView(["a", "d"])], [lockFailure, ok]);
+    await adapter.editDefinitionOfDone("TASK-1", { remove: [], add: ["d", "e"] });
+    expect(edits(calls)).toEqual([
+      ["task", "edit", "TASK-1", "--dod", "d", "--dod", "e"],
+      ["task", "edit", "TASK-1", "--dod", "e"],
+    ]);
+    expect(calls.filter((args) => args[1] === "view")).toHaveLength(2);
+  });
+
+  it("holds the write while the checkout is off base and applies it on replay in order", async () => {
+    const held = scriptedPlan([], [], offBase);
+    expect(await held.adapter.editDefinitionOfDone("TASK-1", { ...none, add: ["d"] })).toMatchObject({ status: "held" });
+    await held.adapter.setStatus("TASK-1", "Done");
+    expect((await held.queue.list()).map((q) => q.op.kind)).toEqual(["edit-dod", "set-status"]);
+
+    const back = scriptedPlan([dodView(["a"])], []);
+    for (const entry of await held.queue.list()) await back.queue.enqueue(entry.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect(edits(back.calls)).toEqual([
+      ["task", "edit", "TASK-1", "--dod", "d"],
+      ["task", "edit", "TASK-1", "--status", "Done"],
+    ]);
+  });
+
+  it("drops a held write whose task cannot be read so the writes behind it still apply", async () => {
+    const missing: ExecResult = { exitCode: 1, stdout: "", stderr: "Task not found" };
+    const held = scriptedPlan([], [], offBase);
+    await held.adapter.editDefinitionOfDone("TASK-1", { ...none, add: ["d"] });
+    await held.adapter.setStatus("TASK-1", "Done");
+    const back = scriptedPlan([missing], []);
+    for (const entry of await held.queue.list()) await back.queue.enqueue(entry.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 2, remaining: 0 });
+    expect(back.dropped).toHaveLength(1);
+    expect(edits(back.calls)).toEqual([["task", "edit", "TASK-1", "--status", "Done"]]);
+  });
+
+  describe("commit on the base branch and the project config", () => {
+    function withGit(failCommit = false) {
+      const git: (readonly string[])[] = [];
+      const backlog: (readonly string[])[] = [];
+      const exec: ExecFn = async (file, args) => {
+        if (file === "git") {
+          git.push(args);
+          if (args.includes("branch")) return onBase;
+          if (args.includes("diff")) return { exitCode: 1, stdout: "", stderr: "" };
+          if (args.includes("commit") && failCommit) return { exitCode: 1, stdout: "", stderr: "hook failed" };
+          return ok;
+        }
+        backlog.push(args);
+        return args[1] === "view" ? dodView(["a"]) : ok;
+      };
+      const adapter = new BacklogAdapter({ projectPath: PROJECT, baseBranch: "main", exec, mutex: new KeyedMutex(), backlogExecutable: "backlog", sleep: async () => undefined });
+      return { adapter, git, backlog };
+    }
+    const path = "backlog/tasks/task-1 - t.md";
+
+    it("stages and commits only the task file with the definition of done subject, and never touches the config", async () => {
+      const { adapter, git, backlog } = withGit();
+      await adapter.editDefinitionOfDone("TASK-1", { remove: [{ number: 1, text: "a" }], add: ["d"] });
+      expect(git.filter((args) => args[2] === "add" || args.includes("commit") || args.includes("diff"))).toEqual([
+        ["-C", PROJECT, "add", "--", path],
+        ["-C", PROJECT, "diff", "--cached", "--quiet", "--", path],
+        ["-C", PROJECT, "commit", "-m", `${DOD_COMMIT_SUBJECT} TASK-1`, "--", path],
+      ]);
+      const everything = [...git, ...backlog].flat().join("\n");
+      expect(everything).not.toContain("config");
+      expect(everything).not.toContain("definition_of_done");
+    });
+
+    it("rejects when the commit fails, so a held replay stays queued", async () => {
+      const { adapter } = withGit(true);
+      await expect(adapter.editDefinitionOfDone("TASK-1", { remove: [], add: ["d"] })).rejects.toBeInstanceOf(BacklogCheckoutError);
     });
   });
 });

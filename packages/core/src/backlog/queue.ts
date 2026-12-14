@@ -22,6 +22,13 @@ export type WriteOp =
       amend: readonly { number: number; text: string; newText: string }[];
       add: readonly string[];
     }
+  /**
+   * Removes and adds Definition of Done items of the task itself, then commits the task file on the base branch, when the
+   * write is applied. A removal is skipped when the item with that number no longer has that text and an addition is skipped
+   * when an item with that text exists, so a replay does not duplicate or change another item. Backlog has no way to reword
+   * an item in place, so there is no amend.
+   */
+  | { kind: "edit-dod"; taskId: string; remove: readonly { number: number; text: string }[]; add: readonly string[] }
   /** Adds and removes individual labels; labels not named are left alone. */
   | { kind: "set-labels"; taskId: string; add: readonly string[]; remove: readonly string[] };
 
