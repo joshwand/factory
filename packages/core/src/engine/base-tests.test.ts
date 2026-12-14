@@ -36,6 +36,18 @@ describe("failuresMissingFrom", () => {
   it("lists the names the transcript does not contain", () => {
     expect(failuresMissingFrom(["a > one", "b > two"], "FAIL a > one\n")).toEqual(["b > two"]);
   });
+
+  it("finds a name that vitest colored part by part", () => {
+    // The FAIL line of run 89's round-2 test log (packages/daemon), with its escape sequences.
+    const log =
+      "packages/daemon test: \u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m src/engine-host.test.ts\u001b[2m > \u001b[22mfactoryd run engine\u001b[2m > \u001b[22mapproves the plan when the operator moves the task to the active status by hand, then claims and implements\n";
+    const name =
+      "src/engine-host.test.ts > factoryd run engine > approves the plan when the operator moves the task to the active status by hand, then claims and implements";
+    expect(failuresMissingFrom([name, `FAIL  ${name}`], log)).toEqual([]);
+    expect(failuresMissingFrom(["src/engine-host.test.ts > factoryd run engine > invented"], log)).toEqual([
+      "src/engine-host.test.ts > factoryd run engine > invented",
+    ]);
+  });
 });
 
 describe("renderBaseComparison", () => {
