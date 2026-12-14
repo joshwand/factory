@@ -258,6 +258,46 @@ describe("evidence page layout", () => {
   });
 });
 
+describe("evidence page layout with statement ids", () => {
+  const md = [
+    "# TASK-1: t",
+    "",
+    "## Problems",
+    "",
+    "### Wrong or missing",
+    "",
+    "\u{1F534} **Broke the build** `s12` `s30` \u00b7 AC 1: one",
+    "",
+    "- Actual: it fails",
+    "- Proposed fix: fix it",
+    "",
+    "## Decisions the agent made",
+    "",
+    "- \u{1F7E1} **Chose x** `s5` \u00b7 Not asked for.",
+    "",
+    "## Coverage",
+    "",
+    "| Requirement | Status | Method | Proof | Review |",
+    "| --- | --- | --- | --- | --- |",
+    "| AC 1: one `s1` | \u{1F7E2} pass | test | - | - |",
+    "",
+  ].join("\n");
+  const doc = parse(render(md));
+
+  it("still wraps the problem in a block with a reply slot and shows its ids in the title line", () => {
+    const block = doc.querySelector(".problem-block")!;
+    expect(block.getAttribute("data-severity")).toBe("red");
+    expect(block.querySelector(".problem-reply-slot")).not.toBeNull();
+    expect([...block.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["s12", "s30"]);
+  });
+
+  it("still gives the decision and coverage dots their spans", () => {
+    expect(doc.querySelectorAll("li span.sev-dot")).toHaveLength(1);
+    expect(doc.querySelector("table td span.sev-dot-green")).not.toBeNull();
+    expect(doc.querySelector("table td")?.textContent).toContain("s1");
+  });
+});
+
 describe("evidence page layout fails open", () => {
   const noLayout = (html: string): void => {
     const doc = parse(html);

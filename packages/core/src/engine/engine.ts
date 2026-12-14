@@ -165,12 +165,14 @@ import {
   statementAuthor,
 } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
+import { renderEvidenceFromStatements } from "./evidence-from-rows.js";
 import { factoryRows, reviewRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
 import {
   buildEvidenceResults,
   checkWalkthrough,
   checkArtifact,
   captureFactoryFiles,
+  readCapturedFiles,
   formatEvidenceNotes,
   renderEvidenceMarkdown,
   checkAfterMergeLinesOf,
@@ -196,6 +198,7 @@ import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputS
 import {
   buildFinalSummary,
   passedItemNumbers,
+  passedItemNumbersFromStatements,
   runMergeTests,
   type MergeRefusal,
   type MergeStepOutput,
@@ -2759,9 +2762,11 @@ export class RunEngine {
           problems.push(`${what}: ${describe(err)}`);
         }
       };
-      await attempt("checking items", () =>
-        ctx.backlog.checkItems(run.taskId, passedItemNumbers(store.listEvidenceResults(run.id), task)),
-      );
+      // A run with statement rows is ticked from the effective status of each should; an older run from its stored results.
+      const passed = store.hasShoulds(run.id)
+        ? passedItemNumbersFromStatements(store.listStatements(run.id), task, run.round)
+        : passedItemNumbers(store.listEvidenceResults(run.id), task);
+      await attempt("checking items", () => ctx.backlog.checkItems(run.taskId, passed));
       await attempt("final summary", () =>
         ctx.backlog.setFinalSummary(
           run.taskId,
@@ -2952,7 +2957,13 @@ export class RunEngine {
   private async runEvidence(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
     const run = store.getRun(runId)!;
+    const fromRows = store.hasShoulds(runId);
     if (store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done)) {
+      // The step's rows committed but the page may not have been written: write it when the round's file is missing.
+      if (fromRows) {
+        const root = await trustedEvidenceFolder(this.options.factoryHome, runId, run.round);
+        if (!(await pathExists(path.join(root, EVIDENCE_FILE)))) await this.writeEvidenceFromRows(runId, ctx);
+      }
       this.setRunState(runId, RUN_STATE.awaitingHuman);
       return;
     }
@@ -2971,7 +2982,7 @@ export class RunEngine {
       const prefix = evidencePrefix(run.round);
       const results = await buildEvidenceResults(root, taskItems(task), report, prefix, { worktreePath: run.worktreePath!, baseSha: run.baseSha! });
       const walkthrough = await checkWalkthrough(root, report);
-      store.replaceEvidenceResults(runId, results);
+      if (!fromRows) store.replaceEvidenceResults(runId, results);
       const fixRounds = this.automaticFixRounds(run);
       const finalReview = this.roundReview(runId, run.round);
       const review: ReviewStanding | undefined =
@@ -2992,21 +3003,26 @@ export class RunEngine {
         review,
         baseComparison: this.latestBaseComparison(runId, run.round),
       };
-      // The round's own evidence.md sits in the round's folder, so its links are relative to that folder.
-      await writeEvidenceFile(
-        root,
-        renderEvidenceMarkdown({
-          ...markdownInput,
-          results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
-        }),
-      );
+      // The round's own evidence.md sits in the round's folder, so its links are relative to that folder. A run with
+      // statement rows has its page written after this step's rows commit.
+      if (!fromRows) {
+        await writeEvidenceFile(
+          root,
+          renderEvidenceMarkdown({
+            ...markdownInput,
+            results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
+          }),
+        );
+      }
       store.appendEvent({
         projectId: run.projectId,
         taskId: run.taskId,
         kind: ENGINE_EVENT.checkAfterMerge,
         payload: { runId, round: run.round, lines: checkAfterMergeLinesOf({ ...markdownInput, results }) },
       });
-      if (run.round !== FIRST_ROUND) await this.writeBundleEvidence(runId, run, markdownInput, results, prefix);
+      if (!fromRows && run.round !== FIRST_ROUND) {
+        await this.writeBundleEvidence(runId, run, (earlierRounds) => renderEvidenceMarkdown({ ...markdownInput, results, linkPrefix: prefix, earlierRounds }));
+      }
       if (!this.evidenceNotesWritten(run)) {
         try {
           await ctx.backlog.appendNotes(
@@ -3036,14 +3052,57 @@ export class RunEngine {
         report,
         verify,
         review: finalReview,
-        results,
+        results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
         walkthrough,
         baseComparison: markdownInput.baseComparison,
       };
     }, undefined, (input, step) => {
       store.addStatements(runId, step.id, run.round, factoryRows(input, this.shouldRefs(runId)));
     });
+    if (fromRows) await this.writeEvidenceFromRows(runId, ctx);
     this.setRunState(runId, RUN_STATE.awaitingHuman);
+  }
+
+  /**
+   * Writes the round's evidence.md from the run's statement rows: the round's own file in its folder and, for a
+   * later round, the bundle file in the evidence folder. Everything the page shows besides the rows is read
+   * again from the evidence folder and the store, so this can run after the step or after a restart. The bundle
+   * is written first, so a round's own file exists only when both were written.
+   */
+  private async writeEvidenceFromRows(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    const project = store.getProject(run.projectId)!;
+    const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
+    const root = await trustedEvidenceFolder(this.options.factoryHome, runId, run.round);
+    const captured = await readCapturedFiles(root);
+    const evidenceStep = store.listSteps(runId, run.round).filter((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done).at(-1);
+    const { report, status: verify } = this.latestVerifyReport(runId, run.round);
+    const finalReview = this.roundReview(runId, run.round);
+    const statements = store.listStatements(runId);
+    const input = {
+      task,
+      runId,
+      projectSlug: project.slug,
+      diffStat: captured.diffStat,
+      branch: run.branch,
+      baseSha: run.baseSha,
+      gitLog: captured.gitLog,
+      steps: store.listSteps(runId).filter((s) => s.id !== evidenceStep?.id),
+      capturedFiles: captured.files,
+      round: run.round,
+      verify,
+      writeUp: report?.writeUp ?? "",
+      baseComparison: this.latestBaseComparison(runId, run.round),
+      review: finalReview && { blocking: finalReview.blocking, markdown: finalReview.review, fixRounds: this.automaticFixRounds(run) },
+    };
+    if (run.round !== FIRST_ROUND) {
+      const prefix = evidencePrefix(run.round);
+      await this.writeBundleEvidence(runId, run, (earlierRounds) =>
+        renderEvidenceFromStatements({ ...input, artifactPrefix: prefix, linkPrefix: prefix, earlierRounds }, statements),
+      );
+    }
+    await writeEvidenceFile(root, renderEvidenceFromStatements({ ...input, artifactPrefix: "" }, statements));
   }
 
   /**
@@ -3054,9 +3113,7 @@ export class RunEngine {
   private async writeBundleEvidence(
     runId: number,
     run: Run,
-    input: Omit<Parameters<typeof renderEvidenceMarkdown>[0], "results" | "linkPrefix" | "earlierRounds">,
-    results: readonly NewEvidenceResult[],
-    prefix: string,
+    render: (earlierRounds: { round: number; link: string }[]) => string,
   ): Promise<void> {
     const { store } = this.options;
     const bundleRoot = await trustedEvidenceFolder(this.options.factoryHome, runId);
@@ -3075,7 +3132,7 @@ export class RunEngine {
       const folder = roundFolderName(round);
       earlierRounds.push({ round, link: (await pathExists(path.join(bundleRoot, folder, EVIDENCE_FILE))) ? `${folder}/${EVIDENCE_FILE}` : `${folder}/` });
     }
-    await writeEvidenceFile(bundleRoot, renderEvidenceMarkdown({ ...input, results, linkPrefix: prefix, earlierRounds }));
+    await writeEvidenceFile(bundleRoot, render(earlierRounds));
   }
 
   /** Whether an earlier attempt of the evidence step already appended this round's summary to the task notes. */
