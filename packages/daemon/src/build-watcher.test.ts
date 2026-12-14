@@ -2,6 +2,9 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { REPO_ROOT_ENV_VAR, createBuildBackup, currentBuildCliPath, envWithoutBackupMarker, backupDir, repoRootDir } from "./build-backup.js";
 import { startFactoryd } from "./factoryd.js";
 import { silentLogger } from "./logger.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
@@ -251,6 +254,7 @@ describe("factoryd build watching", () => {
       version: "test",
       log: silentLogger,
       watchBuild,
+      backupBuild: false,
       buildWatcher: { pollMs: POLL_MS, settleMs: 0, roots: [dist], isIdle: () => true, checkBuild: async () => undefined, requestRestart },
     });
     try {
@@ -269,5 +273,64 @@ describe("factoryd build watching", () => {
 
   it("restarts onto a newer build when asked to watch", async () => {
     expect(await runWith(true)).toBe(1);
+  });
+});
+
+describe("restart child of the watcher", () => {
+  it("runs the restart command with the wait timeout from the build on disk, without the backup marker", async () => {
+    const calls: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
+    const spawnFn = ((_command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      calls.push({ args, env: options.env });
+      return { unref() {}, once(event: string, cb: (code: number) => void) { if (event === "exit") cb(0); } };
+    }) as never;
+    const home = await makeTempHome();
+    const f = fixture({ home, requestRestart: undefined, spawnFn, cliPath: "/repo/cli.js" });
+    process.env[REPO_ROOT_ENV_VAR] = "/repo";
+    try {
+      await f.watcher.start();
+      f.state.mtime = T0 + 500;
+      await f.advance(0);
+      await f.advance(BUILD_SETTLE_MS);
+      await vi.waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0]!.args).toEqual(["/repo/cli.js", "restart", "--wait-timeout", "30s"]);
+      expect(calls[0]!.env[REPO_ROOT_ENV_VAR]).toBeUndefined();
+    } finally {
+      delete process.env[REPO_ROOT_ENV_VAR];
+      f.watcher.stop();
+      await removeDir(home);
+    }
+  });
+
+  it("uses the repository's cli, not the backup's neighbour, when running from the backup", () => {
+    expect(currentBuildCliPath()).not.toContain("build-backup");
+    process.env[REPO_ROOT_ENV_VAR] = "/repo";
+    try {
+      expect(currentBuildCliPath()).toBe(path.join("/repo", "packages", "daemon", "dist", "cli.js"));
+    } finally {
+      delete process.env[REPO_ROOT_ENV_VAR];
+    }
+    expect(envWithoutBackupMarker({ A: "1", [REPO_ROOT_ENV_VAR]: "/repo" })).toEqual({ A: "1" });
+  });
+});
+
+describe("backup of the real build", () => {
+  const built = existsSync(path.join(repoRootDir(), "packages", "daemon", "dist", "cli.js"));
+  it.skipIf(!built)("loads and runs from the copy with its linked dependencies", async () => {
+    const home = await makeTempHome();
+    try {
+      await createBuildBackup(home, "vtest");
+      const cli = path.join(backupDir(home), "packages", "daemon", "dist", "cli.js");
+      const help = spawnSync(process.execPath, [cli, "help"], { encoding: "utf8" });
+      expect(help.status).toBe(0);
+      expect(help.stderr).toContain("usage: factory");
+      const marker = execFileSync(
+        process.execPath,
+        ["--input-type=module", "-e", `import(${JSON.stringify(path.join(backupDir(home), "packages", "daemon", "dist", "index.js"))}).then(()=>console.log("loaded"))`],
+        { encoding: "utf8" },
+      );
+      expect(marker.trim()).toBe("loaded");
+    } finally {
+      await removeDir(home);
+    }
   });
 });

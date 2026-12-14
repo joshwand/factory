@@ -37,6 +37,7 @@ import {
   taskPlanDigest,
   computeRunStatus,
   type RunStatus,
+  DEFAULT_RESTART_ON_NEW_BUILD,
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
@@ -411,7 +412,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
 
   router.get(`${API_PREFIX}/factoryd`, () => ({
     version: deps.version ?? null,
-    build: deps.buildStatus?.() ?? { pending: false, detectedAt: null, autoRestart: true, restarting: false, error: null },
+    build: deps.buildStatus?.() ?? { pending: false, detectedAt: null, autoRestart: DEFAULT_RESTART_ON_NEW_BUILD, restarting: false, error: null },
   }));
 
   router.get(`${API_PREFIX}/projects`, () => ({

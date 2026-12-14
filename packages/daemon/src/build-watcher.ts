@@ -1,8 +1,8 @@
 import { execFile } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { repoRootDir } from "./build-backup.js";
-import { defaultCliPath, detachedOutPath, spawnDetachedCli } from "./detach.js";
+import { currentBuildCliPath, envWithoutBackupMarker, repoRootDir } from "./build-backup.js";
+import { detachedOutPath, type SpawnFn, spawnDetachedCli } from "./detach.js";
 import type { BuildStatus } from "./http/events.js";
 import type { Logger } from "./logger.js";
 import { RESTART_COMMAND_NAME, RESTART_WAIT_TIMEOUT_FLAG } from "./restart.js";
@@ -66,7 +66,7 @@ export async function newestMtime(roots: string[]): Promise<number | undefined> 
  */
 export function checkBuildStarts(): Promise<string | undefined> {
   return new Promise((resolve) => {
-    execFile(process.execPath, [defaultCliPath(), START_CHECK_COMMAND], { timeout: BUILD_CHECK_TIMEOUT_MS }, (err, _stdout, stderr) => {
+    execFile(process.execPath, [currentBuildCliPath(), START_CHECK_COMMAND], { timeout: BUILD_CHECK_TIMEOUT_MS }, (err, _stdout, stderr) => {
       if (!err) return resolve(undefined);
       const detail = stderr.trim().slice(-ERROR_TAIL_CHARS) || err.message;
       resolve(`the new build does not load: ${detail}`);
@@ -86,8 +86,12 @@ export interface BuildWatcherOptions {
   roots?: string[];
   now?: () => number;
   newestMtime?: (roots: string[]) => Promise<number | undefined>;
-  /** True when no step is running; defaults to the check `factory restart` waits on. */
+  /** True when no step is running; without it the watcher never restarts (factoryd passes the check `factory restart` waits on). */
   isIdle?: () => boolean | Promise<boolean>;
+  /** Replaces the spawn of the restart child (tests). */
+  spawnFn?: SpawnFn;
+  /** The CLI the restart child runs; defaults to the build on disk in the repository. */
+  cliPath?: string;
   /** Checks that the build on disk starts, before factoryd stops itself; resolves to a failure description or undefined. Defaults to running its `cli.js help`. */
   checkBuild?: () => Promise<string | undefined>;
   /** Starts the restart and resolves with the exit code of the child that runs it; defaults to a detached `factory restart`. */
@@ -234,6 +238,9 @@ export class BuildWatcher {
   private async spawnRestart(): Promise<number | null> {
     const child = await spawnDetachedCli({
       home: this.options.home,
+      cliPath: this.options.cliPath ?? currentBuildCliPath(),
+      env: envWithoutBackupMarker(),
+      ...(this.options.spawnFn ? { spawnFn: this.options.spawnFn } : {}),
       args: [RESTART_COMMAND_NAME, `--${RESTART_WAIT_TIMEOUT_FLAG}`, BUILD_RESTART_WAIT_TIMEOUT],
     });
     return new Promise((resolve, reject) => {

@@ -418,7 +418,7 @@ notes say the review still blocks and quote it.
   factoryd, the restart child starts that copy (`startPreviousBuild`), still exits non-zero with
   the failure, and passes the reason in `FACTORY_FALLBACK_REASON`. The factoryd it starts reports it
   as `build.error` and logs a warning; it watches the real repository's dist (`FACTORY_REPO_ROOT`),
-  so a later fixed build is picked up. A manual `factory restart` uses the same fallback. Detection is by dist mtime, not git sha: a merge
+  so a later fixed build is picked up (its start check and restart child use the repository's `cli.js`, with the backup marker removed from their environment). The backup is made before the watcher takes its baseline and removed if dist changed while copying. A manual `factory restart` uses the same fallback. Detection is by dist mtime, not git sha: a merge
   without a build changes HEAD but not the running code. Prune
   uses a terminal run's `updated_at` as its end time. `factory reply` (`reply.ts`)
   reads `factoryd.json`, checks that the pid is a live factoryd and that port and

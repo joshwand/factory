@@ -15,8 +15,8 @@ import {
   ensureFactoryHome,
   loadGlobalConfig,
 } from "@factory/core";
-import { BuildWatcher, type BuildWatcherOptions } from "./build-watcher.js";
-import { createBuildBackup, runsFromBackup } from "./build-backup.js";
+import { BuildWatcher, type BuildWatcherOptions, defaultBuildRoots, newestMtime } from "./build-watcher.js";
+import { createBuildBackup, removeBuildBackup, runsFromBackup } from "./build-backup.js";
 import { createEngine } from "./engine-host.js";
 import { ConfigWatcher } from "./config-watcher.js";
 import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, startHttpServer } from "./http/index.js";
@@ -64,10 +64,12 @@ export interface StartOptions {
   webPort?: number;
   /** Watches the dist folders and restarts onto a newer build; off unless set, so tests and embedded uses never spawn a restart (the CLI `start` sets it). */
   watchBuild?: boolean;
+  /** Copy the running build to the backup when the watcher starts (default true; tests turn it off). */
+  backupBuild?: boolean;
   /** Why the newer build was not used, when this factoryd runs from the backup of the previous build. */
   fallbackReason?: string;
   /** Overrides the build watcher (tests, with watchBuild): poll and settle times, dist roots, idle check and restart request. */
-  buildWatcher?: Partial<Pick<BuildWatcherOptions, "pollMs" | "settleMs" | "roots" | "isIdle" | "requestRestart" | "checkBuild">>;
+  buildWatcher?: Partial<Pick<BuildWatcherOptions, "pollMs" | "settleMs" | "roots" | "isIdle" | "requestRestart" | "checkBuild" | "spawnFn" | "cliPath">>;
 }
 
 /** Starts factoryd in this process. Throws InstanceAlreadyRunningError if a live instance holds the home. */
@@ -160,12 +162,23 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     await writeInstanceAtomic(home, { ...instance, port: http.port, token });
     buildWatcher.onChange((build) => http?.publishBuildStatus(build));
     if (options.watchBuild) {
+      // The copy lets a later restart fall back to this build if the next one fails to start. It is made
+      // before the watcher takes its baseline, and dropped when dist changed while copying (a build under way).
+      if (!runsFromBackup() && options.backupBuild !== false) {
+        const roots = options.buildWatcher?.roots ?? defaultBuildRoots();
+        try {
+          const before = await newestMtime(roots);
+          await createBuildBackup(home, version);
+          if ((await newestMtime(roots)) !== before) {
+            await removeBuildBackup(home);
+            log.warn("dist changed while backing up the running build; no backup kept");
+          }
+        } catch (err) {
+          log.warn("could not back up the running build", { error: err instanceof Error ? err.message : String(err) });
+        }
+      }
       await buildWatcher.start();
       if (options.fallbackReason) log.warn("running the previous build after the newer one failed to start", { reason: options.fallbackReason });
-      // The copy lets a later restart fall back to this build if the next one fails to start.
-      if (!runsFromBackup()) {
-        createBuildBackup(home, version).catch((err: unknown) => log.warn("could not back up the running build", { error: err instanceof Error ? err.message : String(err) }));
-      }
     }
     // Resumes interrupted runs, then handles runs queued while factoryd was down.
     runLabels.start();

@@ -527,6 +527,16 @@ implements. Runs claimed before the plan step existed continue without a plan or
   unchanged for a 10 s settle time) is newer than the code it runs and no step is running; the web
   app shows a notice while that build waits. mtime was chosen over the git sha because a merge
   without a build changes HEAD but not the running code.
+  Before it stops itself, the watcher runs the new build's `cli.js help` (a build that does not load is
+  never restarted onto), and failures back off from 1 to 30 minutes. A build that loads but fails during
+  startup is covered by a backup: factoryd copies its own dist folders to `<home>/build-backup/` at start
+  (dropped if dist changed while copying), and the restart starts that copy when the new build does not
+  start, still failing the restart and reporting the reason in `build.error`. A factoryd running from the
+  backup uses the repository's cli and dist for later restarts, so a fixed build is picked up. Rejected:
+  retrying the new build (a build that always fails leaves no factoryd); restoring dist from git (dist is
+  not committed); starting the new build before stopping the old one (both want the port and the
+  database); doing nothing and documenting the risk (leaves the operator with no factoryd and no web app
+  to see why).
   Within a project a merging run goes first, then a mid-flight run to resume, then queued runs by
   task priority and ordinal (from the watcher's task snapshot), then run id. After a start, every
   mid-flight run resumes in the first pass even above the limits; later, a run a reply, approval or

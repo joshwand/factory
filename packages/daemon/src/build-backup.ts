@@ -2,7 +2,7 @@ import { cp, mkdir, readFile, readdir, realpath, rename, rm, symlink, writeFile 
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { startDetached, type DetachResult } from "./detach.js";
+import { defaultCliPath, startDetached, type DetachResult } from "./detach.js";
 
 /** Folder under FACTORY_HOME holding a copy of the build factoryd runs from. */
 export const BUILD_BACKUP_DIRNAME = "build-backup";
@@ -32,6 +32,20 @@ export function backupDir(home: string): string {
 /** The repository this build was built in (`packages/daemon/dist/` is three levels below it); a backup-run factoryd names the real repository through the environment. */
 export function repoRootDir(env: NodeJS.ProcessEnv = process.env): string {
   return env[REPO_ROOT_ENV_VAR] ?? fileURLToPath(new URL("../../../", import.meta.url));
+}
+
+/**
+ * The CLI of the build on disk in the repository: the one a restart should start. A factoryd running
+ * from the backup copy must not use its own neighbouring cli.js, which is the old build again.
+ */
+export function currentBuildCliPath(): string {
+  return runsFromBackup() ? path.join(repoRootDir(), CLI_RELATIVE_PATH) : defaultCliPath();
+}
+
+/** The environment for a child that starts the build on disk: without the marker that points a backup-run factoryd at the repository. */
+export function envWithoutBackupMarker(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const { [REPO_ROOT_ENV_VAR]: _marker, ...rest } = env;
+  return rest;
 }
 
 /** True when this process runs from the backup copy, so it must not overwrite the backup. */
@@ -81,6 +95,10 @@ export async function createBuildBackup(home: string, version: string, repoRoot:
   await writeFile(path.join(tmp, VERSION_FILENAME), version);
   await rm(final, { recursive: true, force: true });
   await rename(tmp, final);
+}
+
+export async function removeBuildBackup(home: string): Promise<void> {
+  await rm(backupDir(home), { recursive: true, force: true });
 }
 
 /** First line of a failure message, capped, for a status line or an environment variable. */
