@@ -104,7 +104,7 @@ export interface ReviewPromptInput {
 }
 
 export const THREADS_REVIEW_INSTRUCTION = [
-  "Give one entry in `threadVerdicts` for each problem or choice listed above, by its id: confirmed (a problem is fixed, or a choice stands), partly addressed or not addressed, with a short note on what the diff shows. Do not restate a listed problem in `problems` or in `review`. Use an id only from the list above. `blocking` stays true while a listed problem is not addressed or only partly addressed. The operator's statements are what the operator asked for; do not report a change they asked for as unrequested.",
+  "Give one entry in `threadVerdicts` for each problem or choice listed above, by its id: confirmed (a problem is fixed, or a choice stands), partly addressed or not addressed, with a short note on what the diff shows. Do not restate a listed problem in `problems` or in `review`. Use an id only from the list above. `blocking` stays true while a listed problem is not addressed or only partly addressed. The operator's statements are context only, with no id: give them no `threadVerdicts` entry. They are what the operator asked for; do not report a change they asked for as unrequested.",
 ].join("\n");
 
 /** The verify results as prompt text. */

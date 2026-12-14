@@ -96,7 +96,7 @@ export function threadsPromptSection(context: ThreadsContext, options: ThreadsSe
     blocks.push([THREADS_HEADING.open, ...context.threads.flatMap(threadLines)].join("\n"));
   }
   if (operator.length > 0) {
-    blocks.push([THREADS_HEADING.operator, ...operator.flatMap((s) => [`- \`${s.ref}\` (round ${s.round})`, shownBody(s.body).replace(/^/gm, "  ")])].join("\n"));
+    blocks.push([THREADS_HEADING.operator, ...operator.flatMap((s) => [`- Round ${s.round}:`, shownBody(s.body).replace(/^/gm, "  ")])].join("\n"));
   }
   return blocks.join("\n\n");
 }

@@ -76,6 +76,9 @@ describe("threadsPromptSection", () => {
     expect(text).toContain("Expected: x");
     expect(text).toContain("Rename the helper.");
     expect(text.indexOf(p.ref)).toBeLessThan(text.indexOf("Rename the helper."));
+    // The operator's statements carry no id, so a reviewer has nothing to answer.
+    expect(text).toContain("- Round 2:");
+    expect(text).not.toContain(`\`${note.ref}\``);
   });
 
   it("cuts a long body", () => {
