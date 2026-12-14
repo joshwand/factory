@@ -1,5 +1,5 @@
 ---
-updated_date: '2026-12-04T05:02:03Z'
+updated_date: '2026-12-14T02:04:53Z'
 id: decision-1
 title: Plan step and plan approval before claim
 date: '2026-12-04T04:55:08Z'
@@ -14,15 +14,7 @@ Today a task in the ready status assigned to @factory goes straight to claim (st
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-Every factory run starts with a plan step. Planning is now in scope.
-
-- Order: queued, worktree, prepare, plan, awaiting plan approval, then (on approve) claim, implement and the rest. The worktree is created before the plan step and reused after approval. The task stays in the ready status until approval; claim (status to active, provenance comment) runs after it.
-- The plan step is an agent session. It reads the task, its Implementation Plan field (factory's earlier run sections marked as previous runs) and the repo, and decides whether the existing plan is enough. Either way it produces the plan for this run: the implementation plan, the verification plan, and a structured list of context for the implementer to load (path and reason for each file). When it judges the existing plan sufficient it says so and why, and the run still waits for operator approval (one click).
-- The plan is shown to the operator as evidence on the task page and approved from the web app or `factory approve`. Factory checks that every listed context path exists, at approval and again before implement.
-- Moving the task to the active status by hand while its plan awaits approval counts as approval (actor backlog), an exception to the rule that a manual status change on an open run counts as abort.
-- On approval factory writes the approved plan into the task's Implementation Plan field in its own marked section.
-- Implement starts a fresh session (it does not resume the plan session). Its prompt carries the approved plan with the context list first. It no longer writes its own verification plan.
-- Revising a plan with operator comments (send back) is part of the send-back work in TASK-31 and TASK-20; until then a plan can be approved or the run aborted.
+Every factory run starts with a plan step, and the operator approves the plan before implementation starts (user, 2026-12-03). The design is section 6 of _memory/knowledgeBase/designs/factory-design.md. This record is dated history. Where it differs from the design, the design is current.
 <!-- SECTION:DECISION:END -->
 
 ## Consequences

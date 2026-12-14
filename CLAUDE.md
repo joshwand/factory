@@ -27,6 +27,11 @@ When writing tasks (and especially task titles), use "should" phrasing rather th
 
 **WaitLoopsNeedExitConditions**: when doing things like `for i in $(seq 1 32); do sleep 15; run_some_check.sh` always make sure that once the check condition is satisfied, you exit the loop early rather than continuing to the end of the loop.
 
+**DesignsAreTheRecord**: a design decision should be recorded in its design document under
+`_memory/knowledgeBase/designs/`, with the rejected alternatives in the same document. Do not
+create a Backlog decision record next to a design, because the two copies drift apart. The
+existing records in `backlog/decisions/` are dated history that points to the designs.
+
 # Project context
 
 Read `_memory/basicTruths/` before other exploration. The design is

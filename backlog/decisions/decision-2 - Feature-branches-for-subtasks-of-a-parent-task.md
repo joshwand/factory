@@ -1,5 +1,5 @@
 ---
-updated_date: '2026-12-06T05:18:03Z'
+updated_date: '2026-12-14T02:04:53Z'
 id: decision-2
 title: Feature branches for subtasks of a parent task
 date: '2026-12-06T05:14:41Z'
@@ -14,11 +14,7 @@ Factory runs every task against the project baseBranch (main). Work split into s
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-- A task targets its parent's feature branch, feature/<parent-id>, unless the parent has the opt-out label (factory.yml featureBranch.optOutLabel, default no-feature-branch); otherwise it targets base. A parent's own target follows the same rule, so nested features merge into the feature above.
-- The worktree step resolves the target, stores it on the run and creates the feature branch from base if missing.
-- Membership comes only from the Backlog parent link. The plan step does not choose a branch.
-- Subtask runs branch from, sync with, diff against and merge into the feature branch; the merge moves the branch ref by compare-and-set and is refused while the branch is checked out anywhere. Task files stay on base in the main checkout.
-- The feature branch takes in base only during the parent's run. A parent handed to factory waits until all subtasks are Done or archived; its run branches from the feature tip, syncs its target in, verifies and reviews the combined diff, and on Approve merges into the target, closes the parent and deletes the feature branch when its tip is in the merge. Conflicts and blocking reviews there use a fix round with a fresh session.
+Subtasks of a parent task run on the parent's feature branch, and the parent's own run merges the feature into its target (user, 2026-12-05). The design is the Feature branches entry in section 6 of _memory/knowledgeBase/designs/factory-design.md. This record is dated history. Where it differs from the design, the design is current.
 <!-- SECTION:DECISION:END -->
 
 ## Consequences
