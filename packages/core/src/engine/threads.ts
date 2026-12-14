@@ -15,6 +15,9 @@ export interface ThreadLimits {
   throughRound?: number;
 }
 
+/** Who a prompt's thread list is for: the review (not asked about problems factory and verify write themselves), a fix round that already holds the previous review's markdown, or anyone else. */
+export type ThreadAudience = "all" | "review" | "fixFromReview";
+
 /** The open threads of a run and the operator's statements: what a later round's prompt lists. */
 export interface ThreadsContext {
   threads: readonly Statement[];

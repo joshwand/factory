@@ -162,6 +162,7 @@ import {
   type VerifyStatus,
   STATEMENT_AUTHOR,
   STATEMENT_KIND,
+  statementRole,
   APPROVED_OPEN_TITLE,
   OPERATOR_SEND_BACK_SOURCE,
   OPERATOR_SEND_BACK_TITLE,
@@ -171,7 +172,7 @@ import {
 import type { PageInput } from "./evidence-page.js";
 import { renderEvidenceFromStatements } from "./evidence-from-rows.js";
 import { factoryRows, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
-import { openThreads, operatorStatements, type ThreadsContext } from "./threads.js";
+import { openThreads, operatorStatements, type ThreadAudience, type ThreadsContext } from "./threads.js";
 import {
   buildEvidenceResults,
   checkWalkthrough,
@@ -1320,7 +1321,7 @@ export class RunEngine {
           role: STEP_ROLE.fix,
           title: s.task.title,
           prompt: s.composePrompt((resumeNote) =>
-            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote, featureMerge, threads: this.threadsFor(runId, run.round) }),
+            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote, featureMerge, threads: this.threadsFor(runId, run.round, fix.source === FIX_SOURCE.review ? "fixFromReview" : "all") }),
           ),
           cwd: worktreePath,
           model,
@@ -1658,7 +1659,7 @@ export class RunEngine {
           verificationPlan: this.approvedPlan(runId)?.verificationPlan,
           verifyReport,
           featureMerge: await this.featureContext(run, task, ctx),
-          threads: this.threadsFor(runId, run.round),
+          threads: this.threadsFor(runId, run.round, "review"),
           resumeNote: resumedFromBlock ? this.blockedResumeNoteFor(failedBefore) : previous.length > 0 ? INTERRUPTED_NOTE : undefined,
         }),
         ...(resumedFromBlock && failedBefore.sessionId ? { resumeSessionId: failedBefore.sessionId } : {}),
@@ -1730,7 +1731,10 @@ export class RunEngine {
       return;
     }
     const author = statementAuthor(STATEMENT_AUTHOR.review, finished.model);
-    const given = new Set(this.threadsFor(runId, finished.round).threads.map((t) => t.ref));
+    const given = new Set(this.threadsFor(runId, finished.round, "review").threads.map((t) => t.ref));
+    const answered = new Set(parsed.data.threadVerdicts.map((v) => v.id));
+    const unanswered = [...given].filter((ref) => !answered.has(ref));
+    if (unanswered.length > 0) this.options.log?.(`the review of run ${runId} gave no verdict for ${unanswered.join(", ")}, which factory listed for it, so they stay open`);
     const { rows: verdicts, rejected } = reviewVerdictRows(parsed.data.threadVerdicts, given, author);
     for (const id of rejected) this.options.log?.(`the review of run ${runId} answered ${id}, which factory did not list for it, so that verdict was not stored`);
     store.addStatements(runId, step.id, finished.round, [...reviewRows(parsed.data, this.shouldRefs(runId), author), ...verdicts]);
@@ -1740,10 +1744,20 @@ export class RunEngine {
    * The open problems and choices raised before the round, and the operator's statements, for the prompts of a
    * later round. Empty for a run with no statement rows and for round 1.
    */
-  private threadsFor(runId: number, round: number): ThreadsContext {
+  private threadsFor(runId: number, round: number, audience: ThreadAudience = "all"): ThreadsContext {
     const statements = this.options.store.listStatements(runId);
     if (!statements.some((s) => s.kind === STATEMENT_KIND.should)) return { threads: [], operator: [] };
-    return { threads: openThreads(statements, { raisedBefore: round, throughRound: round }), operator: operatorStatements(statements) };
+    const open = openThreads(statements, { raisedBefore: round, throughRound: round });
+    const ownRoles: readonly string[] = [STATEMENT_AUTHOR.factory, STATEMENT_AUTHOR.verify];
+    const threads =
+      audience === "review"
+        ? // Factory and verify write their own problems again each round and close them themselves, so the reviewer is not asked about them.
+          open.filter((t) => t.kind !== STATEMENT_KIND.problem || !ownRoles.includes(statementRole(t.author)))
+        : audience === "fixFromReview"
+          ? // The review markdown the fix round acts on already holds the problems the previous round's review raised.
+            open.filter((t) => !(t.round === round - 1 && statementRole(t.author) === STATEMENT_AUTHOR.review))
+          : open;
+    return { threads, operator: operatorStatements(statements) };
   }
 
   /** Starts the project's dev server for the verify session; a failure to start blocks the run, an engine stop interrupts the step. */

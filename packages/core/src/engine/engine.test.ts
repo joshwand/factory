@@ -5902,3 +5902,92 @@ describe("open problems and choices in later rounds", () => {
     await eng.stop();
   });
 });
+
+describe("open threads: review audience, own problems and automatic rounds", () => {
+  const verifyOf = (extra: (call: number) => Record<string, unknown>) => {
+    let call = 0;
+    return () => {
+      call += 1;
+      return okResult({
+        sessionId: "sess-verify",
+        output: {
+          ok: true,
+          value: { writeUp: "v", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], checks: [], criteria: [{ kind: "ac", number: 1, status: "pass", method: "none", proof: "q", artifacts: [], note: "n", ...extra(call) }] },
+        },
+      });
+    };
+  };
+  const reviewOf = (value: (call: number, runId: number) => Record<string, unknown>) => {
+    let call = 0;
+    let runId = 0;
+    return { setRun: (id: number) => (runId = id), fn: () => okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review", blocking: false, summary: "ok", problems: [], decisions: [], ...value(++call, runId) } } }) };
+  };
+  const rowsOf = (runId: number) => store.listStatements(runId);
+
+  it("asks the review about no problem factory or verify writes, and logs a listed id the review left unanswered", async () => {
+    const logs: string[] = [];
+    const review = reviewOf((call) =>
+      call === 1
+        ? {
+            problems: [{ title: "The reader drops a case", severity: "red", group: "wrong or missing", requirements: [], expected: "", actual: "one", comments: "", proposedFix: "fix" }],
+            decisions: [{ text: "A choice", severity: "yellow", requirement: "not asked for", context: "c" }],
+          }
+        : { threadVerdicts: [] },
+    );
+    const run = queue("TASK-TH6");
+    const runner = new FakeRunner(undefined, verifyOf(() => ({ checkAfterMerge: "check after release" })), review.fn);
+    const eng = engine(runner, { review: { maxFixRounds: 0 } }, undefined, (m) => logs.push(m));
+    await eng.processNext();
+    await eng.sendBack(run.id, "again", "web");
+    await eng.processNext();
+
+    const own = rowsOf(run.id).filter((r) => r.kind === "problem" && !r.author.startsWith("review"));
+    expect(own.length).toBeGreaterThan(0);
+    const prompt = runner.reviewInputs[1]!.prompt;
+    for (const r of own) expect(prompt).not.toContain(`\`${r.ref}\``);
+    const reviewRows = rowsOf(run.id).filter((r) => r.author.startsWith("review") && (r.kind === "problem" || r.kind === "choice"));
+    for (const r of reviewRows) expect(prompt).toContain(`\`${r.ref}\``);
+    for (const r of reviewRows) expect(logs.join("\n")).toMatch(new RegExp(`gave no verdict for [^\\n]*${r.ref}\\b`));
+    await eng.stop();
+  });
+
+  it("writes verify's check-after-merge problem once while it applies and closes it when a round no longer reports it", async () => {
+    const run = queue("TASK-TH7");
+    const runner = new FakeRunner(undefined, verifyOf((call) => (call < 3 ? { checkAfterMerge: "check after release" } : {})));
+    const eng = engine(runner, { review: { maxFixRounds: 0 } });
+    await eng.processNext();
+    const later = () => rowsOf(run.id).filter((r) => r.kind === "problem" && r.author.startsWith("verify") && r.next === "later");
+    expect(later()).toHaveLength(1);
+    await eng.sendBack(run.id, "again", "web");
+    await eng.processNext();
+    expect(later()).toHaveLength(1);
+    expect(openThreads(rowsOf(run.id)).map((r) => r.ref)).toContain(later()[0]!.ref);
+    await eng.sendBack(run.id, "once more", "web");
+    await eng.processNext();
+    const closing = rowsOf(run.id).filter((r) => r.kind === "verdict" && r.replyTo.includes(later()[0]!.ref));
+    expect(closing).toMatchObject([{ author: "factory", status: "confirmed", round: 3 }]);
+    expect(openThreads(rowsOf(run.id)).map((r) => r.ref)).not.toContain(later()[0]!.ref);
+    await eng.stop();
+  });
+
+  it("lists a problem of the previous review once in an automatic fix round, in the review's markdown and not again as an open thread", async () => {
+    const review = reviewOf((call) =>
+      call === 1
+        ? {
+            review: "## Review\nTHE-NEW-PROBLEM-TEXT",
+            blocking: true,
+            problems: [{ title: "THE-NEW-PROBLEM-TEXT", severity: "red", group: "wrong or missing", requirements: [], expected: "", actual: "one", comments: "", proposedFix: "fix" }],
+          }
+        : {},
+    );
+    queue("TASK-TH8");
+    const runner = new FakeRunner(undefined, undefined, review.fn);
+    const eng = engine(runner, { review: { maxFixRounds: 1 } });
+    await eng.processNext();
+    expect(runner.fixInputs).toHaveLength(1);
+    const prompt = runner.fixInputs[0]!.prompt;
+    expect(prompt.split("THE-NEW-PROBLEM-TEXT").length - 1).toBe(1); // only the review markdown, nothing from a thread list
+    expect(prompt).not.toContain("## Open problems to fix\n- `s");
+    await eng.stop();
+  });
+});

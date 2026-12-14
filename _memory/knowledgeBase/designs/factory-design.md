@@ -393,10 +393,12 @@ implements. Runs claimed before the plan step existed continue without a plan or
   and the full markdown stays on the step row for the run page. Config that sets
   `models.review` equal to `models.implement` (trimmed, case-insensitive; aliases such as
   `opus` against a full model id are not resolved) is rejected at load, and the engine checks
-  again before the session. The fix step (TASK-13) acts on `blocking`; a reviewer in a later round also
-  gets the previous round's review and says whether each earlier blocking finding was addressed.
+  again before the session. The fix step (TASK-13) acts on `blocking`; a reviewer in a later round gets the run's open
+  problems and choices by id and answers each with a verdict by id (build step 2 of `run-statements.md`);
+  the previous round's review markdown is no longer passed on.
 - **fix**: resumes the implement session (`resume: <session-id>`; the latest fix session in
-  later rounds) with the full review markdown, or the human's send-back comment. Implemented
+  later rounds) with the full review markdown, or the human's send-back comment, plus the run's open problems
+  and choices by id and the operator's statements (build step 2 of `run-statements.md`). Implemented
   in TASK-13 (2026-12-03). It runs on the implement model (`models.fix` was removed; an old
   config that still has it loads and the key is ignored), has the `fix` run state and step role,
   can ask the operator like implement does (the reply resumes the fix session), is interrupted and
