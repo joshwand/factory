@@ -12,12 +12,14 @@ import {
   type RequirementStatus,
 } from "./constants.js";
 import { effectiveStatuses } from "./effective-status.js";
+import { openThreads } from "./threads.js";
 import { renderEvidenceMarkdown, type CheckedScenario, type CheckedStep, type EvidenceMarkdownInput, type ReviewStanding } from "./evidence.js";
 import {
   afterMergeProblem,
   cellFor,
   mergeProblem,
   resultLabel,
+  type PageDecision,
   type PageInput,
   type PageProblem,
   type PageResult,
@@ -54,6 +56,10 @@ export interface RowsPage {
   /** The problems factory wrote itself, with the later problems of verify folded in; they are not derived a second time. */
   derived: PageProblem[];
   walkthrough: CheckedScenario[];
+  /** The problems raised in earlier rounds that are still open in this one, each with the round it was raised in. */
+  carriedProblems: PageProblem[];
+  /** The choices raised in earlier rounds that are still open in this one. */
+  carriedDecisions: PageDecision[];
 }
 
 type Entry = VerifyReport["criteria"][number];
@@ -231,7 +237,39 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
     walkthrough,
     baseComparison: extras.baseComparison,
   };
-  return { page, derived: [...later, ...derived], walkthrough };
+  const carried = openThreads(statements, { raisedBefore: round, throughRound: round });
+  const carriedProblems = carried.filter((s) => s.kind === STATEMENT_KIND.problem).map(carriedProblem);
+  const carriedDecisions = carried.filter((s) => s.kind === STATEMENT_KIND.choice).map(carriedDecision);
+  return { page, derived: [...later, ...derived], walkthrough, carriedProblems, carriedDecisions };
+}
+
+/** An open problem of an earlier round as a page problem; one written by verify for a check after merge has no group or requirements of its own. */
+function carriedProblem(p: Statement): PageProblem {
+  const d = dataOf(p) as Partial<ProblemData>;
+  const later = p.next === STATEMENT_NEXT.later;
+  const group: ProblemGroup = d.group ?? (later || p.next === STATEMENT_NEXT.verify ? "unobserved or weakly checked" : "wrong or missing");
+  const requirements = d.requirements ?? [];
+  const afterMerge = d.afterMerge ?? d.checkAfterMerge ?? (later && d.group === undefined ? p.body : undefined);
+  return {
+    severity: p.severity ?? "yellow",
+    group,
+    title: p.title,
+    requirements,
+    expected: d.expected ?? "",
+    actual: d.actual ?? (d.group === undefined ? p.body : ""),
+    comments: d.comments ?? [],
+    proposedFix: d.proposedFix ?? "",
+    scorecardCell: cellFor(group, requirements),
+    ...(afterMerge ? { afterMerge } : {}),
+    ids: [p.ref],
+    raisedInRound: p.round,
+  };
+}
+
+/** An open choice of an earlier round as a page decision. */
+function carriedDecision(c: Statement): PageDecision {
+  const d = dataOf(c) as Partial<ChoiceData>;
+  return { severity: c.severity ?? "yellow", text: c.title, requirement: d.requirement ?? "", context: d.context ?? "", ids: [c.ref], raisedInRound: c.round };
 }
 
 /** Everything the evidence page needs that is not a statement: the task, the steps, the git facts and the review's standing. */
@@ -247,7 +285,7 @@ export type EvidenceFromRowsInput = Omit<EvidenceMarkdownInput, "report" | "resu
  * reports, with each problem, decision and coverage row showing its statement id.
  */
 export function renderEvidenceFromStatements(input: EvidenceFromRowsInput, statements: readonly Statement[]): string {
-  const { page, derived, walkthrough } = pageFromStatements(statements, input.round, input);
+  const { page, derived, walkthrough, carriedProblems, carriedDecisions } = pageFromStatements(statements, input.round, input);
   const { round: _round, writeUp: _writeUp, artifactPrefix: _prefix, review, ...rest } = input;
   return renderEvidenceMarkdown({
     ...rest,
@@ -258,5 +296,7 @@ export function renderEvidenceFromStatements(input: EvidenceFromRowsInput, state
     results: page.results,
     review: review && { ...review, problems: page.review?.problems ?? [], decisions: page.review?.decisions ?? [] },
     derivedProblems: derived,
+    carriedProblems,
+    carriedDecisions,
   });
 }

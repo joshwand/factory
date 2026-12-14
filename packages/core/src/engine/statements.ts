@@ -7,12 +7,17 @@ import {
   PROOF_METHOD,
   STATEMENT_AUTHOR,
   STATEMENT_KIND,
+  NO_LONGER_PRODUCED_NOTE,
   STATEMENT_NEXT,
+  THREAD_STATUS,
   VERDICT_STATUS,
+  replyTitle,
+  statementRole,
   VERIFY_STATUS,
 } from "./constants.js";
 import { deriveProblems, requirementKeys, type PageInput, type PageProblem, type PageResult } from "./evidence-page.js";
-import type { ProblemGroup, ReviewReport } from "./review.js";
+import type { ProblemGroup, ReviewReport, ThreadVerdict } from "./review.js";
+import { problemIdentity } from "./threads.js";
 import { taskItems, type ItemKind } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
 
@@ -403,4 +408,41 @@ export function factoryRows(input: PageInput, refs: ShouldRefs): NewStatement[] 
   };
   const problems = deriveProblems({ ...input, report: report as VerifyReport | undefined }).map((p) => problemRow(p, refs));
   return [...problems, ...input.results.map((r) => judgedRow(r, refs)), ...droppedFrameRows(input)];
+}
+
+/**
+ * The verdict rows for a review's answers to the problems and choices its prompt listed, and the ids it named
+ * that factory did not give out. A verdict on an unlisted id is left out and the others are kept.
+ */
+export function reviewVerdictRows(verdicts: readonly ThreadVerdict[], givenIds: ReadonlySet<string>, author: string): { rows: NewStatement[]; rejected: string[] } {
+  const rows: NewStatement[] = [];
+  const rejected: string[] = [];
+  for (const v of verdicts) {
+    if (!givenIds.has(v.id)) {
+      rejected.push(v.id);
+      continue;
+    }
+    rows.push({ kind: STATEMENT_KIND.verdict, title: replyTitle(v.id, v.status), body: v.note, replyTo: [v.id], status: v.status, author });
+  }
+  return { rows, rejected };
+}
+
+/**
+ * Keeps the problems factory or verify writes each round from piling up (run-statements.md, Threads). A new
+ * problem row whose identity matches an open earlier problem of the same role is dropped, because the earlier
+ * one still applies; an open earlier problem the new rows do not reproduce gets a factory `confirmed` verdict.
+ * `openEarlier` is the run's open problems (from `openThreads`); only those written by `role` count, and for
+ * verify only its check-after-merge ones, which are the only problems verify writes.
+ */
+export function reconcileOwnProblems(openEarlier: readonly Statement[], newRows: readonly NewStatement[], role: string): { rows: NewStatement[]; closing: NewStatement[] } {
+  const own = openEarlier.filter((s) => s.kind === STATEMENT_KIND.problem && statementRole(s.author) === role);
+  const isOwnKind = (r: NewStatement): boolean => r.kind === STATEMENT_KIND.problem && statementRole(r.author) === role;
+  const reproduced = new Set(newRows.filter(isOwnKind).map(problemIdentity));
+  const stillOpen = new Set(own.map(problemIdentity));
+  return {
+    rows: newRows.filter((r) => !isOwnKind(r) || !stillOpen.has(problemIdentity(r))),
+    closing: own
+      .filter((s) => !reproduced.has(problemIdentity(s)))
+      .map((s): NewStatement => ({ kind: STATEMENT_KIND.verdict, title: replyTitle(s.ref, THREAD_STATUS.confirmed), body: NO_LONGER_PRODUCED_NOTE, replyTo: [s.ref], status: THREAD_STATUS.confirmed, author: STATEMENT_AUTHOR.factory })),
+  };
 }

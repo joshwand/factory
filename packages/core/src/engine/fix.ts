@@ -1,6 +1,7 @@
 import { open } from "node:fs/promises";
 import { z } from "zod";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
+import { threadsPromptSection, type ThreadsContext } from "./threads.js";
 import { FIX_SOURCE, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, type FixSource } from "./constants.js";
 import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
 
@@ -52,7 +53,13 @@ export interface FixPromptInput {
   resumeNote?: string;
   /** Set for a feature merge run, whose fix session starts fresh: the parent task and its subtasks. */
   featureMerge?: FeatureMergeContext;
+  /** The run's open problems and choices from earlier rounds and the operator's statements; absent or empty in round 1. */
+  threads?: ThreadsContext;
 }
+
+/** What the fix agent is told about the listed threads. */
+export const THREADS_FIX_INSTRUCTION =
+  "The problems listed above were raised in earlier rounds and are still open. Fix each one addressed to fix, along with the rest of this round's input; if you disagree with one, say why in your summary instead of ignoring it. The operator's statements are what the operator asked for.";
 
 /**
  * Fix prompt for a session that resumes the implement (or an earlier fix) session: the review or the
@@ -60,6 +67,10 @@ export interface FixPromptInput {
  */
 export function buildFixPrompt(input: FixPromptInput): string {
   const { fix } = input;
+  const section = input.threads
+    ? threadsPromptSection(input.threads, { splitFix: true, skipOperatorRound: fix.source === FIX_SOURCE.human ? input.round : undefined })
+    : "";
+  const threadsLines = section ? [section, "", THREADS_FIX_INSTRUCTION, ""] : [];
   const lines = [
     `Fix round ${input.round} of ${input.taskId}: ${input.title}`,
     "",
@@ -68,6 +79,7 @@ export function buildFixPrompt(input: FixPromptInput): string {
     SOURCE_HEADING[fix.source],
     fix.text.trim(),
     "",
+    ...threadsLines,
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     `${IMPLEMENT_COMMIT_INSTRUCTION} Commit the fixes of this round before you finish.`,
     ASK_OPERATOR_INSTRUCTION,

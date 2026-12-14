@@ -162,11 +162,16 @@ import {
   type VerifyStatus,
   STATEMENT_AUTHOR,
   STATEMENT_KIND,
+  APPROVED_OPEN_TITLE,
+  OPERATOR_SEND_BACK_SOURCE,
+  OPERATOR_SEND_BACK_TITLE,
+  THREAD_STATUS,
   statementAuthor,
 } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
 import { renderEvidenceFromStatements } from "./evidence-from-rows.js";
-import { factoryRows, reviewRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
+import { factoryRows, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
+import { openThreads, operatorStatements, type ThreadsContext } from "./threads.js";
 import {
   buildEvidenceResults,
   checkWalkthrough,
@@ -1315,7 +1320,7 @@ export class RunEngine {
           role: STEP_ROLE.fix,
           title: s.task.title,
           prompt: s.composePrompt((resumeNote) =>
-            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote, featureMerge }),
+            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote, featureMerge, threads: this.threadsFor(runId, run.round) }),
           ),
           cwd: worktreePath,
           model,
@@ -1550,6 +1555,7 @@ export class RunEngine {
                 liveCheckUsd: config.verify.liveCheckUsd,
                 resumeNote,
                 featureMerge,
+                threads: this.threadsFor(runId, run.round),
               }),
             devServer && appUrl ? devServerRestartedNote(appUrl) : undefined,
           );
@@ -1652,7 +1658,7 @@ export class RunEngine {
           verificationPlan: this.approvedPlan(runId)?.verificationPlan,
           verifyReport,
           featureMerge: await this.featureContext(run, task, ctx),
-          previousReview: this.previousReview(runId, run.round),
+          threads: this.threadsFor(runId, run.round),
           resumeNote: resumedFromBlock ? this.blockedResumeNoteFor(failedBefore) : previous.length > 0 ? INTERRUPTED_NOTE : undefined,
         }),
         ...(resumedFromBlock && failedBefore.sessionId ? { resumeSessionId: failedBefore.sessionId } : {}),
@@ -1709,7 +1715,9 @@ export class RunEngine {
       this.options.log?.(`the verify report of run ${runId} is not valid, so no statements were written for it: ${parsed.error.message}`);
       return;
     }
-    store.addStatements(runId, step.id, finished.round, verifyRows(parsed.data as VerifyReport, this.shouldRefs(runId), statementAuthor(STATEMENT_AUTHOR.verify, finished.model)));
+    const open = openThreads(store.listStatements(runId), { raisedBefore: finished.round, throughRound: finished.round });
+    const { rows, closing } = reconcileOwnProblems(open, verifyRows(parsed.data as VerifyReport, this.shouldRefs(runId), statementAuthor(STATEMENT_AUTHOR.verify, finished.model)), STATEMENT_AUTHOR.verify);
+    store.addStatements(runId, step.id, finished.round, [...rows, ...closing]);
   }
 
   /** Writes the rows of a review step that is ending done, from the review saved on it. */
@@ -1721,18 +1729,21 @@ export class RunEngine {
       this.options.log?.(`the review of run ${runId} is not valid, so no statements were written for it: ${parsed.error.message}`);
       return;
     }
-    store.addStatements(runId, step.id, finished.round, reviewRows(parsed.data, this.shouldRefs(runId), statementAuthor(STATEMENT_AUTHOR.review, finished.model)));
+    const author = statementAuthor(STATEMENT_AUTHOR.review, finished.model);
+    const given = new Set(this.threadsFor(runId, finished.round).threads.map((t) => t.ref));
+    const { rows: verdicts, rejected } = reviewVerdictRows(parsed.data.threadVerdicts, given, author);
+    for (const id of rejected) this.options.log?.(`the review of run ${runId} answered ${id}, which factory did not list for it, so that verdict was not stored`);
+    store.addStatements(runId, step.id, finished.round, [...reviewRows(parsed.data, this.shouldRefs(runId), author), ...verdicts]);
   }
 
-  /** The review of the nearest earlier round that has one, so the reviewer can say whether its blocking findings were addressed. */
-  private previousReview(runId: number, round: number): { round: number; markdown: string } | undefined {
-    const earlier = this.options.store
-      .listSteps(runId)
-      .filter((st) => st.role === STEP_ROLE.review && st.state === STEP_STATE.done && st.round < round)
-      .at(-1);
-    if (!earlier) return undefined;
-    const parsed = reviewReportSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.review, STEP_STATE.done, earlier.round));
-    return parsed.success ? { round: earlier.round, markdown: parsed.data.review } : undefined;
+  /**
+   * The open problems and choices raised before the round, and the operator's statements, for the prompts of a
+   * later round. Empty for a run with no statement rows and for round 1.
+   */
+  private threadsFor(runId: number, round: number): ThreadsContext {
+    const statements = this.options.store.listStatements(runId);
+    if (!statements.some((s) => s.kind === STATEMENT_KIND.should)) return { threads: [], operator: [] };
+    return { threads: openThreads(statements, { raisedBefore: round, throughRound: round }), operator: operatorStatements(statements) };
   }
 
   /** Starts the project's dev server for the verify session; a failure to start blocks the run, an engine stop interrupts the step. */
@@ -2321,6 +2332,9 @@ export class RunEngine {
         store.addDecision({ runId, kind: SEND_BACK_DECISION_KIND, comment: sendBackDecisionComment(text) });
         try {
           round = this.startRound(runId, STEP_ROLE.fix, { text, source: FIX_SOURCE.human });
+          store.addStatements(runId, null, round, [
+            { kind: STATEMENT_KIND.note, title: OPERATOR_SEND_BACK_TITLE(round), body: text, author: STATEMENT_AUTHOR.operator, next: null, data: { source: OPERATOR_SEND_BACK_SOURCE } },
+          ]);
         } catch (err) {
           if (err instanceof RoundError) throw new SendBackError(SEND_BACK_ERROR_CODE.notSendable, err.message);
           throw err;
@@ -2402,6 +2416,18 @@ export class RunEngine {
         throw new ApproveError(APPROVE_ERROR_CODE.openQuestion, `run ${runId} is waiting for a reply to an agent question`);
       }
       store.addDecision({ runId, kind: "approve", comment: approveDecisionComment(actor) });
+      store.addStatements(
+        runId,
+        null,
+        run.round,
+        openThreads(store.listStatements(runId)).map((t) => ({
+          kind: STATEMENT_KIND.verdict,
+          title: APPROVED_OPEN_TITLE,
+          replyTo: [t.ref],
+          status: THREAD_STATUS.approvedWhileOpen,
+          author: STATEMENT_AUTHOR.operator,
+        })),
+      );
       this.setRunState(runId, RUN_STATE.merging);
       store.appendEvent({
         projectId: run.projectId,
@@ -3057,7 +3083,9 @@ export class RunEngine {
         baseComparison: markdownInput.baseComparison,
       };
     }, undefined, (input, step) => {
-      store.addStatements(runId, step.id, run.round, factoryRows(input, this.shouldRefs(runId)));
+      const open = openThreads(store.listStatements(runId), { raisedBefore: run.round, throughRound: run.round });
+      const { rows, closing } = reconcileOwnProblems(open, factoryRows(input, this.shouldRefs(runId)), STATEMENT_AUTHOR.factory);
+      store.addStatements(runId, step.id, run.round, [...rows, ...closing]);
     });
     if (fromRows) await this.writeEvidenceFromRows(runId, ctx);
     this.setRunState(runId, RUN_STATE.awaitingHuman);
