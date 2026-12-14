@@ -43,6 +43,7 @@ export function BuildNotice(props: { build: BuildStatus | null }) {
   return (
     <div className="build-notice" role="status">
       {build.autoRestart ? NEWER_BUILD_AUTO_MESSAGE : NEWER_BUILD_MANUAL_MESSAGE}
+      {build.error ? ` Automatic restart failed and will be retried: ${build.error}` : null}
     </div>
   );
 }

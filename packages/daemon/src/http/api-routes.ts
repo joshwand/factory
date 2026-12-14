@@ -406,7 +406,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
 
   router.get(`${API_PREFIX}/factoryd`, () => ({
     version: deps.version ?? null,
-    build: deps.buildStatus?.() ?? { pending: false, detectedAt: null, autoRestart: true, restarting: false },
+    build: deps.buildStatus?.() ?? { pending: false, detectedAt: null, autoRestart: true, restarting: false, error: null },
   }));
 
   router.get(`${API_PREFIX}/projects`, () => ({

@@ -2,7 +2,10 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BUILD_SETTLE_MS, BuildWatcher, type BuildWatcherOptions, IGNORED_BUILD_FILE_SUFFIX, newestMtime } from "./build-watcher.js";
+import { startFactoryd } from "./factoryd.js";
+import { silentLogger } from "./logger.js";
+import { makeTempHome, removeDir } from "./test-helpers.js";
+import { BUILD_RETRY_INITIAL_MS, BUILD_SETTLE_MS, BuildWatcher, type BuildWatcherOptions, IGNORED_BUILD_FILE_SUFFIX, newestMtime } from "./build-watcher.js";
 import type { Logger } from "./logger.js";
 
 const T0 = 1_000_000;
@@ -17,7 +20,7 @@ function recordingLog(): { log: Logger; lines: { level: string; message: string 
 
 /** A watcher with a fake clock and a fake newest-mtime; `state` is edited between polls. */
 function fixture(extra: Partial<BuildWatcherOptions> = {}) {
-  const state = { mtime: T0 as number | undefined, now: T0 + 1, idle: true, auto: true, restartCode: 0 as number | null, requests: 0 };
+  const state = { mtime: T0 as number | undefined, now: T0 + 1, idle: true, auto: true, restartCode: 0 as number | null, requests: 0, checkProblem: undefined as string | undefined };
   const { log, lines } = recordingLog();
   const watcher = new BuildWatcher({
     home: "/unused",
@@ -27,6 +30,7 @@ function fixture(extra: Partial<BuildWatcherOptions> = {}) {
     now: () => state.now,
     newestMtime: async () => state.mtime,
     isIdle: () => state.idle,
+    checkBuild: async () => state.checkProblem,
     requestRestart: async () => {
       state.requests += 1;
       return state.restartCode;
@@ -45,7 +49,7 @@ describe("BuildWatcher", () => {
     const f = fixture();
     await f.watcher.start();
     await f.advance(BUILD_SETTLE_MS * 3);
-    expect(f.watcher.getStatus()).toEqual({ pending: false, detectedAt: null, autoRestart: true, restarting: false });
+    expect(f.watcher.getStatus()).toEqual({ pending: false, detectedAt: null, autoRestart: true, restarting: false, error: null });
     expect(f.state.requests).toBe(0);
     f.watcher.stop();
   });
@@ -126,7 +130,7 @@ describe("BuildWatcher", () => {
     f.watcher.stop();
   });
 
-  it("clears the in-flight flag and warns when the restart child fails, then tries again", async () => {
+  it("clears the in-flight flag, records the error and backs off with doubling delays when the restart child keeps failing", async () => {
     const f = fixture();
     f.state.restartCode = 1;
     await f.watcher.start();
@@ -135,9 +139,50 @@ describe("BuildWatcher", () => {
     await f.advance(BUILD_SETTLE_MS);
     expect(f.state.requests).toBe(1);
     expect(f.watcher.getStatus().restarting).toBe(false);
+    expect(f.watcher.getStatus().error).toContain("code 1");
     expect(f.lines.some((l) => l.level === "warn")).toBe(true);
-    await f.advance(1);
+    await f.advance(BUILD_RETRY_INITIAL_MS - 1);
+    expect(f.state.requests).toBe(1);
+    await f.advance(2);
     expect(f.state.requests).toBe(2);
+    await f.advance(2 * BUILD_RETRY_INITIAL_MS - 1);
+    expect(f.state.requests).toBe(2);
+    await f.advance(2);
+    expect(f.state.requests).toBe(3);
+    f.watcher.stop();
+  });
+
+  it("does not restart onto a build that fails its start check, reports why, and retries after the backoff", async () => {
+    const f = fixture();
+    f.state.checkProblem = "the new build does not load: boom";
+    await f.watcher.start();
+    f.state.mtime = T0 + 500;
+    await f.advance(0);
+    await f.advance(BUILD_SETTLE_MS);
+    await f.advance(BUILD_SETTLE_MS);
+    expect(f.state.requests).toBe(0);
+    expect(f.watcher.getStatus()).toMatchObject({ pending: true, error: "the new build does not load: boom" });
+    expect(f.lines.some((l) => l.level === "error")).toBe(true);
+    f.state.checkProblem = undefined;
+    await f.advance(BUILD_RETRY_INITIAL_MS);
+    expect(f.state.requests).toBe(1);
+    f.watcher.stop();
+  });
+
+  it("resets the backoff and the error when a newer build appears", async () => {
+    const f = fixture();
+    f.state.checkProblem = "broken";
+    await f.watcher.start();
+    f.state.mtime = T0 + 500;
+    await f.advance(0);
+    await f.advance(BUILD_SETTLE_MS);
+    expect(f.watcher.getStatus().error).toBe("broken");
+    f.state.checkProblem = undefined;
+    f.state.mtime = T0 + 900;
+    await f.advance(1);
+    expect(f.watcher.getStatus().error).toBeNull();
+    await f.advance(BUILD_SETTLE_MS);
+    expect(f.state.requests).toBe(1);
     f.watcher.stop();
   });
 
@@ -186,5 +231,43 @@ describe("newestMtime", () => {
     await utimes(path.join(a, `cache${IGNORED_BUILD_FILE_SUFFIX}`), 900, 900);
     expect(await newestMtime([a, path.join(dir, "b"), path.join(dir, "missing")])).toBe(200_000);
     expect(await newestMtime([path.join(dir, "missing")])).toBeUndefined();
+  });
+});
+
+describe("factoryd build watching", () => {
+  const POLL_MS = 10;
+  const WAIT_MS = 300;
+
+  async function runWith(watchBuild: boolean | undefined): Promise<number> {
+    const home = await makeTempHome();
+    const dist = path.join(home, "dist");
+    await mkdir(dist);
+    await writeFile(path.join(dist, "a.js"), "");
+    await utimes(path.join(dist, "a.js"), 100, 100);
+    const requestRestart = vi.fn(() => new Promise<number>(() => {}));
+    const daemon = await startFactoryd({
+      home,
+      webPort: 0,
+      version: "test",
+      log: silentLogger,
+      watchBuild,
+      buildWatcher: { pollMs: POLL_MS, settleMs: 0, roots: [dist], isIdle: () => true, checkBuild: async () => undefined, requestRestart },
+    });
+    try {
+      await writeFile(path.join(dist, "b.js"), "");
+      await new Promise((r) => setTimeout(r, WAIT_MS));
+      return requestRestart.mock.calls.length;
+    } finally {
+      await daemon.shutdown();
+      await removeDir(home);
+    }
+  }
+
+  it("does not watch the build unless asked, so tests and embedded daemons never restart", async () => {
+    expect(await runWith(undefined)).toBe(0);
+  });
+
+  it("restarts onto a newer build when asked to watch", async () => {
+    expect(await runWith(true)).toBe(1);
   });
 });

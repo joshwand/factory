@@ -1,7 +1,8 @@
+import { execFile } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { detachedOutPath, spawnDetachedCli } from "./detach.js";
+import { defaultCliPath, detachedOutPath, spawnDetachedCli } from "./detach.js";
 import type { BuildStatus } from "./http/events.js";
 import type { Logger } from "./logger.js";
 import { RESTART_COMMAND_NAME, RESTART_WAIT_TIMEOUT_FLAG } from "./restart.js";
@@ -12,6 +13,15 @@ export const BUILD_POLL_INTERVAL_MS = 30_000;
 export const BUILD_SETTLE_MS = 10_000;
 /** The wait the spawned `factory restart` gives running work before it gives up. */
 export const BUILD_RESTART_WAIT_TIMEOUT = "30s";
+/** Wait before the first retry after a failed restart or a build that does not start; doubles per failure up to the cap, and a newer build resets it. */
+export const BUILD_RETRY_INITIAL_MS = 60_000;
+export const BUILD_RETRY_MAX_MS = 30 * 60_000;
+const BUILD_RETRY_FACTOR = 2;
+/** The CLI command the start check runs; it loads every module and exits 0. */
+const START_CHECK_COMMAND = "help";
+/** Longest the start check of a new build may run. */
+export const BUILD_CHECK_TIMEOUT_MS = 30_000;
+const ERROR_TAIL_CHARS = 500;
 /** Build output ignored when looking for the newest file: TypeScript's incremental cache is rewritten without changing the code. */
 export const IGNORED_BUILD_FILE_SUFFIX = ".tsbuildinfo";
 /** Dist folders of the packages factoryd runs from, relative to the repository root. */
@@ -51,6 +61,20 @@ export async function newestMtime(roots: string[]): Promise<number | undefined> 
   return newest;
 }
 
+/**
+ * Runs `cli.js help` of the build on disk, which loads every module the CLI and factoryd need.
+ * Resolves to undefined when it exits 0, otherwise to a one-line description of the failure.
+ */
+export function checkBuildStarts(): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    execFile(process.execPath, [defaultCliPath(), START_CHECK_COMMAND], { timeout: BUILD_CHECK_TIMEOUT_MS }, (err, _stdout, stderr) => {
+      if (!err) return resolve(undefined);
+      const detail = stderr.trim().slice(-ERROR_TAIL_CHARS) || err.message;
+      resolve(`the new build does not load: ${detail}`);
+    });
+  });
+}
+
 export interface BuildWatcherOptions {
   home: string;
   log: Logger;
@@ -63,6 +87,8 @@ export interface BuildWatcherOptions {
   newestMtime?: (roots: string[]) => Promise<number | undefined>;
   /** True when no step is running; defaults to the check `factory restart` waits on. */
   isIdle?: () => boolean | Promise<boolean>;
+  /** Checks that the build on disk starts, before factoryd stops itself; resolves to a failure description or undefined. Defaults to running its `cli.js help`. */
+  checkBuild?: () => Promise<string | undefined>;
   /** Starts the restart and resolves with the exit code of the child that runs it; defaults to a detached `factory restart`. */
   requestRestart?: () => Promise<number | null>;
 }
@@ -89,6 +115,9 @@ export class BuildWatcher {
   private polling = false;
   private stopped = false;
   private lastPublished = "";
+  private error: string | null = null;
+  private retryAt = 0;
+  private retryDelayMs = BUILD_RETRY_INITIAL_MS;
 
   constructor(private readonly options: BuildWatcherOptions) {
     this.roots = options.roots ?? defaultBuildRoots();
@@ -118,6 +147,7 @@ export class BuildWatcher {
       detectedAt: this.detectedAt ?? null,
       autoRestart: this.options.restartOnNewBuild(),
       restarting: this.restarting,
+      error: this.error,
     };
   }
 
@@ -146,6 +176,9 @@ export class BuildWatcher {
       if (newest !== this.latest) {
         this.latest = newest;
         this.lastChangeAt = now;
+        this.error = null;
+        this.retryAt = 0;
+        this.retryDelayMs = BUILD_RETRY_INITIAL_MS;
       }
       if (this.detectedAt === undefined) {
         this.detectedAt = now;
@@ -158,6 +191,13 @@ export class BuildWatcher {
     if (!this.options.restartOnNewBuild()) return;
     const idle = await (this.options.isIdle ?? (() => false))();
     if (!idle) return;
+    if (now < this.retryAt) return;
+    const problem = await (this.options.checkBuild ?? checkBuildStarts)();
+    if (problem !== undefined) {
+      this.options.log.error("not restarting onto the newer build", { reason: problem });
+      this.backOff(problem);
+      return;
+    }
     this.restarting = true;
     void this.restart();
   }
@@ -178,6 +218,14 @@ export class BuildWatcher {
   private restartFailed(reason: string): void {
     this.restarting = false;
     this.options.log.warn("restart onto newer build failed", { reason, output: detachedOutPath(this.options.home) });
+    this.backOff(reason);
+  }
+
+  /** Records the failure for the status and waits longer before the next attempt. */
+  private backOff(reason: string): void {
+    this.error = reason;
+    this.retryAt = this.now() + this.retryDelayMs;
+    this.retryDelayMs = Math.min(this.retryDelayMs * BUILD_RETRY_FACTOR, BUILD_RETRY_MAX_MS);
     this.publish();
   }
 

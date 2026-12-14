@@ -487,12 +487,12 @@ describe("GET /api/factoryd", () => {
     const reply = await sendRaw(server.port, "/api/factoryd", auth);
     expect(JSON.parse(reply.body.toString())).toEqual({
       version: null,
-      build: { pending: false, detectedAt: null, autoRestart: true, restarting: false },
+      build: { pending: false, detectedAt: null, autoRestart: true, restarting: false, error: null },
     });
   });
 
   it("reports the build status and pushes a factoryd message to open streams", async () => {
-    const build = { pending: true, detectedAt: 5, autoRestart: false, restarting: false };
+    const build = { pending: true, detectedAt: 5, autoRestart: false, restarting: false, error: null };
     await start({ version: "v9", buildStatus: () => build });
     const reply = await sendRaw(server.port, "/api/factoryd", auth);
     expect(JSON.parse(reply.body.toString())).toEqual({ version: "v9", build });

@@ -404,8 +404,13 @@ notes say the review still blocks and quote it.
   `isIdle(home)` (restart.ts, the same check `factory restart` waits on) says no step runs, it logs
   `restarting onto newer build` and spawns a detached `cli.js restart --wait-timeout 30s`
   (`spawnDetachedCli` in detach.ts, output to `logs/factoryd.out`), which stops this factoryd and
-  starts the new build through `runRestart`. One request at a time; a child that exits non-zero
-  clears the in-flight flag and logs a warning. Detection is by dist mtime, not git sha: a merge
+  starts the new build through `runRestart`. Before spawning it runs `cli.js help` of the build on disk
+  (`checkBuildStarts`), which loads every module, so a build that does not load is never restarted
+  onto (factoryd would stop and nothing would come back up); the failure is logged as an error and
+  reported as `build.error` in `/api/factoryd` and in the web notice. One request at a time; a child
+  that exits non-zero clears the in-flight flag, logs a warning and sets `build.error`. After either
+  failure the next attempt waits 1 min, doubling to 30 min, and a newer build resets the wait. Only
+  the CLI `start` path starts the watcher (`watchBuild`), so test daemons never run it. Detection is by dist mtime, not git sha: a merge
   without a build changes HEAD but not the running code. Prune
   uses a terminal run's `updated_at` as its end time. `factory reply` (`reply.ts`)
   reads `factoryd.json`, checks that the pid is a live factoryd and that port and

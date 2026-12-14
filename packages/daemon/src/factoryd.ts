@@ -61,8 +61,10 @@ export interface StartOptions {
   runner?: SessionRunner;
   /** Replaces config.yml's webPort; 0 picks a free port (tests). */
   webPort?: number;
-  /** Overrides the build watcher (tests): poll and settle times, dist roots, idle check and restart request. */
-  buildWatcher?: Partial<Pick<BuildWatcherOptions, "pollMs" | "settleMs" | "roots" | "isIdle" | "requestRestart">>;
+  /** Watches the dist folders and restarts onto a newer build; off unless set, so tests and embedded uses never spawn a restart (the CLI `start` sets it). */
+  watchBuild?: boolean;
+  /** Overrides the build watcher (tests, with watchBuild): poll and settle times, dist roots, idle check and restart request. */
+  buildWatcher?: Partial<Pick<BuildWatcherOptions, "pollMs" | "settleMs" | "roots" | "isIdle" | "requestRestart" | "checkBuild">>;
 }
 
 /** Starts factoryd in this process. Throws InstanceAlreadyRunningError if a live instance holds the home. */
@@ -153,7 +155,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     });
     await writeInstanceAtomic(home, { ...instance, port: http.port, token });
     buildWatcher.onChange((build) => http?.publishBuildStatus(build));
-    await buildWatcher.start();
+    if (options.watchBuild) await buildWatcher.start();
     // Resumes interrupted runs, then handles runs queued while factoryd was down.
     runLabels.start();
     engine.start();

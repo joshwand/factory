@@ -112,7 +112,7 @@ async function main(argv: string[]): Promise<void> {
           return;
         }
         const detached = takeDetachedMarker(process.env);
-        const daemon = await startFactoryd({ home, stdout: !detached });
+        const daemon = await startFactoryd({ home, stdout: !detached, watchBuild: true });
         installSignalHandlers(daemon);
       } catch (err) {
         if (err instanceof InstanceAlreadyRunningError || err instanceof DetachError) fail(err.message);

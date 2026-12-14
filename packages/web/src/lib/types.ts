@@ -103,6 +103,8 @@ export interface BuildStatus {
   autoRestart: boolean;
   /** A restart onto the newer build has been started. */
   restarting: boolean;
+  /** Why the last automatic restart was not done or failed; null when there is no problem. */
+  error: string | null;
 }
 
 export interface FactorydMessage {

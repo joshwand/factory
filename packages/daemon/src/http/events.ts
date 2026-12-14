@@ -48,6 +48,8 @@ export interface BuildStatus {
   detectedAt: number | null;
   autoRestart: boolean;
   restarting: boolean;
+  /** Why the last automatic restart was not done or failed; null when there is no problem. */
+  error: string | null;
 }
 
 /** Pushed to every open stream when the build watcher's status changes. */

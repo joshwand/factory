@@ -16,7 +16,7 @@ describe("app shell", () => {
 });
 
 describe("build notice", () => {
-  const build = { pending: true, detectedAt: 1, autoRestart: true, restarting: false };
+  const build = { pending: true, detectedAt: 1, autoRestart: true, restarting: false, error: null };
   const html = (b: Parameters<typeof BuildNotice>[0]["build"]) => renderToString(<BuildNotice build={b} />).replaceAll("<!-- -->", "");
 
   it("renders nothing without a pending build", () => {

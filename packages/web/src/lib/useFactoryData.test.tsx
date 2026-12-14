@@ -42,7 +42,7 @@ function Probe() {
 
 describe("useFactoryData build status", () => {
   it("loads the status when the stream opens and follows factoryd messages", async () => {
-    const pending = { pending: true, detectedAt: 5, autoRestart: true, restarting: false };
+    const pending = { pending: true, detectedAt: 5, autoRestart: true, restarting: false, error: null };
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", async (url: string) => {
       const json = (body: unknown): Response => new Response(JSON.stringify(body));
@@ -57,7 +57,7 @@ describe("useFactoryData build status", () => {
     await act(async () => FakeEventSource.last!.emit("open"));
     expect(latest!.state.build).toEqual(pending);
 
-    const gone = { pending: false, detectedAt: null, autoRestart: true, restarting: false };
+    const gone = { pending: false, detectedAt: null, autoRestart: true, restarting: false, error: null };
     await act(async () => FakeEventSource.last!.emit("factoryd", { kind: "factoryd", build: gone }));
     expect(latest!.state.build).toEqual(gone);
   });
