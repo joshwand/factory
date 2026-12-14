@@ -160,7 +160,12 @@ import {
   type ReplyErrorCode,
   type RoundErrorCode,
   type VerifyStatus,
+  STATEMENT_AUTHOR,
+  STATEMENT_KIND,
+  statementAuthor,
 } from "./constants.js";
+import type { PageInput } from "./evidence-page.js";
+import { factoryRows, reviewRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
 import {
   buildEvidenceResults,
   checkWalkthrough,
@@ -949,6 +954,7 @@ export class RunEngine {
     runState: string,
     fn: (step: Step) => Promise<T>,
     endState: (result: T) => string = () => STEP_STATE.done,
+    record?: (result: T, step: Step) => void,
   ): Promise<T> {
     const { store } = this.options;
     if (this.abort?.signal.aborted) throw new EngineAborted();
@@ -968,7 +974,12 @@ export class RunEngine {
     logStep("info", ENGINE_LOG.stepStarted);
     try {
       const result = await fn(step);
-      store.updateStep(step.id, { state: endState(result), endedAt: Date.now() });
+      const state = endState(result);
+      // The statement rows of a finished step commit with its done state, so a step is never done without them.
+      store.transaction(() => {
+        store.updateStep(step.id, { state, endedAt: Date.now() });
+        if (state === STEP_STATE.done) record?.(result, step);
+      });
       logStep("info", ENGINE_LOG.stepEnded);
       return result;
     } catch (err) {
@@ -1462,6 +1473,7 @@ export class RunEngine {
       spec.runState,
       (step) => spec.session(step, { task, evidenceDir, composePrompt, resumeSessionId, limits }),
       (result) => (result.kind === "asked" ? STEP_STATE.asked : STEP_STATE.done),
+      spec.record && ((result, step) => spec.record!(result, step)),
     );
 
     if (outcome.kind === "asked") {
@@ -1498,9 +1510,11 @@ export class RunEngine {
    */
   private async verify(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
+    await this.writeShoulds(runId, ctx);
     return this.runAskableStep<VerifyReport>(runId, ctx, {
       role: STEP_ROLE.verify,
       runState: RUN_STATE.verify,
+      record: (_result, step) => this.recordVerifyStatements(runId, step),
       session: async (step, s) => {
         const run = store.getRun(runId)!;
         const { config } = ctx;
@@ -1662,7 +1676,49 @@ export class RunEngine {
       } catch (err) {
         this.options.log?.(`could not append the review summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
       }
-    });
+    }, undefined, (_result, step) => this.recordReviewStatements(runId, step));
+  }
+
+  /**
+   * Writes the run's shoulds before its first verify attempt: one per acceptance criterion and definition of
+   * done item of the task, and one per check factory makes itself. A run that already has them, or whose
+   * round already has a finished verify step (it began before statements existed), gets none.
+   */
+  private async writeShoulds(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    if (store.hasShoulds(runId)) return;
+    if (store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.verify && s.state === STEP_STATE.done)) return;
+    const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
+    store.addStatements(runId, null, run.round, shouldRows(task));
+  }
+
+  private shouldRefs(runId: number): ShouldRefs {
+    return shouldRefsOf(this.options.store.listStatements(runId, { kind: STATEMENT_KIND.should }));
+  }
+
+  /** Writes the rows of a verify step that is ending done, from the report saved on it. An unreadable report writes none. */
+  private recordVerifyStatements(runId: number, step: Step): void {
+    const { store } = this.options;
+    const finished = store.getStep(step.id)!;
+    const parsed = storedVerifyReportSchema.safeParse(store.getStepOutput(step.id));
+    if (!parsed.success) {
+      this.options.log?.(`the verify report of run ${runId} is not valid, so no statements were written for it: ${parsed.error.message}`);
+      return;
+    }
+    store.addStatements(runId, step.id, finished.round, verifyRows(parsed.data as VerifyReport, this.shouldRefs(runId), statementAuthor(STATEMENT_AUTHOR.verify, finished.model)));
+  }
+
+  /** Writes the rows of a review step that is ending done, from the review saved on it. */
+  private recordReviewStatements(runId: number, step: Step): void {
+    const { store } = this.options;
+    const finished = store.getStep(step.id)!;
+    const parsed = reviewReportSchema.safeParse(store.getStepOutput(step.id));
+    if (!parsed.success) {
+      this.options.log?.(`the review of run ${runId} is not valid, so no statements were written for it: ${parsed.error.message}`);
+      return;
+    }
+    store.addStatements(runId, step.id, finished.round, reviewRows(parsed.data, this.shouldRefs(runId), statementAuthor(STATEMENT_AUTHOR.review, finished.model)));
   }
 
   /** The review of the nearest earlier round that has one, so the reviewer can say whether its blocking findings were addressed. */
@@ -2901,7 +2957,7 @@ export class RunEngine {
       return;
     }
     const project = store.getProject(run.projectId)!;
-    await this.step(runId, STEP_ROLE.evidence, RUN_STATE.evidence, async (step) => {
+    await this.step<PageInput>(runId, STEP_ROLE.evidence, RUN_STATE.evidence, async (step) => {
       const root = await trustedEvidenceFolder(this.options.factoryHome, runId, run.round);
       const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
       const captured = await captureFactoryFiles({
@@ -2976,6 +3032,16 @@ export class RunEngine {
         }
       }
       await ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.review);
+      return {
+        report,
+        verify,
+        review: finalReview,
+        results,
+        walkthrough,
+        baseComparison: markdownInput.baseComparison,
+      };
+    }, undefined, (input, step) => {
+      store.addStatements(runId, step.id, run.round, factoryRows(input, this.shouldRefs(runId)));
     });
     this.setRunState(runId, RUN_STATE.awaitingHuman);
   }
@@ -3076,6 +3142,8 @@ interface AskableStepSpec<T> {
   runState: string;
   /** Runs the session inside the step row's callback. */
   session: (step: Step, input: AskableSession) => Promise<AgentStepOutcome<T>>;
+  /** Called inside the transaction that marks the step done, to write what the step's output produced. */
+  record?: (result: AgentStepOutcome<T>, step: Step) => void;
 }
 
 /** What runAskableStep works out before the session starts. */

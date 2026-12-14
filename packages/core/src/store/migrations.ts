@@ -202,4 +202,30 @@ export const MIGRATIONS: readonly string[] = [
   ALTER TABLE decisions_new RENAME TO decisions;
   CREATE INDEX decisions_run ON decisions(run_id, at);
   `,
+  `
+  CREATE TABLE statements (
+    id INTEGER PRIMARY KEY,
+    run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    ref TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('should', 'verdict', 'problem', 'choice', 'note')),
+    title TEXT NOT NULL,
+    body TEXT NOT NULL DEFAULT '',
+    about TEXT NOT NULL DEFAULT '[]',
+    reply_to TEXT NOT NULL DEFAULT '[]',
+    replaces TEXT NOT NULL DEFAULT '[]',
+    next TEXT CHECK (next IS NULL OR next IN ('fix', 'verify', 'operator', 'later')),
+    status TEXT,
+    severity TEXT CHECK (severity IS NULL OR severity IN ('red', 'yellow', 'green')),
+    proof TEXT NOT NULL DEFAULT '[]',
+    data TEXT,
+    author TEXT NOT NULL,
+    step_id INTEGER REFERENCES steps(id) ON DELETE CASCADE,
+    ordinal INTEGER NOT NULL,
+    round INTEGER NOT NULL,
+    at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX statements_ref ON statements(run_id, ref);
+  CREATE UNIQUE INDEX statements_step_ordinal ON statements(step_id, ordinal);
+  CREATE INDEX statements_round ON statements(run_id, round);
+  `,
 ];

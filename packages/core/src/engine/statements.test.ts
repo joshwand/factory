@@ -1,0 +1,181 @@
+import { describe, expect, it } from "vitest";
+import type { NewStatement, Statement } from "../store/store.js";
+import { FACTORY_SHOULD } from "./constants.js";
+import type { PageInput } from "./evidence-page.js";
+import { run37BaseComparison, run37Report, run37Results, run37Review, run37Walkthrough } from "./__fixtures__/run-37/run-37.js";
+import { factoryRows, nextFor, reviewRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
+import type { ReviewReport } from "./review.js";
+import type { VerifyReport } from "./verify-report.js";
+
+const itemTexts = (kind: "ac" | "dod") => run37Results.filter((r) => r.kind === kind).map((r, i) => ({ index: i + 1, text: r.text, checked: false }));
+const task = { acceptanceCriteria: itemTexts("ac"), definitionOfDone: itemTexts("dod") };
+
+/** The shoulds as the store would hold them: refs s1, s2, ... in order. */
+const stored = (rows: readonly NewStatement[]): Statement[] => rows.map((r, i) => ({ ...r, ref: `s${i + 1}`, data: r.data ?? null }) as unknown as Statement);
+const shoulds = stored(shouldRows(task));
+const refs = shouldRefsOf(shoulds);
+const AUTHOR = "verify:m";
+
+describe("shouldRows", () => {
+  it("writes one should per acceptance criterion and Definition of Done item, then the four checks of factory", () => {
+    expect(shoulds).toHaveLength(9 + 2 + 4);
+    expect(shoulds[0]).toMatchObject({ kind: "should", title: "daemon runs with `NODE_USE_SYSTEM_CA=1`", data: { source: "ac", number: 1 }, author: "factory" });
+    expect(shoulds[9]).toMatchObject({ title: "architecture reconciliation", data: { source: "dod", number: 1 } });
+    expect(shoulds.slice(11).map((s) => (s.data as { key: string }).key)).toEqual(Object.values(FACTORY_SHOULD).map((s) => s.key));
+    expect(refs.item("dod", 2)).toBe("s11");
+    expect(refs.factory(FACTORY_SHOULD.testsPass.key)).toBe("s13");
+  });
+
+  it("stores a long item text in full", () => {
+    const text = "x".repeat(5000);
+    expect(shouldRows({ acceptanceCriteria: [{ index: 1, text, checked: false }], definitionOfDone: [] })[0]!.title).toBe(text);
+  });
+});
+
+describe("verifyRows for run 37", () => {
+  const rows = verifyRows(run37Report, refs, AUTHOR);
+  const of = (kind: string) => rows.filter((r) => r.kind === kind);
+
+  it("writes a verdict for each criterion and check, the test rerun and the drive guidance, and a choice for each decision", () => {
+    expect(of("verdict")).toHaveLength(11 + 7 + 1 + 1);
+    expect(of("choice")).toHaveLength(2);
+    expect(of("problem")).toHaveLength(0);
+  });
+
+  it("replies to the should of the same kind and number and stores the status in full, with the qualifier in the title", () => {
+    expect(rows[0]).toMatchObject({
+      title: "AC 1: qualified pass (not observed in the real app)",
+      status: "qualified pass",
+      replyTo: ["s1"],
+      proof: [{ method: "test", artifacts: [], hunks: [], excerpt: expect.stringContaining("turns on system certificates") }],
+    });
+    expect(rows[9]).toMatchObject({ title: "DoD 1: fail", status: "fail", replyTo: ["s10"], body: "no `_memory/` change", proof: [] });
+  });
+
+  it("writes the test rerun as a verdict on the tests-pass should with the command, exit code and failures as data", () => {
+    const rerun = rows.find((r) => r.title.startsWith("Test rerun"))!;
+    expect(rerun).toMatchObject({ status: "fail", replyTo: ["s13"], data: { command: "pnpm -r test", exitCode: 1, failures: [] }, proof: [{ method: "test", artifacts: ["full-test.log"] }] });
+  });
+
+  it("writes the drive guidance result as a verdict on the drive-guidance should; not found is not met", () => {
+    const drive = rows.find((r) => r.title.includes("drive the app"))!;
+    expect(drive).toMatchObject({ status: "not met", replyTo: ["s14"], body: "vsagent has no verification skill" });
+  });
+
+  it("links a decision to the should its requirement names", () => {
+    expect(of("choice")[0]).toMatchObject({ about: [{ type: "statement", ref: "s3" }], severity: "yellow" });
+  });
+
+  it("writes a verdict for a criterion the task does not have, replying to nothing", () => {
+    const report: VerifyReport = { ...run37Report, criteria: [{ ...run37Report.criteria[0]!, number: 40 }] };
+    expect(verifyRows(report, refs, AUTHOR)[0]).toMatchObject({ title: expect.stringContaining("AC 40"), replyTo: [] });
+  });
+
+  it("writes a problem for later for each entry that can only be checked after merge", () => {
+    const report: VerifyReport = { ...run37Report, criteria: [{ ...run37Report.criteria[1]!, checkAfterMerge: "check the release build" }] };
+    const later = verifyRows(report, refs, AUTHOR).find((r) => r.kind === "problem")!;
+    expect(later).toMatchObject({ next: "later", severity: "yellow", body: "check the release build", about: [{ type: "statement", ref: "s2" }] });
+  });
+
+  it("writes walkthrough steps as verdicts naming their scenario and step, replying to no should", () => {
+    const report: VerifyReport = {
+      ...run37Report,
+      walkthrough: [
+        {
+          scenario: "Scenario A",
+          spec: "s",
+          steps: [
+            { step: "open it", frame: "frames/a.png", caption: "the page" },
+            { step: "close it", notObserved: "the closed page", caption: "" },
+          ],
+        },
+      ],
+    };
+    const steps = verifyRows(report, refs, AUTHOR).filter((r) => r.data && "scenario" in (r.data as object));
+    expect(steps).toEqual([
+      expect.objectContaining({ kind: "verdict", status: "pass", replyTo: [], data: { scenario: "Scenario A", step: 1 }, proof: [expect.objectContaining({ method: "observed", artifacts: ["frames/a.png"] })], body: "the page" }),
+      expect.objectContaining({ kind: "verdict", status: "not reported", data: { scenario: "Scenario A", step: 2 }, proof: [], body: "the closed page" }),
+    ]);
+  });
+
+  it("writes only the drive guidance verdict for a report with nothing in it", () => {
+    const empty: VerifyReport = { writeUp: "", driveGuidance: { found: true, source: "CLAUDE.md" }, criteria: [], checks: [], walkthrough: [], decisions: [] };
+    expect(verifyRows(empty, refs, AUTHOR).map((r) => [r.kind, r.status])).toEqual([["verdict", "pass"]]);
+  });
+});
+
+describe("reviewRows for run 37", () => {
+  const rows = reviewRows(run37Review, refs, "review:m");
+
+  it("writes a problem for each review problem and a choice for each decision", () => {
+    expect(rows.filter((r) => r.kind === "problem")).toHaveLength(9);
+    expect(rows.filter((r) => r.kind === "choice")).toHaveLength(6);
+  });
+
+  it("works out next from the group: fix, or verify for the unobserved or weakly checked group", () => {
+    expect(rows.filter((r) => r.kind === "problem").map((r) => r.next)).toEqual(["fix", "fix", "fix", "fix", "verify", "verify", "verify", "verify", "verify"]);
+    expect(rows[0]).toMatchObject({ severity: "red", about: [{ type: "statement", ref: "s10" }, { type: "statement", ref: "s11" }], body: expect.stringContaining("Expected: `_memory/` updated") });
+    expect(rows[1]).toMatchObject({ about: [{ type: "statement", ref: "s5" }] });
+  });
+
+  it("addresses a problem with checkAfterMerge to later, whatever its group", () => {
+    const problem = { ...run37Review.problems[0]!, checkAfterMerge: "check after release" };
+    expect(nextFor(problem.group, problem.checkAfterMerge)).toBe("later");
+    expect(nextFor("unobserved or weakly checked", "x")).toBe("later");
+    expect(nextFor("incomplete", undefined)).toBe("fix");
+    const review: Pick<ReviewReport, "problems" | "decisions"> = { problems: [problem], decisions: [] };
+    expect(reviewRows(review, refs, "review:m")[0]).toMatchObject({ next: "later", body: expect.stringContaining("Check after merge: check after release") });
+  });
+
+  it("keeps a requirement no should names in the body", () => {
+    const decision = rows.find((r) => r.kind === "choice" && r.title.startsWith("Only the supervisors"))!;
+    expect(decision).toMatchObject({ about: [{ type: "statement", ref: "s3" }] });
+    expect(rows.find((r) => r.title.includes("VS Code still shows"))!.body).toContain("Requirements: Description: user-facing message");
+  });
+});
+
+describe("factoryRows for run 37", () => {
+  const input: PageInput = {
+    report: run37Report,
+    verify: "ran",
+    review: run37Review,
+    results: run37Results,
+    walkthrough: run37Walkthrough,
+    baseComparison: run37BaseComparison,
+  };
+  const rows = factoryRows(input, refs);
+
+  it("authors the problems it derives itself: failed statuses, unobserved scenarios and the base comparison", () => {
+    expect(rows.every((r) => r.author === "factory")).toBe(true);
+    const titles = rows.filter((r) => r.kind === "problem").map((r) => r.title);
+    expect(titles).toContain("DoD 1 failed");
+    expect(titles).toContain("The test failures were not compared with base");
+    expect(titles).toContain("No one observed the main user flow");
+    expect(titles.filter((t) => t.includes("AC 1"))).toEqual(["AC 1 is only weakly shown"]);
+  });
+
+  it("addresses a failure to fix and a gap in the checking to verify", () => {
+    const next = (title: string) => rows.find((r) => r.title === title)!.next;
+    expect(next("DoD 1 failed")).toBe("fix");
+    expect(next("The test failures were not compared with base")).toBe("verify");
+    expect(next("AC 1 is only weakly shown")).toBe("verify");
+  });
+
+  it("writes a new-failure comparison as a red problem addressed to fix", () => {
+    const base = { ...run37BaseComparison, entries: [{ test: "a.test.ts x", status: "new" as const, note: "" }] };
+    const fresh = factoryRows({ ...input, baseComparison: base }, refs).find((r) => r.title === "Tests that pass on the base commit fail on this change")!;
+    expect(fresh).toMatchObject({ severity: "red", next: "fix", author: "factory" });
+  });
+
+  it("leaves a check-after-merge entry to the verify step's problem, so it is written once", () => {
+    const report: VerifyReport = { ...run37Report, criteria: [{ ...run37Report.criteria[1]!, checkAfterMerge: "check the release build" }] };
+    const titles = factoryRows({ ...input, report }, refs).map((r) => r.title);
+    expect(titles.some((t) => t.includes("after merge"))).toBe(false);
+  });
+
+  it("writes a failing verdict on a should whose claimed pass had its proof rejected", () => {
+    const results = run37Results.map((r) => (r.kind === "ac" && r.number === 2 ? { ...r, result: "fail" as const, note: "no proof" } : r));
+    const verdict = factoryRows({ ...input, results }, refs).find((r) => r.kind === "verdict")!;
+    expect(verdict).toMatchObject({ status: "fail", replyTo: ["s2"], body: "no proof", author: "factory" });
+  });
+});

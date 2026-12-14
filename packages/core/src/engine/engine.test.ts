@@ -5556,3 +5556,135 @@ describe("decisions carry their time", () => {
     await eng.stop();
   });
 });
+
+describe("statements", () => {
+  const verifyValue = (criteria: Record<string, unknown>[] = [], extra: Record<string, unknown> = {}) => ({
+    writeUp: "verified",
+    driveGuidance: { found: true, source: "CLAUDE.md" },
+    walkthrough: [],
+    decisions: [],
+    checks: [],
+    criteria,
+    ...extra,
+  });
+  const verifyWith = (value: unknown) => () => okResult({ sessionId: "sess-verify", output: { ok: true, value } });
+  const criterion = (kind: string, number: number, status: string, method: string, extra: Record<string, unknown> = {}) => ({
+    kind,
+    number,
+    status,
+    method,
+    proof: method === "none" ? "" : "quoted",
+    artifacts: [],
+    note: "noted",
+    ...extra,
+  });
+  const reviewWith = (problems: unknown[], decisions: unknown[] = []) => () =>
+    okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review", blocking: false, summary: "ok", problems, decisions } } });
+  const reviewProblem = {
+    title: "The reader drops a case",
+    severity: "yellow",
+    group: "wrong or missing",
+    requirements: ["AC 1: it works"],
+    expected: "all cases",
+    actual: "one case",
+    comments: "",
+    proposedFix: "handle it",
+  };
+  const stepOf = (runId: number, role: string) => store.listSteps(runId).filter((s) => s.role === role);
+  const rowsOf = (runId: number) => store.listStatements(runId);
+
+  it("writes the shoulds before verify, then rows tied to the verify, review and evidence steps", async () => {
+    const run = queue("TASK-ST1");
+    const runner = new FakeRunner(
+      undefined,
+      verifyWith(
+        verifyValue([criterion("ac", 1, "pass", "none"), criterion("dod", 1, "pass", "test")], {
+          decisions: [{ severity: "green", text: "Kept the old format", requirement: "AC 1: it works" }],
+        }),
+      ),
+      reviewWith([reviewProblem], [{ text: "A new default", severity: "yellow", requirement: "not asked for", context: "Because." }]),
+    );
+    await engine(runner).processNext();
+
+    const rows = rowsOf(run.id);
+    const shoulds = rows.filter((r) => r.kind === "should");
+    expect(shoulds.map((s) => [s.title, s.stepId, s.author])).toEqual([
+      ["It works", null, "factory"],
+      ["Docs updated", null, "factory"],
+      ["The change merges cleanly with the target branch", null, "factory"],
+      ["The test command passes", null, "factory"],
+      ["The repo documents how to drive the app", null, "factory"],
+      ["The change follows the repo's standing rules (CLAUDE.md, AGENTS.md)", null, "factory"],
+    ]);
+    expect(shoulds[0]).toMatchObject({ ref: "s1", data: { source: "ac", number: 1 } });
+    const verify = stepOf(run.id, "verify")[0]!;
+    const review = stepOf(run.id, "review")[0]!;
+    const evidence = stepOf(run.id, "evidence")[0]!;
+    const verifyRowsOf = rows.filter((r) => r.stepId === verify.id);
+    expect(verifyRowsOf.map((r) => r.kind)).toEqual(["verdict", "verdict", "verdict", "choice"]);
+    expect(Math.min(...verifyRowsOf.map((r) => r.id))).toBeGreaterThan(Math.max(...shoulds.map((r) => r.id)));
+    expect(verifyRowsOf[0]).toMatchObject({ title: "AC 1: pass", replyTo: ["s1"], status: "pass", author: `verify:${verify.model}`, round: 1 });
+    expect(verifyRowsOf[3]).toMatchObject({ about: [{ type: "statement", ref: "s1" }] });
+    expect(rows.filter((r) => r.stepId === review.id).map((r) => [r.kind, r.next])).toEqual([["problem", "fix"], ["choice", null]]);
+    // Both passes cite no file or diff hunk, so factory rejects the proof: a weak-pass problem addressed to verify and a failing verdict on each should.
+    const factory = rows.filter((r) => r.stepId === evidence.id);
+    expect(factory.map((r) => [r.kind, r.title, r.next, r.status, r.author, r.replyTo])).toEqual([
+      ["problem", "AC 1 is only weakly shown", "verify", null, "factory", []],
+      ["problem", "DoD 1 is only weakly shown", "verify", null, "factory", []],
+      ["verdict", "AC 1: fail, the proof was rejected", null, "fail", "factory", ["s1"]],
+      ["verdict", "DoD 1: fail, the proof was rejected", null, "fail", "factory", ["s2"]],
+    ]);
+    expect(new Set(rows.map((r) => r.ref)).size).toBe(rows.length);
+    // What agents, the page and Approve read stays as it was.
+    expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.number, r.result])).toEqual([["ac", 1, "fail"], ["dod", 1, "fail"]]);
+  });
+
+  it("lists only the latest finished attempt of a verify step that was run again", async () => {
+    const run = queue("TASK-ST2");
+    await engine(new FakeRunner(undefined, verifyWith(verifyValue([criterion("ac", 1, "pass", "test")])))).processNext();
+    const first = stepOf(run.id, "verify")[0]!;
+    store.updateStep(first.id, { state: STEP_STATE.interrupted });
+    store.updateRun(run.id, { state: RUN_STATE.verify });
+    const evidence = stepOf(run.id, "evidence")[0]!;
+    store.updateStep(evidence.id, { state: STEP_STATE.interrupted });
+    await engine(new FakeRunner(undefined, verifyWith(verifyValue([criterion("ac", 1, "fail", "test")])))).processNext();
+
+    const second = stepOf(run.id, "verify").at(-1)!;
+    expect(second.id).not.toBe(first.id);
+    const verdicts = rowsOf(run.id).filter((r) => r.kind === "verdict" && r.title.startsWith("AC 1"));
+    expect(verdicts.map((r) => [r.stepId, r.status])).toEqual([[second.id, "fail"]]);
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM statements WHERE step_id = ?").get(first.id)).toEqual({ n: 2 });
+    expect(rowsOf(run.id).filter((r) => r.kind === "should")).toHaveLength(6);
+  });
+
+  it("writes nothing a second time when factoryd restarts after verify and review finished", async () => {
+    const run = queue("TASK-ST3");
+    await engine(new FakeRunner(undefined, verifyWith(verifyValue([criterion("ac", 1, "pass", "test")])), reviewWith([reviewProblem]))).processNext();
+    const before = store.listStatements(run.id).map((r) => [r.id, r.ref, r.stepId]);
+    const evidence = stepOf(run.id, "evidence")[0]!;
+    store.updateStep(evidence.id, { state: STEP_STATE.interrupted });
+    store.updateRun(run.id, { state: RUN_STATE.evidence });
+    const second = new FakeRunner();
+    await engine(second).processNext();
+
+    expect(second.verifyInputs).toHaveLength(0);
+    expect(second.reviewInputs).toHaveLength(0);
+    const after = store.listStatements(run.id).map((r) => [r.id, r.ref, r.stepId]);
+    // The new evidence attempt supersedes the interrupted one; every earlier row keeps its id and ref.
+    expect(after.filter(([id]) => (before.map((b) => b[0]) as unknown[]).includes(id))).toEqual(before.filter(([, , stepId]) => stepId !== evidence.id));
+    expect(after.filter(([, , stepId]) => stepId === stepOf(run.id, "verify")[0]!.id)).toHaveLength(before.filter(([, , stepId]) => stepId === stepOf(run.id, "verify")[0]!.id).length);
+  });
+
+  it("writes no verify rows when the verify step ends blocked", async () => {
+    const run = queue("TASK-ST4");
+    const finished = await engine(
+      new FakeRunner(undefined, async (input) => {
+        await writeFile(join(input.cwd, "planted.txt"), "x\n");
+        return verifyWith(verifyValue([criterion("ac", 1, "pass", "test")]))();
+      }),
+    ).processNext();
+    expect(finished!.state).toBe(RUN_STATE.blocked);
+    expect(stepOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
+    expect(rowsOf(run.id).map((r) => r.kind)).toEqual(Array(6).fill("should"));
+  });
+});
