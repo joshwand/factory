@@ -209,7 +209,7 @@ What the code does today, and so what build step 6 has to add:
 
 | Gap | Today |
 | --- | --- |
-| Editing Definition of Done items | `editCriteria` in the Backlog adapter edits acceptance criteria only. The `backlog` CLI has `--dod` and `--remove-dod`, so the adapter can be extended |
+| Editing Definition of Done items | Done in TASK-122.8: `editDefinitionOfDone` in the Backlog adapter removes and adds items of the task's own list, checking number and text, held like other writes and committed on the base branch. It cannot amend: the CLI has `--dod` and `--remove-dod` but no flag that replaces the list, so an item cannot be reworded in place (rejected: remove plus re-add, which moves the item to the end and loses its check; also rejected: remove the item and every later item, re-add them in order and restore the earlier checks with `--check-dod`, which keeps order but loses the checks of later items unless restored in a second call. The operator was shown the first two options and chose to drop amend, in the TASK-122.8 implement step on 2026-12-13, so acceptance criteria 1 and 5 lose "amend"). The project config defaults are never touched |
 | Refusing a send-back on a held write | The plan-approval path blocks the run on a held criteria write (`writeApprovedCriteria`). A send-back has no such path |
 | Keeping numbers current | Numbers are read once from the task. `passedItemNumbers` skips an item whose number and text no longer match, so a stale number loses the tick without a message |
 | Noticing direct task edits | The watcher compares status, assignees and title (`diffTasks`) and stores the raw task, but does not compare criteria or Definition of Done items |
