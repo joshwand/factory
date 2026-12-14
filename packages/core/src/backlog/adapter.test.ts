@@ -378,10 +378,10 @@ describe("editDefinitionOfDone", () => {
     expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--dod", "e"]]);
   });
 
-  it("allows adding the text of an item removed in the same write", async () => {
+  it("makes no edit when a removal's text is also added, so a replay does not clear a check or commit again", async () => {
     const { adapter, calls } = scriptedPlan([dodView(["a"])], []);
     await adapter.editDefinitionOfDone("TASK-1", { remove: [{ number: 1, text: "a" }], add: ["a"] });
-    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--remove-dod", "1", "--dod", "a"]]);
+    expect(edits(calls)).toEqual([]);
   });
 
   it("ignores blank additions", async () => {

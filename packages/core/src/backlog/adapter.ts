@@ -480,11 +480,14 @@ export function criteriaEditArgs(op: Extract<WriteOp, { kind: "edit-criteria" }>
 /**
  * The `backlog task edit` arguments for an edit-dod write against the task's current Definition of Done items, or an empty
  * list when nothing is left to do. A removal stays only when the item with that number still has that text; an addition stays
- * only when no remaining item has that text (an item removed in the same write does not count). Removal numbers are the
+ * only when no remaining item has that text. A removal whose text is also being added is skipped, since removing and re-adding the same text would clear its check and repeat on every replay. Removal numbers are the
  * numbers before the edit, which is how `--remove-dod` reads them, and Backlog keeps the checks of the other items.
  */
 export function dodEditArgs(op: Extract<WriteOp, { kind: "edit-dod" }>, current: readonly NumberedItem[]): string[] {
-  const removed = new Set(op.remove.filter((r) => current.some((c) => c.number === r.number && c.text.trim() === r.text.trim())).map((r) => r.number));
+  const wanted = new Set(op.add.map((a) => a.trim()));
+  const removed = new Set(
+    op.remove.filter((r) => !wanted.has(r.text.trim()) && current.some((c) => c.number === r.number && c.text.trim() === r.text.trim())).map((r) => r.number),
+  );
   const present = new Set(current.filter((c) => !removed.has(c.number)).map((c) => c.text.trim()));
   const added: string[] = [];
   for (const text of op.add.map((a) => a.trim())) {
