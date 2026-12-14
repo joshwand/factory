@@ -1,5 +1,6 @@
 import path from "node:path";
 import { type ActiveWork, ReadOnlyDatabaseError, listActiveWork, openDatabaseReadOnly } from "@factory/core";
+import { startPreviousBuild, shortReason } from "./build-backup.js";
 import { type DetachResult, startDetached } from "./detach.js";
 import { STATE_DB_FILENAME } from "./factoryd.js";
 import { type InstanceInfo, type StopOptions, isLiveInstance, readInstance, stopInstance } from "./instance.js";
@@ -33,6 +34,11 @@ export interface RestartOptions {
   stop?: StopOptions;
   /** Starts the new factoryd; defaults to startDetached for the home. */
   start?: (home: string) => Promise<DetachResult>;
+  /**
+   * Starts the previous build when the new one fails to start, after the old factoryd stopped.
+   * Defaults to the backup copy factoryd made when it started; unset when `start` is replaced.
+   */
+  startFallback?: (home: string, reason: string) => Promise<DetachResult>;
   isLive?: (info: InstanceInfo) => Promise<boolean>;
   write?: (line: string) => void;
 }
@@ -168,6 +174,25 @@ export async function runRestart(options: RestartOptions): Promise<string> {
       `sent SIGTERM to factoryd (pid ${stopped.info.pid}) but it is still running; not starting a second instance`,
     );
   }
-  const result = await start(home);
+  let result: DetachResult;
+  try {
+    result = await start(home);
+  } catch (err) {
+    const fallback = options.startFallback ?? (options.start ? undefined : startPreviousBuild);
+    if (!fallback) throw err;
+    const reason = shortReason(err instanceof Error ? err.message : String(err));
+    write(`the new build failed to start (${reason}); starting the previous build`);
+    let previous: DetachResult;
+    try {
+      previous = await fallback(home, reason);
+    } catch (fallbackErr) {
+      throw new RestartError(
+        `the new build failed to start (${reason}) and the previous build could not be started: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`,
+      );
+    }
+    throw new RestartError(
+      `the new build failed to start (${reason}); started the previous build instead: ${previous.version} (pid ${previous.pid}), port ${previous.port}`,
+    );
+  }
   return `restarted factoryd: ${info.version} (pid ${info.pid}) -> ${result.version} (pid ${result.pid}), port ${result.port}`;
 }

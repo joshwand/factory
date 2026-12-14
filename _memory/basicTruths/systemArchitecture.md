@@ -410,7 +410,15 @@ notes say the review still blocks and quote it.
   reported as `build.error` in `/api/factoryd` and in the web notice. One request at a time; a child
   that exits non-zero clears the in-flight flag, logs a warning and sets `build.error`. After either
   failure the next attempt waits 1 min, doubling to 30 min, and a newer build resets the wait. Only
-  the CLI `start` path starts the watcher (`watchBuild`), so test daemons never run it. Detection is by dist mtime, not git sha: a merge
+  the CLI `start` path starts the watcher (`watchBuild`), so test daemons never run it. A build
+  that loads but fails during startup is covered by a backup: when the watcher starts, factoryd
+  copies the dist folders and package.json files of its own build to `<home>/build-backup/`
+  (`build-backup.ts`, with links to the repository's dependencies and a `version.txt`; skipped by a
+  factoryd running from the backup). If `startDetached` fails after `runRestart` stopped the old
+  factoryd, the restart child starts that copy (`startPreviousBuild`), still exits non-zero with
+  the failure, and passes the reason in `FACTORY_FALLBACK_REASON`. The factoryd it starts reports it
+  as `build.error` and logs a warning; it watches the real repository's dist (`FACTORY_REPO_ROOT`),
+  so a later fixed build is picked up. A manual `factory restart` uses the same fallback. Detection is by dist mtime, not git sha: a merge
   without a build changes HEAD but not the running code. Prune
   uses a terminal run's `updated_at` as its end time. `factory reply` (`reply.ts`)
   reads `factoryd.json`, checks that the pid is a live factoryd and that port and

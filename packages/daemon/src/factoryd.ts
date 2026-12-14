@@ -16,6 +16,7 @@ import {
   loadGlobalConfig,
 } from "@factory/core";
 import { BuildWatcher, type BuildWatcherOptions } from "./build-watcher.js";
+import { createBuildBackup, runsFromBackup } from "./build-backup.js";
 import { createEngine } from "./engine-host.js";
 import { ConfigWatcher } from "./config-watcher.js";
 import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, startHttpServer } from "./http/index.js";
@@ -63,6 +64,8 @@ export interface StartOptions {
   webPort?: number;
   /** Watches the dist folders and restarts onto a newer build; off unless set, so tests and embedded uses never spawn a restart (the CLI `start` sets it). */
   watchBuild?: boolean;
+  /** Why the newer build was not used, when this factoryd runs from the backup of the previous build. */
+  fallbackReason?: string;
   /** Overrides the build watcher (tests, with watchBuild): poll and settle times, dist roots, idle check and restart request. */
   buildWatcher?: Partial<Pick<BuildWatcherOptions, "pollMs" | "settleMs" | "roots" | "isIdle" | "requestRestart" | "checkBuild">>;
 }
@@ -131,6 +134,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       log,
       restartOnNewBuild: () => restartOnNewBuild,
       isIdle: () => isIdle(home),
+      ...(options.fallbackReason ? { initialError: `the newer build failed to start, so factoryd runs the previous build: ${options.fallbackReason}` } : {}),
       ...options.buildWatcher,
     });
     http = await startHttpServer({
@@ -155,7 +159,14 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     });
     await writeInstanceAtomic(home, { ...instance, port: http.port, token });
     buildWatcher.onChange((build) => http?.publishBuildStatus(build));
-    if (options.watchBuild) await buildWatcher.start();
+    if (options.watchBuild) {
+      await buildWatcher.start();
+      if (options.fallbackReason) log.warn("running the previous build after the newer one failed to start", { reason: options.fallbackReason });
+      // The copy lets a later restart fall back to this build if the next one fails to start.
+      if (!runsFromBackup()) {
+        createBuildBackup(home, version).catch((err: unknown) => log.warn("could not back up the running build", { error: err instanceof Error ? err.message : String(err) }));
+      }
+    }
     // Resumes interrupted runs, then handles runs queued while factoryd was down.
     runLabels.start();
     engine.start();

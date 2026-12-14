@@ -24,6 +24,12 @@ describe("build notice", () => {
     expect(html({ ...build, pending: false })).toBe("");
   });
 
+  it("shows a restart problem even when no build is pending", () => {
+    const out = html({ ...build, pending: false, error: "the newer build failed to start" });
+    expect(out).toContain("the newer build failed to start");
+    expect(out).not.toContain(NEWER_BUILD_AUTO_MESSAGE);
+  });
+
   it("says factoryd will restart when no step is running, as a status element", () => {
     const out = html(build);
     expect(out).toContain('role="status"');

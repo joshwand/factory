@@ -39,11 +39,11 @@ export const NEWER_BUILD_MANUAL_MESSAGE = "A newer build is on disk. Auto-restar
 /** The notice under the topbar while a newer build waits; nothing otherwise. */
 export function BuildNotice(props: { build: BuildStatus | null }) {
   const { build } = props;
-  if (!build?.pending) return null;
+  if (!build?.pending && !build?.error) return null;
   return (
     <div className="build-notice" role="status">
-      {build.autoRestart ? NEWER_BUILD_AUTO_MESSAGE : NEWER_BUILD_MANUAL_MESSAGE}
-      {build.error ? ` Automatic restart failed and will be retried: ${build.error}` : null}
+      {build.pending ? (build.autoRestart ? NEWER_BUILD_AUTO_MESSAGE : NEWER_BUILD_MANUAL_MESSAGE) : null}
+      {build.error ? ` Automatic restart problem: ${build.error}` : null}
     </div>
   );
 }

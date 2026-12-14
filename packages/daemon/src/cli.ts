@@ -2,6 +2,7 @@
 import { type ParseArgsConfig, parseArgs } from "node:util";
 import { Store, loadGlobalConfig, resolveFactoryHome } from "@factory/core";
 import path from "node:path";
+import { FALLBACK_REASON_ENV_VAR, FALLBACK_VERSION_ENV_VAR } from "./build-backup.js";
 import { installSignalHandlers, startFactoryd, STATE_DB_FILENAME } from "./factoryd.js";
 import { DETACH_FLAG, DetachError, START_COMMAND_NAME, detachedOutPath, startDetached, takeDetachedMarker } from "./detach.js";
 import { InstanceAlreadyRunningError, stopInstance } from "./instance.js";
@@ -67,6 +68,15 @@ const USAGE = `usage: factory <command>
 
 const USAGE_HINT = "run `factory help` for usage";
 
+/** Reads and removes the markers a restart sets when it starts the previous build after the new one failed. */
+function takeFallback(env: NodeJS.ProcessEnv): { fallbackReason?: string; version?: string } {
+  const reason = env[FALLBACK_REASON_ENV_VAR];
+  const version = env[FALLBACK_VERSION_ENV_VAR];
+  delete env[FALLBACK_REASON_ENV_VAR];
+  delete env[FALLBACK_VERSION_ENV_VAR];
+  return { ...(reason ? { fallbackReason: reason } : {}), ...(version ? { version } : {}) };
+}
+
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
   process.exit(1);
@@ -112,7 +122,12 @@ async function main(argv: string[]): Promise<void> {
           return;
         }
         const detached = takeDetachedMarker(process.env);
-        const daemon = await startFactoryd({ home, stdout: !detached, watchBuild: true });
+        const daemon = await startFactoryd({
+          home,
+          stdout: !detached,
+          watchBuild: true,
+          ...takeFallback(process.env),
+        });
         installSignalHandlers(daemon);
       } catch (err) {
         if (err instanceof InstanceAlreadyRunningError || err instanceof DetachError) fail(err.message);

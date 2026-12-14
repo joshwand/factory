@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { repoRootDir } from "./build-backup.js";
 import { defaultCliPath, detachedOutPath, spawnDetachedCli } from "./detach.js";
 import type { BuildStatus } from "./http/events.js";
 import type { Logger } from "./logger.js";
@@ -27,10 +27,9 @@ export const IGNORED_BUILD_FILE_SUFFIX = ".tsbuildinfo";
 /** Dist folders of the packages factoryd runs from, relative to the repository root. */
 export const BUILD_DIST_DIRS = ["packages/daemon/dist", "packages/core/dist", "packages/web/dist"];
 
-/** The dist roots of the checkout this module runs from (`packages/daemon/dist/` once built). */
+/** The dist roots of the checkout this build came from (the real repository, also when running from the backup copy). */
 export function defaultBuildRoots(): string[] {
-  const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-  return BUILD_DIST_DIRS.map((dir) => path.join(repoRoot, dir));
+  return BUILD_DIST_DIRS.map((dir) => path.join(repoRootDir(), dir));
 }
 
 /** Newest mtime (ms) of any file under the roots, or undefined when no root holds a file. Missing folders are skipped. */
@@ -80,6 +79,8 @@ export interface BuildWatcherOptions {
   log: Logger;
   /** Read live on every poll, so editing config.yml takes effect without a restart. */
   restartOnNewBuild: () => boolean;
+  /** A problem already known at start, such as a newer build that failed to start; cleared when a newer build appears. */
+  initialError?: string;
   pollMs?: number;
   settleMs?: number;
   roots?: string[];
@@ -115,11 +116,12 @@ export class BuildWatcher {
   private polling = false;
   private stopped = false;
   private lastPublished = "";
-  private error: string | null = null;
+  private error: string | null;
   private retryAt = 0;
   private retryDelayMs = BUILD_RETRY_INITIAL_MS;
 
   constructor(private readonly options: BuildWatcherOptions) {
+    this.error = options.initialError ?? null;
     this.roots = options.roots ?? defaultBuildRoots();
     this.pollMs = options.pollMs ?? BUILD_POLL_INTERVAL_MS;
     this.settleMs = options.settleMs ?? BUILD_SETTLE_MS;
