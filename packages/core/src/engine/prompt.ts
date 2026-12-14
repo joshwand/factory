@@ -3,6 +3,7 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
+import { threadsBlock, type ThreadsContext } from "./threads.js";
 
 /** Structured final output requested from the implement session. */
 export const implementSummarySchema = z.object({
@@ -219,7 +220,13 @@ export interface VerifyPromptInput {
   resumeNote?: string;
   /** Set for a feature merge run: the subtasks the combined diff came from. */
   featureMerge?: FeatureMergeContext;
+  /** The run's open problems and choices from earlier rounds and the operator's statements; absent or empty in round 1. */
+  threads?: ThreadsContext;
 }
+
+/** What verify is told about the listed threads: it reads them and does not write them out again. */
+export const THREADS_VERIFY_INSTRUCTION =
+  "The problems and choices above were raised in earlier rounds and are still open; the reviewer answers them, not you. Take them into account when you check the change, and do not restate any of them in your report. The operator's statements are what the operator asked for.";
 
 /** The diff as the prompt carries it: at most VERIFY_DIFF_MAX_CHARS, with a note when it was cut. */
 export function capDiff(diff: string, baseSha: string): string {
@@ -246,6 +253,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
   if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
   lines.push("## Verification plan", input.verificationPlan?.trim() || NO_VERIFICATION_PLAN_NOTE, "");
   if (input.featureMerge) lines.push("## Feature merge", ...featureMergeLines(task.id, input.featureMerge), "There is no implementer verification plan for this run: work out the checks from the criteria and the combined diff.", "");
+  lines.push(...threadsBlock(input.threads, THREADS_VERIFY_INSTRUCTION));
   lines.push(`## Diff against the base commit ${input.baseSha}`, input.diff.trim() ? capDiff(input.diff, input.baseSha) : "(no changes)", "");
   if (input.appUrl) {
     lines.push(

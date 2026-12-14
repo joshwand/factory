@@ -85,6 +85,7 @@ const reviewProblem = (
 ): ReviewReport["problems"][number] => ({ severity, group, title, requirements, expected, actual, comments, proposedFix });
 
 export const run37Review: ReviewReport = {
+  threadVerdicts: [],
   blocking: true,
   summary: "Memory was not updated and one log case is missed.",
   review: "Run 37 review (hand-built from the mockup).",

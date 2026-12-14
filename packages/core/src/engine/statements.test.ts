@@ -3,7 +3,7 @@ import type { NewStatement, Statement } from "../store/store.js";
 import { FACTORY_SHOULD } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
 import { run37BaseComparison, run37Report, run37Results, run37Review, run37Walkthrough } from "./__fixtures__/run-37/run-37.js";
-import { factoryRows, nextFor, reviewRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
+import { factoryRows, nextFor, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
 import type { ReviewReport } from "./review.js";
 import type { VerifyReport } from "./verify-report.js";
 
@@ -211,5 +211,50 @@ describe("factoryRows for run 37", () => {
   it("keeps a problem's group, requirements, expected, actual and fix as data", () => {
     const row = rows.find((r) => r.title === "DoD 1 failed")!;
     expect(row.data).toMatchObject({ group: "wrong or missing", requirements: [expect.stringContaining("DoD 1")], proposedFix: expect.any(String), comments: [] });
+  });
+});
+
+describe("reviewVerdictRows", () => {
+  it("stores a verdict by id and rejects an unlisted id while keeping the valid ones", () => {
+    const { rows, rejected } = reviewVerdictRows(
+      [
+        { id: "s20", status: "confirmed", note: "fixed" },
+        { id: "s99", status: "not addressed", note: "made up" },
+        { id: "s21", status: "not addressed", note: "still there" },
+      ],
+      new Set(["s20", "s21"]),
+      "review:m",
+    );
+    expect(rejected).toEqual(["s99"]);
+    expect(rows).toMatchObject([
+      { kind: "verdict", replyTo: ["s20"], status: "confirmed", title: "Reply to s20: confirmed", body: "fixed", author: "review:m" },
+      { kind: "verdict", replyTo: ["s21"], status: "not addressed", author: "review:m" },
+    ]);
+  });
+});
+
+describe("reconcileOwnProblems", () => {
+  const own = (ref: string, title: string, requirements: string[], author = "factory", next: Statement["next"] = "fix") =>
+    ({ ref, kind: "problem", title, author, next, data: { requirements } }) as unknown as Statement;
+  const fresh = (title: string, requirements: string[], author = "factory"): NewStatement => ({ kind: "problem", title, author, data: { requirements } });
+
+  it("drops a new problem that is still true and opens no new row for it", () => {
+    const { rows, closing } = reconcileOwnProblems([own("s5", "AC 3 is not met", ["AC 3"])], [fresh("AC 3 is not met", ["AC 3"])], "factory");
+    expect(rows).toEqual([]);
+    expect(closing).toEqual([]);
+  });
+
+  it("keeps a new problem and closes an earlier one the round no longer produces, with a factory confirmed verdict", () => {
+    const { rows, closing } = reconcileOwnProblems([own("s5", "AC 3 is not met", ["AC 3"])], [fresh("AC 4 is not met", ["AC 4"])], "factory");
+    expect(rows).toHaveLength(1);
+    expect(closing).toMatchObject([{ kind: "verdict", replyTo: ["s5"], status: "confirmed", author: "factory" }]);
+  });
+
+  it("leaves other authors' problems and other kinds of row alone", () => {
+    const review = own("s6", "AC 3 is not met", ["AC 3"], "review:m");
+    const verdictRow: NewStatement = { kind: "verdict", title: "v", author: "factory" };
+    const { rows, closing } = reconcileOwnProblems([review], [verdictRow, fresh("AC 3 is not met", ["AC 3"], "verify:m")], "factory");
+    expect(rows).toHaveLength(2);
+    expect(closing).toEqual([]);
   });
 });
