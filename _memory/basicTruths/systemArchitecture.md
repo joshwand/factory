@@ -303,7 +303,12 @@ notes say the review still blocks and quote it.
   `mainCheckoutMutex` keyed by the checkout's realpath (the same key as the git
   module). Reads parse `task list --json` and `task view --json` (schemaVersion 1,
   extra fields tolerated). Writes (status, assignees, comment, append notes, final
-  summary, labels via `setLabels` with `--add-label` and `--remove-label`) go through `task edit`, which has no JSON output. A lock collision is
+  summary, labels via `setLabels` with `--add-label` and `--remove-label`) go through `task edit`, which has no JSON output. `editCriteria` and
+  `editDefinitionOfDone` are read-modify-write ops: each re-reads the task inside every attempt, checks the number and text of
+  each item it changes, and commits the task file on the base branch (subjects `CRITERIA_COMMIT_SUBJECT` and
+  `DOD_COMMIT_SUBJECT`). The Definition of Done edit removes and adds items only (Backlog cannot reword one in place),
+  and neither op reads or writes the project's Backlog config, whose `definition_of_done` defaults Backlog copies into a task
+  when it creates it. A lock collision is
   recognised by a non-zero exit plus the CLI's documented "is being modified by
   another process" text, because the CLI offers no structured signal, and retried
   with exponential backoff and jitter (8 attempts). Before each write the adapter

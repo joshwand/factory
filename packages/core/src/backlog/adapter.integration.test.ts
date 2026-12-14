@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { appendFile, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KeyedMutex } from "../util/keyed-mutex.js";
-import { BacklogAdapter } from "./adapter.js";
+import { BacklogAdapter, DOD_COMMIT_SUBJECT } from "./adapter.js";
 import { BacklogCommandError } from "./errors.js";
 import { backlogEnv, type ExecFn, resolveBacklogExecutable } from "./exec.js";
 import { runPlanEndMarker, runPlanHeading } from "./plan.js";
@@ -293,4 +293,90 @@ describe("backlog adapter against the real CLI", () => {
       await rm(link, { force: true });
     }
   });
+});
+
+describe("definition of done edits against the real CLI", () => {
+  let dodRepo: string;
+  const DEFAULTS = ["def one", "def two", "def three"];
+  const inRepo = async (file: string, args: string[]): Promise<string> => {
+    const { stdout } = await run(file, args, { cwd: dodRepo, env: { ...process.env, ...backlogEnv(dodRepo) } });
+    return stdout;
+  };
+  const git = (args: string[]) => inRepo("git", ["-c", "user.email=test@example.com", "-c", "user.name=test", ...args]);
+  const create = async (title: string): Promise<string> => {
+    const match = /Created task (\S+)/.exec(await inRepo(executable, ["task", "create", title]));
+    if (!match?.[1]) throw new Error("could not parse created task id");
+    return match[1];
+  };
+  const items = async (adapter: BacklogAdapter, id: string) =>
+    (await adapter.getTask(id)).definitionOfDone.map((i) => `${i.checked ? "x" : " "} ${i.text}`);
+
+  beforeAll(async () => {
+    dodRepo = await mkdtemp(join(tmpdir(), "factory-backlog-dod-"));
+    await git(["init", "-q", "-b", BASE]);
+    await git(["commit", "-q", "--allow-empty", "-m", "initial"]);
+    await inRepo(executable, ["init", "--defaults", "--agent-instructions", "none", "--auto-open-browser", "false", "demo"]);
+    // Fixture only: the adapter never edits the config.
+    await appendFile(join(dodRepo, "backlog", "config.yml"), `definition_of_done:\n${DEFAULTS.map((d) => `  - "${d}"`).join("\n")}\n`);
+    await git(["add", "-A"]);
+    await git(["commit", "-q", "-m", "backlog init"]);
+  }, 60_000);
+
+  afterAll(async () => {
+    if (dodRepo) await rm(dodRepo, { recursive: true, force: true });
+  });
+
+  it("adds and removes items of one task, keeps other checks, and leaves the config and a sibling task alone", async () => {
+    const adapter = newAdapter({ projectPath: dodRepo });
+    const a = await create("Task A");
+    const b = await create("Task B");
+    await git(["add", "-A"]);
+    await git(["commit", "-q", "-m", "tasks"]);
+    expect(await items(adapter, a)).toEqual(DEFAULTS.map((d) => `  ${d}`));
+    await adapter.checkItems(a, { ac: [], dod: [2] });
+    await git(["add", "-A"]);
+    await git(["commit", "-q", "-m", "check"]);
+    const bBefore = await items(adapter, b);
+    const configBefore = await readFile(join(dodRepo, "backlog", "config.yml"), "utf8");
+
+    expect(await adapter.editDefinitionOfDone(a, { remove: [{ number: 1, text: "def one" }], add: ["extra"] })).toEqual({ status: "applied" });
+    expect(await items(adapter, a)).toEqual(["x def two", "  def three", "  extra"]);
+    expect(await items(adapter, b)).toEqual(bBefore);
+    expect(await readFile(join(dodRepo, "backlog", "config.yml"), "utf8")).toBe(configBefore);
+    expect(await git(["status", "--porcelain"])).toBe("");
+    expect((await git(["log", "-1", "--format=%s"])).trim()).toBe(`${DOD_COMMIT_SUBJECT} ${a}`);
+    const commits = (await git(["rev-list", "--count", "HEAD"])).trim();
+
+    // A replay, and a removal whose text does not match, change nothing and commit nothing.
+    await adapter.editDefinitionOfDone(a, { remove: [{ number: 1, text: "def one" }], add: ["extra"] });
+    await adapter.editDefinitionOfDone(a, { remove: [{ number: 1, text: "wrong" }], add: [] });
+    expect(await items(adapter, a)).toEqual(["x def two", "  def three", "  extra"]);
+    expect((await git(["rev-list", "--count", "HEAD"])).trim()).toBe(commits);
+
+    await adapter.editDefinitionOfDone(a, {
+      remove: [{ number: 1, text: "def two" }, { number: 2, text: "def three" }, { number: 3, text: "extra" }],
+      add: [],
+    });
+    expect(await items(adapter, a)).toEqual([]);
+    expect(await items(adapter, b)).toEqual(bBefore);
+    expect(await readFile(join(dodRepo, "backlog", "config.yml"), "utf8")).toBe(configBefore);
+    expect(await git(["status", "--porcelain"])).toBe("");
+  }, 120_000);
+
+  it("holds the write while the checkout is off base and applies it after the checkout returns", async () => {
+    const queue = new InMemoryWriteQueue();
+    const adapter = newAdapter({ projectPath: dodRepo, queue });
+    const id = await create("Held DoD");
+    await git(["add", "-A"]);
+    await git(["commit", "-q", "-m", "held task"]);
+    await git(["checkout", "-q", "-b", "feature/dod"]);
+    try {
+      expect(await adapter.editDefinitionOfDone(id, { remove: [], add: ["held item"] })).toMatchObject({ status: "held" });
+    } finally {
+      await git(["checkout", "-q", BASE]);
+    }
+    expect(await adapter.flushHeld()).toEqual({ flushed: 1, remaining: 0 });
+    expect(await items(adapter, id)).toContain("  held item");
+    expect((await git(["log", "-1", "--format=%s"])).trim()).toBe(`${DOD_COMMIT_SUBJECT} ${id}`);
+  }, 60_000);
 });

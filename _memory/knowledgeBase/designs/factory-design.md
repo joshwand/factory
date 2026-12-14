@@ -326,7 +326,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   changes nothing that changed meanwhile and finishes the commit. A failed write of the criteria or of the plan text, and a criteria write held because the main checkout is off its base
   branch, blocks the run at claim (the operator asked for this in review), since implement, verify and review need both; resuming the run writes them again. A held edit whose
   task cannot be read is dropped on replay, as for the plan text. A criterion is matched by number and text, so with two
-  criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step.
+  criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step; the adapter can edit them since TASK-122.8 (`editDefinitionOfDone`, remove and add only, see run-statements.md).
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
