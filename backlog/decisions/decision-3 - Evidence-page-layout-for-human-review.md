@@ -1,5 +1,5 @@
 ---
-updated_date: '2026-12-09T05:10:50Z'
+updated_date: '2026-12-14T02:04:53Z'
 id: decision-3
 title: Evidence page layout for human review
 date: '2026-12-09T04:49:24Z'
@@ -14,14 +14,7 @@ The evidence page (evidence.md, rendered on the task page) is about 15 KB for a 
 ## Decision
 
 <!-- SECTION:DECISION:BEGIN -->
-- The page follows _memory/knowledgeBase/designs/evidence-presentation.md: a scorecard (correctness, completeness, verification, compliance, count of agent decisions) with red/yellow/green dots; problems grouped as wrong or missing, incomplete, unobserved or weakly checked, each as expected/actual/comments/proposed fix; a check-after-merge list; decisions the agent made, for the operator to overrule; a walkthrough of user scenarios; a coverage table; narrative and costs collapsed.
-- Severity dots are the one place emoji are used.
-- The verification plan lists the user scenarios and names the expected proof method per requirement; the operator approves both with the plan. A result shown by the planned method or a stronger one is green.
-- A requirement that can only be checked after merge is a yellow unobserved problem and a check-after-merge line, which becomes a follow-up task on Approve (user, 2026-12-09).
-- How each scenario is captured (screenshot, recording, terminal) belongs to the repo's verification guidance.
-- A repo that gives verify no documented way to drive the real app (a verification skill, or instructions in CLAUDE.md or AGENTS.md) cannot produce a walkthrough, so verify blocks the run (user, 2026-12-09).
-- The page is read-only for now; per-item replies come later, batched like a pull request review.
-- Design assumption: the operator approves 90% or more of runs as-is; an auto-merge score with a user threshold comes later. The first run produced in this format tests the happy path.
+The evidence page is laid out for human review as a scorecard, problems, check-after-merge items, agent decisions, a walkthrough and coverage (user, 2026-12-09). The design is _memory/knowledgeBase/designs/evidence-presentation.md, amended by _memory/knowledgeBase/designs/run-statements.md. This record is dated history. Where it differs from the design, the design is current.
 <!-- SECTION:DECISION:END -->
 
 ## Consequences

@@ -53,6 +53,14 @@ architecture and workflow. Backlog is the execution and status source of truth.
   (default 1); built in TASK-23 (user, 2026-12-05). Until then factoryd runs one run at a
   time across all projects.
 
+**Assumption: human design work comes first** (user, 2026-12-13). Factory work is
+preceded and supplemented by human design work. The user writes the requirements and
+designs, mostly in interactive AI sessions in the target repo. Maintainability and
+architecture are concerns of the person maintaining the repo, and they are recorded in
+the repo's own knowledge and design documents. Factory checks a change against those
+requirements and the repo's standing rules. It does not judge maintainability on its
+own terms.
+
 **Hard constraints:**
 
 - Never write anything Claude Code owns under `~/.claude` or `~/.claude.json`.
