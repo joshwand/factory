@@ -3,15 +3,14 @@ id: TASK-122.3
 title: >-
   Later rounds' prompts should list the run's open problems and choices by id,
   plus the operator's statements
-status: Up Next
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-14T01:14:34Z'
-updated_date: '2026-12-14T07:30:37Z'
+updated_date: '2026-12-14T18:51:10Z'
 labels:
   - engine
   - evidence
-  - factory:claimed
 dependencies:
   - TASK-122.2
 documentation:
@@ -28,23 +27,23 @@ Each round starts from prose. In run 72 the operator's round 3 send-back replace
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An operator send-back comment is stored as a statement authored by the operator
-- [ ] #2 From round 2, the verify, review and fix prompts list the run's open problems and choices with their ids, and the operator's statements
-- [ ] #3 The review returns a verdict by id for each open problem or choice from an earlier round: confirmed, partly addressed or not addressed; factory stores them as verdict rows and rejects a verdict that names an id it did not give out
-- [ ] #4 A confirmed problem or choice is closed and is not listed in later prompts; a later not-addressed verdict on a closed one reopens it (checked on stored rows, since the review can only name ids listed in its prompt)
-- [ ] #5 An open problem or choice appears once on the evidence page in every later round, with the round it was raised in, and the review prompt tells the reviewer not to restate it
-- [ ] #6 A fix round the operator starts gives the fix agent the open problems addressed to fix as well as the operator's comment
-- [ ] #7 The previous round's review markdown is no longer pasted into the review prompt
-- [ ] #8 Approve closes the problems and choices still open and records that the operator approved with them open
-- [ ] #9 Tests cover carry-over, closing, reopening and an operator send-back with an open review problem; a live run in a scratch factoryd shows the same
-- [ ] #10 A problem that factory or verify writes itself each round (derived problems, check-after-merge problems) is not written again while it still applies, and gets a factory confirmed verdict when a later round no longer produces it
+- [x] #1 An operator send-back comment is stored as a statement authored by the operator
+- [x] #2 From round 2, the verify, review and fix prompts list the run's open problems and choices with their ids, and the operator's statements
+- [x] #3 The review returns a verdict by id for each open problem or choice from an earlier round: confirmed, partly addressed or not addressed; factory stores them as verdict rows and rejects a verdict that names an id it did not give out
+- [x] #4 A confirmed problem or choice is closed and is not listed in later prompts; a later not-addressed verdict on a closed one reopens it (checked on stored rows, since the review can only name ids listed in its prompt)
+- [x] #5 An open problem or choice appears once on the evidence page in every later round, with the round it was raised in, and the review prompt tells the reviewer not to restate it
+- [x] #6 A fix round the operator starts gives the fix agent the open problems addressed to fix as well as the operator's comment
+- [x] #7 The previous round's review markdown is no longer pasted into the review prompt
+- [x] #8 Approve closes the problems and choices still open and records that the operator approved with them open
+- [x] #9 Tests cover carry-over, closing, reopening and an operator send-back with an open review problem; a live run in a scratch factoryd shows the same
+- [x] #10 A problem that factory or verify writes itself each round (derived problems, check-after-merge problems) is not written again while it still applies, and gets a factory confirmed verdict when a later round no longer produces it
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -164,6 +163,115 @@ DoD 3. (narrow tests, then full run) test: the vitest output for the files named
 <!-- factory:end run 84 plan -->
 <!-- SECTION:PLAN:END -->
 
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Session 3b39c625-fb26-430a-a33d-451feaa04922:
+Changed: From round 2, the verify, review and fix prompts list the run's open problems and choices by id, plus the operator's statements.
+- Operator statement: a send-back to a run waiting for review is stored as a `note` row authored `operator`, in the new round with no step. A plan send-back is unchanged.
+- New `engine/threads.ts`: `openThreads`, `operatorStatements`, `threadsPromptSection` and `problemIdentity`. A thread is closed by `confirmed` (review, verify or factory) or `approved while open` (operator); the latest verdict wins, so a later `not addressed` reopens it.
+- Review: the report gets `threadVerdicts` (id, status, note), defaulting to `[]`. The review prompt lists the open threads and the operator's statements and says not to restate them. The previous-review section and `RunEngine.previousReview` are removed.
+- Review verdict storage: `reviewVerdictRows` stores a verdict row per id. An id factory did not list is logged and dropped, and the valid ones are kept. I made this a separate function instead of changing `reviewRows`, so the existing `reviewRows` tests did not need rewriting.
+- Verify and fix prompts: verify gets the same section and is told not to restate it. The fix prompt splits "Open problems to fix" from "Also open". For a send-back it leaves out the current round's operator statement, because that text is already under the comment heading.
+- Own problems: `reconcileOwnProblems` is used in the verify and evidence steps. A new problem with the same identity as an open earlier one (title plus the requirements, check or task item in its data) is not written again. An earlier one the round no longer produces gets a factory `confirmed` verdict.
+- Evidence page: open earlier problems and choices are appended once each, count in the scorecard and Agent decisions, and show "(raised in round N)" after the id.
+- Approve: writes an operator `approved while open` verdict for each open thread, in the same transaction as the `approve` decision.
+- Docs: `systemArchitecture.md` and `repoStructure.md` updated. `run-statements.md` marks build step 2 built and records the decisions and rejected alternatives. The design records that choices are closed by review verdicts too (so criteria 3, 4 and 5 now cover problems and choices) and that reopening in production waits for the statements file of TASK-122.15. I did not edit `factory-design.md`; the deviations are recorded in `run-statements.md`.
+- Existing tests that asserted the "Previous review" text were changed to assert it is absent.
+- Committed as 2c0d4dc on the task branch.
+Verified: - `pnpm -r typecheck` exits 0 (the first run failed on three fixtures missing `threadVerdicts`; I fixed those and reran).
+- The narrow vitest files all pass, including `threads`, `review`, `prompt`, `fix`, `statements`, `effective-status` and `evidence-from-rows`, which keeps the run 37 fixture comparison. I did not need to edit that fixture, because no earlier thread is open in it.
+- `pnpm -r test` exits 0:
+  - web: 398 passed
+  - core: 1216 passed, 3 skipped
+  - daemon: 271 passed
+- New engine tests (fake runner) cover:
+  - a round 1 review problem and choice;
+  - the send-back storing an operator note;
+  - the round 2 fix prompt listing the problem by id with the comment shown once (the run 72 round 3 case);
+  - the round 2 verify and review prompts listing the problem, the choice and the operator note, with no previous-review text;
+  - verdict rows stored by id, with an unlisted id logged and dropped;
+  - the round 2 page showing the problem once with "raised in round 1";
+  - the round 3 prompts omitting the confirmed choice and still listing the problem;
+  - factory's own problem not written twice, then closed by a factory `confirmed` verdict;
+  - Approve writing `approved while open` rows and leaving nothing open;
+  - a plan send-back writing no operator statement.
+- Unit tests cover `openThreads` (carry-over, closing, partly or not addressed, reopening, choices), the prompt text and its cap, empty cases and `reconcileOwnProblems`.
+- I did not run the live scratch factoryd check. The task says to leave live demonstrations to the verify step.
+Left: - The live scratch-factoryd check from the verification plan: a send-back with an open review problem, the stored rows, the transcripts, the round 2 `evidence.md`, and Approve. I did not run it. It costs about $0.6 to $0.9.
+- A review cannot reopen a closed thread in a real run until the statements file of TASK-122.15 exists. In this task reopening is a rule of `openThreads`, checked on stored rows.
+- A duplicate the reviewer raises again in a later round shows as its own row; the page does not match problems by wording.
+Evidence: typecheck.log: `pnpm -r typecheck` across web, core and daemon, exit code 0.
+narrow-tests.log: vitest over threads, review, prompt, fix, statements, effective-status, evidence-from-rows, evidence-page and evidence-page-render, exit code 0.
+full-test.log: `pnpm -r test` for web, core and daemon, exit code 0. Summary lines: web 398 passed, core 1216 passed | 3 skipped, daemon 271 passed.
+
+Review of run 84 by opus: blocks merging
+The engine and unit work for open problems and choices, operator send-back notes, verdicts by id, reopening, the page carry-over and Approve is in place and tested with the fake runner. It should not merge yet because the live check that acceptance criterion 9 asks for never got past the review step, and Haiku's structured-output failure in that step has not been ruled out as a regression from the new `threadVerdicts` field. Smaller gaps: factory-design.md still describes the old "previous review" behaviour, a missing verdict on a listed id is not detected, and verify's own problems have no reconcile test.
+
+Fix round 2 (review), session 3b39c625-fb26-430a-a33d-451feaa04922:
+Changed: - The review is no longer asked about problems factory or verify write themselves. `threadsFor` gained an audience: the review prompt and the set of ids factory gives out leave out factory-authored and verify-authored problems. A reviewer `confirmed` can therefore no longer close one of those and bring back the duplicate row. Verify and fix prompts still list them, and the review still sees the choices and its own earlier problems.
+- Factory now logs the listed ids the review gave no verdict for ("gave no verdict for ..., so they stay open").
+- An automatic (review-sourced) fix round no longer lists the previous review's own problems as open threads, because the review markdown it acts on already holds them. Factory and verify problems and older threads are still listed.
+- `factory-design.md` is updated in both places: the review bullet (verdicts by id, no previous review pasted) and the fix bullet (open threads and operator statements, with a pointer to `run-statements.md` build step 2).
+- Three new engine tests:
+  - the review audience and the unanswered-id log;
+  - verify's check-after-merge problem written once across rounds 1 and 2 and closed by a factory `confirmed` verdict in round 3;
+  - the automatic fix round prompt listing the previous review's problem once.
+- `reconcileOwnProblems` already had unit tests from round 1.
+- Committed as a second commit on the task branch.
+Verified: - `pnpm -r typecheck` exits 0.
+- `pnpm -r test` exits 0, summary lines:
+  - web: Test Files 32 passed (32), Tests 398 passed (398)
+  - core: Test Files 50 passed | 1 skipped (51), Tests 1219 passed | 3 skipped (1222)
+  - daemon: Test Files 27 passed (27), Tests 271 passed (271)
+- I did not run any live scratch-factoryd check.
+Left: - I did not change the red finding about the live run. The Haiku review step that split `problems`, `decisions` and `threadVerdicts` across separate StructuredOutput calls is unresolved:
+  - I did not run a base-commit review to see whether the split also happens without `threadVerdicts`. That check needs a live agent run, which the task leaves to the verify step.
+  - I did not change the schema or prompt in response, because I have no evidence the new field causes the split. `threadVerdicts` has a default of `[]` and is only requested when the prompt lists threads.
+  - The verify step still has to complete a live run, on the project's usual review model if Haiku cannot finish, and compare against the base commit if the split recurs.
+- The review's other plan gap, Approve followed by a merge refusal and a send-back, is untested. The design records that those threads stay closed.
+Evidence: round-2/typecheck.log: `pnpm -r typecheck` across web, core and daemon, exit code 0. The path is as the tool saved it.
+round-2/round-2/full-test.log: `pnpm -r test` for web, core and daemon after the round 2 changes, exit code 0. Core ran 1219 tests (3 skipped), web 398, daemon 271. The tool nested the file one level deeper than the name I gave it.
+
+Review of run 84 by opus: blocks merging
+The round 1 code findings are fixed: factory-design.md is updated, unanswered ids are logged and tested, reconcileOwnProblems has unit and engine tests for verify's check-after-merge path, the reviewer is no longer asked about factory and verify problems, and automatic fix rounds no longer list the review's problems twice. The live half of AC 9 is still only partly observed. The scratch run never reached an operator send-back, a round 2 evidence page or Approve, so the review stays blocking until the operator accepts that gap or a second live run is approved.
+
+Fix round 3 (review), session 3b39c625-fb26-430a-a33d-451feaa04922:
+Changed: Nothing changed this round. The operator chose option (a), one more scratch run with `review.maxFixRounds` 0, so there was no code to change. The branch is as it was after round 3: the review instruction now covers partly addressed problems, and everything is committed.
+Verified: I ran nothing new. The last checks, from round 3, were `pnpm -r typecheck` and `pnpm -r test`, both exit 0 (web 398 passed, core 1219 passed | 3 skipped, daemon 271 passed). That log is saved in the round 3 evidence folder.
+Left: The live run the operator approved is still to do, and it belongs to the verify step, not to coding. It needs one scratch factoryd run with `review.maxFixRounds` 0, so round 1 goes straight to awaiting-human. It should show:
+- the web send-back, with the operator `note` row (author `operator`, round 2);
+- the round 2 fix, verify and review prompts listing the problem id and the comment;
+- the verdict rows;
+- the round 2 `evidence.md` with the problem once and "(raised in round 1)";
+- Approve writing the `approved while open` rows, and the merge.
+
+The estimated cost is about $0.6 to $0.9. If Haiku still cannot finish the review, use the project's usual review model. A follow-up task for "a fix question blocks after resume" was proposed and the operator did not ask for it.
+Evidence: No new files this round. The latest check output is round-3/typecheck-and-full-test.log (`pnpm -r typecheck && pnpm -r test`, exit code 0).
+
+Review of run 84 by opus: nothing blocks merging
+The one blocking finding from the last review, the missing live check for acceptance criterion 9, is now addressed. A scratch run showed the operator send-back row, the round 2 prompts with the problem id and the comment, the problem shown once with its round on the page, and Approve writing "approved while open" rows before the merge. What remains is minor: the review prompt shows operator notes with ids the reviewer then answers and factory drops, the earlier fix-question-after-resume issue still has no follow-up, and the live check went past the plan's one-run limit.
+
+Evidence for run 84: 17 pass, 0 fail
+The review found nothing that blocks merging after 2 automatic fix rounds.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-122.3?run=84
+
+Fix round 4 (human comment), session 3b39c625-fb26-430a-a33d-451feaa04922:
+Changed: - Operator statements in prompts no longer carry an id. They show as "- Round N:" followed by the text, so the reviewer has no id to answer. This applies to the fix, verify and review prompts, since they share one section.
+- `THREADS_REVIEW_INSTRUCTION` now says the operator's statements are context only, with no id, and get no `threadVerdicts` entry.
+- `threads.test.ts` checks that the operator note's ref is absent from the section. Committed.
+Verified: `pnpm -r typecheck && pnpm -r test` exits 0 (saved log below). The reviewer-side effect, that the reviewer stops answering the operator note, was not checked live.
+Left: The second point is not done: reproducing "a fix question asked before a block cannot be answered after `factory resume`" on base 8aab36a, and opening a follow-up Backlog task. The reproduction needs a live scratch run on the base commit. The follow-up task needs a `backlog` write, which factory forbids me here. Please create the follow-up task. The diff does not touch questions or resume, so the bug is probably older than this change, but that is unproven.
+Evidence: round-4/typecheck-and-full-test.log: `pnpm -r typecheck && pnpm -r test` for web, core and daemon after this round's change, exit code 0.
+
+Review of run 84 by opus: nothing blocks merging
+Nothing blocks the merge. The round 3 yellow problem is fixed: operator statements now appear in the review prompt without ids, and the prompt tells the reviewer not to answer them. Still open and not blocking: the live checks across rounds went past the plan's one run and $2 without a recorded operator approval, the follow-up task for answering a fix question after a resume was never filed, and this round's own live run did not exercise the open-problem path.
+
+Evidence for run 84: 16 pass, 0 fail
+The review found nothing that blocks merging after 2 automatic fix rounds.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-122.3?run=84
+<!-- SECTION:NOTES:END -->
+
 ## Comments
 
 <!-- COMMENTS:BEGIN -->
@@ -194,4 +302,249 @@ acceptance criteria proposed to amend:
 - 5. An open problem appears once on the evidence page in every later round, with the round it was raised in, and the review prompt tells the reviewer not to restate it -> An open problem or choice appears once on the evidence page in every later round, with the round it was raised in, and the review prompt tells the reviewer not to restate it
 
 ---
+
+author: factory
+created: 2026-12-14T07:30:37Z
+
+---
+
+executor: factory 1522961-dirty
+run: 84
+starting: implement
+
+---
+
+author: factory
+created: 2026-12-14T08:40:05Z
+
+---
+
+executor: factory
+run: 84
+blocked: verify
+reason: factory wall-clock limit reached
+
+---
+
+author: factory
+created: 2026-12-14T15:19:19Z
+
+---
+
+executor: factory
+run: 84
+resumed by: web
+from step: verify
+
+---
+
+author: factory
+created: 2026-12-14T15:28:12Z
+
+---
+
+executor: factory
+run: 84
+question: TASK-122.3 code is done and committed. The one open blocker is the live half of AC 9: the operator send-back row, the round 2 evidence.md with "raised in round 1", and the Approve "approved while open" rows plus merge have only been seen in fake-runner engine tests. The approved plan allows one scratch run, and the second live run got only as far as round 2 verdict rows s33 and s34 before blocking on an unanswerable fix question. Round 3 changes: the review instruction now says `blocking` stays true for partly addressed problems too. `pnpm -r typecheck` and `pnpm -r test` pass. Summary lines: web Test Files 32 passed (32), Tests 398 passed (398); core Test Files 50 passed | 1 skipped (51), Tests 1219 passed | 3 skipped (1222); daemon Test Files 27 passed (27), Tests 271 passed (271).
+
+Which do you want?
+(a) Recommended: approve one more scratch run (about $0.6 to $0.9) with review.maxFixRounds 0, so round 1 goes straight to awaiting-human. The verify step would then do the web send-back and Approve and capture the rows, the prompts, the evidence.md and the merge.
+(b) Accept the engine tests (threads, send-back, Approve, page) as sufficient for those parts and close AC 9 on that basis.
+
+Separately, the "fix question blocks after resume" problem is probably older than this diff, since the diff does not touch questions or resume. I propose a follow-up task to reproduce it on the base commit, and I made no change for it here. Say if you want that task.
+
+---
+
+author: factory
+created: 2026-12-14T15:29:38Z
+
+---
+
+executor: factory
+run: 84
+reply: a
+
+---
+
+author: factory
+created: 2026-12-14T15:29:48Z
+
+---
+
+executor: factory
+run: 84
+blocked: verify
+reason: run budget of $14 is spent
+
+---
+
+author: factory
+created: 2026-12-14T15:30:13Z
+
+---
+
+executor: factory
+run: 84
+resumed by: web
+from step: verify
+limits: +$10 budget
+
+---
+
+author: factory
+created: 2026-12-14T15:51:27Z
+
+---
+
+executor: factory
+run: 84
+blocked: verify
+reason: the verify session did not return a valid report ([
+  {
+    "code": "custom",
+    "path": [
+      "criteria",
+      3
+    ],
+    "message": "a qualified pass must say what limits it in `qualifier`"
+  }
+])
+
+---
+
+author: factory
+created: 2026-12-14T15:55:22Z
+
+---
+
+executor: factory
+run: 84
+resumed by: web
+from step: verify
+
+---
+
+author: factory
+created: 2026-12-14T18:05:49Z
+
+---
+
+executor: factory
+run: 84
+sent back by: web
+fix round: 4
+comment: The review prompt gives operator notes an id, so the reviewer answers them and factory drops those verdicts · AC 3 (verdict by id; unknown id rejected), AC 2 (prompts list open problems, choices and operator statements)
+
+Expected: The reviewer answers only the problems and choices factory listed, and is not prompted to answer operator statements.
+Actual: In the live run the reviewer twice gave a verdict on s24, the operator's send-back note. The engine logged "answered s24, which factory did not list" and dropped it. THREADS_REVIEW_INSTRUCTION says "Use an id only from the list above", but the operator section under it also shows ids in backticks.
+Comments: Verify noted this itself. Dropping the verdict is the right behaviour, so nothing breaks, but each round wastes a verdict and adds log noise. Verify reported pass for AC 2, AC 3; review found a problem here.
+Proposed fix: In THREADS_REVIEW_INSTRUCTION, say that the operator's statements are context and get no threadVerdicts entry. 
+
+ A fix question asked before a block still cannot be answered after factory resume, and no follow-up task exists · AC 9 (live run)
+
+Expected: Either a reproduction on the base commit and a follow-up task, or evidence that this diff does not cause it.
+Actual: Neither the verify report nor the diff mentions it. This round's live run did not hit it, but the earlier run did.
+Comments: This was problem 2 of the previous review. The diff does not touch questions or resume, so it is probably an older bug.
+Proposed fix: Reproduce it on base 8aab36a and open a follow-up Backlog task.
+
+---
+
+author: factory
+created: 2026-12-14T18:51:09Z
+
+---
+
+executor: factory
+run: 84
+merged: a342d4b33df2dea8a5c47cd08e1fa4d822c1fca7
+branch: feature/TASK-122
+merge-time tests: not run
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 84 (branch factory/TASK-122.3-r1) into feature/TASK-122 as commit a342d4b33df2dea8a5c47cd08e1fa4d822c1fca7.
+
+Round 1:
+Changed: From round 2, the verify, review and fix prompts list the run's open problems and choices by id, plus the operator's statements.
+- Operator statement: a send-back to a run waiting for review is stored as a `note` row authored `operator`, in the new round with no step. A plan send-back is unchanged.
+- New `engine/threads.ts`: `openThreads`, `operatorStatements`, `threadsPromptSection` and `problemIdentity`. A thread is closed by `confirmed` (review, verify or factory) or `approved while open` (operator); the latest verdict wins, so a later `not addressed` reopens it.
+- Review: the report gets `threadVerdicts` (id, status, note), defaulting to `[]`. The review prompt lists the open threads and the operator's statements and says not to restate them. The previous-review section and `RunEngine.previousReview` are removed.
+- Review verdict storage: `reviewVerdictRows` stores a verdict row per id. An id factory did not list is logged and dropped, and the valid ones are kept. I made this a separate function instead of changing `reviewRows`, so the existing `reviewRows` tests did not need rewriting.
+- Verify and fix prompts: verify gets the same section and is told not to restate it. The fix prompt splits "Open problems to fix" from "Also open". For a send-back it leaves out the current round's operator statement, because that text is already under the comment heading.
+- Own problems: `reconcileOwnProblems` is used in the verify and evidence steps. A new problem with the same identity as an open earlier one (title plus the requirements, check or task item in its data) is not written again. An earlier one the round no longer produces gets a factory `confirmed` verdict.
+- Evidence page: open earlier problems and choices are appended once each, count in the scorecard and Agent decisions, and show "(raised in round N)" after the id.
+- Approve: writes an operator `approved while open` verdict for each open thread, in the same transaction as the `approve` decision.
+- Docs: `systemArchitecture.md` and `repoStructure.md` updated. `run-statements.md` marks build step 2 built and records the decisions and rejected alternatives. The design records that choices are closed by review verdicts too (so criteria 3, 4 and 5 now cover problems and choices) and that reopening in production waits for the statements file of TASK-122.15. I did not edit `factory-design.md`; the deviations are recorded in `run-statements.md`.
+- Existing tests that asserted the "Previous review" text were changed to assert it is absent.
+- Committed as 2c0d4dc on the task branch.
+Verified: - `pnpm -r typecheck` exits 0 (the first run failed on three fixtures missing `threadVerdicts`; I fixed those and reran).
+- The narrow vitest files all pass, including `threads`, `review`, `prompt`, `fix`, `statements`, `effective-status` and `evidence-from-rows`, which keeps the run 37 fixture comparison. I did not need to edit that fixture, because no earlier thread is open in it.
+- `pnpm -r test` exits 0:
+  - web: 398 passed
+  - core: 1216 passed, 3 skipped
+  - daemon: 271 passed
+- New engine tests (fake runner) cover:
+  - a round 1 review problem and choice;
+  - the send-back storing an operator note;
+  - the round 2 fix prompt listing the problem by id with the comment shown once (the run 72 round 3 case);
+  - the round 2 verify and review prompts listing the problem, the choice and the operator note, with no previous-review text;
+  - verdict rows stored by id, with an unlisted id logged and dropped;
+  - the round 2 page showing the problem once with "raised in round 1";
+  - the round 3 prompts omitting the confirmed choice and still listing the problem;
+  - factory's own problem not written twice, then closed by a factory `confirmed` verdict;
+  - Approve writing `approved while open` rows and leaving nothing open;
+  - a plan send-back writing no operator statement.
+- Unit tests cover `openThreads` (carry-over, closing, partly or not addressed, reopening, choices), the prompt text and its cap, empty cases and `reconcileOwnProblems`.
+- I did not run the live scratch factoryd check. The task says to leave live demonstrations to the verify step.
+Left: - The live scratch-factoryd check from the verification plan: a send-back with an open review problem, the stored rows, the transcripts, the round 2 `evidence.md`, and Approve. I did not run it. It costs about $0.6 to $0.9.
+- A review cannot reopen a closed thread in a real run until the statements file of TASK-122.15 exists. In this task reopening is a rule of `openThreads`, checked on stored rows.
+- A duplicate the reviewer raises again in a later round shows as its own row; the page does not match problems by wording.
+
+Round 2:
+Changed: - The review is no longer asked about problems factory or verify write themselves. `threadsFor` gained an audience: the review prompt and the set of ids factory gives out leave out factory-authored and verify-authored problems. A reviewer `confirmed` can therefore no longer close one of those and bring back the duplicate row. Verify and fix prompts still list them, and the review still sees the choices and its own earlier problems.
+- Factory now logs the listed ids the review gave no verdict for ("gave no verdict for ..., so they stay open").
+- An automatic (review-sourced) fix round no longer lists the previous review's own problems as open threads, because the review markdown it acts on already holds them. Factory and verify problems and older threads are still listed.
+- `factory-design.md` is updated in both places: the review bullet (verdicts by id, no previous review pasted) and the fix bullet (open threads and operator statements, with a pointer to `run-statements.md` build step 2).
+- Three new engine tests:
+  - the review audience and the unanswered-id log;
+  - verify's check-after-merge problem written once across rounds 1 and 2 and closed by a factory `confirmed` verdict in round 3;
+  - the automatic fix round prompt listing the previous review's problem once.
+- `reconcileOwnProblems` already had unit tests from round 1.
+- Committed as a second commit on the task branch.
+Verified: - `pnpm -r typecheck` exits 0.
+- `pnpm -r test` exits 0, summary lines:
+  - web: Test Files 32 passed (32), Tests 398 passed (398)
+  - core: Test Files 50 passed | 1 skipped (51), Tests 1219 passed | 3 skipped (1222)
+  - daemon: Test Files 27 passed (27), Tests 271 passed (271)
+- I did not run any live scratch-factoryd check.
+Left: - I did not change the red finding about the live run. The Haiku review step that split `problems`, `decisions` and `threadVerdicts` across separate StructuredOutput calls is unresolved:
+  - I did not run a base-commit review to see whether the split also happens without `threadVerdicts`. That check needs a live agent run, which the task leaves to the verify step.
+  - I did not change the schema or prompt in response, because I have no evidence the new field causes the split. `threadVerdicts` has a default of `[]` and is only requested when the prompt lists threads.
+  - The verify step still has to complete a live run, on the project's usual review model if Haiku cannot finish, and compare against the base commit if the split recurs.
+- The review's other plan gap, Approve followed by a merge refusal and a send-back, is untested. The design records that those threads stay closed.
+
+Round 3:
+Changed: Nothing changed this round. The operator chose option (a), one more scratch run with `review.maxFixRounds` 0, so there was no code to change. The branch is as it was after round 3: the review instruction now covers partly addressed problems, and everything is committed.
+Verified: I ran nothing new. The last checks, from round 3, were `pnpm -r typecheck` and `pnpm -r test`, both exit 0 (web 398 passed, core 1219 passed | 3 skipped, daemon 271 passed). That log is saved in the round 3 evidence folder.
+Left: The live run the operator approved is still to do, and it belongs to the verify step, not to coding. It needs one scratch factoryd run with `review.maxFixRounds` 0, so round 1 goes straight to awaiting-human. It should show:
+- the web send-back, with the operator `note` row (author `operator`, round 2);
+- the round 2 fix, verify and review prompts listing the problem id and the comment;
+- the verdict rows;
+- the round 2 `evidence.md` with the problem once and "(raised in round 1)";
+- Approve writing the `approved while open` rows, and the merge.
+
+The estimated cost is about $0.6 to $0.9. If Haiku still cannot finish the review, use the project's usual review model. A follow-up task for "a fix question blocks after resume" was proposed and the operator did not ask for it.
+
+Round 4:
+Changed: - Operator statements in prompts no longer carry an id. They show as "- Round N:" followed by the text, so the reviewer has no id to answer. This applies to the fix, verify and review prompts, since they share one section.
+- `THREADS_REVIEW_INSTRUCTION` now says the operator's statements are context only, with no id, and get no `threadVerdicts` entry.
+- `threads.test.ts` checks that the operator note's ref is absent from the section. Committed.
+Verified: `pnpm -r typecheck && pnpm -r test` exits 0 (saved log below). The reviewer-side effect, that the reviewer stops answering the operator note, was not checked live.
+Left: The second point is not done: reproducing "a fix question asked before a block cannot be answered after `factory resume`" on base 8aab36a, and opening a follow-up Backlog task. The reproduction needs a live scratch run on the base commit. The follow-up task needs a `backlog` write, which factory forbids me here. Please create the follow-up task. The diff does not touch questions or resume, so the bug is probably older than this change, but that is unproven.
+
+Review: nothing blocked merging. Nothing blocks the merge. The round 3 yellow problem is fixed: operator statements now appear in the review prompt without ids, and the prompt tells the reviewer not to answer them. Still open and not blocking: the live checks across rounds went past the plan's one run and $2 without a recorded operator approval, the follow-up task for answering a fix question after a resume was never filed, and this round's own live run did not exercise the open-problem path.
+<!-- SECTION:FINAL_SUMMARY:END -->
