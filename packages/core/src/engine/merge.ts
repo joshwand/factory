@@ -2,16 +2,19 @@ import { mkdir, readdir } from "node:fs/promises";
 import path from "node:path";
 import type { MergeCheckResult } from "../git/worktrees.js";
 import { buildChildEnv } from "../runner/env.js";
-import type { EvidenceResult } from "../store/index.js";
+import type { EvidenceResult, Statement } from "../store/index.js";
 import {
   MERGE_DETAIL,
   MERGE_EVIDENCE_DIR,
+  STATEMENT_KIND,
+  VERDICT_STATUS,
   MERGE_LOG_ATTEMPT_PATTERN,
   mergeSetupLogName,
   mergeTestLogName,
   type MergeRefusalReason,
 } from "./constants.js";
 import { BlockRun, CommandAborted, evidenceOutputDir, prepareWorktree, runSetupCommand } from "./prepare.js";
+import { effectiveStatuses } from "./effective-status.js";
 import { taskItems } from "./task-items.js";
 import type { TaskDetail } from "../backlog/index.js";
 
@@ -193,5 +196,28 @@ export function passedItemNumbers(
           current.some((item) => item.kind === kind && item.number === r.number && item.text === r.text),
       )
       .map((r) => r.number!);
+  return { ac: pick("ac"), dod: pick("dod") };
+}
+
+/**
+ * The numbers of the criteria and DoD items to tick, read from the run's statements: an item is ticked when
+ * its should's effective status in `round` is exactly a pass (a qualified pass is met but never ticked) and
+ * the task still has an item with that kind and number and the same text as the should.
+ */
+export function passedItemNumbersFromStatements(
+  statements: readonly Statement[],
+  task: Pick<TaskDetail, "acceptanceCriteria" | "definitionOfDone">,
+  round: number,
+): { ac: number[]; dod: number[] } {
+  const current = taskItems(task);
+  const shoulds = new Map(statements.filter((s) => s.kind === STATEMENT_KIND.should).map((s) => [s.ref, s]));
+  const passed = effectiveStatuses(statements, round).filter((e) => e.status === VERDICT_STATUS.pass);
+  const pick = (kind: "ac" | "dod"): number[] =>
+    passed.flatMap((e) => {
+      const should = shoulds.get(e.should)!;
+      const data = should.data as { source?: string; number?: number } | null;
+      if (data?.source !== kind || data.number === undefined) return [];
+      return current.some((item) => item.kind === kind && item.number === data.number && item.text === should.title) ? [data.number] : [];
+    });
   return { ac: pick("ac"), dod: pick("dod") };
 }

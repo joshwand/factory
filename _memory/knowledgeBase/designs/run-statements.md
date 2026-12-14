@@ -1,6 +1,6 @@
 # Run statements
 
-Status: agreed with the user on 2026-12-13; build step 1 is built except its page part (see Build decisions); the rest is not built. The work is TASK-122 and its
+Status: agreed with the user on 2026-12-13; build step 1 is built, including the page and Approve (TASK-122.1 and TASK-122.2, see Build decisions); the rest is not built. The work is TASK-122 and its
 subtasks, in the build order below. When built, it replaces the report formats in `factory-design.md` section 8.3 and feeds the page in
 `evidence-presentation.md`. The page layout of decision-3 stays, with one change: the Problems
 groups "Wrong or missing" and "Incomplete" become one group (see Scorecard).
@@ -259,7 +259,8 @@ and the page cite them, and the engine queries them (the open red problems addre
   path, which stays in the code. Nothing is backfilled.
 
 Size: the mapped runs had roughly 50 to 100 statements a round and averaged about two rounds, so
-100 to 200 statements and at most 150 KB a run. 1,000 runs is at most 200,000 rows and about
+100 to 200 statements and at most 150 KB a run. Factory's judged verdict on each task item and check adds
+10 to 30 rows a round (TASK-122.2), which is within that range. 1,000 runs is at most 200,000 rows and about
 150 MB, read one run at a time through an index on the run. Today's database is 3.8 MB for 80
 runs, next to 381 MB of evidence files. The text is stored twice while the raw step output is
 kept; the existing prune can drop the raw output of old runs if that matters.
@@ -363,7 +364,7 @@ These have no field. A field is added only if agents are seen to leave the conte
 
 Each step leaves the system working and can be verified with a live run.
 
-1. **The table, filled from today's reports (table and writers built; the page part not built).** Factory writes statement rows from the existing
+1. **The table, filled from today's reports (built).** Factory writes statement rows from the existing
    verify and review reports and its own checks, with `next` worked out from today's fields (a
    problem's group, `checkAfterMerge`). The page is rendered from the rows and shows ids. Agents
    and prompts do not change.
@@ -401,7 +402,12 @@ Decisions made while building the table, where the design left a gap.
 - **Check verdicts reply to nothing.** The free-text `checks` list has no id to match on, and matching by name would be the heuristic this design avoids. The test rerun and drive guidance verdicts reply to their factory should by key. A verdict for a criterion the task does not have is still written, with no reply.
 - **`next` precedence.** `later` when `checkAfterMerge` is set (it wins over the group), else `verify` for the group "unobserved or weakly checked", else `fix`. Factory-derived problems follow the same rule from their group.
 - **Walkthrough verdicts.** One per step: `data` holds scenario and step number, status `pass` with the frame as proof or `not reported` with no proof, caption in the body, no reply.
-- **Not built yet:** "the page is rendered from the rows and shows ids". The task for this step limits it to the table. The page, `evidence.md`, Approve (`passedItemNumbers`, which still reads `evidence_results`), the prompts and the agents' output are unchanged. A later subtask has to render the page from the rows.
+- **Page and Approve read the rows (TASK-122.2).** For a run that has should rows, `evidence.md` is rendered from the rows and shows ids, and Approve ticks from the effective status. The prompts and the agents' output are unchanged. A run with no should rows (it began before the table) keeps `evidence_results`, the report-based page and `passedItemNumbers`.
+- **Rows carry what the page needs in `data`.** Verify verdicts keep their item (`source`, `number`) or check name, the proof `method` and the `qualifier`; a walkthrough verdict keeps scenario, spec, step number, step text, caption and the not-observed text; review problems keep group, requirements, expected, actual, comments (a list), proposed fix and `checkAfterMerge`; factory problems keep the same plus `afterMerge`; choices keep requirement and context; a verify problem for a check-after-merge entry keeps which item or check. The page reads these fields. Rejected: parsing the labelled lines ("Expected: ...", "Requirements: ...") back out of `body`, which would make the page depend on the wording of every writer and lose requirements no should names.
+- **Factory writes a judged verdict per task item and per check.** Its status is the stored `pass` or `fail`, it replies to the item's should (a check has no should and replies to nothing), and `data` holds the artifacts the judge accepted (relative to the round's folder), the note, `proofRejected` (`no proof`, `empty log` or null) and the accepted diff hunks. The earlier "the proof was rejected" verdict is the fail case of this verdict. For a walkthrough frame that `checkWalkthrough` dropped, factory also writes a `not reported` verdict with the scenario, step and the Not observed text, and the page shows that text. This adds one factory row per item and check each round, 10 to 30 rows, which fits the size estimate under Storage.
+- **One effective status per should and round (`effective-status.ts`).** Verify's verdict on the should in the round; when verify's status is met (pass or qualified pass) and a verdict by factory or review in the same round replies to the should or to verify's verdict with a status that is not met, the status is `not met` and cites that verdict; no verify verdict gives `not reported`. Shoulds are written once, in the first round, and apply to every later round, so the function reads the run's rows of every round and filters verdicts by round. Approve ticks only an effective `pass` with the item's text unchanged, so a qualified pass is not ticked (an old run's stored result ticked it). A pass whose proof factory rejected is `not met` for Approve, while the coverage row still reads "pass, proof not accepted" as before.
+- **Ids on the page.** A problem line is the dot, the bold title, the ids as inline code, then the dot separator and the requirements, so the web layout's "dot then bold" test still matches. A problem factory folded into a review problem lists every id. A decision lists the ids of both writers when both stated it. The Requirement cell of a coverage row ends with the should's id; a check, which has no should, shows its judged verdict's id. The rows-versus-reports test strips the id tokens and compares the two pages for the run 37 fixture in rounds 1 and 2.
+- **Left as it was.** The collapsed narrative still shows the verify write-up and the review's markdown, which are step output and not statements (build step 7 removes them). The check-after-merge event that creates follow-up tasks is still computed from the report path. A verify problem for a check-after-merge entry and factory's problem for the same result are folded into one on the page, matched by the requirement label. A walkthrough scenario with no steps has no rows and so does not appear on a rows-based page. A frame path is shown as verify cited it, not as factory normalized it.
 
 ## Open points
 

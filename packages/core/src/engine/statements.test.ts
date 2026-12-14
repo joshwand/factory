@@ -93,8 +93,8 @@ describe("verifyRows for run 37", () => {
     };
     const steps = verifyRows(report, refs, AUTHOR).filter((r) => r.data && "scenario" in (r.data as object));
     expect(steps).toEqual([
-      expect.objectContaining({ kind: "verdict", status: "pass", replyTo: [], data: { scenario: "Scenario A", step: 1 }, proof: [expect.objectContaining({ method: "observed", artifacts: ["frames/a.png"] })], body: "the page" }),
-      expect.objectContaining({ kind: "verdict", status: "not reported", data: { scenario: "Scenario A", step: 2 }, proof: [], body: "the closed page" }),
+      expect.objectContaining({ kind: "verdict", status: "pass", replyTo: [], data: { scenario: "Scenario A", spec: "s", step: 1, text: "open it", caption: "the page" }, proof: [expect.objectContaining({ method: "observed", artifacts: ["frames/a.png"] })], body: "the page" }),
+      expect.objectContaining({ kind: "verdict", status: "not reported", data: { scenario: "Scenario A", spec: "s", step: 2, text: "close it", caption: "", notObserved: "the closed page" }, proof: [], body: "the closed page" }),
     ]);
   });
 
@@ -125,6 +125,13 @@ describe("reviewRows for run 37", () => {
     expect(nextFor("incomplete", undefined)).toBe("fix");
     const review: Pick<ReviewReport, "problems" | "decisions"> = { problems: [problem], decisions: [] };
     expect(reviewRows(review, refs, "review:m")[0]).toMatchObject({ next: "later", body: expect.stringContaining("Check after merge: check after release") });
+  });
+
+  it("keeps the fields of a problem and a choice as data", () => {
+    const problem = run37Review.problems[0]!;
+    expect(rows[0]!.data).toMatchObject({ group: problem.group, requirements: problem.requirements, expected: problem.expected, actual: problem.actual, proposedFix: problem.proposedFix });
+    const choice = rows.find((r) => r.kind === "choice")!;
+    expect(choice.data).toEqual({ requirement: run37Review.decisions[0]!.requirement, context: run37Review.decisions[0]!.context });
   });
 
   it("keeps a requirement no should names in the body", () => {
@@ -174,8 +181,35 @@ describe("factoryRows for run 37", () => {
   });
 
   it("writes a failing verdict on a should whose claimed pass had its proof rejected", () => {
-    const results = run37Results.map((r) => (r.kind === "ac" && r.number === 2 ? { ...r, result: "fail" as const, note: "no proof" } : r));
-    const verdict = factoryRows({ ...input, results }, refs).find((r) => r.kind === "verdict")!;
-    expect(verdict).toMatchObject({ status: "fail", replyTo: ["s2"], body: "no proof", author: "factory" });
+    const results = run37Results.map((r) => (r.kind === "ac" && r.number === 2 ? { ...r, result: "fail" as const, note: "no proof", proofRejected: "no proof" as const } : r));
+    const verdict = factoryRows({ ...input, results }, refs).find((r) => r.kind === "verdict" && r.title.startsWith("AC 2"))!;
+    expect(verdict).toMatchObject({
+      title: "AC 2: fail, the proof was rejected",
+      status: "fail",
+      replyTo: ["s2"],
+      body: "no proof",
+      author: "factory",
+      data: { source: "ac", number: 2, proofRejected: "no proof", note: "no proof" },
+    });
+  });
+
+  it("writes one judged verdict for each stored result, replying to the should of an item and to nothing for a check", () => {
+    const verdicts = rows.filter((r) => r.kind === "verdict");
+    expect(verdicts).toHaveLength(run37Results.length);
+    expect(verdicts[0]).toMatchObject({ title: "AC 1: pass", status: "pass", replyTo: ["s1"], data: { source: "ac", number: 1, proofRejected: null, hunksAccepted: [] } });
+    const check = verdicts.find((r) => r.data && "check" in (r.data as object))!;
+    expect(check).toMatchObject({ replyTo: [], data: { check: expect.any(String) } });
+  });
+
+  it("writes a not-reported verdict, with the reason, for a walkthrough frame it dropped", () => {
+    const report: VerifyReport = { ...run37Report, walkthrough: [{ scenario: "A", spec: "s", steps: [{ step: "open", frame: "x.png", caption: "c" }, { step: "close", notObserved: "n", caption: "" }] }] };
+    const walkthrough = [{ scenario: "A", spec: "s", steps: [{ notObserved: "c (the frame was dropped: the file does not exist)" }, { notObserved: "n" }] }];
+    const dropped = factoryRows({ ...input, report, walkthrough }, refs).filter((r) => r.data && "reason" in (r.data as object));
+    expect(dropped).toEqual([expect.objectContaining({ kind: "verdict", status: "not reported", replyTo: [], data: { scenario: "A", step: 1, reason: "c (the frame was dropped: the file does not exist)" } })]);
+  });
+
+  it("keeps a problem's group, requirements, expected, actual and fix as data", () => {
+    const row = rows.find((r) => r.title === "DoD 1 failed")!;
+    expect(row.data).toMatchObject({ group: "wrong or missing", requirements: [expect.stringContaining("DoD 1")], proposedFix: expect.any(String), comments: [] });
   });
 });

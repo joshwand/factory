@@ -2,6 +2,7 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import type { NewStatement, Statement, StatementAbout, StatementNext, StatementProof } from "../store/store.js";
 import {
   CLAIMS_MET,
+  type ProofRejected,
   FACTORY_SHOULD,
   PROOF_METHOD,
   STATEMENT_AUTHOR,
@@ -10,8 +11,8 @@ import {
   VERDICT_STATUS,
   VERIFY_STATUS,
 } from "./constants.js";
-import { deriveProblems, requirementKeys, type PageInput, type PageProblem } from "./evidence-page.js";
-import type { ReviewReport } from "./review.js";
+import { deriveProblems, requirementKeys, type PageInput, type PageProblem, type PageResult } from "./evidence-page.js";
+import type { ProblemGroup, ReviewReport } from "./review.js";
 import { taskItems, type ItemKind } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
 
@@ -21,6 +22,71 @@ const BODY_SEPARATOR = "\n\n";
 
 /** What a should row's `data` holds: a task item, or one of factory's own checks. */
 type ShouldData = { source: ItemKind; number: number } | { key: string };
+
+/** What a verify verdict on a task item keeps beyond its status: the item, how it was shown and the limit of a qualified pass. */
+export interface CriterionVerdictData {
+  source: ItemKind;
+  number: number;
+  method: string;
+  qualifier?: string;
+}
+/** What a verify verdict on a check keeps. */
+export interface CheckVerdictData {
+  check: string;
+  method: string;
+  qualifier?: string;
+}
+/** What the verify verdict on the test rerun keeps. */
+export interface TestRunVerdictData {
+  command: string;
+  exitCode: number;
+  failures: string[];
+}
+/** What a verify verdict on one walkthrough step keeps: where it sits, what the step was and what the frame showed or lacked. */
+export interface WalkthroughVerdictData {
+  scenario: string;
+  spec: string;
+  /** 1-based position of the step in its scenario. */
+  step: number;
+  text: string;
+  caption: string;
+  notObserved?: string;
+}
+/** What factory's verdict on a walkthrough frame it dropped keeps. */
+export interface DroppedFrameData {
+  scenario: string;
+  step: number;
+  /** The Not observed text the page shows. */
+  reason: string;
+}
+/** What factory's judged verdict on one task item or check keeps: the proof it accepted and why a claimed pass was rejected. */
+export type JudgedVerdictData = ({ source: ItemKind; number: number } | { check: string }) & {
+  text: string;
+  artifacts: string[];
+  note: string;
+  proofRejected: ProofRejected | null;
+  hunksAccepted: string[];
+};
+/** What a problem keeps in separate fields, so the page does not read them out of the body. */
+export interface ProblemData {
+  group: ProblemGroup;
+  requirements: string[];
+  expected: string;
+  actual: string;
+  comments: string[];
+  proposedFix: string;
+  /** From a review problem. */
+  checkAfterMerge?: string;
+  /** From a problem factory derived. */
+  afterMerge?: string;
+}
+/** What a verify problem about a requirement that can only be checked after merge keeps: which requirement. */
+export type LaterProblemData = { source: ItemKind; number: number } | { check: string };
+/** What a choice keeps. */
+export interface ChoiceData {
+  requirement: string;
+  context: string;
+}
 
 /** The refs of the run's shoulds, looked up by task item or by factory check. */
 export interface ShouldRefs {
@@ -107,7 +173,7 @@ const verdictTitle = (label: string, e: Pick<ReportedEntry, "status" | "qualifie
 /** The rows a done verify step writes from its report. */
 export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: string): NewStatement[] {
   const rows: NewStatement[] = [];
-  const later = (label: string, e: ReportedEntry, about: StatementAbout[]): void => {
+  const later = (label: string, e: ReportedEntry, about: StatementAbout[], data: LaterProblemData): void => {
     const check = e.checkAfterMerge?.trim();
     if (!check) return;
     rows.push({
@@ -117,6 +183,7 @@ export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: strin
       about,
       next: STATEMENT_NEXT.later,
       severity: "yellow",
+      data,
       author,
     });
   };
@@ -130,13 +197,22 @@ export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: strin
       replyTo: should ? [should] : [],
       status: c.status,
       proof: proofOf(c),
+      data: { source: c.kind, number: c.number, method: c.method, ...(c.qualifier?.trim() ? { qualifier: c.qualifier.trim() } : {}) } satisfies CriterionVerdictData,
       author,
     });
-    later(label, c, should ? [{ type: "statement", ref: should }] : []);
+    later(label, c, should ? [{ type: "statement", ref: should }] : [], { source: c.kind, number: c.number });
   }
   for (const c of report.checks) {
-    rows.push({ kind: STATEMENT_KIND.verdict, title: verdictTitle(c.name, c), body: c.note, status: c.status, proof: proofOf(c), author });
-    later(c.name, c, []);
+    rows.push({
+      kind: STATEMENT_KIND.verdict,
+      title: verdictTitle(c.name, c),
+      body: c.note,
+      status: c.status,
+      proof: proofOf(c),
+      data: { check: c.name, method: c.method, ...(c.qualifier?.trim() ? { qualifier: c.qualifier.trim() } : {}) } satisfies CheckVerdictData,
+      author,
+    });
+    later(`check "${c.name}"`, c, [], { check: c.name });
   }
   for (const scenario of report.walkthrough) {
     scenario.steps.forEach((s, index) => {
@@ -148,7 +224,14 @@ export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: strin
         replyTo: [],
         status: observed ? VERDICT_STATUS.pass : VERDICT_STATUS.notReported,
         proof: observed ? [{ method: PROOF_METHOD.observed, artifacts: [s.frame!], hunks: [], excerpt: s.caption }] : [],
-        data: { scenario: scenario.scenario, step: index + 1 },
+        data: {
+          scenario: scenario.scenario,
+          spec: scenario.spec,
+          step: index + 1,
+          text: s.step,
+          caption: s.caption,
+          ...(s.notObserved !== undefined ? { notObserved: s.notObserved } : {}),
+        } satisfies WalkthroughVerdictData,
         author,
       });
     });
@@ -163,7 +246,7 @@ export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: strin
       replyTo: tests ? [tests] : [],
       status: t.exitCode === 0 ? VERDICT_STATUS.pass : VERDICT_STATUS.fail,
       proof: [{ method: PROOF_METHOD.test, artifacts: [t.transcript], hunks: [], excerpt: t.excerpt?.trim() ?? "" }],
-      data: { command: t.command, exitCode: t.exitCode, failures: t.failures ?? [] },
+      data: { command: t.command, exitCode: t.exitCode, failures: t.failures ?? [] } satisfies TestRunVerdictData,
       author,
     });
   }
@@ -178,7 +261,15 @@ export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: strin
   });
   for (const d of report.decisions) {
     const { about, unmatched } = aboutRequirements(d.requirement ? [d.requirement] : [], refs);
-    rows.push({ kind: STATEMENT_KIND.choice, title: d.text, body: join([labelled("Requirement", unmatched.join("; "))]), about, severity: d.severity, author });
+    rows.push({
+      kind: STATEMENT_KIND.choice,
+      title: d.text,
+      body: join([labelled("Requirement", unmatched.join("; "))]),
+      about,
+      severity: d.severity,
+      data: { requirement: d.requirement ?? "", context: "" } satisfies ChoiceData,
+      author,
+    });
   }
   return rows;
 }
@@ -202,12 +293,29 @@ export function reviewRows(review: Pick<ReviewReport, "problems" | "decisions">,
       about,
       next: nextFor(p.group, p.checkAfterMerge),
       severity: p.severity,
+      data: {
+        group: p.group,
+        requirements: [...p.requirements],
+        expected: p.expected,
+        actual: p.actual,
+        comments: p.comments.trim() ? [p.comments.trim()] : [],
+        proposedFix: p.proposedFix,
+        ...(p.checkAfterMerge !== undefined ? { checkAfterMerge: p.checkAfterMerge } : {}),
+      } satisfies ProblemData,
       author,
     });
   }
   for (const d of review.decisions) {
     const { about, unmatched } = aboutRequirements([d.requirement], refs);
-    rows.push({ kind: STATEMENT_KIND.choice, title: d.text, body: join([d.context, labelled("Requirement", unmatched.join("; "))]), about, severity: d.severity, author });
+    rows.push({
+      kind: STATEMENT_KIND.choice,
+      title: d.text,
+      body: join([d.context, labelled("Requirement", unmatched.join("; "))]),
+      about,
+      severity: d.severity,
+      data: { requirement: d.requirement, context: d.context } satisfies ChoiceData,
+      author,
+    });
   }
   return rows;
 }
@@ -222,15 +330,70 @@ function problemRow(p: PageProblem, refs: ShouldRefs): NewStatement {
     about,
     next: nextFor(p.group, p.afterMerge),
     severity: p.severity,
+    data: {
+      group: p.group,
+      requirements: [...p.requirements],
+      expected: p.expected,
+      actual: p.actual,
+      comments: [...p.comments],
+      proposedFix: p.proposedFix,
+      ...(p.afterMerge !== undefined ? { afterMerge: p.afterMerge } : {}),
+    } satisfies ProblemData,
     author: STATEMENT_AUTHOR.factory,
   };
 }
 
+/** The verdict factory writes on one stored result: pass or fail, with the proof it accepted and why it rejected a claimed pass. */
+function judgedRow(r: PageResult, refs: ShouldRefs): NewStatement {
+  const isItem = r.kind !== "check" && r.number !== null;
+  const should = isItem ? refs.item(r.kind as ItemKind, r.number!) : undefined;
+  const label = isItem ? `${ITEM_LABEL[r.kind as ItemKind]} ${r.number}` : `check "${r.name}"`;
+  const rejected = r.proofRejected ?? null;
+  return {
+    kind: STATEMENT_KIND.verdict,
+    title: rejected ? `${label}: ${VERDICT_STATUS.fail}, the proof was rejected` : `${label}: ${r.result}`,
+    body: r.note,
+    replyTo: should ? [should] : [],
+    status: r.result,
+    data: {
+      ...(isItem ? { source: r.kind as ItemKind, number: r.number! } : { check: r.name ?? "" }),
+      text: r.text,
+      artifacts: r.artifacts,
+      note: r.note,
+      proofRejected: rejected,
+      hunksAccepted: r.hunksAccepted ?? [],
+    } satisfies JudgedVerdictData,
+    author: STATEMENT_AUTHOR.factory,
+  };
+}
+
+/** A verdict for each walkthrough step whose frame verify cited and factory dropped: not reported, with the reason. */
+function droppedFrameRows(input: PageInput): NewStatement[] {
+  const rows: NewStatement[] = [];
+  input.report?.walkthrough.forEach((scenario, i) =>
+    scenario.steps.forEach((step, j) => {
+      const checked = input.walkthrough[i]?.steps[j];
+      if (step.frame === undefined || !checked || checked.frame !== undefined) return;
+      const reason = checked.notObserved ?? "";
+      rows.push({
+        kind: STATEMENT_KIND.verdict,
+        title: `${scenario.scenario}, step ${j + 1}: ${step.step} (the frame was dropped)`,
+        body: reason,
+        replyTo: [],
+        status: VERDICT_STATUS.notReported,
+        data: { scenario: scenario.scenario, step: j + 1, reason } satisfies DroppedFrameData,
+        author: STATEMENT_AUTHOR.factory,
+      });
+    }),
+  );
+  return rows;
+}
+
 /**
  * The rows the evidence step writes itself: the problems it derives from weak or failed statuses, rejected
- * proof, unobserved scenarios and the base comparison, and a failing verdict on each task item whose verify
- * result claimed a pass but whose proof was rejected. Entries that name `checkAfterMerge` are left out of the
- * derivation, because the verify step already wrote a later problem for each.
+ * proof, unobserved scenarios and the base comparison, a judged verdict on each task item and check (pass or
+ * fail, with the proof it accepted), and a verdict for each walkthrough frame it dropped. Entries that name
+ * `checkAfterMerge` are left out of the derivation, because the verify step already wrote a later problem for each.
  */
 export function factoryRows(input: PageInput, refs: ShouldRefs): NewStatement[] {
   const report = input.report && {
@@ -238,21 +401,6 @@ export function factoryRows(input: PageInput, refs: ShouldRefs): NewStatement[] 
     criteria: input.report.criteria.map(({ checkAfterMerge: _c, ...rest }) => rest),
     checks: input.report.checks.map(({ checkAfterMerge: _c, ...rest }) => rest),
   };
-  const rows = deriveProblems({ ...input, report: report as VerifyReport | undefined }).map((p) => problemRow(p, refs));
-  if (input.verify !== VERIFY_STATUS.ran) return rows;
-  for (const r of input.results) {
-    if (r.kind === "check" || r.number === null || r.result !== "fail") continue;
-    const claimed = input.report?.criteria.find((c) => c.kind === r.kind && c.number === r.number);
-    if (!claimed || !CLAIMS_MET.includes(claimed.status)) continue;
-    const should = refs.item(r.kind, r.number);
-    rows.push({
-      kind: STATEMENT_KIND.verdict,
-      title: `${ITEM_LABEL[r.kind]} ${r.number}: ${VERDICT_STATUS.fail}, the proof was rejected`,
-      body: r.note,
-      replyTo: should ? [should] : [],
-      status: VERDICT_STATUS.fail,
-      author: STATEMENT_AUTHOR.factory,
-    });
-  }
-  return rows;
+  const problems = deriveProblems({ ...input, report: report as VerifyReport | undefined }).map((p) => problemRow(p, refs));
+  return [...problems, ...input.results.map((r) => judgedRow(r, refs)), ...droppedFrameRows(input)];
 }

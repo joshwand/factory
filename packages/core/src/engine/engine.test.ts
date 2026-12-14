@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { criteriaEditArgs } from "../backlog/adapter.js";
 import { mergeRunPlan, runPlanEndMarker, runPlanHeading } from "../backlog/plan.js";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
@@ -286,6 +286,16 @@ function engine(
 }
 
 /** A queued run that factory had already claimed before the plan step existed: it runs no plan step. */
+/** The stored results of a run with statement rows: factory's judged verdicts, in the shape `evidence_results` rows had, with artifacts relative to the round's folder. */
+const judgedOf = (runId: number, round?: number) =>
+  store
+    .listStatements(runId, round === undefined ? {} : { round })
+    .filter((r) => r.kind === "verdict" && r.author === "factory" && r.data !== null && "artifacts" in (r.data as object))
+    .map((r) => {
+      const d = r.data as { source?: string; number?: number; check?: string; text: string; artifacts: string[]; note: string };
+      return { kind: d.source ?? "check", number: d.number ?? null, name: d.check ?? null, text: d.text, result: r.status, artifacts: d.artifacts, note: d.note };
+    });
+
 const queue = (taskId: string) => {
   const run = queueUnclaimed(taskId);
   store.createStep({ runId: run.id, role: "claim", state: STEP_STATE.done, startedAt: Date.now() });
@@ -1703,10 +1713,11 @@ describe("evidence step", () => {
   it("stores every item as 'no result reported' when the report leaves everything out", async () => {
     const run = queue("TASK-86");
     await engine(new FakeRunner()).processNext();
-    expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.result, r.note])).toEqual([
+    expect(judgedOf(run.id).map((r) => [r.kind, r.result, r.note])).toEqual([
       ["ac", "fail", "no result reported"],
       ["dod", "fail", "no result reported"],
     ]);
+    expect(store.listEvidenceResults(run.id)).toEqual([]);
     const md = await readFile(join(evidenceDirOf(run), "evidence.md"), "utf8");
     expect(md).not.toContain("Verify has not run");
     expect(evidenceNote()).toContain("0 pass, 2 fail");
@@ -2208,7 +2219,7 @@ describe("verify step", () => {
     const verify = stepsOf(run.id, "verify")[0]!;
     expect(verify).toMatchObject({ state: STEP_STATE.done, costUsd: 0.25, sessionId: "sess-verify" });
     expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ writeUp: "# Verified\n\nChecked it." });
-    expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.result, r.artifacts])).toEqual([
+    expect(judgedOf(run.id).map((r) => [r.kind, r.result, r.artifacts])).toEqual([
       ["ac", "pass", [PROOF]],
       ["dod", "pass", [PROOF]],
     ]);
@@ -2775,7 +2786,7 @@ describe("verify step", () => {
       expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.asked, STEP_STATE.done]);
       expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
       expect(stepsOf(run.id, "evidence")[0]!.state).toBe(STEP_STATE.done);
-      expect(store.listEvidenceResults(run.id).map((r) => r.result)).toEqual(["pass", "pass"]);
+      expect(judgedOf(run.id).map((r) => r.result)).toEqual(["pass", "pass"]);
     });
 
     it("tells a resumed session about the restarted dev server's new URL", async () => {
@@ -3287,7 +3298,7 @@ describe("rounds", () => {
     expect(existsSync(join(root, "factory", "git-log.txt"))).toBe(true);
     expect(existsSync(join(root, "round-2", "factory", "git-log.txt"))).toBe(true);
     // Stored results point at the file relative to the evidence folder, so the web app can open them.
-    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.artifacts).toEqual(["round-2/check.log"]);
+    expect(judgedOf(run.id, 2).find((r) => r.kind === "ac")!.artifacts).toEqual(["check.log"]);
   });
 
   it("scopes the verify baseline and the evidence notes to the round", async () => {
@@ -3309,10 +3320,10 @@ describe("rounds", () => {
     const run = queue("TASK-R3");
     const eng = engine(runner());
     await eng.processNext();
-    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toContain("one");
+    expect(judgedOf(run.id, 1).find((r) => r.kind === "ac")!.note).toContain("one");
     eng.startRound(run.id, "verify");
     await eng.processNext();
-    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.note).toContain("two");
+    expect(judgedOf(run.id, 2).find((r) => r.kind === "ac")!.note).toContain("two");
   });
 
   it("resumes after a restart in round 2 without redoing round 1 or the finished verify", async () => {
@@ -3507,7 +3518,7 @@ describe("fix loop", () => {
     expect(bundle).toContain("[round-3/check.log](round-3/check.log)");
     expect(bundle).toContain("(round-2/)");
     expect(bundle).toContain("Round 1's files are in this evidence folder");
-    expect(store.listEvidenceResults(run.id).find((r) => r.kind === "ac")!.artifacts).toEqual(["round-3/check.log"]);
+    expect(judgedOf(run.id, 3).find((r) => r.kind === "ac")!.artifacts).toEqual(["check.log"]);
     // The previous review given to round 3's reviewer is round 2's.
     expect(runner.reviewInputs[2]!.prompt).toContain("## Previous review (round 2)");
     expect(runner.reviewInputs[2]!.prompt).toContain("Blocking finding B.");
@@ -5636,7 +5647,9 @@ describe("statements", () => {
     ]);
     expect(new Set(rows.map((r) => r.ref)).size).toBe(rows.length);
     // What agents, the page and Approve read stays as it was.
-    expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.number, r.result])).toEqual([["ac", 1, "fail"], ["dod", 1, "fail"]]);
+    expect(judgedOf(run.id).map((r) => [r.kind, r.number, r.result])).toEqual([["ac", 1, "fail"], ["dod", 1, "fail"]]);
+    // A run with statement rows writes no evidence_results rows.
+    expect(store.listEvidenceResults(run.id)).toEqual([]);
   });
 
   it("lists only the latest finished attempt of a verify step that was run again", async () => {
@@ -5651,7 +5664,7 @@ describe("statements", () => {
 
     const second = stepOf(run.id, "verify").at(-1)!;
     expect(second.id).not.toBe(first.id);
-    const verdicts = rowsOf(run.id).filter((r) => r.kind === "verdict" && r.title.startsWith("AC 1"));
+    const verdicts = rowsOf(run.id).filter((r) => r.kind === "verdict" && r.title.startsWith("AC 1") && r.author.startsWith("verify"));
     expect(verdicts.map((r) => [r.stepId, r.status])).toEqual([[second.id, "fail"]]);
     expect(store.db.prepare("SELECT COUNT(*) AS n FROM statements WHERE step_id = ?").get(first.id)).toEqual({ n: 2 });
     expect(rowsOf(run.id).filter((r) => r.kind === "should")).toHaveLength(6);
@@ -5673,6 +5686,42 @@ describe("statements", () => {
     // The new evidence attempt supersedes the interrupted one; every earlier row keeps its id and ref.
     expect(after.filter(([id]) => (before.map((b) => b[0]) as unknown[]).includes(id))).toEqual(before.filter(([, , stepId]) => stepId !== evidence.id));
     expect(after.filter(([, , stepId]) => stepId === stepOf(run.id, "verify")[0]!.id)).toHaveLength(before.filter(([, , stepId]) => stepId === stepOf(run.id, "verify")[0]!.id).length);
+  });
+
+  it("renders evidence.md from the rows, with each problem, decision and coverage row showing its id", async () => {
+    const run = queue("TASK-ST5");
+    await engine(new FakeRunner(undefined, verifyWith(verifyValue([criterion("ac", 1, "pass", "none"), criterion("dod", 1, "pass", "test")])), reviewWith([reviewProblem], [{ text: "A new default", severity: "yellow", requirement: "not asked for", context: "Because." }]))).processNext();
+    const md = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+    const refs = new Set(rowsOf(run.id).map((r) => r.ref));
+    const problemLines = md.split("\n").filter((l) => /^(🔴|🟡|🟢) \*\*/u.test(l));
+    expect(problemLines.length).toBeGreaterThan(0);
+    for (const line of problemLines) expect(line).toMatch(/\*\* (`s\d+` ?)+ · /);
+    expect(md).toMatch(/- (🔴|🟡|🟢) \*\*A new default\*\* `s\d+`/u);
+    expect(md).toMatch(/\| AC 1: It works `s1` \|/);
+    for (const id of md.matchAll(/`(s\d+)`/g)) expect(refs.has(id[1]!)).toBe(true);
+    expect(store.listEvidenceResults(run.id)).toEqual([]);
+  });
+
+  it("writes evidence.md again after a restart when the evidence step finished but the file is missing", async () => {
+    const run = queue("TASK-ST6");
+    await engine(new FakeRunner(undefined, verifyWith(verifyValue([criterion("ac", 1, "pass", "none")])))).processNext();
+    const file = join(evidenceOutputDir(home, run.id), "evidence.md");
+    const before = await readFile(file, "utf8");
+    await rm(file);
+    store.updateRun(run.id, { state: RUN_STATE.evidence });
+    await engine(new FakeRunner()).processNext();
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect(stepOf(run.id, "evidence").filter((s) => s.state === STEP_STATE.done)).toHaveLength(1);
+  });
+
+  it("writes the results and renders the page from the reports for a run with no should rows", async () => {
+    const run = queue("TASK-ST7");
+    vi.spyOn(store, "hasShoulds").mockReturnValue(false);
+    await engine(new FakeRunner(undefined, verifyWith(verifyValue([criterion("ac", 1, "pass", "none"), criterion("dod", 1, "pass", "test")])))).processNext();
+    expect(store.listEvidenceResults(run.id).map((r) => [r.kind, r.number, r.result])).toEqual([["ac", 1, "fail"], ["dod", 1, "fail"]]);
+    const md = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+    expect(md).not.toMatch(/`s\d+`/);
+    expect(md).toContain("AC 1 is only weakly shown");
   });
 
   it("writes no verify rows when the verify step ends blocked", async () => {

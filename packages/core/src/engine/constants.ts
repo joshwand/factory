@@ -843,12 +843,19 @@ export const planRevisionNote = (version: number, comment: string): string =>
 /** Statement rows (run-statements.md): the author names, the statuses factory writes itself and the factory shoulds. */
 export const STATEMENT_AUTHOR = { factory: "factory", verify: "verify", review: "review" } as const;
 /** An author name for a step's model, such as `verify:claude-opus`. */
-export const statementAuthor = (role: string, model: string | null): string => (model ? `${role}:${model}` : role);
+export const statementAuthor = (role: string, model: string | null): string => (model ? `${role}${STATEMENT_AUTHOR_SEPARATOR}${model}` : role);
 
 export const STATEMENT_NEXT = { fix: "fix", verify: "verify", operator: "operator", later: "later" } as const;
 export const STATEMENT_KIND = { should: "should", verdict: "verdict", problem: "problem", choice: "choice", note: "note" } as const;
 /** The status a verdict on a test rerun or the drive-guidance check carries. */
-export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported" } as const;
+export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported", qualifiedPass: "qualified pass" } as const;
+/** Why factory's judge did not accept a claimed pass (stored on its verdict's `data`). */
+export const PROOF_REJECTED = { noProof: "no proof", emptyLog: "empty log" } as const;
+export type ProofRejected = (typeof PROOF_REJECTED)[keyof typeof PROOF_REJECTED];
+/** The separator between a statement author's role and its model, as in `verify:claude-opus`. */
+export const STATEMENT_AUTHOR_SEPARATOR = ":";
+/** The role part of a statement author such as `verify:claude-opus`. */
+export const statementRole = (author: string): string => author.split(STATEMENT_AUTHOR_SEPARATOR)[0]!;
 /** The proof method written for a walkthrough frame, a test transcript and a rejected proof. */
 export const PROOF_METHOD = { observed: "observed", test: "test", read: "read" } as const;
 
