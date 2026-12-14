@@ -5,6 +5,7 @@ import type { ChecklistItem, DecisionRecord, QuestionRecord, ResumeRecord, RunRe
 import { FIX_SOURCE_LABELS, isActive, runChipClass, stateLabel } from "../lib/runs.js";
 import { Link } from "../lib/useRoute.js";
 import { FACTORY_ASSIGNEE } from "../lib/assignee.js";
+import { StatusPill } from "./StatusPill.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
 
 export const NO_RUNS_MESSAGE = "No runs yet.";
@@ -81,7 +82,7 @@ export function RunFacts(props: { run: RunSummary; now: number; steps?: StepReco
       <dd>{runNumberLabel(run.runNumber, run.id)}</dd>
       <dt>State</dt>
       <dd>
-        <span className={`chip ${runChipClass(run.state)}`}>{stateLabel(run)}</span>
+        {run.status ? <StatusPill status={run.status} now={now} /> : <span className={`chip ${runChipClass(run.state)}`}>{stateLabel(run)}</span>}
       </dd>
       <dt>Outcome</dt>
       <dd>{run.outcome ?? EMPTY_CELL}</dd>
@@ -282,7 +283,15 @@ export function StepTimeline(props: { steps: StepRecord[]; now?: number; onCopy?
                   </div>
                 ) : null}
               </td>
-              <td>{step.state}</td>
+              <td>
+                {step.state}
+                {step.state === STEP_RUNNING_STATE && duration !== null ? (
+                  <span className="step-spinner-chip" title="Running now">
+                    <span className="status-ring" aria-hidden="true" />
+                    {formatDuration(duration)}
+                  </span>
+                ) : null}
+              </td>
               <td>{step.model ?? EMPTY_CELL}</td>
               <td>
                 <SessionCell step={step} onCopy={onCopy} />

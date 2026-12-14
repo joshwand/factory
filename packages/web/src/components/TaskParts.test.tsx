@@ -62,11 +62,29 @@ describe("RunsList", () => {
   });
 });
 
+describe("StepTimeline running step", () => {
+  it("shows a spinner chip with the elapsed time on a running step only", () => {
+    const html = renderToString(
+      <StepTimeline
+        now={1_000_000 + 134_000}
+        steps={[
+          step({ id: 1, state: "done", durationMs: 5_000 }),
+          step({ id: 2, ordinal: 2, state: "failed", durationMs: 7_000 }),
+          step({ id: 3, ordinal: 3, state: "running", startedAt: 1_000_000, endedAt: null, durationMs: null }),
+        ]}
+      />,
+    );
+    expect(html.match(/step-spinner-chip/g)).toHaveLength(1);
+    expect(html).toContain("2m 14s</span></td>");
+    expect(html).toContain("status-ring");
+  });
+});
+
 describe("RunFacts", () => {
   it("shows number, state, branch and cost", () => {
     const html = renderToString(<RunFacts run={run({ id: 42, runNumber: 3, state: "review", branch: "factory/x", targetBranch: "feature/TASK-9", costUsd: 2.5, elapsedMs: 65_000 })} now={5_000_000} />);
     expect(html).toContain("#3 (factory run 42)");
-    expect(html).toContain("review");
+    expect(html).toContain("status-pill");
     expect(html).toContain("factory/x");
     expect(html).toContain("Target");
     expect(html).toContain("feature/TASK-9");

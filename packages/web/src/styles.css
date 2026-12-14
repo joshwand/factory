@@ -23,6 +23,10 @@
   --active-bg: #e0f5f5;
   --active-border: #0b7285;
   --active-text: #ffffff;
+  /* Status pill fills; white text on each is at least 4.5:1. */
+  --status-red: #c92a2a;
+  --status-green: #1f7a43;
+  --status-grey: #5b6672;
   --ok-bg: #e3f4e8;
   --ok-text: #1f5c33;
   --attention-bg: #fff3d6;
@@ -1096,4 +1100,78 @@ table.runs {
   .task-toc li.toc-sub a {
     padding-left: 0;
   }
+}
+
+/* Run status pill (StatusPill): a filled, rounded label with the status detail. */
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.15em 0.75em;
+  border-radius: 999px;
+  color: #ffffff;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.status-detail {
+  font-weight: 500;
+}
+
+.status-teal {
+  background: var(--active-border);
+}
+
+.status-orange {
+  background: var(--needs-border);
+}
+
+.status-red {
+  background: var(--status-red);
+}
+
+.status-green {
+  background: var(--status-green);
+}
+
+.status-grey {
+  background: var(--status-grey);
+}
+
+/* Spinning ring of a working run's pill and of a running step row. */
+.status-ring {
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  box-sizing: border-box;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: status-spin 1s linear infinite;
+}
+
+@keyframes status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Reduced motion slows the ring but keeps it turning, so a running task still reads as running. */
+@media (prefers-reduced-motion: reduce) {
+  .status-ring {
+    animation-duration: 3s;
+  }
+}
+
+.step-spinner-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  margin-left: 0.5em;
+  padding: 0 0.55em;
+  border-radius: 999px;
+  background: var(--active-border);
+  color: var(--active-text);
+  font-size: 0.85em;
+  font-weight: 600;
 }

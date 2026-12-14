@@ -56,6 +56,34 @@ export const RUN_STATES = [
 ] as const;
 export type RunState = (typeof RUN_STATES)[number];
 
+/** Kinds of run status (packages/core/src/engine/constants.ts, RUN_STATUS_KIND). */
+export const RUN_STATUS_KINDS = [
+  "queued",
+  "working",
+  "awaiting-plan",
+  "question",
+  "merge-refused",
+  "review-blocks",
+  "ready",
+  "blocked",
+  "aborted",
+  "merged",
+] as const;
+export type RunStatusKind = (typeof RUN_STATUS_KINDS)[number];
+
+/** What the operator sees for a run, mirroring core's RunStatus: one kind and only that kind's fields (times are epoch milliseconds). */
+export type RunStatus =
+  | { kind: "queued" }
+  | { kind: "working"; role: string | null; step: number | null; startedAt: number | null }
+  | { kind: "awaiting-plan"; since: number }
+  | { kind: "question"; role: string | null; askedAt: number }
+  | { kind: "merge-refused"; reason: string; since: number }
+  | { kind: "review-blocks"; since: number }
+  | { kind: "ready"; since: number }
+  | { kind: "blocked"; step: string | null; at: number }
+  | { kind: "aborted"; actor: string | null; fromState: string | null }
+  | { kind: "merged"; mergedAt: number };
+
 export interface RunSummary {
   id: number;
   projectSlug: string;
@@ -76,6 +104,8 @@ export interface RunSummary {
   openQuestions?: { id: number; question: string }[];
   /** 1-based place in the queue for a queued run; null or absent otherwise (absent when the daemon predates the field). */
   queuePosition?: number | null;
+  /** What the operator sees for the run; absent when the daemon predates the field. */
+  status?: RunStatus;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -120,6 +150,8 @@ export interface RunMessage {
   state: string;
   outcome: string | null;
   updatedAt: number;
+  /** The run's status after this change; absent when the daemon predates the field. */
+  status?: RunStatus;
 }
 
 export interface StepMessage {
@@ -131,6 +163,8 @@ export interface StepMessage {
   model: string | null;
   costUsd: number | null;
   endedAt: number | null;
+  /** The run's status after this change; null when the run is gone, absent when the daemon predates the field. */
+  runStatus?: RunStatus | null;
 }
 
 export interface EventMessage {
@@ -259,12 +293,32 @@ export interface PlanDetail {
   missingContext: string[];
   /** Context paths the plan named that factory left out (outside the worktree and the run evidence folders), with the reason. Absent when the daemon predates this field. */
   rejectedContext?: { path: string; reason: string }[];
+  /** Proposed changes to the task's acceptance criteria, applied when the plan is approved. Absent when the plan proposes none or the daemon predates this field. */
+  criteriaChanges?: CriteriaChanges;
+  /** Proposed criteria changes that were left out because they did not match the task. */
+  criteriaRejected?: RejectedCriterion[];
   /** True when the task differs from what the plan was made from; null when that is unknown. Only set while the run waits for plan approval. */
   taskChanged: boolean | null;
   /** The plan version shown (1 for the first plan; each send back with a comment adds one). Absent when the daemon predates plan versions. */
   version?: number;
   /** Every version of the plan, oldest first, with the comment that asked for it (null for version 1). */
   versions?: PlanVersion[];
+}
+
+/** Acceptance criteria a plan proposes to remove (by number and current text) and to add. */
+export interface CriteriaChanges {
+  remove: { number: number; text: string }[];
+  /** Criteria reworded in place: the current text and the new one. */
+  amend: { number: number; text: string; newText: string }[];
+  add: string[];
+}
+
+/** A proposed removal or amendment factory left out because it did not match the task's criteria, with the reason. */
+export interface RejectedCriterion {
+  number: number;
+  text: string;
+  newText?: string;
+  reason: string;
 }
 
 /** One version of a run's plan. */
@@ -275,6 +329,8 @@ export interface PlanVersion {
   comment: string | null;
   implementationPlan: string;
   verificationPlan: string;
+  criteriaChanges?: CriteriaChanges;
+  criteriaRejected?: RejectedCriterion[];
 }
 
 /** Response of GET /api/runs/:id. */

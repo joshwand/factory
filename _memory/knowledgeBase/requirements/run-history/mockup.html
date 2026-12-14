@@ -1,0 +1,2162 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Run timeline mockup v2</title>
+<link rel="stylesheet" href="../../../../packages/web/src/styles.css">
+<style>
+  main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
+  .mock-note { background: var(--info-callout-bg); border-left: 4px solid var(--info-callout-border); padding: 0.6rem 0.9rem; margin-bottom: 2rem; font-size: 0.9rem; }
+  .asof { text-transform: none; letter-spacing: 0; background: var(--info-bg); border-radius: 4px; padding: 0 0.35rem; margin-left: 0.4rem; }
+  .mock-caption { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); margin: 0 0 0.4rem; }
+  .runview { margin-bottom: 3.5rem; }
+  .run-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.6rem; }
+  .run-stats { display: flex; gap: 1.2rem; font-size: 0.9rem; color: var(--callout-muted); }
+  .run-stats b { color: var(--text); font-variant-numeric: tabular-nums; }
+
+  .now { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.8rem 1rem; border-radius: 8px; border: 1px solid var(--border); background: var(--panel); margin-bottom: 0.8rem; }
+  .now-title { font-weight: 650; font-size: 1.02rem; }
+  .now-body { font-size: 0.9rem; color: var(--callout-muted); margin-top: 0.15rem; }
+  .now-attn { background: var(--attention-bg); border-color: var(--attention-border); }
+  .now-attn .now-title { color: var(--attention-title); }
+  .now-ok { background: var(--ok-bg); border-color: #9fd3ae; }
+  .now-ok .now-title { color: var(--ok-text); }
+  .now-bad { background: var(--error-bg); border-color: var(--error-border); }
+  .now-actions { display: flex; gap: 0.4rem; flex-shrink: 0; }
+  .now-actions button { font: inherit; font-size: 0.85rem; padding: 0.3rem 0.8rem; border-radius: 6px; border: 1px solid var(--control-border); background: var(--panel); cursor: pointer; }
+  .now-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .path { display: flex; align-items: center; flex-wrap: wrap; gap: 0.3rem; margin: 0 0 1rem; font-size: 0.82rem; }
+  .path-pill { text-decoration: none; color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.6rem; background: var(--panel); }
+  .path-pill:hover { border-color: var(--accent); }
+  .path-n { font-weight: 700; }
+  .path-sep { color: var(--muted); }
+  .path-flag { color: var(--error-text); font-weight: 600; }
+
+  .src-first { --src: #8a94a3; --src-bg: #f1f3f6; --src-fg: #3d4752; }
+  .src-review { --src: #7c5cc4; --src-bg: #f1ebfc; --src-fg: #3f2a73; }
+  .src-human { --src: #e8590c; --src-bg: #fff0e0; --src-fg: #7a2e00; }
+  .src-conflict { --src: #c99400; --src-bg: #fff6dc; --src-fg: #6b4a00; }
+  .src-verify { --src: #d64545; --src-bg: #fde8e8; --src-fg: #7a1f1f; }
+  .path-pill::before { content: ""; display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--src); margin-right: 0.35rem; vertical-align: 0.02rem; }
+  .src-chip { display: inline-block; font-size: 0.75rem; font-weight: 600; padding: 0.05rem 0.5rem; border-radius: 999px; background: var(--src-bg); color: var(--src-fg); border: 1px solid var(--src); }
+
+  .rounds { display: flex; flex-direction: column; gap: 0.6rem; }
+  .round { background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--src); border-radius: 6px; }
+  .round-sum { list-style: none; cursor: pointer; padding: 0.65rem 0.9rem; display: grid; gap: 0.2rem; }
+  .round-sum::-webkit-details-marker { display: none; }
+  .round-sum::before { content: ""; }
+  .round-line1 { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+  .round-line1 .round-n::before { content: "\25B8"; display: inline-block; width: 1rem; color: var(--muted); transition: transform 0.1s; }
+  .round[open] .round-line1 .round-n::before { transform: rotate(90deg); }
+  .round-n { font-weight: 700; }
+  .round-meta { margin-left: auto; font-size: 0.82rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .round-line2 { font-size: 0.9rem; color: var(--callout-muted); padding-left: 1rem; }
+  .round[open] .round-line2 { display: none; }
+  .round-end { font-size: 0.82rem; padding-left: 1rem; color: var(--muted); }
+    .end-attn { color: var(--attention-title); font-weight: 600; }
+    .end-ok { color: var(--ok-text); }
+  .end-bad { color: var(--error-text); }
+  .flag { font-size: 0.72rem; font-weight: 600; padding: 0.02rem 0.45rem; border-radius: 4px; background: var(--info-bg); color: var(--callout-muted); }
+  .flag-bad { background: var(--error-bg); color: var(--error-text); }
+
+  .round-body { padding: 0 0.9rem 0.8rem; }
+  .why { background: var(--src-bg); border-radius: 6px; padding: 0.6rem 0.8rem; margin-bottom: 0.7rem; }
+  .why-head { font-weight: 600; font-size: 0.9rem; color: var(--src-fg); }
+  .why-text p { margin: 0.3rem 0 0; font-size: 0.92rem; }
+  .why-text blockquote { margin: 0.4rem 0 0; padding: 0.1rem 0 0.1rem 0.7rem; border-left: 3px solid var(--src); font-size: 0.92rem; }
+  .why-text blockquote p { margin: 0.2rem 0; }
+  .why-full { margin-top: 0.4rem; font-size: 0.85rem; }
+  .why-full summary { cursor: pointer; color: var(--accent); }
+  .md { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; padding: 0.2rem 0.9rem; margin-top: 0.4rem; max-height: 26rem; overflow: auto; font-size: 0.88rem; }
+  .md h2 { font-size: 1rem; margin: 0.8rem 0 0.3rem; } .md h3 { font-size: 0.92rem; margin: 0.7rem 0 0.2rem; }
+
+  table.steps { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  .steps th { text-align: left; font-weight: 600; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--border); }
+  .steps td { padding: 0.35rem 0.5rem; border-bottom: 1px solid #eef0f3; vertical-align: top; }
+  .steps .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .st-n { width: 2rem; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .st-role { font-weight: 550; }
+  .st-time { white-space: nowrap; color: var(--callout-muted); }
+  .st-plumbing td { color: var(--muted); font-size: 0.82rem; padding-top: 0.2rem; padding-bottom: 0.2rem; }
+  .st-plumbing .st-role { font-weight: 400; }
+  .step-problem { font-weight: 400; color: var(--error-text); font-size: 0.82rem; margin-top: 0.15rem; }
+  .chip-blocking, .chip-bad { background: var(--error-bg); border-color: var(--error-border); color: var(--error-text); }
+  .chip { margin-left: 0.2rem; font-size: 0.72rem; }
+  .chip-asked { background: var(--needs-bg); border-color: var(--needs-border); color: var(--attention-title); }
+
+  .note td { font-size: 0.84rem; padding-top: 0.3rem; padding-bottom: 0.3rem; }
+  .note-label { font-weight: 600; margin-right: 0.3rem; }
+  .note-time { float: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .note-quiet td { color: var(--muted); font-size: 0.8rem; }
+  .note-human td:nth-child(2) { box-shadow: inset 3px 0 0 var(--needs-border); background: #fffaf4; }
+  .note-wait td { color: var(--muted); font-style: italic; }
+  .note-now td:nth-child(2) { background: var(--attention-bg); color: var(--attention-title); font-weight: 600; }
+  .note-bad td:nth-child(2) { background: var(--error-bg); color: var(--error-text); }
+  .note-ok td:nth-child(2) { background: var(--ok-bg); color: var(--ok-text); }
+  .rounds.newest-first { flex-direction: column-reverse; }
+  .controls { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; font-size: 0.88rem; margin-bottom: 0.8rem; }
+  .glossary { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.9rem; margin-bottom: 2rem; font-size: 0.88rem; }
+  .glossary summary { cursor: pointer; font-weight: 600; }
+  .glossary dl { display: grid; grid-template-columns: 5rem 1fr; gap: 0.4rem 0.8rem; margin: 0.6rem 0 0.2rem; }
+  .glossary dt { font-weight: 700; } .glossary dd { margin: 0; }
+  .levels { font-size: 0.85rem; color: var(--muted); margin-right: auto; margin-left: 0.6rem; }
+  .status { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.82rem; font-weight: 650; padding: 0.15rem 0.65rem 0.15rem 0.5rem; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+  .status-detail { font-weight: 400; opacity: 0.9; }
+  .status-detail::before { content: "\00B7"; margin-right: 0.4rem; }
+  .status-active { background: var(--active-border); border-color: var(--active-border); color: #fff; }
+  .status-you { background: var(--needs-border); border-color: var(--needs-border); color: #fff; }
+  .status-bad { background: var(--error-border); border-color: var(--error-border); color: #fff; }
+  .status-ok { background: var(--ok-bg); border-color: #9fd3ae; color: var(--ok-text); }
+  .status-idle { background: var(--info-bg); border-color: var(--border); color: var(--callout-muted); }
+  .status-dead { background: #eceef1; border-color: #c4cad2; color: #4a5663; }
+  .status .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: currentColor; }
+  .spinner { width: 0.75rem; height: 0.75rem; border-radius: 50%; border: 2px solid rgba(255,255,255,0.35); border-top-color: #fff; animation: spin 0.8s linear infinite; }
+  .spinner-sm { width: 0.6rem; height: 0.6rem; border-color: rgba(11,114,133,0.25); border-top-color: var(--active-border); margin-right: 0.3rem; display: inline-block; vertical-align: -0.05rem; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+  .chip-running { background: var(--active-bg); border-color: var(--active-border); color: var(--active-border); font-weight: 600; }
+  .round-status { padding-left: 1rem; margin-top: 0.15rem; }
+  .run-head h2 { display: inline; }
+  .run-head { align-items: center; }
+  .path-now.tone-active { border-color: var(--active-border); }
+  .path-now.tone-you { border-color: var(--needs-border); }
+  .path-now.tone-bad { border-color: var(--error-border); }
+  .path-now.tone-ok { border-color: #9fd3ae; }
+  .status-ref { margin-bottom: 3rem; }
+  .status-ref h2 { margin-bottom: 0.3rem; }
+  .status-ref table { background: var(--panel); }
+  .history { border-radius: 6px; }
+  .history-sum { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 0.6rem; padding: 0.55rem 0.9rem; background: var(--panel); border: 1px solid var(--border); border-left: 4px solid var(--src); border-radius: 6px; }
+  .history-sum::-webkit-details-marker { display: none; }
+  .history-sum::before { content: "\25B8"; color: var(--muted); }
+  .history[open] > .history-sum::before { content: "\25BE"; }
+  .history[open] > .history-sum { border: none; background: none; padding: 0 0 0.5rem; }
+  .hist-closed { display: flex; align-items: center; gap: 0.5rem; min-width: 0; flex: 1; }
+  .hist-closed .round-n, .hist-closed .src-chip { white-space: nowrap; flex-shrink: 0; }
+  .hist-why { color: var(--callout-muted); font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .hist-open { display: none; color: var(--accent); font-size: 0.88rem; flex: 1; }
+  .history[open] .hist-closed { display: none; }
+  .history[open] .hist-open { display: inline; }
+  .hist-totals { color: var(--muted); font-size: 0.82rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .why-head { font-weight: 400 !important; font-size: 0.82rem !important; color: var(--callout-muted) !important; }
+  .actor { display: inline-block; font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 0 0.35rem; border-radius: 3px; margin-right: 0.35rem; vertical-align: 0.05rem; }
+  .actor-auto { background: #e4e8ee; color: #34404d; }
+  .actor-you { background: var(--needs-border); color: #fff; }
+  .src-chip { display: inline-flex; align-items: center; font-size: 0.8rem; font-weight: 600; padding: 0.1rem 0.55rem 0.1rem 0.2rem; border-radius: 4px; background: var(--src-bg); color: var(--src-fg); border: 1px solid var(--src); }
+  .src-first .src-chip { padding-left: 0.55rem; }
+  .round-started, .round-end { font-size: 0.88rem; padding-left: 1rem; color: var(--callout-muted); }
+  .round-end { font-size: 0.82rem; }
+  .round-end::before { content: none; }
+  .lead { font-weight: 600; color: var(--text); margin-right: 0.2rem; }
+  .end-attn .lead, .end-attn { color: var(--attention-title); }
+  .end-bad .lead { color: var(--error-text); }
+  .end-active { color: var(--active-border); font-weight: 600; }
+  .round[open] .round-started { display: none; }
+  .round[open] .flags { display: none; }
+  .path-actor { color: var(--muted); font-size: 0.75rem; }
+  .path-now { font-weight: 600; border-width: 2px; }
+  .path-now.end-attn { border-color: var(--attention-border); }
+  .path-now.end-bad { border-color: var(--error-border); }
+  .path-now.end-active { border-color: var(--active-border); }
+  .now-active { background: var(--active-bg); border-color: var(--active-border); }
+  .now-active .now-title { color: var(--active-border); }
+  .now-question { background: var(--panel); border-radius: 4px; padding: 0.1rem 0.7rem; margin: 0.4rem 0; color: var(--text); max-height: 12rem; overflow: auto; }
+  .chip-human { background: #fffaf4; border-color: var(--needs-border); color: var(--attention-title); }
+  @media (max-width: 760px) {
+    main { padding: 0.8rem; }
+    .st-model, .st-turns, .steps th:nth-child(4), .steps td:nth-child(3), .steps td:nth-child(4), .steps td:nth-child(6) { display: none; }
+    .now { flex-direction: column; align-items: stretch; }
+    .round-meta { margin-left: 0; width: 100%; }
+    .run-stats { flex-wrap: wrap; gap: 0.6rem; }
+    .note-time { float: none; display: block; }
+  }
+  details.inline { display: inline; } details.inline summary { display: inline; cursor: pointer; }
+</style>
+<script>
+
+  function openRound(a) { const el = document.querySelector(a.getAttribute("href")); if (el) el.open = true; }
+</script></head>
+<body><main>
+<h1 style="margin-bottom:0.6rem">Run history (mockup v4)</h1>
+
+<div class="mock-note">Static mockup from real runs in <code>~/.factory/state.db</code>. Rounds are listed newest first; steps inside a round oldest first. Views marked "as it looked on" replay a run up to that moment. The status pill is the TASK-119 component; it sits in the run header and on the current round.</div>
+<section class="status-ref"><h2>Every status the pill can show</h2><p class="muted">The run state picks one of these; awaiting-human is split by one stored fact (an open question, a refused merge, a review that still blocks with no fix rounds left). The detail is a fixed template per status.</p>
+<table class="steps"><thead><tr><th>Pill</th><th>Run state and condition</th><th>Detail template</th></tr></thead><tbody>
+<tr><td><span class="status status-idle" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Queued</span></span></td><td>queued</td><td></td></tr><tr><td><span class="status status-active" role="status"><span class="spinner" aria-hidden="true"></span><span class="status-label">Working</span><span class="status-detail">verify, step 17, 9m 27s</span></span></td><td>claimed, worktree, prepare, plan, implement, fix, sync, verify, review, evidence, merging</td><td>role, step number, time running</td></tr><tr><td><span class="status status-you" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Plan ready for you</span><span class="status-detail">for 3m 51s</span></span></td><td>awaiting-plan</td><td>time waiting</td></tr><tr><td><span class="status status-you" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Question for you</span><span class="status-detail">from fix, 35s ago</span></span></td><td>awaiting-human, an unanswered question</td><td>step role, time since asked</td></tr><tr><td><span class="status status-you" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Merge refused</span><span class="status-detail">conflict, for 1m 23s</span></span></td><td>awaiting-human, latest merge step in this round refused</td><td>refusal reason, time waiting</td></tr><tr><td><span class="status status-you" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Review blocks, your call</span><span class="status-detail">no fix rounds left, for 26m 17s</span></span></td><td>awaiting-human, last review blocking and fix round limit reached (new event)</td><td>time waiting</td></tr><tr><td><span class="status status-you" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Ready for your review</span><span class="status-detail">for 41m 15s</span></span></td><td>awaiting-human, otherwise</td><td>time waiting</td></tr><tr><td><span class="status status-bad" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Blocked</span><span class="status-detail">at verify, for 20m 00s</span></span></td><td>blocked</td><td>blocked step, time blocked</td></tr><tr><td><span class="status status-dead" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Aborted</span><span class="status-detail">by web, during verify</span></span></td><td>aborted</td><td>actor, step it stopped in</td></tr><tr><td><span class="status status-ok" role="status"><span class="dot" aria-hidden="true"></span><span class="status-label">Merged</span><span class="status-detail">Dec 10, 11:58 PM</span></span></td><td>done</td><td>merge time</td></tr>
+</tbody></table></section>
+<section class="runview">
+  <p class="mock-caption">Waiting on you after the automatic fix rounds ran out <span class="asof">as it looked on Dec 10, 8:49 PM</span> <span class="asof">status: Review blocks, your call</span></p>
+  <details class="history src-review" >
+    <summary class="history-sum">
+      <span class="hist-closed"><span class="round-n">Round 4: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="hist-why">The round 2 blocking bug is fixed: requirement ids in the long form (&quot;Acceptance criterion 5&quot;, &quot;Definition of done item 1&quot;) now map to the same keys as &quot;AC 5&quot; / &quot;DoD 1&quot;, and a test covers it. The earlier non-blocking...</span></span>
+      <span class="hist-open">Hide history</span>
+      <span class="hist-totals">4 rounds, 17 steps, 27m 16s agent time, $4.14</span>
+    </summary>
+    <div class="rounds"><details class="round src-review" id="run71-r4" open>
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 4: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 10, 8:16 PM &middot; 6m 01s agent time &middot; $1.21</span></div>
+    <div class="round-started"><span class="lead">Why:</span> The round 2 blocking bug is fixed: requirement ids in the long form (&quot;Acceptance criterion 5&quot;, &quot;Definition of done item 1&quot;) now map to the same keys as &quot;AC 5&quot; / &quot;DoD 1&quot;, and a test covers it. The earlier non-blocking...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #12 (opus), at the end of round 3, Dec 10, 8:16 PM</div><p>The round 2 blocking bug is fixed: requirement ids in the long form (&quot;Acceptance criterion 5&quot;, &quot;Definition of done item 1&quot;) now map to the same keys as &quot;AC 5&quot; / &quot;DoD 1&quot;, and a test covers it. The earlier non-blocking follow-up issues are fixed too. The review still blocks only because acceptance criterion 2 (record the happy-path result in evidence-presentation.md) is unmet and needs an operator review of a new-format run after merge; I found no code problem that blocks.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>Review of TASK-82 (round 3, feature merge of TASK-82.1 to 82.7)</h2>
+<p>The round 2 blocking bug is fixed. Requirement ids now match whether the reviewer writes &quot;AC 5&quot; or &quot;Acceptance criterion 5&quot;. I found no new code bugs. The review still blocks on paper because acceptance criterion 2 (record the happy-path result in the design doc) is not met, and it cannot be met until the operator has reviewed a run made in the new format. Approving the merge with that criterion left open is the operator&#39;s call.</p>
+<h3>Earlier blocking findings</h3>
+<ul>
+<li><strong>Verify and review problems did not merge when the reviewer used the wording the review prompt shows (&quot;Acceptance criterion n&quot;, &quot;Definition of done item n&quot;): addressed.</strong><ul>
+<li>Both <code>ID_PATTERN</code> and <code>ID_LIST_PATTERN</code> in <code>evidence-page.ts:77,97</code> now accept <code>acceptance criterion</code>, <code>criterion</code> and <code>definition of done (item)(s)</code> as well as <code>ac</code> and <code>dod</code>.</li>
+<li><code>requirementKeys</code> turns those forms into <code>AC n</code> / <code>DoD n</code>. <code>cellFor</code> (line 172) uses the same keys, so DoD problems written in long form now go under Compliance.</li>
+<li>The merge (line 192) also uses <code>requirementKeys</code>.</li>
+<li>A new test (<code>evidence-page.test.ts:303-310</code>) checks &quot;Acceptance criterion 5: ...&quot;, &quot;Definition of done item 1: ...&quot; and &quot;Definition of done items 1 and 2&quot;.</li>
+<li>Weak spot: that test covers only the key function. No <code>buildProblems</code> test feeds a review problem in long form against a verify result for the same AC and checks that they merge. Today the merge goes through the same function, so the risk is low.</li>
+<li>Still unmatched: the plural &quot;Acceptance criteria 1 and 2&quot; falls back to the whole-text key. That is minor.</li>
+</ul>
+</li>
+</ul>
+<p>The round 2 non-blocking findings are also fixed:</p>
+<ul>
+<li><strong>Same follow-up created twice:</strong> <code>checkAfterMergeLines</code> now groups lines by check text (line 415), and there is a test for it.</li>
+<li><strong>Uncommitted follow-up files after a failed close commit:</strong> the problem message now names the uncommitted follow-up files (<code>engine.ts:2665</code>).</li>
+<li><strong>Oldest <code>checkAfterMerge</code> event picked:</strong> the close-out now picks the newest event for the round (<code>findLast</code>, line 2679).</li>
+</ul>
+<h3>1. Diff against the task</h3>
+<ul>
+<li><strong>Acceptance criterion 1 (a run ends with the new page): met for a clean run.</strong><ul>
+<li>Verify ran a real scratch factoryd on this branch. The page came out in the documented order, the empty sections were left out, and the web app rendered it.</li>
+<li>Only the clean-run shape was seen in a real run. Problems, check-after-merge lines and decisions have been seen only through the run 37 fixture and unit tests.</li>
+</ul>
+</li>
+<li><strong>Acceptance criterion 2 (first new-format run reviewed against the 90% approve-as-is assumption, result recorded): not met.</strong><ul>
+<li><code>evidence-presentation.md</code> still only states the assumption (lines 25-28), plus the new &quot;Web layout status&quot; section.</li>
+<li>This needs an operator review of a real run and cannot be done inside this run. I agree with verify&#39;s fail.</li>
+</ul>
+</li>
+<li><strong>Definition of done item 1 (architecture and repo-structure docs updated):</strong> met. <code>systemArchitecture.md</code> and <code>repoStructure.md</code> cover the new modules, <code>save_check</code>, base tests and follow-up tasks.</li>
+<li><strong>Definition of done item 2 (factory-design.md reconciled):</strong> met. It has Built entries for 82.1 to 82.7, names what is not built yet, and records the id-matching rule (&quot;Acceptance criterion 5&quot;, &quot;Definition of done item 1&quot;).</li>
+<li><strong>Definition of done item 3 (tests pass, summary in notes):</strong> verify reports that <code>pnpm -r test</code> exited 0 (web 345, core 1031 plus 3 skipped, daemon 267). I did not rerun it. Factory writes the notes line.</li>
+</ul>
+<h3>2. CLAUDE.md / AGENTS.md rules</h3>
+<p>There is no AGENTS.md. The diff writes nothing under <code>backlog/</code>. Follow-up tasks are created through the <code>backlog</code> CLI (<code>BacklogAdapter.createTask</code>), so the rule against editing backlog markdown by hand holds. I found no broken rule.</p>
+<h3>3. Changes the task did not ask for</h3>
+<p>Nothing new since round 2:</p>
+<ul>
+<li><code>BacklogAdapter.createTask</code> and its tests: TASK-82.7 needs them.</li>
+<li>The run 37 fixture: test data only.</li>
+<li>The base-tests agent session: TASK-82.2 asked for it.</li>
+</ul>
+<p>All of these are in scope and harmless.</p>
+<h3>4. What the verification plan missed</h3>
+<p>There was no approved plan. These gaps remain:</p>
+<ul>
+<li><strong>Problems, decisions and check-after-merge in a real run:</strong> nobody saw a real run with any of them.</li>
+<li><strong>Follow-up creation from start to finish:</strong> nobody saw approve create a task and commit it in the <code>Close TASK-N</code> commit.</li>
+<li><strong>Long-form ids through the merge:</strong> the long-form id case is tested only at the key-function level (see above).</li>
+</ul>
+<h3>5. Bugs and weak spots</h3>
+<ol>
+<li><code>assess</code> still turns a failed test rerun yellow whenever a base comparison exists, even when some failures are new. The run still blocks, through <code>baseProblems</code>. This is cosmetic.</li>
+<li><code>followUpCreated</code> events are keyed only by line index. That is fine, because the close-out runs once on the final round. If the stored lines ever changed between attempts, though, an index could point at a different check.</li>
+<li>The web layout depends on markers in core&#39;s markdown. The design doc records this trade-off, and <code>evidenceGenerator.test.ts</code> guards it.</li>
+</ol>
+<p>None of these block.</p>
+<p><strong>Blocking:</strong> only acceptance criterion 2, which needs the operator to review a new-format run after merge and record the result in <code>evidence-presentation.md</code>. I found no code problem that blocks.</p>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">13</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:16 PM</td>
+  <td class="num">2m 48s</td>
+  <td class="num st-turns">5</td>
+  <td class="num">$0.53</td>
+  <td class="st-link"><a href="#" title="Session 67d06f42-2b79-4f8a-8fd7-860cc1b32405">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">14</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:19 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">15</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:19 PM</td>
+  <td class="num">2m 47s</td>
+  <td class="num st-turns">10</td>
+  <td class="num">$0.30</td>
+  <td class="st-link"><a href="#" title="Session 75a30576-92f7-456d-a5a4-fbe5f6919ecf">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">16</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">8:22 PM</td>
+  <td class="num">24s</td>
+  <td class="num st-turns">5</td>
+  <td class="num">$0.37</td>
+  <td class="st-link"><a href="#" title="Session 21d357ef-9a97-42b4-ae42-13a8fbb4483a">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">17</td>
+  <td class="st-role">evidence </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:22 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-now"><td></td><td colspan="7"><span class="note-label">Waiting for you now</span> since Dec 10, 8:22 PM <span class="note-time">8:22 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-review" id="run71-r3" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 3: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 10, 8:09 PM &middot; 6m 49s agent time &middot; $1.57</span></div>
+    <div class="round-started"><span class="lead">Why:</span> Neither acceptance criterion is met by this run, and both can only be checked after merge: this run's page comes from the old factoryd, and the 90% approve-as-is review is not recorded. A real bug blocks the merge: the...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #8 (opus), at the end of round 2, Dec 10, 8:09 PM</div><p>Neither acceptance criterion is met by this run, and both can only be checked after merge: this run's page comes from the old factoryd, and the 90% approve-as-is review is not recorded. A real bug blocks the merge: the evidence page only matches requirements written as &quot;AC n&quot; or &quot;DoD n&quot;, but the review prompt shows the reviewer &quot;Acceptance criterion n&quot;. When the reviewer copies that wording, verify and review problems are not merged, verify-pass disagreements are not flagged, and Coverage loses the review column. The DoD documentation updates are in place.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>Review of TASK-82 (feature merge of TASK-82.1 to 82.7)</h2>
+<p>The merge is blocked by one bug and by both acceptance criteria. Verify and review match requirements by id, but the review prompt names requirements in a form the matcher does not read, so the page can list the same problem twice. Neither acceptance criterion can be met by this run.</p>
+<h3>1. Diff against the task</h3>
+<ul>
+<li><strong>AC 1 (a run on this repo ends with the new page): not shown, and this run cannot show it.</strong> Verify rendered the run-37 fixture through <code>renderEvidenceMarkdown</code>, which shows the generator works. This run&#39;s own evidence page will not show anything, though. This review session&#39;s structured-output tool only offers <code>review</code>, <code>blocking</code> and <code>summary</code>, with no <code>problems</code> or <code>decisions</code>. That means the factoryd driving this run is the base build, and its evidence step will write the old-format page. The criterion can only be met by a run made after this branch merges and factoryd restarts. I agree with verify that it passes for the generator. It does not pass for the criterion as written.</li>
+<li><strong>AC 2 (first new-format run reviewed against the 90% approve-as-is assumption, result recorded): not met.</strong> <code>evidence-presentation.md</code> only gains a &quot;Web layout status&quot; section. This also has to wait until after merge. I agree with verify&#39;s fail.</li>
+<li><strong>DoD 1 (architecture and repo-structure docs):</strong> met. <code>systemArchitecture.md</code> and <code>repoStructure.md</code> cover the new files, the report shapes, <code>save_check</code>, the base-tests step and the follow-up tasks.</li>
+<li><strong>DoD 2 (factory-design.md reconciled):</strong> met. There are Built entries for 82.1 through 82.7, including the parts not yet built (the plan&#39;s <code>### Expected methods</code> is not parsed, and plan edge cases get no Coverage row).</li>
+<li><strong>DoD 3 (tests pass, summary line in notes):</strong> verify reports that <code>pnpm -r test</code> passed on its second try, after a timeout in <code>concurrency.test.ts</code> under load on the first. I did not re-run it. Factory writes the notes line.</li>
+</ul>
+<p>The operator should treat both acceptance criteria as checks to run after merge. They should not be ticked from this run.</p>
+<h3>2. CLAUDE.md / AGENTS.md rules</h3>
+<p>There is no AGENTS.md. The diff writes no files under <code>backlog/</code>. Follow-up tasks are created through the <code>backlog</code> CLI (<code>BacklogAdapter.createTask</code>), which follows the rule against editing backlog markdown directly. The follow-up titles use the form <code>Check after merge: ...</code>. That is an imperative form, not the present-tense declaration the project rule warns about, so I found no broken rule.</p>
+<h3>3. Changes the task did not ask for</h3>
+<ul>
+<li><code>BacklogAdapter.createTask</code> plus its unit and integration tests: TASK-82.7 needs these. Harmless.</li>
+<li>The run-37 fixture under <code>engine/__fixtures__/</code>: test data only. Harmless.</li>
+<li>The base-tests step adds a detached worktree, a setup run and an agent session whenever the test rerun fails. TASK-82.2 asked for this, but it adds cost and time to every run with failing tests. It is in scope.</li>
+</ul>
+<p>I found no unrelated refactors or deleted comments in the parts I read.</p>
+<h3>4. What the verification plan missed</h3>
+<p>There was no approved plan, and verify chose its own checks. It missed these:</p>
+<ul>
+<li><strong>Requirement ids in the form the reviewer actually writes.</strong> The fixture and every test use <code>AC 1: ...</code>. Nothing exercises the wording the review prompt shows the reviewer (see the bug below).</li>
+<li><strong>Follow-up creation end to end.</strong> No one observed a close-out create a task, commit it in the <code>Close TASK-N</code> commit, or recover when creation fails.</li>
+<li><strong>The web page.</strong> No one observed it in a browser. Only <code>evidenceGenerator.test.ts</code> and <code>evidence.test.ts</code> cover it.</li>
+<li><strong>A real verify report with the new shape.</strong> The page was only rendered from a hand-built fixture.</li>
+</ul>
+<h3>5. Bugs and weak spots</h3>
+<ol>
+<li><strong>Blocking: verify and review problems do not merge when the reviewer copies the wording it is shown.</strong><ul>
+<li><code>requirementKeys</code> in <code>evidence-page.ts</code> only reads ids that start with <code>AC n</code> or <code>DoD n</code> (<code>ID_LIST_PATTERN = /^\s*(ac|dod)\s*#?\s*(\d+...)/i</code>). Any other text falls back to the whole normalized sentence.</li>
+<li>The review prompt lists verify&#39;s results as <code>Acceptance criterion 1: ...</code> and <code>Definition of done item 1: ...</code> (<code>review.ts:106</code>), and the task headings use the same words.</li>
+<li>The schemas only ask for &quot;an id and short name&quot; and never fix the format. A reviewer that writes &quot;Acceptance criterion 5: one log line per probe failure&quot; therefore produces a key that never matches verify&#39;s <code>AC 5</code>.</li>
+<li>The results when that happens:<ul>
+<li>The page lists the same issue twice.</li>
+<li>The &quot;Verify reported pass for AC n; review found a problem here&quot; comment is never added.</li>
+<li>The Coverage table&#39;s review column shows &quot;-&quot;.</li>
+<li><code>cellFor</code> puts DoD problems under Correctness or Completeness instead of Compliance.</li>
+</ul>
+</li>
+<li>Possible fixes: accept <code>acceptance criterion</code> and <code>definition of done (item)</code> in <code>ID_LIST_PATTERN</code>, or have both prompts require the literal <code>AC n</code> / <code>DoD n</code> form. Either way, add a test that uses the reviewer&#39;s wording.</li>
+</ul>
+</li>
+<li><strong>The same follow-up task can be created twice.</strong> <code>checkAfterMergeLines</code> makes one line per requirement and copies the problem&#39;s <code>afterMerge</code> text into each. A review problem that names AC 1 and AC 2 with one <code>checkAfterMerge</code> text therefore yields two follow-up tasks with the same title. The design says &quot;one line per requirement&quot;, but it probably did not mean two identical tasks. Consider grouping lines by check text.</li>
+<li><strong>A failed close commit leaves new task files uncommitted.</strong> If <code>commitPaths</code> fails after <code>createFollowUps</code> succeeded, the new task files stay in the main checkout. The <code>followUpCreated</code> events stop them from being created again, but nothing commits them later. The problem message says &quot;committing the task file&quot; and does not mention the follow-ups. This is minor, but the operator should be told.</li>
+<li><strong>Every evidence attempt appends another <code>checkAfterMerge</code> event.</strong> The event is appended on every attempt, including reruns after an interruption, and <code>createFollowUps</code> takes the first one for the round with <code>.find</code>. The content is the same today, because review finishes before evidence, but the newest event would be the safer pick.</li>
+<li><strong>Base comparison downgrades the rerun&#39;s failure.</strong> <code>assess</code> downgrades a failed test rerun to yellow whenever a base comparison exists (<code>explainedByBase</code> is <code>baseComparison !== undefined</code>). It does not check whether every failure already fails on base. <code>baseProblems</code> adds the red problem for new failures and the run blocks anyway, so the outcome is right, but the Coverage row for the rerun shows yellow next to a red problem. This is cosmetic.</li>
+<li><strong>The web layout breaks without an error if core&#39;s wording changes.</strong> The web app finds the layout by markers taken from core&#39;s output, and the design doc records that trade-off. <code>evidenceGenerator.test.ts</code> runs the real generator output through the layout, which reduces the risk. Acceptable.</li>
+<li><strong>One test is timing-sensitive.</strong> The <code>concurrency.test.ts</code> timeout under load comes from the base code, not this diff. Verify showed it passes alone (9 of 9) but did not try it under load.</li>
+</ol>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">9</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:09 PM</td>
+  <td class="num">2m 57s</td>
+  <td class="num st-turns">9</td>
+  <td class="num">$0.46</td>
+  <td class="st-link"><a href="#" title="Session 67d06f42-2b79-4f8a-8fd7-860cc1b32405">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">10</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:12 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">11</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:12 PM</td>
+  <td class="num">3m 08s</td>
+  <td class="num st-turns">27</td>
+  <td class="num">$0.57</td>
+  <td class="st-link"><a href="#" title="Session 3a3bfbf8-45e9-4d10-bf46-1595beeee3cf">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">12</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">8:16 PM</td>
+  <td class="num">42s</td>
+  <td class="num st-turns">12</td>
+  <td class="num">$0.54</td>
+  <td class="st-link"><a href="#" title="Session e2798966-f50b-456b-8ad6-dae3553e274c">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-conflict" id="run71-r2" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>merge conflict</span> <span class="flags"></span> <span class="round-meta">Dec 10, 7:55 PM &middot; 14m 09s agent time &middot; $1.36</span></div>
+    <div class="round-started"><span class="lead">Why:</span> Merging the target branch into the run branch stopped on conflicts in 8 files: factory-design.md, adapter.test.ts, engine.test.ts, ....</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From sync step #4, in round 1, Dec 10, 7:55 PM</div><p>Merging the target branch into the run branch stopped on conflicts in 8 files: factory-design.md, adapter.test.ts, engine.test.ts, ....</p><details class="why-full"><summary>Show the full instructions the fix step got</summary><div class="md"><p>Factory merged the base branch <code>main</code> into your branch to keep it current, and the merge stopped on conflicts. The merge is in progress in your worktree and the conflicted files contain conflict markers (&lt;&lt;&lt;&lt;&lt;&lt;&lt;, =======, &gt;&gt;&gt;&gt;&gt;&gt;&gt;).</p>
+<p>Conflicted files:</p>
+<ul>
+<li>_memory/knowledgeBase/designs/factory-design.md</li>
+<li>packages/core/src/backlog/adapter.test.ts</li>
+<li>packages/core/src/engine/engine.test.ts</li>
+<li>packages/core/src/engine/engine.ts</li>
+<li>packages/core/src/engine/index.ts</li>
+<li>packages/core/src/engine/plan.test.ts</li>
+<li>packages/core/src/engine/plan.ts</li>
+<li>packages/core/src/engine/prompt.ts</li>
+</ul>
+<p>Resolve every conflict so the result keeps your change together with what the merged branch changed, remove all conflict markers, stage the files and commit the merge (<code>git commit --no-edit</code>). Do not abort the merge, rebase or reset the branch. Check that the merged code still works.</p>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">5</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:55 PM</td>
+  <td class="num">6m 26s</td>
+  <td class="num st-turns">16</td>
+  <td class="num">$0.30</td>
+  <td class="st-link"><a href="#" title="Session 67d06f42-2b79-4f8a-8fd7-860cc1b32405">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">6</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:01 PM</td>
+  <td class="num">6s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">7</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:01 PM</td>
+  <td class="num">6m 27s</td>
+  <td class="num st-turns">12</td>
+  <td class="num">$0.34</td>
+  <td class="st-link"><a href="#" title="Session 58762252-6fd1-41fd-93f4-e59aa013860a">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">8</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">8:08 PM</td>
+  <td class="num">1m 08s</td>
+  <td class="num st-turns">14</td>
+  <td class="num">$0.72</td>
+  <td class="st-link"><a href="#" title="Session 145d7954-34eb-4302-9fb7-35a6225ce374">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-first" id="run71-r1" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 1: build</span> <span class="src-chip">first run</span> <span class="flags"></span> <span class="round-meta">Dec 10, 7:54 PM &middot; 16s agent time &middot; $0.00</span></div>
+    
+  </summary>
+  <div class="round-body">
+    
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st st-plumbing">
+  <td class="st-n">1</td>
+  <td class="st-role">worktree </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:54 PM</td>
+  <td class="num">9s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">2</td>
+  <td class="st-role">prepare </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:54 PM</td>
+  <td class="num">5s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-quiet"><td></td><td colspan="7"><span class="note-label">setup</span> <code>pnpm install --frozen-lockfile --prefer-offline</code>, <code>pnpm -r build</code> <span class="note-time">7:55 PM</span></td></tr>
+<tr class="st st-plumbing">
+  <td class="st-n">3</td>
+  <td class="st-role">claim </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:55 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">4</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:55 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr></tbody>
+    </table>
+  </div>
+</details></div>
+  </details>
+</section>
+<section class="runview">
+  <p class="mock-caption">Working <span class="asof">as it looked on Dec 10, 6:36 AM</span> <span class="asof">status: Working</span></p>
+  <details class="history src-human" open>
+    <summary class="history-sum">
+      <span class="hist-closed"><span class="round-n">Round 3: fix</span> <span class="src-chip"><span class="actor actor-you">You</span>sent back #1</span> <span class="hist-why">no code change necessary; triggering re-run of verify step which has updated instructions</span></span>
+      <span class="hist-open">Hide history</span>
+      <span class="hist-totals">3 rounds, 17 steps, 46m 23s agent time, $9.57</span>
+    </summary>
+    <div class="rounds"><details class="round src-human" id="run52-r3" open>
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 3: fix</span> <span class="src-chip"><span class="actor actor-you">You</span>sent back #1</span> <span class="flags"></span> <span class="round-meta">Dec 10, 6:27 AM &middot; 9m 33s agent time &middot; $3.00</span></div>
+    <div class="round-started"><span class="lead">Why:</span> no code change necessary; triggering re-run of verify step which has updated instructions</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From the web app, 8h 46m after round 2 reached you, Dec 10, 6:27 AM</div><blockquote><p>no code change necessary; triggering re-run of verify step which has updated instructions</p>
+</blockquote></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">15</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">6:27 AM</td>
+  <td class="num">6s</td>
+  <td class="num st-turns">3</td>
+  <td class="num">$3.00</td>
+  <td class="st-link"><a href="#" title="Session 1672840c-604e-48e2-92c2-f60b1a51596f">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">16</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">6:27 AM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">17</td>
+  <td class="st-role">verify <span class="chip chip-running"><span class="spinner spinner-sm" aria-hidden="true"></span>running</span></td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">6:27 AM</td>
+  <td class="num">9m 27s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"><a href="#" title="Session c8dc9f7d-b102-459e-bf6d-85f0aa881dac">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-review" id="run52-r2" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 9, 9:27 PM &middot; 12m 14s agent time &middot; $3.07</span></div>
+    <div class="round-started"><span class="lead">Why:</span> Page order, scorecard and the run 37 comparison look right, but two merge rules give wrong page content. Requirements whose text before the colon matches, such as two &quot;Description: …&quot; items, get matched to each other,...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #9 (opus), at the end of round 1, Dec 9, 9:27 PM</div><p>Page order, scorecard and the run 37 comparison look right, but two merge rules give wrong page content. Requirements whose text before the colon matches, such as two &quot;Description: …&quot; items, get matched to each other, which can put false &quot;Verify reported pass&quot; comments on the page and attach problems to the wrong Coverage rows. Review problems flagged check-after-merge keep their own severity and group instead of becoming yellow Unobserved items (acceptance criterion 3); the running-daemon check was also not done because the spend was not approved.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>Verdict</h2>
+<p>The page order, scorecard and run 37 comparison look right. Two merge rules produce wrong page content in plausible cases, so I&#39;m blocking:</p>
+<ul>
+<li>Requirements that share a prefix get matched to each other, which can produce false disagreement comments and wrong Coverage rows.</li>
+<li>A review problem flagged as &quot;check after merge&quot; keeps whatever severity and group the review gave it. Acceptance criterion 3 says those items are yellow and listed under Unobserved or weakly checked.</li>
+</ul>
+<p>Separately, the plan asked for a check in the running daemon and nobody did it, because the agent spend was not approved.</p>
+<h2>1. Acceptance criteria and definition of done</h2>
+<p><strong>AC1 (page order, empty groups): met.</strong></p>
+<ul>
+<li><code>renderEvidenceMarkdown</code> (evidence.ts:590) emits the header, scorecard, Problems, Check after merge, Decisions, Walkthrough, Coverage, then one <code>&lt;details&gt;</code> block.</li>
+<li><code>problemsLines</code> drops the Problems heading when there are no problems, and drops each empty group.</li>
+<li>Tests in <code>evidence-page-render.test.ts</code> cover the full order, a clean run and a run with one problem.</li>
+</ul>
+<p><strong>AC2 (scorecard): met.</strong></p>
+<ul>
+<li><code>computeScorecard</code> takes the worst severity in each cell, names the first item at that severity and adds &quot;, +N more&quot;.</li>
+<li>A green cell says what was shown, and the decisions cell reads <code>🟡 2 · 🟢 5</code>.</li>
+</ul>
+<p><strong>AC3 (check after merge): partly met.</strong></p>
+<ul>
+<li>A verify entry with <code>checkAfterMerge</code> becomes a 🟡 Unobserved problem plus a list line, as required.</li>
+<li>A review problem with <code>checkAfterMerge</code> passes through with the review&#39;s own severity and group (evidence-page.ts:265). Nothing forces it to yellow under Unobserved.</li>
+<li>The render test&#39;s own fixture (render test line 43) is a 🔴 &quot;wrong or missing&quot; problem flagged <code>checkAfterMerge: &quot;look later&quot;</code>. That page shows the item under Wrong or missing, not as a yellow unobserved problem.</li>
+<li>Either enforce the rule from the design doc, or record the choice to let a more serious review finding win in factory-design.md.</li>
+<li>The list also puts one line per <em>problem</em>, while the design asks for one per <em>requirement</em>. A problem that names two such requirements gives one line.</li>
+</ul>
+<p><strong>AC4 (disagreements in Comments): met for the main case, weak elsewhere.</strong></p>
+<ul>
+<li>When verify reported a pass and review filed a bug or gap on the same requirement, the code adds &quot;Verify reported pass for …; review found a problem here.&quot; to Comments.</li>
+<li>For the reverse case (review was wrong), the code only passes through whatever review wrote. It does not detect it.</li>
+<li>When verify reported a fail and review raised nothing, nothing on the page notes the disagreement.</li>
+<li>The requirement-matching bug in section 5 (item 1, shared prefixes) can produce <em>false</em> disagreement comments.</li>
+</ul>
+<p><strong>AC5 (run 37): met, with a caveat.</strong></p>
+<ul>
+<li>The fixture&#39;s review problems and decisions are copied from the mockup. So the problems and decisions comparison mostly tests pass-through, not merging.</li>
+<li>The merge path is exercised: the derived problems for the description, the plan edge cases, the test rerun and Scenario A fold into the review problems.</li>
+<li>The AC 7 Coverage dot differs from the mockup (green instead of yellow). The test pins it and the implementer explains it. The mockup itself breaks the design&#39;s rule that a problem&#39;s dot and its Coverage row&#39;s dot agree, so I accept this.</li>
+</ul>
+<p><strong>DoD1 (architecture docs): met.</strong> systemArchitecture.md and repoStructure.md are updated.</p>
+<p><strong>DoD2 (design reconciliation): met.</strong> factory-design.md gets a &quot;Built (TASK-82.5)&quot; section.</p>
+<p><strong>DoD3 (tests): met, as claimed.</strong></p>
+<ul>
+<li>The narrow tests pass, and typecheck and lint exit 0.</li>
+<li>The full <code>pnpm -r test</code> passed on the second run.</li>
+<li>The first run&#39;s two timeouts have no log behind them. The implementer says so.</li>
+<li>I could not rerun anything; my tools are read-only.</li>
+</ul>
+<h2>2. Project rules (CLAUDE.md; there is no AGENTS.md)</h2>
+<ul>
+<li><strong>Backlog rules:</strong> the diff does not touch backlog files.</li>
+<li><strong>No magic values (NoMagicValues):</strong> mostly followed. New constants are in constants.ts, and the regexes in evidence-page.ts are named constants.</li>
+<li><strong>Emoji:</strong> the dots are used only as the design allows.</li>
+<li><strong>Ask before changing requirements (AskUserBeforeChangingRequirements):</strong> this one is borderline.<ul>
+<li>The description asks for Coverage per the design doc. The design&#39;s per-plan method comparison (🟡 when a result used a weaker method than the plan named) and its single row for the plan&#39;s edge cases were not built.</li>
+<li>The implementer wrote this down in factory-design.md rather than asking the operator. Neither feature is an explicit acceptance criterion, so this is not a rule break, but the operator should agree to leaving them out.</li>
+</ul>
+</li>
+</ul>
+<h2>3. Changes the task did not ask for</h2>
+<ul>
+<li><strong><code>engine.test.ts</code>:</strong> the old injection test required the injected path on exactly one line. The new one allows it on several lines (Results and Coverage), and still checks that each line is escaped and that there is no injected heading. This is a reasonable change for the new page; harmless.</li>
+<li><strong><code>checkAfterMerge</code> in the verify and review schemas and prompts (prompt.ts, review.ts, verify-report.ts):</strong> acceptance criterion 3 needs this. The field is optional, so old reports still parse. Harmless.</li>
+<li><strong>The fixture under <code>__fixtures__/run-37/</code>:</strong> harmless.</li>
+</ul>
+<h2>4. What the verification plan missed</h2>
+<ul>
+<li><strong>Daemon check:</strong> not run, because the spend was not approved. No HTTP fetch, no screenshot, no <code>grep &#39;^#&#39;</code> of a real page.</li>
+<li><strong>Requirements with the same prefix:</strong> nothing tests two requirements whose text before the colon is the same, such as &quot;Description: a&quot; and &quot;Description: b&quot;, or two &quot;Plan edge case: …&quot; rows. See section 5, item 1.</li>
+<li><strong>Severity of new test failures:</strong> nothing tests how &quot;new&quot; failures in the base comparison, or a failing typecheck or lint check, should rank.</li>
+<li><strong>Severity of a check-after-merge review problem:</strong> nothing tests a review problem flagged <code>checkAfterMerge</code> that is not yellow.</li>
+<li><strong>Combined requirement names:</strong> nothing tests a requirement named &quot;DoD 1 and 2&quot;, which is the mockup&#39;s style. <code>requirementKey</code> keeps only DoD 1, so a DoD 2 failure from verify would not fold in and the page would show a duplicate problem.</li>
+</ul>
+<h2>5. Bugs and weak tests</h2>
+<ol>
+<li><strong>Requirements with the same prefix get matched to each other (should fix).</strong><ul>
+<li><code>requirementKey</code> reduces any requirement without an AC or DoD id to the lower-cased text before its first colon.</li>
+<li>So every &quot;Description: …&quot; requirement shares the key <code>description</code>, and every &quot;Plan edge case: …&quot; shares <code>plan edge case</code>.</li>
+<li>Results:<ul>
+<li>A verify-derived problem folds into the first review problem with any requirement of that kind.</li>
+<li><code>buildCoverage</code> attaches every such problem to every such row.</li>
+<li>The disagreement pass (evidence-page.ts:316–326) can write &quot;Verify reported pass for check &quot;Description: X&quot;&quot; on a review problem about &quot;Description: Y&quot;.</li>
+</ul>
+</li>
+<li>That last one puts a false statement on the page, in exactly the area acceptance criterion 4 covers.</li>
+<li>Run 37 hides the bug because its plan edge cases happen to belong together.</li>
+</ul>
+</li>
+<li><strong>Review problems flagged check-after-merge keep their own severity and group.</strong> This is the acceptance criterion 3 gap described in section 1.</li>
+<li><strong>New test failures show as 🟡 Unobserved.</strong> <code>baseProblem</code> is always yellow under &quot;unobserved or weakly checked&quot;, even when an entry&#39;s status is &quot;new&quot;, which is an observed regression. A failing named check (typecheck, lint) is also yellow (<code>failSeverity</code> is yellow for checks). The verify step usually blocks the run on new failures (engine.ts:1708), so this rarely reaches the page, but when it does the page understates a regression. The test <code>base(&quot;new&quot;)</code> pins the yellow result.</li>
+<li><strong>A merged problem can keep a misleading title.</strong> When a red verify failure folds into a green review problem such as &quot;The no-token test cannot fail&quot;, the result is 🔴 under Wrong or missing but keeps the review&#39;s title. Minor.</li>
+<li><strong>Coverage proof falls back to plain text.</strong> When a result has no proof, its artifact paths show as unlinked text in Coverage. Minor.</li>
+<li><strong>Tests that would miss a break:</strong><ul>
+<li>The run 37 tests compare only dots and bold titles, so changes to wording, requirement text or Comments go unnoticed beyond the two <code>toContain</code> checks.</li>
+<li>The &quot;names no agent&quot; regex does not catch &quot;verifier&quot;. The fixture&#39;s titles use &quot;verifier&quot;, copied from the mockup, so the page shows it outside the collapsed block.</li>
+</ul>
+</li>
+</ol>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">10</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:27 PM</td>
+  <td class="num">4m 28s</td>
+  <td class="num st-turns">7</td>
+  <td class="num">$2.20</td>
+  <td class="st-link"><a href="#" title="Session 1672840c-604e-48e2-92c2-f60b1a51596f">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">11</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:32 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">12</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:32 PM</td>
+  <td class="num">6m 59s</td>
+  <td class="num st-turns">10</td>
+  <td class="num">$0.34</td>
+  <td class="st-link"><a href="#" title="Session 58aa560c-61f8-419e-9284-a18ccab7fa5f">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">13</td>
+  <td class="st-role">review <span class="chip chip-done">passed</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">9:39 PM</td>
+  <td class="num">45s</td>
+  <td class="num st-turns">5</td>
+  <td class="num">$0.53</td>
+  <td class="st-link"><a href="#" title="Session 48c2468f-bde4-4636-a70b-fa60b11bfd8b">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">14</td>
+  <td class="st-role">evidence </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:40 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for you</span> 8h 46m <span class="note-time">9:40 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-first" id="run52-r1" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 1: build</span> <span class="src-chip">first run</span> <span class="flags"></span> <span class="round-meta">Dec 9, 8:51 PM &middot; 24m 35s agent time &middot; $3.50</span></div>
+    
+  </summary>
+  <div class="round-body">
+    
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st st-plumbing">
+  <td class="st-n">1</td>
+  <td class="st-role">worktree </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:51 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">2</td>
+  <td class="st-role">prepare </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:51 PM</td>
+  <td class="num">3s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-quiet"><td></td><td colspan="7"><span class="note-label">setup</span> <code>pnpm install --frozen-lockfile --prefer-offline</code>, <code>pnpm -r build</code> <span class="note-time">8:51 PM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">3</td>
+  <td class="st-role">plan </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:51 PM</td>
+  <td class="num">57s</td>
+  <td class="num st-turns">19</td>
+  <td class="num">$0.33</td>
+  <td class="st-link"><a href="#" title="Session 1bf2b676-56e8-4060-922e-04c23702810d">transcript</a></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Plan waited for you</span> 11m 19s <span class="note-time">8:52 PM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You approved the plan</span>  <span class="note-time">9:04 PM</span></td></tr>
+<tr class="st st-plumbing">
+  <td class="st-n">4</td>
+  <td class="st-role">claim </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:04 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">5</td>
+  <td class="st-role">base-sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:04 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">6</td>
+  <td class="st-role">implement </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:04 PM</td>
+  <td class="num">14m 34s</td>
+  <td class="num st-turns">47</td>
+  <td class="num">$1.92</td>
+  <td class="st-link"><a href="#" title="Session 1672840c-604e-48e2-92c2-f60b1a51596f">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">7</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:18 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">8</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:18 PM</td>
+  <td class="num">7m 05s</td>
+  <td class="num st-turns">12</td>
+  <td class="num">$0.37</td>
+  <td class="st-link"><a href="#" title="Session 47f1a48b-b1bd-4a49-ba35-1c5b32498c0c">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">9</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">9:25 PM</td>
+  <td class="num">1m 51s</td>
+  <td class="num st-turns">15</td>
+  <td class="num">$0.88</td>
+  <td class="st-link"><a href="#" title="Session 1ed21d2c-fb66-40ad-b1f8-6aee24c8eece">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details></div>
+  </details>
+</section>
+<section class="runview">
+  <p class="mock-caption">Blocked <span class="asof">as it looked on Dec 10, 8:52 AM</span> <span class="asof">status: Blocked</span></p>
+  <details class="history src-human" open>
+    <summary class="history-sum">
+      <span class="hist-closed"><span class="round-n">Round 3: fix</span> <span class="src-chip"><span class="actor actor-you">You</span>sent back #1</span> <span class="hist-why">no code change necessary; triggering re-run of verify step which has updated instructions</span></span>
+      <span class="hist-open">Hide history</span>
+      <span class="hist-totals">3 rounds, 19 steps, 1h 16m agent time, $11.21</span>
+    </summary>
+    <div class="rounds"><details class="round src-human" id="run52-r3" open>
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 3: fix</span> <span class="src-chip"><span class="actor actor-you">You</span>sent back #1</span> <span class="flags"><span class="flag flag-bad">blocked 2 times</span> <span class="flag flag-bad">aborted</span> <span class="flag">resumed 2 times</span></span> <span class="round-meta">Dec 10, 6:27 AM &middot; 39m 51s agent time &middot; $4.64</span></div>
+    <div class="round-started"><span class="lead">Why:</span> no code change necessary; triggering re-run of verify step which has updated instructions</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From the web app, 8h 46m after round 2 reached you, Dec 10, 6:27 AM</div><blockquote><p>no code change necessary; triggering re-run of verify step which has updated instructions</p>
+</blockquote></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">15</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">6:27 AM</td>
+  <td class="num">6s</td>
+  <td class="num st-turns">3</td>
+  <td class="num">$3.00</td>
+  <td class="st-link"><a href="#" title="Session 1672840c-604e-48e2-92c2-f60b1a51596f">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">16</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">6:27 AM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">17</td>
+  <td class="st-role">verify <span class="chip chip-bad">failed</span><div class="step-problem">factory wall-clock limit reached</div></td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">6:27 AM</td>
+  <td class="num">37m 30s</td>
+  <td class="num st-turns">13</td>
+  <td class="num"></td>
+  <td class="st-link"><a href="#" title="Session c8dc9f7d-b102-459e-bf6d-85f0aa881dac">transcript</a></td>
+</tr>
+<tr class="note note-bad"><td></td><td colspan="7"><span class="note-label">Blocked at verify</span> factory wall-clock limit reached <span class="muted">(for 1h 03m)</span> <span class="note-time">7:04 AM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">18</td>
+  <td class="st-role">verify <span class="chip chip-bad">interrupted</span> <span class="chip chip-human">resumed by web</span></td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:08 AM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns">0</td>
+  <td class="num">$0.41</td>
+  <td class="st-link"><a href="#" title="Session c8dc9f7d-b102-459e-bf6d-85f0aa881dac">transcript</a></td>
+</tr>
+<tr class="note note-bad"><td></td><td colspan="7"><span class="note-label">Aborted</span> by web during verify <span class="note-time">8:25 AM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">19</td>
+  <td class="st-role">verify <span class="chip chip-bad">failed</span> <span class="chip chip-human">resumed by cli</span><div class="step-problem">verify changed the worktree, which it may not (it may write only to the evidence folder). The changes may come from the agent, the test rerun or the dev server: CLAUDE.md</div></td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:29 AM</td>
+  <td class="num">2m 14s</td>
+  <td class="num st-turns">8</td>
+  <td class="num">$1.23</td>
+  <td class="st-link"><a href="#" title="Session c8dc9f7d-b102-459e-bf6d-85f0aa881dac">transcript</a></td>
+</tr>
+<tr class="note note-bad"><td></td><td colspan="7"><span class="note-label">Blocked at verify</span> verify changed the worktree, which it may not (it may write only to the evidence folder). The changes may come from the agent, the test rerun or the dev server: CLAUDE.md <span class="muted">(still blocked)</span> <span class="note-time">8:32 AM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-review" id="run52-r2" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 9, 9:27 PM &middot; 12m 14s agent time &middot; $3.07</span></div>
+    <div class="round-started"><span class="lead">Why:</span> Page order, scorecard and the run 37 comparison look right, but two merge rules give wrong page content. Requirements whose text before the colon matches, such as two &quot;Description: …&quot; items, get matched to each other,...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #9 (opus), at the end of round 1, Dec 9, 9:27 PM</div><p>Page order, scorecard and the run 37 comparison look right, but two merge rules give wrong page content. Requirements whose text before the colon matches, such as two &quot;Description: …&quot; items, get matched to each other, which can put false &quot;Verify reported pass&quot; comments on the page and attach problems to the wrong Coverage rows. Review problems flagged check-after-merge keep their own severity and group instead of becoming yellow Unobserved items (acceptance criterion 3); the running-daemon check was also not done because the spend was not approved.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>Verdict</h2>
+<p>The page order, scorecard and run 37 comparison look right. Two merge rules produce wrong page content in plausible cases, so I&#39;m blocking:</p>
+<ul>
+<li>Requirements that share a prefix get matched to each other, which can produce false disagreement comments and wrong Coverage rows.</li>
+<li>A review problem flagged as &quot;check after merge&quot; keeps whatever severity and group the review gave it. Acceptance criterion 3 says those items are yellow and listed under Unobserved or weakly checked.</li>
+</ul>
+<p>Separately, the plan asked for a check in the running daemon and nobody did it, because the agent spend was not approved.</p>
+<h2>1. Acceptance criteria and definition of done</h2>
+<p><strong>AC1 (page order, empty groups): met.</strong></p>
+<ul>
+<li><code>renderEvidenceMarkdown</code> (evidence.ts:590) emits the header, scorecard, Problems, Check after merge, Decisions, Walkthrough, Coverage, then one <code>&lt;details&gt;</code> block.</li>
+<li><code>problemsLines</code> drops the Problems heading when there are no problems, and drops each empty group.</li>
+<li>Tests in <code>evidence-page-render.test.ts</code> cover the full order, a clean run and a run with one problem.</li>
+</ul>
+<p><strong>AC2 (scorecard): met.</strong></p>
+<ul>
+<li><code>computeScorecard</code> takes the worst severity in each cell, names the first item at that severity and adds &quot;, +N more&quot;.</li>
+<li>A green cell says what was shown, and the decisions cell reads <code>🟡 2 · 🟢 5</code>.</li>
+</ul>
+<p><strong>AC3 (check after merge): partly met.</strong></p>
+<ul>
+<li>A verify entry with <code>checkAfterMerge</code> becomes a 🟡 Unobserved problem plus a list line, as required.</li>
+<li>A review problem with <code>checkAfterMerge</code> passes through with the review&#39;s own severity and group (evidence-page.ts:265). Nothing forces it to yellow under Unobserved.</li>
+<li>The render test&#39;s own fixture (render test line 43) is a 🔴 &quot;wrong or missing&quot; problem flagged <code>checkAfterMerge: &quot;look later&quot;</code>. That page shows the item under Wrong or missing, not as a yellow unobserved problem.</li>
+<li>Either enforce the rule from the design doc, or record the choice to let a more serious review finding win in factory-design.md.</li>
+<li>The list also puts one line per <em>problem</em>, while the design asks for one per <em>requirement</em>. A problem that names two such requirements gives one line.</li>
+</ul>
+<p><strong>AC4 (disagreements in Comments): met for the main case, weak elsewhere.</strong></p>
+<ul>
+<li>When verify reported a pass and review filed a bug or gap on the same requirement, the code adds &quot;Verify reported pass for …; review found a problem here.&quot; to Comments.</li>
+<li>For the reverse case (review was wrong), the code only passes through whatever review wrote. It does not detect it.</li>
+<li>When verify reported a fail and review raised nothing, nothing on the page notes the disagreement.</li>
+<li>The requirement-matching bug in section 5 (item 1, shared prefixes) can produce <em>false</em> disagreement comments.</li>
+</ul>
+<p><strong>AC5 (run 37): met, with a caveat.</strong></p>
+<ul>
+<li>The fixture&#39;s review problems and decisions are copied from the mockup. So the problems and decisions comparison mostly tests pass-through, not merging.</li>
+<li>The merge path is exercised: the derived problems for the description, the plan edge cases, the test rerun and Scenario A fold into the review problems.</li>
+<li>The AC 7 Coverage dot differs from the mockup (green instead of yellow). The test pins it and the implementer explains it. The mockup itself breaks the design&#39;s rule that a problem&#39;s dot and its Coverage row&#39;s dot agree, so I accept this.</li>
+</ul>
+<p><strong>DoD1 (architecture docs): met.</strong> systemArchitecture.md and repoStructure.md are updated.</p>
+<p><strong>DoD2 (design reconciliation): met.</strong> factory-design.md gets a &quot;Built (TASK-82.5)&quot; section.</p>
+<p><strong>DoD3 (tests): met, as claimed.</strong></p>
+<ul>
+<li>The narrow tests pass, and typecheck and lint exit 0.</li>
+<li>The full <code>pnpm -r test</code> passed on the second run.</li>
+<li>The first run&#39;s two timeouts have no log behind them. The implementer says so.</li>
+<li>I could not rerun anything; my tools are read-only.</li>
+</ul>
+<h2>2. Project rules (CLAUDE.md; there is no AGENTS.md)</h2>
+<ul>
+<li><strong>Backlog rules:</strong> the diff does not touch backlog files.</li>
+<li><strong>No magic values (NoMagicValues):</strong> mostly followed. New constants are in constants.ts, and the regexes in evidence-page.ts are named constants.</li>
+<li><strong>Emoji:</strong> the dots are used only as the design allows.</li>
+<li><strong>Ask before changing requirements (AskUserBeforeChangingRequirements):</strong> this one is borderline.<ul>
+<li>The description asks for Coverage per the design doc. The design&#39;s per-plan method comparison (🟡 when a result used a weaker method than the plan named) and its single row for the plan&#39;s edge cases were not built.</li>
+<li>The implementer wrote this down in factory-design.md rather than asking the operator. Neither feature is an explicit acceptance criterion, so this is not a rule break, but the operator should agree to leaving them out.</li>
+</ul>
+</li>
+</ul>
+<h2>3. Changes the task did not ask for</h2>
+<ul>
+<li><strong><code>engine.test.ts</code>:</strong> the old injection test required the injected path on exactly one line. The new one allows it on several lines (Results and Coverage), and still checks that each line is escaped and that there is no injected heading. This is a reasonable change for the new page; harmless.</li>
+<li><strong><code>checkAfterMerge</code> in the verify and review schemas and prompts (prompt.ts, review.ts, verify-report.ts):</strong> acceptance criterion 3 needs this. The field is optional, so old reports still parse. Harmless.</li>
+<li><strong>The fixture under <code>__fixtures__/run-37/</code>:</strong> harmless.</li>
+</ul>
+<h2>4. What the verification plan missed</h2>
+<ul>
+<li><strong>Daemon check:</strong> not run, because the spend was not approved. No HTTP fetch, no screenshot, no <code>grep &#39;^#&#39;</code> of a real page.</li>
+<li><strong>Requirements with the same prefix:</strong> nothing tests two requirements whose text before the colon is the same, such as &quot;Description: a&quot; and &quot;Description: b&quot;, or two &quot;Plan edge case: …&quot; rows. See section 5, item 1.</li>
+<li><strong>Severity of new test failures:</strong> nothing tests how &quot;new&quot; failures in the base comparison, or a failing typecheck or lint check, should rank.</li>
+<li><strong>Severity of a check-after-merge review problem:</strong> nothing tests a review problem flagged <code>checkAfterMerge</code> that is not yellow.</li>
+<li><strong>Combined requirement names:</strong> nothing tests a requirement named &quot;DoD 1 and 2&quot;, which is the mockup&#39;s style. <code>requirementKey</code> keeps only DoD 1, so a DoD 2 failure from verify would not fold in and the page would show a duplicate problem.</li>
+</ul>
+<h2>5. Bugs and weak tests</h2>
+<ol>
+<li><strong>Requirements with the same prefix get matched to each other (should fix).</strong><ul>
+<li><code>requirementKey</code> reduces any requirement without an AC or DoD id to the lower-cased text before its first colon.</li>
+<li>So every &quot;Description: …&quot; requirement shares the key <code>description</code>, and every &quot;Plan edge case: …&quot; shares <code>plan edge case</code>.</li>
+<li>Results:<ul>
+<li>A verify-derived problem folds into the first review problem with any requirement of that kind.</li>
+<li><code>buildCoverage</code> attaches every such problem to every such row.</li>
+<li>The disagreement pass (evidence-page.ts:316–326) can write &quot;Verify reported pass for check &quot;Description: X&quot;&quot; on a review problem about &quot;Description: Y&quot;.</li>
+</ul>
+</li>
+<li>That last one puts a false statement on the page, in exactly the area acceptance criterion 4 covers.</li>
+<li>Run 37 hides the bug because its plan edge cases happen to belong together.</li>
+</ul>
+</li>
+<li><strong>Review problems flagged check-after-merge keep their own severity and group.</strong> This is the acceptance criterion 3 gap described in section 1.</li>
+<li><strong>New test failures show as 🟡 Unobserved.</strong> <code>baseProblem</code> is always yellow under &quot;unobserved or weakly checked&quot;, even when an entry&#39;s status is &quot;new&quot;, which is an observed regression. A failing named check (typecheck, lint) is also yellow (<code>failSeverity</code> is yellow for checks). The verify step usually blocks the run on new failures (engine.ts:1708), so this rarely reaches the page, but when it does the page understates a regression. The test <code>base(&quot;new&quot;)</code> pins the yellow result.</li>
+<li><strong>A merged problem can keep a misleading title.</strong> When a red verify failure folds into a green review problem such as &quot;The no-token test cannot fail&quot;, the result is 🔴 under Wrong or missing but keeps the review&#39;s title. Minor.</li>
+<li><strong>Coverage proof falls back to plain text.</strong> When a result has no proof, its artifact paths show as unlinked text in Coverage. Minor.</li>
+<li><strong>Tests that would miss a break:</strong><ul>
+<li>The run 37 tests compare only dots and bold titles, so changes to wording, requirement text or Comments go unnoticed beyond the two <code>toContain</code> checks.</li>
+<li>The &quot;names no agent&quot; regex does not catch &quot;verifier&quot;. The fixture&#39;s titles use &quot;verifier&quot;, copied from the mockup, so the page shows it outside the collapsed block.</li>
+</ul>
+</li>
+</ol>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">10</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:27 PM</td>
+  <td class="num">4m 28s</td>
+  <td class="num st-turns">7</td>
+  <td class="num">$2.20</td>
+  <td class="st-link"><a href="#" title="Session 1672840c-604e-48e2-92c2-f60b1a51596f">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">11</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:32 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">12</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:32 PM</td>
+  <td class="num">6m 59s</td>
+  <td class="num st-turns">10</td>
+  <td class="num">$0.34</td>
+  <td class="st-link"><a href="#" title="Session 58aa560c-61f8-419e-9284-a18ccab7fa5f">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">13</td>
+  <td class="st-role">review <span class="chip chip-done">passed</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">9:39 PM</td>
+  <td class="num">45s</td>
+  <td class="num st-turns">5</td>
+  <td class="num">$0.53</td>
+  <td class="st-link"><a href="#" title="Session 48c2468f-bde4-4636-a70b-fa60b11bfd8b">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">14</td>
+  <td class="st-role">evidence </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:40 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for you</span> 8h 46m <span class="note-time">9:40 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-first" id="run52-r1" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 1: build</span> <span class="src-chip">first run</span> <span class="flags"></span> <span class="round-meta">Dec 9, 8:51 PM &middot; 24m 35s agent time &middot; $3.50</span></div>
+    
+  </summary>
+  <div class="round-body">
+    
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st st-plumbing">
+  <td class="st-n">1</td>
+  <td class="st-role">worktree </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:51 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">2</td>
+  <td class="st-role">prepare </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:51 PM</td>
+  <td class="num">3s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-quiet"><td></td><td colspan="7"><span class="note-label">setup</span> <code>pnpm install --frozen-lockfile --prefer-offline</code>, <code>pnpm -r build</code> <span class="note-time">8:51 PM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">3</td>
+  <td class="st-role">plan </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:51 PM</td>
+  <td class="num">57s</td>
+  <td class="num st-turns">19</td>
+  <td class="num">$0.33</td>
+  <td class="st-link"><a href="#" title="Session 1bf2b676-56e8-4060-922e-04c23702810d">transcript</a></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Plan waited for you</span> 11m 19s <span class="note-time">8:52 PM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You approved the plan</span>  <span class="note-time">9:04 PM</span></td></tr>
+<tr class="st st-plumbing">
+  <td class="st-n">4</td>
+  <td class="st-role">claim </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:04 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">5</td>
+  <td class="st-role">base-sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:04 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">6</td>
+  <td class="st-role">implement </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:04 PM</td>
+  <td class="num">14m 34s</td>
+  <td class="num st-turns">47</td>
+  <td class="num">$1.92</td>
+  <td class="st-link"><a href="#" title="Session 1672840c-604e-48e2-92c2-f60b1a51596f">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">7</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">9:18 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">8</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">9:18 PM</td>
+  <td class="num">7m 05s</td>
+  <td class="num st-turns">12</td>
+  <td class="num">$0.37</td>
+  <td class="st-link"><a href="#" title="Session 47f1a48b-b1bd-4a49-ba35-1c5b32498c0c">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">9</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">9:25 PM</td>
+  <td class="num">1m 51s</td>
+  <td class="num st-turns">15</td>
+  <td class="num">$0.88</td>
+  <td class="st-link"><a href="#" title="Session 1ed21d2c-fb66-40ad-b1f8-6aee24c8eece">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details></div>
+  </details>
+</section>
+<section class="runview">
+  <p class="mock-caption">The agent asked a question <span class="asof">as it looked on Dec 9, 8:45 PM</span> <span class="asof">status: Question for you</span></p>
+  <details class="history src-review" >
+    <summary class="history-sum">
+      <span class="hist-closed"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="hist-why">The web side looks sound: send back (on review and on plan approval) and the inline question reply on the board and task page work, and the docs and tests are updated. Acceptance criteria 1 and 3 fail because a live...</span></span>
+      <span class="hist-open">Hide history</span>
+      <span class="hist-totals">2 rounds, 8 steps, 29m 46s agent time, $5.19</span>
+    </summary>
+    <div class="rounds"><details class="round src-review" id="run51-r2" open>
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 9, 8:43 PM &middot; 41s agent time &middot; $2.11</span></div>
+    <div class="round-started"><span class="lead">Why:</span> The web side looks sound: send back (on review and on plan approval) and the inline question reply on the board and task page work, and the docs and tests are updated. Acceptance criteria 1 and 3 fail because a live...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #7 (opus), at the end of round 1, Dec 9, 8:43 PM</div><p>The web side looks sound: send back (on review and on plan approval) and the inline question reply on the board and task page work, and the docs and tests are updated. Acceptance criteria 1 and 3 fail because a live abort is undone by the engine about 200 ms after the UI shows &quot;Run aborted&quot; (3 live tries), and the existing engine tests miss it. The engine needs a fix (a TASK-31 follow-up) and the live abort needs re-checking before merge.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>Review of TASK-20: web app approve, send back and abort actions</h2>
+<p>This should not merge yet. Acceptance criteria 1 and 3 fail on the live Abort. The web side posts the abort once and shows &quot;Run aborted&quot;, but in all 3 of the verify step&#39;s tries the engine moved the run back to its working state about 200 ms later and the run kept going. The web code itself looks sound. Most of the fix belongs in the engine (TASK-31&#39;s area), which this diff does not touch. That is still a gap in this task&#39;s acceptance criteria, and the task&#39;s own preconditions say to raise it with the operator rather than patch the engine here.</p>
+<h3>1. Acceptance criteria and definition of done</h3>
+<ul>
+<li><strong>Acceptance criterion 1 (shown end to end on a scratch repo): not met.</strong> Question reply, plan send back and review send back were shown live. The live abort demo failed. The Approve-refused and conflicting-merge scenarios from the verification plan were not run. Approve is TASK-64 under the criterion&#39;s own wording, so those 2 missing scenarios are a gap in the plan, not a failure of this criterion.</li>
+<li><strong>Acceptance criterion 2 (answer a question from the board and the task page): met.</strong> <code>NeedsYou.tsx</code> shows the question text and a <code>ReplyForm</code> and calls <code>onReplied(projectSlug)</code>, which App wires to <code>refreshTasks</code>. The daemon&#39;s <code>summarizeRun</code> adds <code>openQuestions</code>. <code>useFactoryData</code> refetches a project&#39;s tasks on an <code>awaiting-human</code> run message (lines 107-110). There are jsdom tests and a hook test, and the live check passed.</li>
+<li><strong>Acceptance criterion 3 (Send back and Abort call the API and show the outcome): partly met.</strong> Send back with a comment works live. Abort calls the API and shows &quot;Run aborted&quot;, but on a run with a running step the engine puts the run back to <code>implement</code>, <code>plan</code> or <code>fix</code> within about 200 ms. So the page shows an outcome that is false within a second. The engine code is in <code>abortBlocked</code> (<code>packages/core/src/engine/engine.ts:1885</code>). It fires the run&#39;s abort signal, waits for <code>working.done</code>, sets the run to <code>aborted</code>, and then something in the step loop or a kick puts the run back to a working state. The existing engine tests for a live abort (engine.test.ts around lines 4273 and 4551) pass, so they miss this race.</li>
+<li><strong>Acceptance criterion 4 (Send back on a run waiting for plan approval, showing the revised plan): met, with one gap.</strong> <code>PlanActions</code> has Send back, and live testing showed Version 2 with the comment. The tester reloaded the page before looking, so nobody has checked that the revised plan shows up live.</li>
+<li><strong>Definition of done item 1 (review systemArchitecture.md and repoStructure.md): met.</strong> Both files are updated.</li>
+<li><strong>Definition of done item 2 (reconcile factory-design.md): met.</strong> Section 9 changes the &quot;does not refetch&quot; sentence and records Send back, Abort with confirm and the board reply.</li>
+<li><strong>Definition of done item 3 (tests pass, summary line in the notes): met per the verify log</strong> (core 787, daemon 263, web 303). The implementer&#39;s own <code>full-test.log</code> was overwritten. The verify step&#39;s copy is <code>verify-full-test.log</code>.</li>
+</ul>
+<h3>2. Project rules (CLAUDE.md; there is no AGENTS.md)</h3>
+<p>The worktree CLAUDE.md covers the Backlog workflow, the <code>_memory</code> folder, asdf, and using headless Playwright. The diff does not touch backlog files and uses headless Playwright for the live check. I found no rule broken. On the user&#39;s global rule against magic values, the new error codes and labels are named constants, and <code>canAbortLive</code> names the core constant it copies.</p>
+<h3>3. Changes the task did not ask for</h3>
+<ul>
+<li><code>DECISION_LABELS</code> adds &quot;Plan approved&quot; for <code>approve-plan</code>. Harmless, and consistent with the rest.</li>
+<li><code>applyStepMessage</code> now clears <code>openQuestions</code> when a step message is not <code>asked</code>. This keeps the board from showing a stale question, and it is tested. Harmless.</li>
+<li>The <code>hasReplyableQuestion</code> import is gone because <code>openQuestion</code> now comes from <code>openQuestions.length</code>. The behaviour is the same. Harmless.</li>
+<li><code>PlanActions</code> now uses <code>reviewActionErrorMessage</code> and <code>postWithBody</code>. Needed for Send back. Harmless.</li>
+<li>Not done as planned: plan step 2 moved <code>actionErrorMessage</code> into <code>lib/</code>. Instead it stays in <code>BlockedActions.tsx</code>, and <code>reviewActionErrorMessage</code> lives in a component file that <code>PlanReview.tsx</code> imports from. This is minor and doesn&#39;t block.</li>
+</ul>
+<h3>4. What the verification plan missed</h3>
+<ul>
+<li>A live abort during a running step. The engine tests passed, but they don&#39;t cover the race the verify step found. Nothing in the plan checked that the run stays <code>aborted</code> a few seconds later, or that the agent session actually stopped. The verify step did not check whether a session kept running after the abort.</li>
+<li>The revised plan arriving live, without a reload.</li>
+<li>A full fix round after a review send back, coming back to review. Only partly seen live.</li>
+<li>No test checks that <code>ReviewActions</code> and <code>ApproveAction</code> are laid out sensibly together on the task page, and no <code>TaskPage</code> test renders <code>ReviewActions</code> at all.</li>
+</ul>
+<h3>5. Bugs, error handling and tests</h3>
+<ul>
+<li><strong>Blocking (engine, shows up through this task&#39;s UI):</strong> the live abort gets undone, as described above. The page tells the operator &quot;Run aborted&quot; while the run keeps spending money until it hits its turn limit. This needs an engine fix (a TASK-31 follow-up) and a live re-check before acceptance criteria 1 and 3 can pass.</li>
+<li><strong>Minor:</strong> in <code>ReviewActions.run</code>, when the response arrives after a run switch, <code>finally</code> skips <code>setWorking(null)</code>. The <code>[props.runId]</code> effect resets <code>confirming</code>, <code>error</code> and <code>outcome</code> but not <code>working</code>. Without a <code>key</code>, the next run&#39;s buttons would stay disabled. <code>TaskPage</code> passes <code>key={shownRun.id}</code>, which remounts the component, so this can&#39;t happen today. The run-switch test checks the button labels but not <code>disabled</code>, so it would miss this. Either reset <code>working</code> in that effect or assert <code>disabled</code> in the test.</li>
+<li><strong>Minor:</strong> when the response arrives after a run switch, <code>run</code> returns <code>true</code>, so <code>SendBackBox</code> clears and closes. The component has moved to another run by then, so this is harmless.</li>
+<li>The size limit is correct. <code>replyBodyBytes</code> measures the full JSON body, and the daemon&#39;s <code>/send-back</code> reads it with the same <code>MAX_REPLY_BODY_BYTES</code> limit.</li>
+<li><code>NeedsYou</code> reuses <code>ReplyForm</code>, which has its own guard against a response for a run that is no longer shown (from TASK-33), and keys it by run id. Fine.</li>
+<li>On a run waiting on a question, <code>ReviewActions</code> shows only Abort next to the reply box, and it shows no Send back. That matches the rule that the review actions and the reply box never show together.</li>
+</ul>
+<h3>What&#39;s needed before merge</h3>
+<ol>
+<li>Fix the engine bug that resumes an aborted live run, with a test that a run&#39;s state stays <code>aborted</code> after <code>working.done</code> resolves and the loop runs again. Raise it with the operator or open a TASK-31 follow-up, as the task&#39;s preconditions say.</li>
+<li>Run the live abort-during-implement check again and confirm that the agent session stopped.</li>
+<li>Optional: reset <code>working</code> when the run id changes, and check the revised plan arriving live.</li>
+</ol>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">8</td>
+  <td class="st-role">fix <span class="chip chip-asked">asked you a question</span></td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:43 PM</td>
+  <td class="num">41s</td>
+  <td class="num st-turns">12</td>
+  <td class="num">$2.11</td>
+  <td class="st-link"><a href="#" title="Session 6b3943b6-b838-4c67-98f5-001057f02734">transcript</a></td>
+</tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">Agent asked</span> <details class="inline"><summary>TASK-20 fix round 2: the blocking finding is an engine bug in live abort (TASK-31's area). The task's preconditions say not to add engine...</summary><div class="md"><p>TASK-20 fix round 2: the blocking finding is an engine bug in live abort (TASK-31&#39;s area). The task&#39;s preconditions say not to add engine behavior here, so I need your call before touching packages/core.</p>
+<p>What I found (from the verify step&#39;s run 3 log in /Users/josh/.factory/runs/51/evidence/live/db-rows.txt): implement step ended &quot;interrupted&quot; at 04:41:40.897, run went implement -&gt; aborted at .898, then aborted -&gt; implement at 04:41:41.067 (about 170 ms later), and the run kept going until it blocked 20 s later. My reading of the code (not yet reproduced with a test): in RunEngine.abortBlocked (engine.ts ~1885) the abort signal fires, working.done resolves, and launch()&#39;s .finally deletes the run from <code>active</code> and calls notify(). The drain loop then runs startableRuns(), which lists open runs (the run is still <code>implement</code> in the store, because the abort transaction runs after <code>await working.done</code>) and, after awaiting concurrencyLimits, calls launch(run) with that stale Run. process() then restarts the run&#39;s step and sets state back to implement over the aborted state.</p>
+<p>Proposed fix, small and in core: (a) in process() (or launch()), re-read the run from the store and return if its state is terminal; (b) in abortBlocked, keep the run registered in <code>active</code> until the aborted transition is committed, so the drain cannot pick it up in between. Plus an engine test: after a live abort of a run with a running step, state stays <code>aborted</code> after the loop has run again, and no new step is created. Then a live re-check of abort during implement by the verify step.</p>
+<p>Options:</p>
+<ol>
+<li>Approve this engine fix inside TASK-20 (my recommendation, since AC1 and AC3 cannot pass without it).</li>
+<li>Do not change the engine here; you open a TASK-31 follow-up, and TASK-20 stays blocked on it.</li>
+</ol>
+<p>The web-side minor item is already fixed and committed (ReviewActions resets its in-flight flag when the run id changes; the run-switch test now asserts the Abort button is enabled; 19 tests pass). Which option do you want?</p>
+</div></details> <span class="note-time">8:44 PM</span></td></tr>
+<tr class="note note-now"><td></td><td colspan="7"><span class="note-label">Waiting for you now</span> since Dec 9, 8:44 PM <span class="note-time">8:44 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-first" id="run51-r1" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 1: build</span> <span class="src-chip">first run</span> <span class="flags"></span> <span class="round-meta">Dec 9, 8:14 PM &middot; 29m 04s agent time &middot; $3.08</span></div>
+    
+  </summary>
+  <div class="round-body">
+    
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st st-plumbing">
+  <td class="st-n">1</td>
+  <td class="st-role">claim </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:14 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">2</td>
+  <td class="st-role">worktree </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:14 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">3</td>
+  <td class="st-role">prepare </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:14 PM</td>
+  <td class="num">3s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-quiet"><td></td><td colspan="7"><span class="note-label">setup</span> <code>pnpm install --frozen-lockfile --prefer-offline</code>, <code>pnpm -r build</code> <span class="note-time">8:14 PM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">4</td>
+  <td class="st-role">implement </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:14 PM</td>
+  <td class="num">7m 23s</td>
+  <td class="num st-turns">46</td>
+  <td class="num">$1.31</td>
+  <td class="st-link"><a href="#" title="Session 6b3943b6-b838-4c67-98f5-001057f02734">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">5</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:22 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">6</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:22 PM</td>
+  <td class="num">20m 41s</td>
+  <td class="num st-turns">50</td>
+  <td class="num">$1.14</td>
+  <td class="st-link"><a href="#" title="Session 0ccd86bc-a9be-40e1-bf88-1f78c2bf94ba">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">7</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">8:42 PM</td>
+  <td class="num">53s</td>
+  <td class="num st-turns">11</td>
+  <td class="num">$0.62</td>
+  <td class="st-link"><a href="#" title="Session 201493e1-3961-4086-8104-206bbaf9b4ba">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details></div>
+  </details>
+</section>
+<section class="runview">
+  <p class="mock-caption">Merge refused <span class="asof">as it looked on Dec 9, 3:08 PM</span> <span class="asof">status: Merge refused</span></p>
+  <details class="history src-review" >
+    <summary class="history-sum">
+      <span class="hist-closed"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="hist-why">The diff meets acceptance criteria 1 to 3, but it has one bug that blocks merging. The base-tests session reuses the verify session's limits, and those limits include the dollar amount left in the run budget when verify...</span></span>
+      <span class="hist-open">Hide history</span>
+      <span class="hist-totals">2 rounds, 15 steps, 42m 12s agent time, $5.95</span>
+    </summary>
+    <div class="rounds"><details class="round src-review" id="run44-r2" open>
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 9, 8:27 AM &middot; 28m 01s agent time &middot; $3.28</span></div>
+    <div class="round-started"><span class="lead">Why:</span> The diff meets acceptance criteria 1 to 3, but it has one bug that blocks merging. The base-tests session reuses the verify session's limits, and those limits include the dollar amount left in the run budget when verify...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #8 (opus), at the end of round 1, Dec 9, 8:27 AM</div><p>The diff meets acceptance criteria 1 to 3, but it has one bug that blocks merging. The base-tests session reuses the verify session's limits, and those limits include the dollar amount left in the run budget when verify started, so one run can spend past its budget. Smaller problems: the AskableStepSpec doc comment now sits above the new VerifySession interface, nothing enforces the base- prefix on base-tests logs, and save_check can overwrite files that are already in the evidence folder.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>1. Acceptance criteria and definition of done</h2>
+<p><strong>Acceptance criterion 1 (factory reruns the failing tests on base and records each one as already failing or new): met.</strong> When <code>testRun.exitCode</code> is not 0, <code>recordVerifyOutcome</code> requires a list of failures, checks that each name appears in the transcript, and calls <code>compareFailuresWithBase</code>. That function makes a detached worktree at <code>run.baseSha</code>, runs the project&#39;s setup commands there, starts a <code>base-tests</code> agent and saves the classified result on a <code>base-tests</code> step row. The result also appears in evidence.md. A test the agent did not report is marked &quot;not checked on base&quot; and blocks the run, so it is never counted as already failing.</p>
+<p><strong>Acceptance criterion 2 (check logs saved through factory carry the command and its exit code): met.</strong> <code>save_check</code> calls <code>runSetupCommand</code> and writes a log that starts with <code>$ command</code> and ends with <code>[exit code: N]</code>. Implement, fix and verify sessions get the tool, and their prompts tell the agent to use it. <code>judge</code> fails a passing check whose only cited logs are empty.</p>
+<p><strong>Acceptance criterion 3 (tests in packages/core for an also-failing-on-base failure, a new failure and an empty log): met.</strong> The cases are in <code>engine.test.ts</code> (V6D, V6E, V6F), <code>base-tests.test.ts</code> and <code>evidence.test.ts</code> (&quot;reports a passing check whose only log is empty as not reported&quot;).</p>
+<p><strong>Definition of done item 1 (review systemArchitecture.md and repoStructure.md): met.</strong> The diff updates both files. One readability problem in systemArchitecture.md: the paragraph about <code>save_check</code> is inserted inside the parenthetical in the middle of the <code>ask_operator</code> sentence. As a result, &quot;stores the text in a per-step collector&quot; now follows a long aside about another tool, and the reader loses the subject. Move it to its own sentence.</p>
+<p><strong>Definition of done item 2 (reconcile factory-design.md): met.</strong> One small mismatch: factory-design.md says a test the agent did not report &quot;counts as new&quot;, while the code and evidence.md label it &quot;not checked on base&quot;. Both block the run, but the doc should use the label the code uses.</p>
+<p><strong>Definition of done item 3 (narrow tests, then one full <code>pnpm -r test</code>, summary line in the task notes): partly shown.</strong> According to the verifier, the second full run passed. The first full run had one daemon failure in <code>engine-host.test.ts</code>, a backlog lock race, and nobody explained it or ran that test on base. The summary line is not in the task notes because Factory owns the notes, so that part is outside the implementer&#39;s control.</p>
+<h2>2. Project rules (CLAUDE.md; there is no AGENTS.md)</h2>
+<ul>
+<li><strong>NoSideEffects (do not change unrelated code or comments):</strong> in <code>engine.ts</code> the diff puts the new <code>VerifySession</code> interface between the existing doc comment <code>/** What differs between the agent steps that may ask the operator a question. */</code> and <code>interface AskableStepSpec&lt;T&gt;</code>. That comment now sits stacked on top of <code>VerifySession</code>&#39;s own comment, and <code>AskableStepSpec</code> has no doc comment. Move <code>VerifySession</code> above that comment.</li>
+<li><strong>NoMagicValues (pull important values into constants):</strong> two message strings are inline instead of in <code>constants.ts</code>, next to the other <code>VERIFY_BLOCK</code> messages. They are <code>the base-tests session did not return a valid report…</code> in <code>compareFailuresWithBase</code> and <code>the base-tests agent reported nothing for this test</code> in <code>classifyFailures</code>. This is minor.</li>
+<li><strong>Formatting:</strong> the <code>saveCheck:</code> line in the verify <code>runAgentStep</code> call (engine.ts line 1433) has the wrong indentation. This is cosmetic.</li>
+<li>I found no placeholders, no synthetic data and no new dependencies.</li>
+</ul>
+<h2>3. Changes the task did not ask for</h2>
+<ul>
+<li><code>isReserved</code> in evidence.ts is now exported so check-log.ts can use it. Harmless.</li>
+<li><code>index.ts</code> re-exports <code>check-log.js</code> and <code>base-tests.js</code>. Harmless.</li>
+<li>The wording of the implement and verify evidence prompts changed. This belongs to acceptance criterion 2, so it is fine. One inconsistency: <code>verifyWriteInstruction</code> still suggests <code>tee</code> for &quot;other captured output&quot;, while <code>evidenceInstruction</code> warns that empty <code>tee</code> logs count as not run.</li>
+<li>I found no deleted code beyond the doc-comment move described in section 2.</li>
+</ul>
+<h2>4. What the verification plan missed</h2>
+<ul>
+<li><strong>Budget limits for the base session.</strong> No test checks the base session&#39;s turn, time or dollar limits (see the bug in section 5).</li>
+<li><strong>Edge cases the plan listed but no test covers:</strong> failing to create the base worktree, an abort during the base session, an exit code of 0 with failures listed, and commands with spaces or quotes in <code>save_check</code>. The abort path in <code>compareFailuresWithBase</code> (<code>state = interrupted</code>, rethrow) runs in no test.</li>
+<li><strong>No proof the base agent ran on base content.</strong> V6D only checks that the agent&#39;s working directory differs from the run worktree and is gone afterwards. No test checks that the checkout is at <code>baseSha</code>.</li>
+<li><strong>No live demonstration.</strong> The verifier skipped it, so nobody has run the real base-tests agent and <code>save_check</code> against a real failing test.</li>
+<li><strong>The daemon flake.</strong> Nobody investigated the failure in the first full run or ran that test on base, which is the same habit this task exists to stop.</li>
+</ul>
+<h2>5. Bugs and weak spots</h2>
+<p><strong>Blocking: the base-tests session can spend past the run budget.</strong> <code>compareFailuresWithBase</code> passes <code>limits: session.limits</code>, which are the verify step&#39;s <code>s.limits</code>. In those limits, <code>maxBudgetUsd</code> is the amount left in the run budget when verify started. Verify has already spent part of that amount when the base session starts, so the base session can spend up to the same amount again, and the run can end up nearly twice over its remaining budget. The base session also gets a full verify step&#39;s turn and time limits, although the design calls it a small agent. Fix: work out the remaining budget again with <code>runBudgetUsd(run, budgets) - store.getRunCostUsd(runId)</code> before the base session starts, block if nothing is left, and consider smaller turn and time limits defined as constants.</p>
+<p><strong>Should fix:</strong></p>
+<ul>
+<li><strong>The <code>base-</code> log prefix is not enforced.</strong> The prompt asks the base agent to use the prefix, but <code>logTarget</code> accepts any name that is not reserved. The base agent&#39;s <code>save_check</code> can therefore overwrite the verify transcript (<code>tests.log</code>) or any other log in the evidence folder. evidence.md would then link base-commit output as the verify rerun. Have <code>save_check</code> options accept a required prefix, and set it for the base session.</li>
+<li><strong><code>save_check</code> overwrites files that already exist.</strong> The verify prompt says &quot;do not change a file the implementer saved&quot;, but during verify <code>save_check</code> writes over any existing regular file. Refuse an existing target during verify, or at least during the base session.</li>
+<li><strong>The base-tests agent has <code>ask_operator</code>, but nothing reads the questions.</strong> <code>createQuestionCollector</code> always registers <code>ask_operator</code>. If the base agent asks a question and ends its turn, <code>collector.questions</code> is never read, and the run blocks with an unhelpful message. Either leave the tool out for this step or treat a question as a reason to block.</li>
+</ul>
+<p><strong>Worth considering (not blocking):</strong> factory still accepts the exit code the verify agent reports in <code>testRun.exitCode</code> without checking it against the transcript. The transcript is now a <code>save_check</code> log, so <code>readCheckLog</code> could compare the footer&#39;s exit code with the reported one and block when they differ, or when the footer is missing. That would close the gap this task addresses, where an agent&#39;s claim stands without a check.</p>
+<p><strong>Minor:</strong></p>
+<ul>
+<li><code>failuresMissingFrom</code> uses a substring match, so a short name like &quot;adds&quot; passes the transcript check for almost any transcript. That check is a sanity check, so this is acceptable.</li>
+<li><code>latestBaseComparison</code> returns the newest <code>base-tests</code> output for the round. If a later verify attempt in the same round passes with exit 0, evidence.md still shows the earlier comparison. Scope the lookup to steps after the verify step whose report evidence.md uses.</li>
+<li><code>latestBaseComparison</code> casts the stored JSON to <code>BaseComparison</code> without parsing it. This matches how other steps read their output, so it is low risk.</li>
+</ul>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">9</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:27 AM</td>
+  <td class="num">4m 37s</td>
+  <td class="num st-turns">10</td>
+  <td class="num">$2.26</td>
+  <td class="st-link"><a href="#" title="Session 59238595-76a1-4581-b7d3-295a1dd42193">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">10</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:34 AM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">11</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:34 AM</td>
+  <td class="num">4m 38s</td>
+  <td class="num st-turns">7</td>
+  <td class="num">$0.29</td>
+  <td class="st-link"><a href="#" title="Session 3cda8230-41d8-453f-bd70-51c0ce6dfb7e">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">12</td>
+  <td class="st-role">review <span class="chip chip-done">passed</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">8:39 AM</td>
+  <td class="num">1m 18s</td>
+  <td class="num st-turns">18</td>
+  <td class="num">$0.72</td>
+  <td class="st-link"><a href="#" title="Session e304581a-32ac-4eae-92e3-c7a3397cf240">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">13</td>
+  <td class="st-role">evidence </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:40 AM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for you</span> 5h 17m <span class="note-time">8:40 AM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You approved</span>  <span class="note-time">1:58 PM</span></td></tr>
+<tr class="st st-plumbing">
+  <td class="st-n">14</td>
+  <td class="st-role">merge <span class="chip chip-bad">refused: conflict</span><div class="step-problem">merge conflict in: _memory/basicTruths/repoStructure.md, _memory/knowledgeBase/designs/factory-design.md, packages/core/src/engine/evidence.test.ts, packages/core/src/engine/evidence.ts, packages/core/src/engine/prompt.ts</div></td>
+  <td class="st-model"></td>
+  <td class="st-time">1:58 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for you</span> 4m 24s <span class="note-time">1:58 PM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You approved</span>  <span class="note-time">2:02 PM</span></td></tr>
+<tr class="st st-plumbing">
+  <td class="st-n">15</td>
+  <td class="st-role">merge <span class="chip chip-bad">refused: conflict</span><div class="step-problem">merge conflict in: _memory/basicTruths/repoStructure.md, _memory/knowledgeBase/designs/factory-design.md, packages/core/src/engine/evidence.test.ts, packages/core/src/engine/evidence.ts, packages/core/src/engine/prompt.ts</div></td>
+  <td class="st-model"></td>
+  <td class="st-time">2:49 PM</td>
+  <td class="num">17m 24s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-now"><td></td><td colspan="7"><span class="note-label">Waiting for you now</span> since Dec 9, 3:06 PM <span class="note-time">3:06 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-first" id="run44-r1" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 1: build</span> <span class="src-chip">first run</span> <span class="flags"></span> <span class="round-meta">Dec 9, 7:21 AM &middot; 14m 10s agent time &middot; $2.68</span></div>
+    
+  </summary>
+  <div class="round-body">
+    
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st st-plumbing">
+  <td class="st-n">1</td>
+  <td class="st-role">claim </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:30 AM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">2</td>
+  <td class="st-role">worktree </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:30 AM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">3</td>
+  <td class="st-role">prepare </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:30 AM</td>
+  <td class="num">3s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-quiet"><td></td><td colspan="7"><span class="note-label">setup</span> <code>pnpm install --frozen-lockfile --prefer-offline</code>, <code>pnpm -r build</code> <span class="note-time">7:30 AM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">4</td>
+  <td class="st-role">implement <span class="chip chip-asked">asked you a question</span></td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:30 AM</td>
+  <td class="num">37s</td>
+  <td class="num st-turns">11</td>
+  <td class="num">$0.29</td>
+  <td class="st-link"><a href="#" title="Session 59238595-76a1-4581-b7d3-295a1dd42193">transcript</a></td>
+</tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">Agent asked</span> <details class="inline"><summary>TASK-82.2 needs three design choices before I code. I'd like your call on each.
+
+Context: today the verify agent runs the test command...</summary><div class="md"><p>TASK-82.2 needs three design choices before I code. I&#39;d like your call on each.</p>
+<p>Context: today the verify agent runs the test command itself (tee to a file) and reports <code>testRun {command, exitCode, transcript}</code>. Factory blocks the run when exitCode != 0. Nothing in factory runs commands for the agent, so &quot;check logs the agent saves through factory&quot; has no mechanism yet. The run-30 mockup&#39;s proposed fix is &quot;factory appends the exit code to saved logs, as it does for prepare logs&quot;.</p>
+<p>Draft plan:</p>
+<ul>
+<li>New factory MCP tool <code>save_check</code> (next to ask_operator, available to implement and verify): the agent passes a command and a log name; factory runs it in the worktree, writes <code>&lt;evidence&gt;/&lt;name&gt;</code> as a header with the command, the command output, then a footer <code>[exit code: N]</code> (same style as prepare logs), and returns the exit code. Reserved/relative-path rules reuse checkArtifact. A command that prints nothing still leaves a log with command + exit code, so an empty log is distinguishable from no run.</li>
+<li>Evidence checks: a check whose cited artifact is a log lacking the command/exit-code footer is reported &quot;not reported&quot; rather than pass (per Proof rules); an empty log with footer exit 0 is a pass.</li>
+<li>Base comparison: when the verify testRun exits non-zero, factory creates a temporary worktree at the run&#39;s base commit, runs the setup commands, and reruns the failing tests there, then records each failure as &quot;already failing on base&quot; or &quot;new&quot; in evidence.md (new &quot;Test failures&quot; section) and in the run notes. Core gets a pure function that classifies failures given the head failure set and base failure set, plus tests for: fails on base too, new failure, empty log.</li>
+<li>Tests in packages/core: failure also on base, new failure, empty log.</li>
+</ul>
+<p>Decisions needed:</p>
+<ol>
+<li>How does factory know WHICH tests failed? (a) the verify agent lists failing tests in <code>testRun.failures</code> (file + test name) and factory trusts the list; (b) factory parses the saved transcript for vitest failure lines (a heuristic, tied to vitest output); (c) add an optional per-project config <code>verify.failuresCommand</code>/reporter flag so the test command emits JSON that factory reads. My recommendation: (a), with factory verifying each listed test name actually appears in the transcript, since it works for any runner and avoids parsing.</li>
+<li>How are the failing tests rerun on base? (a) a new optional project config <code>verify.testsOnBase</code> command template with <code>{tests}</code> placeholder (e.g. <code>pnpm vitest run {tests}</code>), falling back to the full <code>verify.tests</code> command on base when unset; (b) always rerun the full <code>verify.tests</code> on base and compare failure sets. Recommendation: (a) with the fallback, so projects with fast full suites need no config.</li>
+<li>Should the run still block when the rerun fails (current behaviour)? Recommendation: keep blocking only when a failure is new; when every failure already fails on base, let the run continue and mark them &quot;already failing on base&quot; in the evidence, since the point of the check is to stop unrelated failures being waved through unchecked. Alternative: keep always blocking and only add the classification to the block reason.</li>
+</ol>
+<p>Reply with your choices (e.g. &quot;1a 2a 3 recommended&quot;) or changes to the plan.</p>
+</div></details> <span class="note-time">7:30 AM</span></td></tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for your answer</span> 43m 09s <span class="note-time">7:30 AM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You replied</span> <q>1a 2 none of the above, i think we need a small agent here that can read context to know how to run tests. trying to come up with a sufficiently flexible parameter substitution scheme is not worth the effort.  3 as recommended.
+</q> <span class="note-time">8:14 AM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">5</td>
+  <td class="st-role">implement </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:14 AM</td>
+  <td class="num">8m 55s</td>
+  <td class="num st-turns">42</td>
+  <td class="num">$1.44</td>
+  <td class="st-link"><a href="#" title="Session 59238595-76a1-4581-b7d3-295a1dd42193">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">6</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:23 AM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">7</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">8:23 AM</td>
+  <td class="num">3m 18s</td>
+  <td class="num st-turns">8</td>
+  <td class="num">$0.28</td>
+  <td class="st-link"><a href="#" title="Session 2a233891-2506-478b-86df-a9a720e08dc1">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">8</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">8:26 AM</td>
+  <td class="num">1m 12s</td>
+  <td class="num st-turns">10</td>
+  <td class="num">$0.67</td>
+  <td class="st-link"><a href="#" title="Session 201957a0-bdd2-43a3-9801-e211eccb8947">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details></div>
+  </details>
+</section>
+<section class="runview">
+  <p class="mock-caption">Merged after review rounds and send-backs <span class="asof">status: Merged</span></p>
+  <details class="history src-human" >
+    <summary class="history-sum">
+      <span class="hist-closed"><span class="round-n">Round 5: fix</span> <span class="src-chip"><span class="actor actor-you">You</span>sent back #2</span> <span class="hist-why">add the following to the verification plan:
+- ?artifact=&lt;path&gt; was not run live, and with the DOM scan no unit test covers it either. The section heading changes to &quot;Artifact&quot; and ArtifactViewer adds a second h3...</span></span>
+      <span class="hist-open">Hide history</span>
+      <span class="hist-totals">5 rounds, 30 steps, 51m 01s agent time, $5.90</span>
+    </summary>
+    <div class="rounds"><details class="round src-human" id="run66-r5" open>
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 5: fix</span> <span class="src-chip"><span class="actor actor-you">You</span>sent back #2</span> <span class="flags"></span> <span class="round-meta">Dec 10, 7:58 PM &middot; 19m 13s agent time &middot; $1.34</span></div>
+    <div class="round-started"><span class="lead">Why:</span> add the following to the verification plan:
+- ?artifact=&lt;path&gt; was not run live, and with the DOM scan no unit test covers it either. The section heading changes to &quot;Artifact&quot; and ArtifactViewer adds a second h3...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From the web app, 13m 55s after round 4 reached you, Dec 10, 7:58 PM</div><blockquote><p>add the following to the verification plan:</p>
+<ul>
+<li>?artifact=<path> was not run live, and with the DOM scan no unit test covers it either. The section heading changes to &quot;Artifact&quot; and ArtifactViewer adds a second h3 (artifact-title). scanToc takes only the first h3, so this should be correct, but no check shows it.
+Evidence documents with headings (the depth-1 entries) were not run live. The seed data has no evidence file, so only toc.test.ts covers them.</li>
+<li>Live refresh: the scroll position and nav during a stream refresh were not checked. Under the new design this matters more. Each refresh of the evidence HTML (dangerouslySetInnerHTML) replaces those headings, the observer rescans, and the ids come back with the same slugs. That should be stable, but nobody checked it.</li>
+<li>No long-page check: sticky was tested only on short seed pages, with no large diff.</li>
+</ul>
+</blockquote></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">25</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:58 PM</td>
+  <td class="num">21s</td>
+  <td class="num st-turns">4</td>
+  <td class="num">$0.66</td>
+  <td class="st-link"><a href="#" title="Session c4679b20-a374-42b8-8ea6-1a039bf6cecc">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">26</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:58 PM</td>
+  <td class="num">2s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">27</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:58 PM</td>
+  <td class="num">13m 07s</td>
+  <td class="num st-turns">17</td>
+  <td class="num">$0.37</td>
+  <td class="st-link"><a href="#" title="Session 01a3f316-9054-4902-9306-6ce103ba36ef">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">28</td>
+  <td class="st-role">review <span class="chip chip-done">passed</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">8:11 PM</td>
+  <td class="num">27s</td>
+  <td class="num st-turns">6</td>
+  <td class="num">$0.31</td>
+  <td class="st-link"><a href="#" title="Session 23a5aaa7-df54-4477-8b27-13c30eb31041">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">29</td>
+  <td class="st-role">evidence </td>
+  <td class="st-model"></td>
+  <td class="st-time">8:12 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for you</span> 41m 15s <span class="note-time">8:12 PM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You approved</span>  <span class="note-time">8:53 PM</span></td></tr>
+<tr class="st st-plumbing">
+  <td class="st-n">30</td>
+  <td class="st-role">merge <span class="chip chip-done">merged</span></td>
+  <td class="st-model"></td>
+  <td class="st-time">8:53 PM</td>
+  <td class="num">5m 13s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-ok"><td></td><td colspan="7"><span class="note-label">Merged</span> <code>d23659f4b8</code>, merge tests passed <span class="note-time">8:58 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-human" id="run66-r4" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 4: fix</span> <span class="src-chip"><span class="actor actor-you">You</span>sent back #1</span> <span class="flags"></span> <span class="round-meta">Dec 10, 7:38 PM &middot; 5m 38s agent time &middot; $1.34</span></div>
+    <div class="round-started"><span class="lead">Why:</span> this needs to be dynamically generated based on the content of the page-- look at unmerged TASK-82 branch, this will break once that's merged.</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From the web app, 2m 34s after round 3 reached you, Dec 10, 7:38 PM</div><blockquote><p>this needs to be dynamically generated based on the content of the page-- look at unmerged TASK-82 branch, this will break once that&#39;s merged.</p>
+</blockquote></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">20</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:38 PM</td>
+  <td class="num">1m 37s</td>
+  <td class="num st-turns">16</td>
+  <td class="num">$0.59</td>
+  <td class="st-link"><a href="#" title="Session c4679b20-a374-42b8-8ea6-1a039bf6cecc">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">21</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:40 PM</td>
+  <td class="num">2s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">22</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:40 PM</td>
+  <td class="num">3m 06s</td>
+  <td class="num st-turns">15</td>
+  <td class="num">$0.38</td>
+  <td class="st-link"><a href="#" title="Session 4332e264-6578-4e7a-95d0-9ff905933718">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">23</td>
+  <td class="st-role">review <span class="chip chip-done">passed</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">7:43 PM</td>
+  <td class="num">52s</td>
+  <td class="num st-turns">6</td>
+  <td class="num">$0.36</td>
+  <td class="st-link"><a href="#" title="Session be483d12-d234-4ec8-9177-c85360f59f4d">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">24</td>
+  <td class="st-role">evidence </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:44 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for you</span> 13m 55s <span class="note-time">7:44 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-review" id="run66-r3" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 3: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 10, 7:28 PM &middot; 7m 02s agent time &middot; $0.88</span></div>
+    <div class="round-started"><span class="lead">Why:</span> Two of the three earlier blocking findings are fixed: the open-questions entry now appears only when a question is open, and the task page width is capped again. The highlight after a click is only partly fixed. Once...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #14 (opus), at the end of round 2, Dec 10, 7:28 PM</div><p>Two of the three earlier blocking findings are fixed: the open-questions entry now appears only when a question is open, and the task page width is capped again. The highlight after a click is only partly fixed. Once scrolling stops, the highlight still moves off any clicked section the page cannot scroll up to the active line, and the new test asserts that behaviour. A smaller bug: a section list change during the scroll lock can leave the highlight frozen in browsers without `scrollend`.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>Verdict</h2>
+<p>This should not merge yet. Two of the three earlier blocking findings are fixed: the &quot;Open questions&quot; entry and the lost width cap. The active-highlight bug is only partly fixed. A clicked link now stays highlighted while the page scrolls, but once the scroll ends the highlight jumps to a different link for any section the page cannot scroll up to the active line. On a short page that was 5 of 8 links: the verify step reproduced it for Evidence through Diff. The new unit test asserts this jump as the expected behaviour.</p>
+<h2>Earlier blocking findings</h2>
+<ol>
+<li><p><strong>&quot;Open questions&quot; entry for runs whose questions are all answered: addressed.</strong></p>
+<ul>
+<li><code>openQuestionCount</code> now counts only <code>q.open</code>, and the TOC entry and <code>OPEN_QUESTIONS_ID</code> appear only when that count is above 0.</li>
+<li>The heading text now comes from <code>OPEN_QUESTION_TITLE_ONE/MANY</code>, so the label matches the visible heading.</li>
+<li>New tests cover the all-answered and one-open cases. The section wrapper still renders empty when every question is answered, as it did before. It no longer has an id or a TOC entry, so a reader never sees it.</li>
+</ul>
+</li>
+<li><p><strong>Active highlight after a click: partly addressed.</strong></p>
+<ul>
+<li><code>onClick</code> now sets <code>lockedRef</code>, and <code>update()</code> does nothing until <code>scrollend</code> fires or the 1000ms fallback timer (<code>CLICK_SCROLL_LOCK_MS</code>) runs out.</li>
+<li>When the lock ends, <code>unlock()</code> calls <code>update()</code>, which applies the same 25% active-line rule as before.</li>
+<li>If the page cannot scroll the clicked section up to that line, the highlight still moves to another link once scrolling stops. This always affects the last sections (Decisions, Diff) when the content below them is short, and on short pages it affects most links.</li>
+<li>Verify reported this (&quot;clicking the later links (Evidence through Diff) leaves &#39;Description&#39; highlighted&quot;) and passed it only through an exception it wrote for a page scrolled to the bottom.</li>
+<li>The test &quot;keeps the clicked link current while the scroll runs and recomputes after scrollend&quot; checks that <code>links[1]</code> loses <code>aria-current</code> and <code>links[3]</code> gains it after <code>scrollend</code>. That test locks the bug in.</li>
+<li>Possible fixes:<ul>
+<li>(a) Keep the clicked id after unlock until the user scrolls by wheel, touch or keyboard.</li>
+<li>(b) In <code>update()</code>, when the window is scrolled to the bottom, pick the clicked section, or the last section whose top is in view.</li>
+<li>Then change the test to expect the clicked link to stay current.</li>
+</ul>
+</li>
+</ul>
+</li>
+<li><p><strong>Lost 1100px width cap from <code>main-wide</code>: addressed.</strong> The task page now uses <code>main.main-task { max-width: calc(1100px + 13.5rem) }</code>, and the <code>main-wide</code> comment is accurate again. Verify measured a 1052px content column at 1440px, which matches the content width before the change (1100px minus 2 x 1.5rem padding).</p>
+</li>
+</ol>
+<h2>1. Task criteria</h2>
+<p>There are no numbered acceptance criteria or definition of done items. Against the description &quot;sticky TOC left nav for easier navigation to sections on page&quot;:</p>
+<ul>
+<li><strong>Left nav: met.</strong> <code>nav[aria-label=&quot;Page sections&quot;]</code> with the &quot;On this page&quot; label.</li>
+<li><strong>Sticky: met</strong> above 800px (<code>position: sticky; top: 1rem</code>). Below 800px it is static on purpose. Verify only tested sticky on a short page (a 364px scroll).</li>
+<li><strong>Links jump to sections: met.</strong> Every link target exists, and the open-questions link now points at a section with content.</li>
+<li><strong>Active highlight: not fully met.</strong> See finding 2 above.</li>
+</ul>
+<h2>2. Project rules (CLAUDE.md, AGENTS.md)</h2>
+<p>The worktree has <code>CLAUDE.md</code> and no <code>AGENTS.md</code>. The diff touches no backlog files and breaks none of the CLAUDE.md rules (Backlog workflow, &quot;should&quot; titles, wait-loop exits, asdf, headless Playwright).</p>
+<p>Against the user&#39;s global working agreements:</p>
+<ul>
+<li><strong>NoMagicValues</strong> (pull important scalars into constants): followed. The new timer is <code>CLICK_SCROLL_LOCK_MS</code>, and section titles come from <code>SECTION_TITLES</code>.</li>
+<li>No changelog comments.</li>
+<li>No code or comments deleted beyond the replaced literals.</li>
+</ul>
+<h2>3. Changes the task did not ask for</h2>
+<ul>
+<li><strong><code>main-task</code> class and its width rule:</strong> needed for the nav column, and it keeps the old content width. Harmless.</li>
+<li><strong><code>QUESTION_TITLE_ONE/MANY</code> in <code>TaskParts.tsx</code>:</strong> now re-exported from <code>lib/toc.ts</code>. Same values, harmless.</li>
+<li><strong>Duplicated render conditions moved into named booleans</strong> (<code>plan</code>, <code>shownQuestions</code>, <code>closedQuestionsShown</code>, <code>subtasks</code>) and reused in the JSX. This fixes the drift the last review raised, with no change in behaviour. Harmless and an improvement.</li>
+<li><strong>The <code>../lib/toc.js</code> import in <code>TaskParts.tsx</code> still sits above the <code>react</code> import.</strong> Cosmetic.</li>
+</ul>
+<h2>4. Gaps in the verification plan</h2>
+<ul>
+<li>Verify found the post-click highlight bug but filed it as minor, and its own check masked it with an exception for a page scrolled to the bottom.</li>
+<li>Sticky was only checked on a short page (1264px tall). No long-page check with a large diff.</li>
+<li>Live refresh during a click scroll was not tested (see the timer bug below).</li>
+<li>Safari was not tested. Safari&#39;s <code>scrollend</code> support is limited, so there the fallback timer is the only way the lock ends.</li>
+<li>Plan, Open questions, Subtasks, References and Task detail were not checked live; they have unit tests only.</li>
+<li>The 600px horizontal overflow from the Steps table was not compared against the base commit. It is probably not caused by this change.</li>
+<li>The board journey failure was blamed on the seeding order and never rerun on a clean daemon.</li>
+</ul>
+<h2>5. Bugs and test weaknesses</h2>
+<ul>
+<li><strong>Post-click highlight (blocking):</strong> see finding 2 above.</li>
+<li><strong>The click lock can stick when the entries change mid-scroll.</strong><ul>
+<li>The effect cleanup calls <code>window.clearTimeout(lockTimer.current)</code> but does not reset <code>lockedRef</code>.</li>
+<li>If a stream refresh adds or removes a section (which changes <code>key</code>) during the up-to-1s lock, the fallback timer is cancelled and <code>lockedRef</code> stays <code>true</code>.</li>
+<li>In a browser with <code>scrollend</code>, the next scroll ends the lock. In a browser without it, <code>update()</code> returns early from then on and the highlight freezes until the next click.</li>
+<li>Fix: reset <code>lockedRef.current = false</code> in the cleanup, or keep the timer running across effect re-runs.</li>
+</ul>
+</li>
+<li><strong>A click on a section that is already in place</strong> produces no scroll and no <code>scrollend</code>. The lock then ends after 1s and the highlight may jump, which is the same root cause as finding 2.</li>
+<li><strong>Test coverage:</strong><ul>
+<li>The TaskPage TOC test checks that each link&#39;s id exists but does not compare link labels to section headings, except for the open-questions case.</li>
+<li>No full-page test covers <code>detail === null</code> (Task detail) or the plan section.</li>
+</ul>
+</li>
+</ul>
+<p>The fixes for the open-questions entry and the width cap look correct. The remaining blocker is the highlight after a click.</p>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">15</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:28 PM</td>
+  <td class="num">23s</td>
+  <td class="num st-turns">4</td>
+  <td class="num">$0.25</td>
+  <td class="st-link"><a href="#" title="Session c4679b20-a374-42b8-8ea6-1a039bf6cecc">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">16</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:29 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">17</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:29 PM</td>
+  <td class="num">6m 03s</td>
+  <td class="num st-turns">14</td>
+  <td class="num">$0.34</td>
+  <td class="st-link"><a href="#" title="Session 13c446f1-435b-44ce-9f87-b1a6c4d7b357">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">18</td>
+  <td class="st-role">review <span class="chip chip-done">passed</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">7:35 PM</td>
+  <td class="num">34s</td>
+  <td class="num st-turns">4</td>
+  <td class="num">$0.29</td>
+  <td class="st-link"><a href="#" title="Session bb64012b-de1d-42a5-aad4-48c3914ba753">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">19</td>
+  <td class="st-role">evidence </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:36 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Waited for you</span> 2m 34s <span class="note-time">7:36 PM</span></td></tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-review" id="run66-r2" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 2: fix</span> <span class="src-chip"><span class="actor actor-auto">Automatic</span>review blocked</span> <span class="flags"></span> <span class="round-meta">Dec 10, 7:19 PM &middot; 8m 55s agent time &middot; $0.94</span></div>
+    <div class="round-started"><span class="lead">Why:</span> The sticky left nav works and its links reach real sections. However, the TOC shows an &quot;Open questions&quot; entry pointing at an empty section when all of a run's questions are answered, and after a click on a short section...</div>
+  </summary>
+  <div class="round-body">
+    <div class="why"><div class="why-head">From review step #10 (opus), at the end of round 1, Dec 10, 7:19 PM</div><p>The sticky left nav works and its links reach real sections. However, the TOC shows an &quot;Open questions&quot; entry pointing at an empty section when all of a run's questions are answered, and after a click on a short section the highlight moves to the next link. The change also removes the 1100px width cap from the task page without being asked; that should come out or be replaced by a cap that only adds room for the nav.</p><details class="why-full"><summary>Read the full review</summary><div class="md"><h2>Verdict</h2>
+<p>The change should not merge as it is. It adds a working sticky left nav with real jump links. However, the table of contents (TOC) lists an &quot;Open questions&quot; entry for runs whose questions are all answered, and that entry points at an empty section. The active highlight also moves to the wrong link after a click on a short section, which the verify step reproduced and which the code confirms. On top of that, the task page lost its 1100px width cap, which nobody asked for.</p>
+<h2>1. Task criteria</h2>
+<p>The task has no numbered acceptance criteria or definition of done items. The only requirement is the description: &quot;sticky TOC left nav for easier navigation to sections on page&quot;. Against that description and the verify plan&#39;s own five checks:</p>
+<ul>
+<li><strong>Left nav present:</strong> met. <code>TaskToc</code> renders <code>nav[aria-label=&quot;Page sections&quot;]</code> with the label &quot;On this page&quot;.</li>
+<li><strong>Sticky:</strong> met on wide screens through <code>position: sticky; top: 1rem</code>. Below 800px the nav is static on purpose.</li>
+<li><strong>Links match sections:</strong> partly met. Every link has a matching id. The &quot;Open questions&quot; link is wrong in one case, covered under bug 1 (open questions entry) below.</li>
+<li><strong>Active highlight:</strong> not met. Verify saw <code>aria-current</code> jump to the next section after a click on Evidence, Description, Acceptance criteria or Definition of done. The code explains why:<ul>
+<li><code>onClick</code> calls <code>setActive(id)</code>.</li>
+<li>The smooth scroll then fires scroll events, and <code>update()</code> recomputes the active link from a line at 25% of the window height (<code>ACTIVE_LINE_FRACTION</code>).</li>
+<li>Any section shorter than that line hands the highlight to the section below it. So a click on a link does not reliably highlight that link.</li>
+</ul>
+</li>
+<li><strong>Conditional sections:</strong> met for the cases verify checked. It fails for runs that have only answered questions (bug 1).</li>
+</ul>
+<h2>2. Project rules (CLAUDE.md, AGENTS.md)</h2>
+<p>The worktree has <code>CLAUDE.md</code> and no <code>AGENTS.md</code>. The CLAUDE.md rules cover Backlog workflow, task-title &quot;should&quot; phrasing, wait-loop exits, asdf, and using headless Playwright. The diff touches no backlog files and breaks none of these rules.</p>
+<p>Against the user&#39;s global working agreements, there is one minor point:</p>
+<ul>
+<li><strong>NoMagicValues</strong> (pull important scalars into constants): followed. The diff names <code>ACTIVE_LINE_FRACTION</code>, <code>TOC_ID_PREFIX</code>, <code>SECTION_TITLES</code> and the media query.</li>
+<li>The CSS embeds <code>12rem</code> and the <code>800px</code> breakpoint inline, which matches how the existing stylesheet is written.</li>
+<li>No changelog comments, and no code or comments deleted.</li>
+</ul>
+<h2>3. Changes the task did not ask for</h2>
+<ul>
+<li><strong><code>App.tsx</code>: task page now gets <code>main-wide</code>.</strong> This removes the <code>max-width: 1100px</code> cap from the whole task page. On a wide monitor, description text, the plan and the diff now stretch across the full window, which is a visible regression in readability. The comment above <code>main.main-wide</code> in <code>styles.css</code> (&quot;The kanban board uses the full window width...&quot;) is now out of date. This change should come out, or be replaced by a cap that only adds room for the nav column (for example <code>max-width: calc(1100px + 13.5rem)</code> on the task page).</li>
+<li><strong><code>.task-page</code> gap now applies across two levels.</strong> Sections moved inside <code>.task-content</code>, which has its own 1.25rem gap. The spacing looks the same, so this is harmless.</li>
+<li><strong><code>TaskParts.tsx</code> import order.</strong> The new <code>../lib/toc.js</code> import sits above the <code>react</code> import. This is cosmetic and harmless.</li>
+<li><strong>String literals replaced by constants.</strong> &quot;Evidence&quot;/&quot;Artifact&quot; and the checklist titles now come from <code>SECTION_TITLES</code>. This is harmless and in scope.</li>
+</ul>
+<h2>4. Gaps in the verification plan</h2>
+<ul>
+<li>The plan never covered a run with only answered questions, which is how bug 1 (open questions entry) got through. Verify also skipped Plan, Open questions, Subtasks, References and Task detail, as it admitted.</li>
+<li>It did not check the task page at a wide viewport such as 1920px or more, so it missed the lost width cap.</li>
+<li>The 600px horizontal overflow (992px wide, caused by the Steps table) was not compared against the base commit. It is probably not caused by this change, since <code>.task-content</code> has <code>min-width: 0</code>, but nobody proved that.</li>
+<li>Not exercised: live stream refresh. During a refresh the entries change, which changes <code>key</code>, so the effect re-runs, calls <code>update()</code> and may move the highlight. Also not exercised: the reply form, which now sits inside the grid, and focus moving to the question title.</li>
+<li>Back-to-board after clicking TOC links was not confirmed.</li>
+</ul>
+<h2>5. Bugs and test weaknesses</h2>
+<p><strong>Bug 1: &quot;Open questions&quot; entry for answered questions (blocking).</strong></p>
+<ul>
+<li>In <code>TaskPage.tsx</code>, <code>openQuestionsShown = runData.kind === &quot;ready&quot; &amp;&amp; shownRunQuestions(...).length &gt; 0</code>. That counts every question, answered ones included.</li>
+<li><code>QuestionList</code> returns <code>null</code> when no question is open and the reply status is idle (TaskParts.tsx line 425).</li>
+<li>So a run whose questions are all answered gets a TOC entry &quot;Open questions&quot; linking to an empty <code>&lt;section&gt;</code>. It also gets a &quot;Questions&quot; entry for the history.</li>
+<li>The render condition had the same over-inclusion before this change, but it rendered nothing visible. The TOC now exposes it.</li>
+<li>The flag should test <code>some((q) =&gt; q.open)</code>, and probably also handle the brief &quot;sent&quot; status state.</li>
+</ul>
+<p><strong>Label mismatch.</strong> The &quot;Open questions&quot; TOC label does not match the visible heading (&quot;Question from the agent&quot; / &quot;Questions from the agent&quot;). It is the only entry whose label differs from its section&#39;s heading. Minor.</p>
+<p><strong>Bug 2: active highlight after a click (blocking).</strong> Described under item 1. Possible fixes:</p>
+<ul>
+<li>Suppress the scroll handler until the programmatic scroll ends, for example ignore scroll events for a short time after a click, or listen for <code>scrollend</code>.</li>
+<li>Or treat the bottom of the page as selecting the last section.</li>
+</ul>
+<p><strong>Duplicated conditions.</strong> <code>buildToc</code>&#39;s inputs (<code>planShown</code>, <code>openQuestionsShown</code>, <code>closedQuestionsShown</code>, <code>hasSubtasksSection</code>) are separate copies of the JSX render conditions, and the JSX does not reuse them. For example, the plan section still spells out its full condition inline. The two copies can drift apart, and bug 1 is that kind of drift. The JSX should use the same booleans.</p>
+<p><strong>Tests that would not catch a break.</strong></p>
+<ul>
+<li><code>TaskPage table of contents</code> only checks that each link&#39;s id exists as a <code>section.task-section</code>. An empty section passes, so bug 1 passes. It also does not compare link labels to headings.</li>
+<li><code>TaskToc</code> test checks that a click calls <code>scrollIntoView</code> and sets <code>aria-current</code>. It never fires a scroll event afterwards, so bug 2 passes.</li>
+<li>No test covers a run with only answered questions.</li>
+<li>No test covers the <code>detail === null</code> path through the full page; only <code>buildToc</code> covers it.</li>
+</ul>
+<p><strong>Minor.</strong> <code>window.matchMedia?.</code> is guarded but <code>scrollIntoView</code> is not. That is fine in browsers.</p>
+</div></details></div>
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st ">
+  <td class="st-n">11</td>
+  <td class="st-role">fix </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:19 PM</td>
+  <td class="num">55s</td>
+  <td class="num st-turns">7</td>
+  <td class="num">$0.17</td>
+  <td class="st-link"><a href="#" title="Session c4679b20-a374-42b8-8ea6-1a039bf6cecc">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">12</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:20 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">13</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:20 PM</td>
+  <td class="num">7m 18s</td>
+  <td class="num st-turns">18</td>
+  <td class="num">$0.45</td>
+  <td class="st-link"><a href="#" title="Session 05752aee-3e14-4984-8e8b-bae1ecd60acb">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">14</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">7:28 PM</td>
+  <td class="num">41s</td>
+  <td class="num st-turns">5</td>
+  <td class="num">$0.32</td>
+  <td class="st-link"><a href="#" title="Session 8bf00606-80a7-481d-aff8-59cfbed08e7b">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details>
+<details class="round src-first" id="run66-r1" >
+  <summary class="round-sum">
+    <div class="round-line1"><span class="round-n">Round 1: build</span> <span class="src-chip">first run</span> <span class="flags"></span> <span class="round-meta">Dec 10, 7:03 PM &middot; 10m 11s agent time &middot; $1.40</span></div>
+    
+  </summary>
+  <div class="round-body">
+    
+    <table class="steps">
+      <thead><tr><th class="st-n">#</th><th>Step <span class="muted">(numbered across the run)</span></th><th class="st-model">Model</th><th>Started</th><th class="num">Duration</th><th class="num st-turns">Turns</th><th class="num">Cost</th><th></th></tr></thead>
+      <tbody><tr class="st st-plumbing">
+  <td class="st-n">1</td>
+  <td class="st-role">worktree </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:03 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">2</td>
+  <td class="st-role">prepare </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:03 PM</td>
+  <td class="num">4s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="note note-quiet"><td></td><td colspan="7"><span class="note-label">setup</span> <code>pnpm install --frozen-lockfile --prefer-offline</code>, <code>pnpm -r build</code> <span class="note-time">7:03 PM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">3</td>
+  <td class="st-role">plan </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:03 PM</td>
+  <td class="num">37s</td>
+  <td class="num st-turns">15</td>
+  <td class="num">$0.17</td>
+  <td class="st-link"><a href="#" title="Session ae6c8536-1285-4ba6-81e3-01a4305e4b7d">transcript</a></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Plan waited for you</span> 1m 31s <span class="note-time">7:04 PM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You sent the plan back</span> <q>make a mockup for me to review</q> <span class="note-time">7:06 PM</span></td></tr>
+<tr class="st ">
+  <td class="st-n">4</td>
+  <td class="st-role">plan </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:06 PM</td>
+  <td class="num">26s</td>
+  <td class="num st-turns">4</td>
+  <td class="num">$0.09</td>
+  <td class="st-link"><a href="#" title="Session 9f277396-ae2b-43ba-b0e9-3d050c1412fd">transcript</a></td>
+</tr>
+<tr class="note note-wait"><td></td><td colspan="7"><span class="note-label">Plan waited for you</span> 3m 51s <span class="note-time">7:06 PM</span></td></tr>
+<tr class="note note-human"><td></td><td colspan="7"><span class="note-label">You approved the plan</span>  <span class="note-time">7:10 PM</span></td></tr>
+<tr class="st st-plumbing">
+  <td class="st-n">5</td>
+  <td class="st-role">claim </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:10 PM</td>
+  <td class="num">1s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">6</td>
+  <td class="st-role">base-sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:10 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">7</td>
+  <td class="st-role">implement </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:10 PM</td>
+  <td class="num">5m 06s</td>
+  <td class="num st-turns">15</td>
+  <td class="num">$0.37</td>
+  <td class="st-link"><a href="#" title="Session c4679b20-a374-42b8-8ea6-1a039bf6cecc">transcript</a></td>
+</tr>
+<tr class="st st-plumbing">
+  <td class="st-n">8</td>
+  <td class="st-role">sync </td>
+  <td class="st-model"></td>
+  <td class="st-time">7:16 PM</td>
+  <td class="num">0s</td>
+  <td class="num st-turns"></td>
+  <td class="num"></td>
+  <td class="st-link"></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">9</td>
+  <td class="st-role">verify </td>
+  <td class="st-model">sonnet</td>
+  <td class="st-time">7:16 PM</td>
+  <td class="num">3m 07s</td>
+  <td class="num st-turns">21</td>
+  <td class="num">$0.42</td>
+  <td class="st-link"><a href="#" title="Session e12c9c79-c7fe-490f-b60b-f7c8c49c6711">transcript</a></td>
+</tr>
+<tr class="st ">
+  <td class="st-n">10</td>
+  <td class="st-role">review <span class="chip chip-blocking">blocking</span></td>
+  <td class="st-model">opus</td>
+  <td class="st-time">7:19 PM</td>
+  <td class="num">46s</td>
+  <td class="num st-turns">9</td>
+  <td class="num">$0.35</td>
+  <td class="st-link"><a href="#" title="Session 1ef8b116-0cd3-4bc8-8268-03719f9ff69c">transcript</a></td>
+</tr></tbody>
+    </table>
+  </div>
+</details></div>
+  </details>
+</section>
+</main></body></html>

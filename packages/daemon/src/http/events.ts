@@ -1,5 +1,5 @@
 import type { ServerResponse } from "node:http";
-import type { Store, StoreChange } from "@factory/core";
+import { computeRunStatus, type RunStatus, type Store, type StoreChange } from "@factory/core";
 import { STATUS } from "./auth.js";
 
 /** Interval between SSE heartbeat comments that keep idle proxies and browsers connected. */
@@ -16,6 +16,7 @@ export interface RunChangeData {
   state: string;
   outcome: string | null;
   updatedAt: number;
+  status: RunStatus;
 }
 
 export interface StepChangeData {
@@ -27,6 +28,8 @@ export interface StepChangeData {
   model: string | null;
   costUsd: number | null;
   endedAt: number | null;
+  /** The status of the step's run after this change; null when the run is gone. */
+  runStatus: RunStatus | null;
 }
 
 export interface EventChangeData {
@@ -81,11 +84,13 @@ export function changeData(store: Store, change: StoreChange): ChangeData | unde
         state: run.state,
         outcome: run.outcome,
         updatedAt: run.updatedAt,
+        status: computeRunStatus(store, run),
       };
     }
     case "step": {
       const step = store.getStep(change.id);
       if (!step) return undefined;
+      const run = store.getRun(step.runId);
       return {
         kind: "step",
         id: step.id,
@@ -95,6 +100,7 @@ export function changeData(store: Store, change: StoreChange): ChangeData | unde
         model: step.model,
         costUsd: step.costUsd,
         endedAt: step.endedAt,
+        runStatus: run ? computeRunStatus(store, run) : null,
       };
     }
     case "project": {

@@ -35,6 +35,8 @@ import {
   planStepOutputSchema,
   replyableQuestions,
   taskPlanDigest,
+  computeRunStatus,
+  type RunStatus,
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
@@ -278,6 +280,8 @@ export interface RunSummary {
   openQuestions: { id: number; question: string }[];
   /** 1-based place in the queue (1 starts next once limits allow) for a queued run, otherwise null. */
   queuePosition: number | null;
+  /** What the operator sees for the run: one kind and only that kind's fields (see core's computeRunStatus). */
+  status: RunStatus;
   createdAt: number;
   updatedAt: number;
   elapsedMs: number;
@@ -365,6 +369,7 @@ function summarizeRun(store: Store, run: Run, slug: string, now: number): RunSum
     openQuestion: openQuestions.length > 0,
     openQuestions,
     queuePosition: run.state === RUN_STATE.queued ? queuePositionOf(store, run) : null,
+    status: computeRunStatus(store, run),
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     elapsedMs: Math.max(0, end - run.createdAt),
@@ -518,6 +523,8 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
           comment: revisionComments.get(version) ?? null,
           implementationPlan: output.data.implementationPlan,
           verificationPlan: output.data.verificationPlan,
+          criteriaChanges: output.data.criteriaChanges,
+          criteriaRejected: output.data.criteriaRejected,
         },
       ];
     });
