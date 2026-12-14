@@ -9,6 +9,7 @@ import {
   detachedEnv,
   detachedOutPath,
   takeDetachedMarker,
+  spawnDetachedCli,
   startDetached,
 } from "./detach.js";
 import { InstanceAlreadyRunningError, isLiveInstance, readInstance, writeInstanceAtomic } from "./instance.js";
@@ -132,5 +133,20 @@ describe("detached environment", () => {
   it("keeps ASDF_NODEJS_VERSION when set and fills in the running node version otherwise", () => {
     expect(detachedEnv({ ASDF_NODEJS_VERSION: "24.0.0" }, "/h").ASDF_NODEJS_VERSION).toBe("24.0.0");
     expect(detachedEnv({}, "/h").ASDF_NODEJS_VERSION).toBe(process.versions.node);
+  });
+});
+
+describe("spawnDetachedCli", () => {
+  it("spawns node with the cli path and args, detached, with the detached environment, and unrefs the child", async () => {
+    const unref = vi.fn();
+    const spawnFn = vi.fn().mockReturnValue({ unref });
+    await spawnDetachedCli({ home, cliPath: "/x/cli.js", execPath: "/n/node", env: {}, args: ["restart", "--wait-timeout", "30s"], spawnFn });
+    expect(spawnFn).toHaveBeenCalledTimes(1);
+    const [command, args, options] = spawnFn.mock.calls[0]!;
+    expect(command).toBe("/n/node");
+    expect(args).toEqual(["/x/cli.js", "restart", "--wait-timeout", "30s"]);
+    expect(options.detached).toBe(true);
+    expect(options.env).toMatchObject({ FACTORY_HOME: home, [DETACHED_ENV_VAR]: DETACHED_ENV_VALUE });
+    expect(unref).toHaveBeenCalled();
   });
 });

@@ -88,6 +88,31 @@ export function detachedEnv(env: NodeJS.ProcessEnv, home: string): NodeJS.Proces
   };
 }
 
+/**
+ * Spawns `node cli.js <args>` as a detached child (own session, stdin ignored, stdout and
+ * stderr appended to logs/factoryd.out) with the detached environment. The caller gets the
+ * child to watch its exit; the child is unref'd so it outlives this process.
+ */
+export async function spawnDetachedCli(
+  options: Pick<DetachOptions, "home" | "cliPath" | "execPath" | "execArgv" | "env" | "spawnFn"> & { args: string[] },
+): Promise<ChildProcess> {
+  const { home } = options;
+  const outPath = detachedOutPath(home);
+  await mkdir(path.dirname(outPath), { recursive: true });
+  const out = await open(outPath, "a");
+  try {
+    const child = (options.spawnFn ?? spawn)(
+      options.execPath ?? process.execPath,
+      [...(options.execArgv ?? []), options.cliPath ?? defaultCliPath(), ...options.args],
+      { detached: true, stdio: ["ignore", out.fd, out.fd], env: detachedEnv(options.env ?? process.env, home) },
+    );
+    child.unref();
+    return child;
+  } finally {
+    await out.close();
+  }
+}
+
 async function tailOf(file: string, lines: number): Promise<string | undefined> {
   try {
     const text = (await readFile(file, "utf8")).trimEnd();

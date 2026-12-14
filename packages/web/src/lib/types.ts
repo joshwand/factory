@@ -125,6 +125,23 @@ export interface TaskItem {
   openRun: RunSummary | null;
 }
 
+/** Whether a build newer than the running factoryd is on disk (GET /api/factoryd and the `factoryd` stream message). */
+export interface BuildStatus {
+  pending: boolean;
+  detectedAt: number | null;
+  /** The global config's restartOnNewBuild. */
+  autoRestart: boolean;
+  /** A restart onto the newer build has been started. */
+  restarting: boolean;
+  /** Why the last automatic restart was not done or failed; null when there is no problem. */
+  error: string | null;
+}
+
+export interface FactorydMessage {
+  kind: "factoryd";
+  build: BuildStatus;
+}
+
 export interface RunMessage {
   kind: "run";
   id: number;

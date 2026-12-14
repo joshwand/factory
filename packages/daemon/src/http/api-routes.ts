@@ -37,12 +37,13 @@ import {
   taskPlanDigest,
   computeRunStatus,
   type RunStatus,
+  DEFAULT_RESTART_ON_NEW_BUILD,
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
 import { type Logger, silentLogger } from "../logger.js";
 import { listEvidence, openEvidenceFile, streamEvidence, trustedEvidenceRoot, warnRefusedOnce } from "./evidence.js";
-import type { SseFilter, SseHub } from "./events.js";
+import type { BuildStatus, SseFilter, SseHub } from "./events.js";
 import { HttpError, type Router, readJsonBody, readOptionalJsonBody } from "./router.js";
 import { type TranscriptFinder, createTranscriptFinder } from "./transcripts.js";
 
@@ -218,6 +219,10 @@ export interface ApiDeps {
   /** FACTORY_HOME; evidence is read from `runs/<id>/evidence` under it. */
   home: string;
   sse: SseHub;
+  /** Version of the running factoryd, reported by GET /api/factoryd. */
+  version?: string;
+  /** Build watcher state for GET /api/factoryd; defaults to no newer build. */
+  buildStatus?: () => BuildStatus;
   /** Defaults to "not-watched" for every project. */
   watcherStatus?: WatcherStatusFn;
   /** Defaults to no statuses for every project. */
@@ -404,6 +409,11 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!run) throw notFound("run", String(id));
     return run;
   };
+
+  router.get(`${API_PREFIX}/factoryd`, () => ({
+    version: deps.version ?? null,
+    build: deps.buildStatus?.() ?? { pending: false, detectedAt: null, autoRestart: DEFAULT_RESTART_ON_NEW_BUILD, restarting: false, error: null },
+  }));
 
   router.get(`${API_PREFIX}/projects`, () => ({
     projects: store.listProjects().filter((p) => isConfigured(p.mainPath)).map((p) => {
