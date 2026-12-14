@@ -839,3 +839,23 @@ export const LIVE_ABORT_RUN_STATES: readonly string[] = [
 /** Prompt text of a plan revision: the human's comment on the plan's latest version. */
 export const planRevisionNote = (version: number, comment: string): string =>
   `The operator read version ${version} of your plan and sent it back with this comment:\n\n${comment}\n\nMake a new version of the plan that answers the comment, and return the full plan again, not only the changes.`;
+
+/** Statement rows (run-statements.md): the author names, the statuses factory writes itself and the factory shoulds. */
+export const STATEMENT_AUTHOR = { factory: "factory", verify: "verify", review: "review" } as const;
+/** An author name for a step's model, such as `verify:claude-opus`. */
+export const statementAuthor = (role: string, model: string | null): string => (model ? `${role}:${model}` : role);
+
+export const STATEMENT_NEXT = { fix: "fix", verify: "verify", operator: "operator", later: "later" } as const;
+export const STATEMENT_KIND = { should: "should", verdict: "verdict", problem: "problem", choice: "choice", note: "note" } as const;
+/** The status a verdict on a test rerun or the drive-guidance check carries. */
+export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported" } as const;
+/** The proof method written for a walkthrough frame, a test transcript and a rejected proof. */
+export const PROOF_METHOD = { observed: "observed", test: "test", read: "read" } as const;
+
+/** Keys of the shoulds factory writes for its own checks, with the sentence each states. */
+export const FACTORY_SHOULD = {
+  mergesCleanly: { key: "merges-cleanly", text: "The change merges cleanly with the target branch" },
+  testsPass: { key: "tests-pass", text: "The test command passes" },
+  driveGuidance: { key: "drive-guidance", text: "The repo documents how to drive the app" },
+  standingRules: { key: "standing-rules", text: "The change follows the repo's standing rules (CLAUDE.md, AGENTS.md)" },
+} as const;

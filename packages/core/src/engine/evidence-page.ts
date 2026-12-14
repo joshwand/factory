@@ -276,28 +276,11 @@ const failedPage = (verify: VerifyStatus): PageProblem => ({
 });
 
 /**
- * The page's problems, merged from the review's problems and what the verify results, walkthrough and base
- * comparison show, most serious first. A verify-derived problem folds into the review problem that names
- * the same requirement, so each issue appears once, in its most serious group. Where verify reported a pass
- * and a review problem finds a bug or a gap on the same requirement, the problem's comments say so.
+ * The problems factory derives itself from the verify results, the walkthrough and the base comparison:
+ * weak or failed statuses, rejected proof, unobserved scenarios, new and not-compared test failures. They are
+ * not merged with the review's problems.
  */
-export function buildProblems(input: PageInput): PageProblem[] {
-  const review: PageProblem[] = (input.review?.problems ?? []).map((p) => {
-    const later = p.checkAfterMerge?.trim() !== undefined && p.checkAfterMerge.trim() !== "";
-    return {
-    // A requirement that can only be checked after merge is a yellow problem under Unobserved or weakly checked.
-    severity: later ? "yellow" : p.severity,
-    group: later ? ("unobserved or weakly checked" as const) : p.group,
-    title: p.title,
-    requirements: [...p.requirements],
-    expected: p.expected.trim(),
-    actual: p.actual.trim(),
-    comments: p.comments.trim() ? [p.comments.trim()] : [],
-    proposedFix: p.proposedFix.trim(),
-    scorecardCell: cellFor(p.group, p.requirements),
-    ...(later ? { afterMerge: p.checkAfterMerge!.trim() } : {}),
-    };
-  });
+export function deriveProblems(input: PageInput): PageProblem[] {
   const derived: PageProblem[] = [];
   const ran = input.verify === VERIFY_STATUS.ran;
   const testRunCommand = input.report?.testRun?.command;
@@ -336,6 +319,34 @@ export function buildProblems(input: PageInput): PageProblem[] {
     if (p) derived.push({ ...p, scorecardCell: cellFor(p.group, p.requirements) });
   });
   derived.push(...baseProblems(input.baseComparison, testRunLabel));
+  return derived;
+}
+
+/**
+ * The page's problems, merged from the review's problems and what the verify results, walkthrough and base
+ * comparison show, most serious first. A verify-derived problem folds into the review problem that names
+ * the same requirement, so each issue appears once, in its most serious group. Where verify reported a pass
+ * and a review problem finds a bug or a gap on the same requirement, the problem's comments say so.
+ */
+export function buildProblems(input: PageInput): PageProblem[] {
+  const review: PageProblem[] = (input.review?.problems ?? []).map((p) => {
+    const later = p.checkAfterMerge?.trim() !== undefined && p.checkAfterMerge.trim() !== "";
+    return {
+    // A requirement that can only be checked after merge is a yellow problem under Unobserved or weakly checked.
+    severity: later ? "yellow" : p.severity,
+    group: later ? ("unobserved or weakly checked" as const) : p.group,
+    title: p.title,
+    requirements: [...p.requirements],
+    expected: p.expected.trim(),
+    actual: p.actual.trim(),
+    comments: p.comments.trim() ? [p.comments.trim()] : [],
+    proposedFix: p.proposedFix.trim(),
+    scorecardCell: cellFor(p.group, p.requirements),
+    ...(later ? { afterMerge: p.checkAfterMerge!.trim() } : {}),
+    };
+  });
+  const derived = deriveProblems(input);
+  const ran = input.verify === VERIFY_STATUS.ran;
 
   const merged = [...review];
   const reviewCount = review.length;

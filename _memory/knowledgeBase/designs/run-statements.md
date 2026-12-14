@@ -1,6 +1,6 @@
 # Run statements
 
-Status: agreed with the user on 2026-12-13; not built. The work is TASK-122 and its
+Status: agreed with the user on 2026-12-13; build step 1 is built except its page part (see Build decisions); the rest is not built. The work is TASK-122 and its
 subtasks, in the build order below. When built, it replaces the report formats in `factory-design.md` section 8.3 and feeds the page in
 `evidence-presentation.md`. The page layout of decision-3 stays, with one change: the Problems
 groups "Wrong or missing" and "Incomplete" become one group (see Scorecard).
@@ -363,7 +363,7 @@ These have no field. A field is added only if agents are seen to leave the conte
 
 Each step leaves the system working and can be verified with a live run.
 
-1. **The table, filled from today's reports.** Factory writes statement rows from the existing
+1. **The table, filled from today's reports (table and writers built; the page part not built).** Factory writes statement rows from the existing
    verify and review reports and its own checks, with `next` worked out from today's fields (a
    problem's group, `checkAfterMerge`). The page is rendered from the rows and shows ids. Agents
    and prompts do not change.
@@ -389,6 +389,19 @@ Each step leaves the system working and can be verified with a live run.
    6. A send-back should be refused with the reason when its task write is held or fails.
 7. **Verify and review return statements directly.** The prose fields stop being requested, last,
    once nothing reads them.
+
+## Build decisions (build step 1, TASK-122.1)
+
+Decisions made while building the table, where the design left a gap.
+
+- **Short id.** `ref` is `s` plus a per-run counter (`s1`, `s2`, ...), assigned when the row is inserted, with a unique index on run and ref. Rows are never edited or deleted, so a ref never changes or repeats. Two runs both start at `s1`.
+- **Rows are written in the step's done transaction.** `RunEngine.step` takes a `record` callback that runs in the same transaction as the update to state `done`. A step is never done without its rows, a throw rolls both back, and a restart cannot write a finished step's rows again. A unique index on step and ordinal plus `addStatements` doing nothing for a step that already has rows is a second guard. Rows of failed, interrupted and superseded attempts stay in the table; `listStatements` returns only rows with no step and rows of the latest done step of a role and round.
+- **Factory's own rows come from the evidence step.** They need the proof checks, the walkthrough check and the base comparison, which exist only there. Their step is the evidence step. They are the problems from `deriveProblems` (extracted from `buildProblems` with no change to the page) and a failing verdict on a task item whose claimed pass lost its proof. An entry with `checkAfterMerge` is left out of that derivation because the verify step already writes a `later` problem for it.
+- **Shoulds have no step.** Factory writes them once per run, just before the first verify attempt, from the task (full item text as the title, `data` holds source and number) and its four own checks (`data.key`: merges-cleanly, tests-pass, drive-guidance, standing-rules). A run whose round already has a finished verify step when it first reaches verify (it began before the table) gets none.
+- **Check verdicts reply to nothing.** The free-text `checks` list has no id to match on, and matching by name would be the heuristic this design avoids. The test rerun and drive guidance verdicts reply to their factory should by key. A verdict for a criterion the task does not have is still written, with no reply.
+- **`next` precedence.** `later` when `checkAfterMerge` is set (it wins over the group), else `verify` for the group "unobserved or weakly checked", else `fix`. Factory-derived problems follow the same rule from their group.
+- **Walkthrough verdicts.** One per step: `data` holds scenario and step number, status `pass` with the frame as proof or `not reported` with no proof, caption in the body, no reply.
+- **Not built yet:** "the page is rendered from the rows and shows ids". The task for this step limits it to the table. The page, `evidence.md`, Approve (`passedItemNumbers`, which still reads `evidence_results`), the prompts and the agents' output are unchanged. A later subtask has to render the page from the rows.
 
 ## Open points
 
