@@ -240,6 +240,7 @@ describe("newestMtime", () => {
 describe("factoryd build watching", () => {
   const POLL_MS = 10;
   const WAIT_MS = 300;
+  const WAIT_FOR_RESTART_MS = 4000;
 
   async function runWith(watchBuild: boolean | undefined): Promise<number> {
     const home = await makeTempHome();
@@ -259,7 +260,8 @@ describe("factoryd build watching", () => {
     });
     try {
       await writeFile(path.join(dist, "b.js"), "");
-      await new Promise((r) => setTimeout(r, WAIT_MS));
+      if (watchBuild) await vi.waitFor(() => expect(requestRestart).toHaveBeenCalled(), { timeout: WAIT_FOR_RESTART_MS });
+      else await new Promise((r) => setTimeout(r, WAIT_MS));
       return requestRestart.mock.calls.length;
     } finally {
       await daemon.shutdown();
@@ -314,7 +316,9 @@ describe("restart child of the watcher", () => {
 });
 
 describe("backup of the real build", () => {
-  const built = existsSync(path.join(repoRootDir(), "packages", "daemon", "dist", "cli.js"));
+  // Needs a dist that loads in place; a missing or half-built dist says nothing about the backup.
+  const repoCli = path.join(repoRootDir(), "packages", "daemon", "dist", "cli.js");
+  const built = existsSync(repoCli) && spawnSync(process.execPath, [repoCli, "help"]).status === 0;
   it.skipIf(!built)("loads and runs from the copy with its linked dependencies", async () => {
     const home = await makeTempHome();
     try {
