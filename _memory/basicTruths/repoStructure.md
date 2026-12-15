@@ -69,6 +69,12 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   with `react-dom/server`; a test file that needs a DOM starts with
   `// @vitest-environment jsdom` (`jsdom` is a test-only dependency). Runtime
   dependencies besides React: `marked` (markdown) and `dompurify` (HTML sanitizing).
+- `README.md`: what factory is, prerequisites, install and build, a quick start that takes one task
+  to merge on a scratch `FACTORY_HOME` and project (every command in it was run; the demo project
+  needs a `CLAUDE.md` or other verify guidance and a Haiku implement model such as `claude-haiku-4-5`,
+  not the `haiku` alias), where state lives, a command list and development commands. Its
+  Documentation section is an index of pages under `docs/`, between the `docs-index` comment markers;
+  `docs/` does not exist yet, so later subtasks add each page there and list it in that section.
 - `spikes/`: throwaway experiments outside the workspace, each with its own
   package.json.
 - `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,
