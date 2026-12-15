@@ -120,7 +120,7 @@ When the run is ready for review, read the evidence page and the diff, then choo
 
 Approve and send back are refused while an agent question is still waiting for your reply.
 
-The merge works like this. Factory builds a merge commit (`git merge --no-ff`, message `Merge <task>: <title>`) in a temporary worktree, so your main checkout is not touched while it is built. If the target branch moved since the run branch was created and `verify.tests` is set, factory runs the project's setup and tests on the merged result first; the target advances only if they pass. If it did not move, no tests run, and the task comment says "merge-time tests: not run". For the base branch the main checkout is then fast-forwarded to the merge commit.
+The merge works like this. Factory builds a merge commit (`git merge --no-ff`, message `Merge <task>: <title>`) in a temporary worktree, so your main checkout is not touched while it is built. If the target branch moved since the run branch last took it in (the sync before verify) and `verify.tests` is set, factory runs the project's setup and tests on the merged result first; the target advances only if they pass. If it did not move, no tests run, and the task comment says "merge-time tests: not run". For the base branch the main checkout is then fast-forwarded to the merge commit.
 
 If anything stops the merge, the run returns to `awaiting-human` with a reason and you can approve again later. The reasons are: the merge conflicts with the target branch, the tests failed on the merged result, the main checkout is not on the base branch, local edits in the main checkout conflict with the merge, the run worktree has uncommitted changes to tracked files, the target feature branch is checked out in a worktree, or the merge hit an error.
 
@@ -190,7 +190,7 @@ Order within a project: a run that is merging goes first, then runs already in f
 
 ### Budgets
 
-Set under `budgets` in the global `config.yml`; a project's `factory.yml` can override each value.
+The first three settings go under `budgets` in the global `config.yml`, and a project's `factory.yml` can override each of them. `verify.liveCheckUsd` and `review.maxFixRounds` are project settings: they are read only from `factory.yml`, and the global `config.yml` has no such keys.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -206,9 +206,9 @@ At a budget, turn or time limit the step ends and the run becomes Blocked. Use R
 
 - **Switch your main checkout's branch.** Runs work in separate worktrees. The main checkout is touched only to fast-forward the base branch at merge and to write task files. If it is not on the base branch, no new run starts, a merge is refused, and writes to the Backlog folder wait until you put it back (they are then applied in order). The web app shows a warning.
 - **Write under `~/.claude`.** Factory's own code only reads `~/.claude.json` (to find MCP server definitions for steps whose `steps.<role>.mcp` setting allows them) and reads project skills under `.claude/skills`. For agents, a hook denies file-tool writes (Write, Edit, MultiEdit, NotebookEdit) to any path outside the run's worktree, which includes `~/.claude`. That hook does not see files an agent writes through a shell command, so it is an early warning and not a sandbox.
-- **Let agents edit task files.** The same hook denies file-tool edits under the Backlog folder, every step prompt tells the agent that factory owns the task, and after each implement, fix, verify and review step factory compares the Backlog folder with the base. Any change is reverted (with a revert commit if the agent had committed it), and the task gets a comment listing the paths. If the revert cannot clean everything, the run blocks. Agents also cannot run `git push` through the shell, as far as the hook can tell; factory merges after you approve.
+- **Let agents edit task files.** The same hook denies file-tool edits under the Backlog folder, every step prompt tells the agent that factory owns the task, and after each implement, fix and verify step factory compares the Backlog folder with the base. Any change is reverted (with a revert commit if the agent had committed it), and the task gets a comment listing the paths. If the revert cannot clean everything, the run blocks. The plan and review agents have read-only tools (read, grep and glob), so they cannot edit files at all. Agents also cannot run `git push` through the shell, as far as the hook can tell; factory merges after you approve.
 - **Change a project's configuration.** Factory only reads `factory.yml`. It does not write it. If the config is invalid the project is not run, and the web app shows the errors. If Backlog's `auto_commit` setting is on, factory shows a warning, because each task edit would then make a commit on whatever branch the main checkout is on; it does not turn the setting off. If an agent changes `factory.yml` in a run, that change reaches the base branch only through your approval of the merge.
-- **Approve for you.** Plan approval and merge approval always come from you (or from your own command or by hand). A run never merges without an approve.
+- **Approve for you.** Plan approval and merge approval always come from you (or from your own command or by hand). A run never merges without an approve. If you move a task to the done status by hand while its run is waiting for plan approval or for your review, factory closes the run as done without merging it.
 
 Source: `selectRunsToStart`, `orderRuns`, `queuePositions` in [scheduling.ts](../packages/core/src/engine/scheduling.ts); `DEFAULT_CONCURRENCY_LIMIT`, `DEFAULT_PROJECT_CONCURRENCY_LIMIT`, `budgetsSchema`, `DEFAULT_LIVE_CHECK_USD` in [schema.ts](../packages/core/src/config/schema.ts); `runAskableStep` and `failureReason` in [engine.ts](../packages/core/src/engine/engine.ts); `buildGuardHook` in [hook.ts](../packages/core/src/guard/hook.ts); `checkBacklogUntouched` in [backlog-check.ts](../packages/core/src/guard/backlog-check.ts); [notice.ts](../packages/core/src/guard/notice.ts); `discoverMcpServers` and `USER_CLAUDE_FILE` in [discovery.ts](../packages/core/src/mcp/discovery.ts); `WARNING_KINDS` and `HOLD_KINDS` in [trigger.ts](../packages/core/src/watcher/trigger.ts).
 
@@ -222,6 +222,6 @@ Source: `selectRunsToStart`, `orderRuns`, `queuePositions` in [scheduling.ts](..
 | `factory reply <run-id> <text...>` or `factory reply <run-id> -` | Answer an agent's question. |
 | `factory resume <task-id> [--run N] [--project slug] [--turns N] [--minutes N] [--budget USD]` | Resume a blocked run. |
 | `factory projects add\|list\|remove <path>` | Manage the projects factory watches. |
-| `factory worktrees prune [--max-age <duration>]` | Remove old run worktrees. |
+| `factory worktrees prune [--max-age <duration>]` | Remove the worktree and branch of aborted or blocked runs that ended more than the duration ago (default 7d). A pruned blocked run loses its worktree and branch, so it can no longer be resumed; Abort or Retry it instead. |
 
 Source: `USAGE` in [cli.ts](../packages/daemon/src/cli.ts).
