@@ -27,10 +27,39 @@ const diffHunkSchema = z.object({
   endLine: z.number().int().min(1).describe("Last line of the hunk, inclusive"),
 });
 
-/** Whether `candidate` claims a pass-like status without saying what limits it. */
-const needsQualifier = (e: { status: (typeof REQUIREMENT_STATUSES)[number]; qualifier?: string }): boolean =>
-  e.status === "qualified pass" && !e.qualifier?.trim();
+const QUALIFIED_PASS = "qualified pass" satisfies (typeof REQUIREMENT_STATUSES)[number];
 const QUALIFIER_MESSAGE = "a qualified pass must say what limits it in `qualifier`";
+/** At least one non-whitespace character. */
+const NOT_BLANK = /\S/;
+
+/**
+ * A criteria or checks entry: `fields` plus a status, where a qualified pass must say what limits it. The rule is
+ * a union on `status` so that it appears in the JSON Schema the SDK enforces during the session; a Zod
+ * refinement would not.
+ */
+function withStatus<F extends z.ZodRawShape>(fields: F) {
+  return z.discriminatedUnion("status", [
+    z.object({
+      ...fields,
+      status: statusSchema.exclude([QUALIFIED_PASS]).describe(statusSchema.description ?? ""),
+      qualifier: z.string().optional().describe("For a qualified pass: what limits it. Leave out otherwise"),
+    }),
+    z.object({
+      ...fields,
+      status: z.literal(QUALIFIED_PASS).describe("qualified pass: met, with a stated limit given in `qualifier`"),
+      qualifier: z.string({ error: QUALIFIER_MESSAGE }).regex(NOT_BLANK, QUALIFIER_MESSAGE).describe("What limits the pass, such as not observed in the real app"),
+    }),
+  ]);
+}
+const STEP_MESSAGE = "a walkthrough step needs exactly one of `frame` and `notObserved`";
+/** The two step fields of which a walkthrough step needs exactly one. */
+const STEP_ONE_OF_FIELDS: ReadonlySet<PropertyKey> = new Set(["frame", "notObserved"]);
+/**
+ * Whether every branch of a failed step union failed only on `frame` or `notObserved`, so the step rule is
+ * the cause. Any other failure, such as a missing `caption`, keeps Zod's own message and nested errors.
+ */
+const onlyStepFieldsFailed = (branches: readonly (readonly { path: readonly PropertyKey[] }[])[]): boolean =>
+  branches.every((issues) => issues.every((i) => i.path[0] !== undefined && STEP_ONE_OF_FIELDS.has(i.path[0])));
 
 /** The report schema, built around the schema each cited artifact path must satisfy. */
 function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
@@ -55,16 +84,32 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
     })
     .optional()
     .describe("The rerun of the project's configured test command. Required when the prompt names a test command");
-  const frame = z.object({
+  /*
+   * A step has exactly one of `frame` and `notObserved`. The rule is a union of two closed objects so that
+   * it appears in the JSON Schema the SDK enforces during the session; a Zod refinement would not.
+   */
+  const stepFields = {
     step: z.string().min(1).describe("What the user does or sees at this step"),
-    frame: pathSchema
-      .optional()
-      .describe(`The screenshot, recording, terminal session or log excerpt captured for this step, in the evidence folder, as a path relative to it. ${RESERVED_NAMES_DESCRIPTION}`),
     caption: z.string().describe("What the frame shows"),
-    notObserved: z.string().min(1).optional().describe("When you did not capture this step: what the frame needed to show. Set this or `frame`, not both"),
+  };
+  const observedStep = z.strictObject({
+    ...stepFields,
+    frame: pathSchema.describe(
+      `The screenshot, recording, terminal session or log excerpt captured for this step, in the evidence folder, as a path relative to it. ${RESERVED_NAMES_DESCRIPTION}`,
+    ),
+    notObserved: z.never().optional().describe("Leave out when `frame` is set"),
   });
-  const stepHasOneOf = (s: { frame?: string; notObserved?: string }): boolean => (s.frame === undefined) !== (s.notObserved === undefined);
-  const STEP_MESSAGE = "a walkthrough step needs exactly one of `frame` and `notObserved`";
+  const unobservedStep = z.strictObject({
+    ...stepFields,
+    notObserved: z
+      .string()
+      .min(1)
+      .describe("When you did not capture this step, including a step you checked only by reading code or docs: what the frame needed to show"),
+    frame: z.never().optional().describe("Leave out when `notObserved` is set"),
+  });
+  const step = z.union([observedStep, unobservedStep], {
+    error: (issue) => (issue.code === "invalid_union" && onlyStepFieldsFailed(issue.errors) ? STEP_MESSAGE : undefined),
+  });
   return z.object({
     writeUp: z.string().describe("Markdown write-up of the verification for the human reviewer"),
     driveGuidance: z
@@ -75,37 +120,29 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
       .describe("Whether the repo gave you a documented way to drive the real app. When it did not, factory blocks the run and says what is missing"),
     criteria: z
       .array(
-        z
-          .object({
-            kind: z.enum(["ac", "dod"]).describe("ac for an acceptance criterion, dod for a definition of done item"),
-            number: z.number().int().min(1).describe("1-based number of the item in the task"),
-            status: statusSchema,
-            qualifier: z.string().optional().describe("For a qualified pass: what limits it"),
-            method: methodSchema,
-            proof: proofSchema,
-            artifacts,
-            diffHunks: diffHunks.optional(),
-            note: noteSchema,
-            checkAfterMerge: checkAfterMergeSchema,
-          })
-          .refine((e) => !needsQualifier(e), QUALIFIER_MESSAGE),
+        withStatus({
+          kind: z.enum(["ac", "dod"]).describe("ac for an acceptance criterion, dod for a definition of done item"),
+          number: z.number().int().min(1).describe("1-based number of the item in the task"),
+          method: methodSchema,
+          proof: proofSchema,
+          artifacts,
+          diffHunks: diffHunks.optional(),
+          note: noteSchema,
+          checkAfterMerge: checkAfterMergeSchema,
+        }),
       )
       .describe("One entry per acceptance criterion and definition of done item"),
     checks: z
       .array(
-        z
-          .object({
-            name: z.string().min(1),
-            status: statusSchema,
-            qualifier: z.string().optional().describe("For a qualified pass: what limits it"),
-            method: methodSchema,
-            proof: proofSchema,
-            artifacts,
-            diffHunks: diffHunks.optional(),
-            note: noteSchema,
-            checkAfterMerge: checkAfterMergeSchema,
-          })
-          .refine((e) => !needsQualifier(e), QUALIFIER_MESSAGE),
+        withStatus({
+          name: z.string().min(1),
+          method: methodSchema,
+          proof: proofSchema,
+          artifacts,
+          diffHunks: diffHunks.optional(),
+          note: noteSchema,
+          checkAfterMerge: checkAfterMergeSchema,
+        }),
       )
       .describe("Regression and working-agreement checks"),
     walkthrough: z
@@ -113,7 +150,7 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
         z.object({
           scenario: z.string().min(1).describe("Name of a scenario in the approved verification plan"),
           spec: z.string().describe("One line saying what the scenario is"),
-          steps: z.array(frame.refine(stepHasOneOf, STEP_MESSAGE)).describe("One entry per step of the scenario"),
+          steps: z.array(step).describe("One entry per step of the scenario"),
         }),
       )
       .describe("One section per scenario of the approved verification plan, with a frame for each step or Not observed"),

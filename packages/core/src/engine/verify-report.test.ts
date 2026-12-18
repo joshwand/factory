@@ -1,6 +1,8 @@
+import { Ajv } from "ajv";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import { PROOF_METHODS, REQUIREMENT_STATUSES } from "./constants.js";
+import { outputJsonSchema } from "../runner/structured-output.js";
 import { storedVerifyReportSchema, verifyReportSchema } from "./verify-report.js";
 
 const entry = { status: "pass", method: "test", proof: "it('works') expect(x).toBe(1)", artifacts: ["tests/out.log"], note: "ran" };
@@ -65,6 +67,50 @@ describe("verifyReportSchema", () => {
     it("rejects an absolute frame path", () => {
       expect(verifyReportSchema.safeParse(withStep({ step: "s", frame: "/etc/passwd", caption: "c" })).success).toBe(false);
     });
+    it("names the step rule when a step has neither or both", () => {
+      for (const s of [{ step: "s", caption: "c" }, { step: "s", frame: "a.png", caption: "c", notObserved: "x" }]) {
+        const issues = verifyReportSchema.safeParse(withStep(s)).error?.issues ?? [];
+        expect(issues.map((i) => i.message)).toEqual(["a walkthrough step needs exactly one of `frame` and `notObserved`"]);
+      }
+    });
+
+    it("names the real field, not the step rule, when a step is missing its caption", () => {
+      const issues = verifyReportSchema.safeParse(withStep({ step: "s", frame: "a.png" })).error?.issues ?? [];
+      expect(issues.map((i) => i.message)).not.toContain("a walkthrough step needs exactly one of `frame` and `notObserved`");
+      expect(JSON.stringify(issues)).toContain('"caption"');
+    });
+
+    describe("in the JSON Schema the SDK enforces during the session", () => {
+      const validate = new Ajv({ strict: false }).compile(outputJsonSchema(verifyReportSchema));
+      it.each([
+        ["a frame", { step: "s", frame: "a.png", caption: "c" }, true],
+        ["notObserved", { step: "s", caption: "", notObserved: "the error banner" }, true],
+        ["neither", { step: "s", caption: "c" }, false],
+        ["both", { step: "s", frame: "a.png", caption: "c", notObserved: "x" }, false],
+        ["an empty notObserved", { step: "s", caption: "c", notObserved: "" }, false],
+      ])("a step with %s is valid: %s", (_name, s, ok) => {
+        expect(validate(withStep(s))).toBe(ok);
+      });
+    });
+  });
+
+  describe("the qualifier rule in the JSON Schema the SDK enforces during the session", () => {
+    const validate = new Ajv({ strict: false }).compile(outputJsonSchema(verifyReportSchema));
+    const withCheck = (patch: Record<string, unknown>) => ({ ...valid, checks: [{ ...valid.checks[0], ...patch }] });
+    it.each([
+      ["a qualified pass with a qualifier", { status: "qualified pass", qualifier: "not observed in the real app" }, true],
+      ["a qualified pass with no qualifier", { status: "qualified pass" }, false],
+      ["a qualified pass with a blank qualifier", { status: "qualified pass", qualifier: "  " }, false],
+      ["a pass with no qualifier", { status: "pass" }, true],
+    ])("%s is valid: %s", (_name, patch, ok) => {
+      expect(validate(withCriterion(patch))).toBe(ok);
+      expect(validate(withCheck(patch))).toBe(ok);
+    });
+  });
+
+  it("names the qualifier rule when a qualified pass has no qualifier", () => {
+    const issues = verifyReportSchema.safeParse(withCriterion({ status: "qualified pass" })).error?.issues ?? [];
+    expect(issues.map((i) => i.message)).toEqual(["a qualified pass must say what limits it in `qualifier`"]);
   });
 
   it("rejects a qualified pass without a qualifier", () => {

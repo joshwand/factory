@@ -322,7 +322,11 @@ notes say the review still blocks and quote it.
   `AbortController`, and `spawnClaudeCodeProcess` so the runner spawns the child
   itself and records its pid on the step (cleared at step end). Optional: `resume`,
   `tools`, PreToolUse `hooks`, and `outputFormat` with a draft-7 JSON schema from the
-  caller's zod schema (the CLI rejects zod's default 2020-12 schema); the result's
+  caller's zod schema (`outputJsonSchema` in `runner/structured-output.ts`; the CLI rejects
+  zod's default 2020-12 schema). The CLI checks each `StructuredOutput` call against that JSON
+  schema and returns the errors to the agent, which retries in the same session. Zod refinements
+  do not appear in the JSON schema, so a rule the agent must meet in-session is written as schema
+  structure (a union, a required field) and the refinement alone is checked only after the session ends; the result's
   `structured_output` is validated, with a fenced json block as fallback. Every session
   also gets `settings: {autoMemoryEnabled: false}`, and its prompt is a streaming
   input whose first user message is `/rename [factory] <task-id> <step>` (Claude Code
@@ -795,9 +799,9 @@ notes say the review still blocks and quote it.
   ask instruction, the three jobs, and the instruction to work out how to exercise the app from
   the repo's guidance, and to set `driveGuidance.found` false when it gives no documented way to drive the real app. The
   structured output is `verifyReportSchema`: write-up, `driveGuidance {found, source}`, criteria and checks (each with a
-  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a `qualifier`,
+  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a non-blank `qualifier`, the last written as a union on `status` so the SDK enforces it during the session,
   a method of observed, test, read or none, a quoted `proof`, `artifacts`, `diffHunks` {path, startLine, endLine} and a note),
-  `walkthrough` (per scenario, steps each with exactly one of `frame` and `notObserved`), `decisions` (severity red,
+  `walkthrough` (per scenario, steps each with exactly one of `frame` and `notObserved`, written as a union of two closed objects so the SDK enforces it during the session), `decisions` (severity red,
   yellow or green, text, optional requirement) and an optional `testRun
   {command, exitCode, transcript}`. Before the session (before the dev server starts) `checkDriveGuidance`
   (`engine/drive-guidance.ts`) blocks the run with `VERIFY_BLOCK.noDriveGuidance` when the worktree has no

@@ -1,11 +1,10 @@
 import { execFileSync, spawn } from "node:child_process";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type { Options, SDKMessage, SDKResultMessage, SDKUserMessage, SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
-import { z } from "zod";
 import type { SessionMetrics, Store } from "../store/index.js";
 import { FACTORY_TASK_OWNERSHIP_NOTICE } from "../guard/notice.js";
 import { buildChildEnv } from "./env.js";
-import { validateFinalOutput } from "./structured-output.js";
+import { outputJsonSchema, validateFinalOutput } from "./structured-output.js";
 import { FACTORY_ABORTED_SUBTYPE, FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE, type FactoryLimit, SessionResult, SessionRunInput, SessionRunner, StructuredOutput } from "./types.js";
 
 /** Setting sources every factory session loads (design section 7, decision 2026-11-28). */
@@ -209,7 +208,7 @@ export class SdkSessionRunner implements SessionRunner {
     if (input.tools) options.tools = input.tools;
     if (input.preToolUseHooks?.length) options.hooks = { PreToolUse: input.preToolUseHooks };
     if (input.outputSchema) {
-      options.outputFormat = { type: "json_schema", schema: z.toJSONSchema(input.outputSchema, { target: "draft-7" }) as Record<string, unknown> };
+      options.outputFormat = { type: "json_schema", schema: outputJsonSchema(input.outputSchema) };
     }
     return options;
   }
