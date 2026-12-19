@@ -1,0 +1,4 @@
+$ cd /private@FACTORY_HOME@/worktrees/vf-demo/TASK-7-r1 && ls -la hello.txt
+-rw-r--r--@ 1 josh  wheel  5 Dec 18 21:15 hello.txt
+
+[exit code: 0] [duration: 18 ms]

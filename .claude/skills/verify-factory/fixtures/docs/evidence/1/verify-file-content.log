@@ -1,0 +1,3 @@
+$ cd /private@FACTORY_HOME@/worktrees/vf-demo/TASK-7-r1 && cat hello.txt
+hello
+[exit code: 0] [duration: 33 ms]

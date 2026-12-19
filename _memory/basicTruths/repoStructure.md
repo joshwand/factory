@@ -73,13 +73,14 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   to merge on a scratch `FACTORY_HOME` and project (every command in it was run; the demo project
   needs a `CLAUDE.md` or other verify guidance and a Haiku implement model such as `claude-haiku-4-5`,
   not the `haiku` alias), where state lives, a command list and development commands. Its
-  Documentation section is an index of pages under `docs/`, between the `docs-index` comment markers;
-  `docs/` does not exist yet, so later subtasks add each page there and list it in that section.
+  Documentation section is an index of pages under `docs/`, between the `docs-index` comment markers.
+- `docs/`: documentation pages (`screenshots.md`: how to refresh the images) and `docs/images/` (generated PNGs: board,
+  plan-review, operator-question, evidence-page, runs, blocked-run; never edit by hand).
 - `spikes/`: throwaway experiments outside the workspace, each with its own
   package.json.
 - `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,
   Doctor, Drive, Evidence, Cleanup, Helpers), `scripts/` (`launch.sh`, `doctor.sh`, `cleanup.sh`,
-  `seed-project.sh` with its `scratch-CLAUDE.md` template, `seed-agent-task.sh` (question, blocked, plain), `drive.py` Python Playwright journeys including plan-to-review, `lib.sh`), and
+  `seed-project.sh` with its `scratch-CLAUDE.md` template, `seed-agent-task.sh` (question, blocked, plain), `drive.py` Python Playwright journeys including plan-to-review and docs-screenshots, `screenshots.sh` (replays the fixture and writes `docs/images/`), `record-fixture.sh` and `record-fixture.py` (record the fixture from real runs, spends about $0.5 to $0.8), `lib.sh`), `fixtures/docs/` (the recorded runs: `rows.json`, evidence files, `project.tar.gz`, `SOURCES.md`), and
   `features/` (README index plus board, task page, runs view, agent question reply, plan approval, abort, retry and resume,
   sign-in persistence). It starts a scratch factoryd with its own FACTORY_HOME, project and port
   under `/tmp/verify-factory` and never touches the user's instance on 4747.

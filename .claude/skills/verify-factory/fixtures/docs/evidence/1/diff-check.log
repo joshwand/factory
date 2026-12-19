@@ -1,0 +1,11 @@
+$ git diff main...HEAD
+diff --git a/hello.txt b/hello.txt
+new file mode 100644
+index 0000000..b6fc4c6
+--- /dev/null
++++ b/hello.txt
+@@ -0,0 +1 @@
++hello
+\ No newline at end of file
+
+[exit code: 0] [duration: 14 ms]

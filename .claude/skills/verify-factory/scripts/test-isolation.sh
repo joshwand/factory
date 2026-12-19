@@ -73,5 +73,20 @@ bash -c ". \"$HERE/lib.sh\"; VF_LOCK_TIMEOUT_S=5; vf_lock_launch; echo got" 2>"$
 grep -q "stale launch lock" "$TMP/stale.err" && ok "stale lock removal is reported" || bad "no stale lock message"
 [ ! -L "$LOCK" ] && ok "lock released after recovery" || bad "lock left after recovery"
 
+# screenshots.sh and the fixture loader refuse the user's own home and port before they start or write anything.
+SHOTS="$HERE/screenshots.sh"
+OUT="$(FACTORY_HOME="$HOME/.factory" bash "$SHOTS" 2>&1)"; RC=$?
+[ "$RC" -ne 0 ] && echo "$OUT" | grep -q "refusing" && ok "screenshots.sh refuses FACTORY_HOME=~/.factory" || bad "screenshots.sh with FACTORY_HOME=~/.factory: rc $RC: $OUT"
+OUT="$(FACTORY_PORT=4747 bash "$SHOTS" 2>&1)"; RC=$?
+[ "$RC" -ne 0 ] && echo "$OUT" | grep -q "refusing" && ok "screenshots.sh refuses FACTORY_PORT=4747" || bad "screenshots.sh with FACTORY_PORT=4747: rc $RC: $OUT"
+ls "$VERIFY_FACTORY_BASE/runs" 2>/dev/null | grep -q . && bad "a refused screenshots.sh created a scratch run" || ok "a refused screenshots.sh created no scratch run"
+FIXTURE_CLI="$HERE/../../../../packages/daemon/dist/fixture-cli.js"
+if [ -f "$FIXTURE_CLI" ] && command -v node >/dev/null; then
+  OUT="$(node "$FIXTURE_CLI" load --home "$HOME/.factory" --project /nonexistent --fixture /nonexistent 2>&1)"; RC=$?
+  [ "$RC" -ne 0 ] && echo "$OUT" | grep -q "own factory home" && ok "fixture loader refuses ~/.factory" || bad "fixture loader with ~/.factory: rc $RC: $OUT"
+  OUT="$(node "$FIXTURE_CLI" export --home "$HOME/.factory" --project /nonexistent --out "$TMP/never" 2>&1)"; RC=$?
+  [ "$RC" -ne 0 ] && echo "$OUT" | grep -q "own factory home" && [ ! -e "$TMP/never" ] && ok "fixture export refuses ~/.factory" || bad "fixture export with ~/.factory: rc $RC: $OUT"
+fi
+
 [ "$FAILS" -eq 0 ] && { echo "all passed"; exit 0; }
 echo "$FAILS failed"; exit 1

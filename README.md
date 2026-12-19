@@ -204,9 +204,10 @@ In each project, factory's own settings are in `factory.yml` at the project root
 
 ## Documentation
 
-There are no pages under `docs/` yet. Later changes add them there and list each one here.
+Pages under `docs/`:
 
 <!-- docs-index:start -->
+- [Refreshing the docs screenshots](docs/screenshots.md): one command regenerates `docs/images/` from recorded runs (contributors).
 <!-- docs-index:end -->
 
 ## Development

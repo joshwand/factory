@@ -894,6 +894,10 @@ notes say the review still blocks and quote it.
   `EngineProject` carries `backlogDir` (from `LoadedProject.backlogDir`: the
   `backlog_directory` setting, otherwise `backlog` or `.backlog` by where the config
   was found).
+- **Docs fixture** (`packages/daemon/src/fixture.ts`, CLI `fixture-cli.ts`, tested in `fixture.test.ts`): not part of factoryd's
+  runtime. `export` copies a scratch home's runs (rows and evidence files, machine paths replaced by placeholders) into a
+  folder; `load` inserts them into another scratch home's store while no daemon runs, and refuses `~/.factory`. Used only by
+  the verify-factory screenshot scripts (design section 9.1).
 - **Engine host** (`packages/daemon/src/engine-host.ts`): factoryd startup order is
   instance file, store, global config, `createEngine`, orphan cleanup, project sync,
   HTTP server (a taken port fails startup here, before any run work) and factoryd.json
