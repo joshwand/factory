@@ -10,6 +10,8 @@ const task = { title: "Do it", description: "why", acceptanceCriteria: [{ text: 
 const plan: PlanStepOutput = {
   implementationPlan: "1. change it",
   verificationPlan: "### AC1\nwill test",
+  scenarios: [],
+  expectedMethods: [],
   context: [
     { path: "src/a.ts", why: "the code" },
     { path: "docs/gone.md", why: "the design" },
@@ -93,6 +95,22 @@ describe("run detail plan field", () => {
     store.updateRun(runId, { state: "awaiting-plan" });
     savePlan({ ...plan, criteriaChanges });
     expect((await getRun()).plan.criteriaChanges).toEqual(criteriaChanges);
+  });
+
+  it("carries the scenarios and expected methods, for the latest plan and for each version, and empty lists for a plan stored without them", async () => {
+    const scenarios = [{ name: "Empty list", spec: "shows the empty message", steps: ["open", "look"] }];
+    const expectedMethods = [{ kind: "ac", number: 1, method: "observed" }];
+    const { scenarios: _s, expectedMethods: _m, ...stored } = plan;
+    savePlan(stored);
+    const first = (await getRun()).plan;
+    expect(first.scenarios).toEqual([]);
+    expect(first.expectedMethods).toEqual([]);
+    savePlan({ ...plan, scenarios, expectedMethods });
+    const { plan: shown } = await getRun();
+    expect(shown.scenarios).toEqual(scenarios);
+    expect(shown.expectedMethods).toEqual(expectedMethods);
+    expect(shown.versions.map((v: { scenarios: unknown }) => v.scenarios)).toEqual([[], scenarios]);
+    expect(shown.versions[1].expectedMethods).toEqual(expectedMethods);
   });
 
   it("says the task is unchanged while it matches what the plan was made from", async () => {

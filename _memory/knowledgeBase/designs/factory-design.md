@@ -713,9 +713,14 @@ plan to hold a `### Scenarios` list (user flows including error and empty cases,
 its steps) and a `### Expected methods` list naming observed, test or read for every
 acceptance criterion and DoD item. The plan stays one markdown field, so the operator
 sees and approves it as before and verify and the evidence step read it from the stored
-plan output. Factory does not parse the sections yet: the verify step capturing one frame
-per scenario step and the coverage colors reading the methods
-(`evidence-presentation.md`) are later tasks.
+plan output. Built (TASK-122.6): the plan step also returns the scenarios and the expected
+methods as lists (`scenarios`: name, one-line spec and steps; `expectedMethods`: kind, number
+and method), and the `verificationPlan` markdown no longer repeats them. Factory renders them
+back under `### Scenarios` and `### Expected methods` (`verificationPlanMarkdown` in
+`engine/plan.ts`) wherever it hands the plan text on, and the plan page shows them. A plan
+stored before this change has no lists and keeps its markdown. Plan approval writes one should
+per scenario step, verify answers each by id and the evidence page reads the methods; see
+`run-statements.md`, build step 5.
 
 Built (TASK-82.4): the review step's output schema (`reviewReportSchema` in `engine/review.ts`)
 adds `problems` (title, severity, group, requirements, expected, actual, comments, proposed
@@ -738,9 +743,10 @@ on the same requirement, the problem's Comments say so without naming an agent. 
 requirement that can only be checked after merge is flagged by the optional
 `checkAfterMerge` field (verify entry or review problem) and becomes a 🟡 problem under
 Unobserved or weakly checked (also when review gave it another severity) and one Check
-after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Not yet built: comparing the method with the one the approved
-plan names (factory does not parse the plan's `### Expected methods`; Coverage marks only
-a pass by method none or a qualified pass as weak), and one Coverage row for the plan's
+after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Built (TASK-122.6): comparing the method with the one the approved
+plan names (`expectedMethods`; Coverage marks a pass by a weaker method, by `METHOD_STRENGTH`
+observed over test over read, as weak, in addition to a pass by method none or a qualified
+pass). Not yet built: one Coverage row for the plan's
 edge cases (each reported check has its own row). The web app's view of the page is
 TASK-82.6.
 
