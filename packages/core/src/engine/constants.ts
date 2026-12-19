@@ -611,7 +611,7 @@ export const ROUND_ONE_EVIDENCE_FILE = "round-1-evidence.md";
 export const REVIEW_STANDING = {
   blocksAfterRounds: (rounds: number): string =>
     `The review still blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
-  blocksNoRounds: "The review blocks merging; automatic fix rounds are turned off (review.maxFixRounds is 0).",
+  blocksNoRounds: "The review blocks merging and no automatic fix round was started: automatic fix rounds are turned off (review.maxFixRounds is 0), or no open red problem is addressed to fix.",
   clean: (rounds: number): string =>
     rounds === 0 ? "The review found nothing that blocks merging." : `The review found nothing that blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
 } as const;

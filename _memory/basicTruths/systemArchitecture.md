@@ -11,9 +11,9 @@ run engine takes each run through worktree, prepare and plan to awaiting-plan, t
 to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 POST routes for replies, abort, retry and approve) and the web app's board and runs views. The review step stores its
-review and flag, and a blocking review starts a fix loop (below). Steps can repeat in rounds:
+review, and a review with an open red problem addressed to fix starts a fix loop (below). Steps can repeat in rounds:
 `RunEngine.startRound(runId, "verify")` raises the run's round and reruns verify, review and
-evidence; `startRound(runId, "fix", {text, source})` starts at the fix step. The finished-step
+evidence; `startRound(runId, "fix", {source, statementIds?, own?, comment?})` starts at the fix step (the round-start event stores `{source, statements: [refs], comment?}`; an event stored before TASK-122.4 has `{source, text}` and still reads). The finished-step
 checks, latest verify report, verify baseline, evidence-notes guard and attempt limit use the
 current round, and a restart resumes it. Round 1 keeps its evidence in the run's evidence folder,
 later rounds in `evidence/round-<n>/`. The fix loop, the sync step's conflict handling and `RunEngine.sendBack` call `startRound`. The evidence folder's `evidence.md` (the file the web app shows) is the
@@ -81,7 +81,7 @@ has a Resume column, and the task page shows a live `Resumed by ...` line (`Resu
 **Send back, live abort and plan versions** (TASK-31): `RunEngine.sendBack(runId, comment, actor)` (`SendBackError` codes
 `not-found`, `empty-comment`, `not-sendable`, `open-question`, `stopping`) handles both waits. For an `awaiting-human` run
 with no open question it stores a `send_back` decision (the trimmed comment, with its `at` time), calls
-`startRound(runId, "fix", {text, source: "human"})` in the same transaction, stores the comment as a `note` statement authored `operator` (round N, no step, `data.source` `send-back`) and comments on the task; human rounds are
+`startRound(runId, "fix", {source: "human", statementIds: <open problems addressed to fix>, comment: <text>})` in the same transaction, stores the comment as a `note` statement authored `operator` (round N, no step, `data.source` `send-back`) and comments on the task; human rounds are
 not counted against `review.maxFixRounds` (only `source: "review"` and `source: "verify"` rounds are). For an `awaiting-plan` run it stores the
 `send_back` decision, appends `run.planRevision` ({version, comment, lastStepId}) and sets the run to `plan`: the plan
 step reruns as a new step row (`runAskableStep` ignores plan steps up to the event's `lastStepId`), its prompt carries
@@ -243,12 +243,12 @@ queued by task priority, ordinal and run id. Each run runs inside an `AsyncLocal
 `AbortController`; `stop()` aborts all of them. `processNext()` still processes one run ignoring limits (tests). Run
 summaries have `queuePosition`; the web app shows "queued (#N)".
 
-**Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
+**Fix loop** (TASK-13, reworked in TASK-122.4): after a review that leaves an open red problem with `next: fix` (the review reports `next` per problem: fix, verify, operator, later or nobody; a red problem addressed to the operator or to verify starts no round), and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review` or `verify`, so a restart keeps the count; 0 means no fix step), the engine calls
-`startRound(runId, "fix", {text: <review markdown>, source: "review"})`. A verify step whose test rerun exits non-zero
+`startRound(runId, "fix", {source: "review", statementIds: <every open problem with next: fix>})`; a review stored before `next` existed (it has a `blocking` flag) starts a round from that flag with the review text as the comment. The fix prompt gives each listed statement in full and asks for one verdict per id (`addressed` or `declined` with a reason; stored as `fix:<model>` verdict rows; addressed does not close the problem). A verify step whose test rerun exits non-zero
 (and has no other problem) and has failures the base-tests comparison does not show failing on base starts a round the same way with source `verify` (TASK-85, `RunEngine.startVerifyFixRound`;
-fix text from `verifyFailureFixText` in `engine/fix.ts`: command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
+the fix text from `verifyFailureFixText` in `engine/fix.ts`, stored as a factory `note` statement with `next: fix` and passed as the round's `own` row (a sync conflict does the same with source `conflict`): command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
 verify report's optional `testRun.excerpt`, or the saved log's tail, and the full log's path);
 when no automatic round remains the run blocks with "the tests still fail after N fix rounds". Other verify blocks
 (worktree changed, dev server, no drive guidance, bad report or transcript, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
@@ -801,11 +801,11 @@ notes say the review still blocks and quote it.
   results, checks, test rerun), the diff against `baseSha` (capped like verify's), and five jobs:
   check the diff against the task for gaps only (no verdict per criterion; disagreements with verify are stated), check CLAUDE.md and AGENTS.md, call out unrequested changes,
   note what the plan missed, look for bugs. Output is `reviewReportSchema` `{problems, decisions, review (markdown),
-  blocking (boolean), summary}` (problems and decisions in the evidence page's shape; both default to empty so older stored reports parse); it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
+  summary}` (problems, each with `next`, and decisions in the evidence page's shape; both default to empty, and `storedReviewReportSchema` reads reports stored with `blocking` and without `next`); it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
   appends `Review of run N by <model>: blocks merging | nothing blocks merging` plus the summary to
   the task notes. A failed session, a limit, a missing or invalid report or a changed worktree
   blocks the run; a done review step is never rerun, an interrupted one reruns with the
-  interruption note (at most `MAX_STEP_ATTEMPTS` steps). Nothing reads `blocking` yet.
+  interruption note (at most `MAX_STEP_ATTEMPTS` steps). "Blocks merging" means an open red problem exists in the run's statements (`RunEngine.reviewBlocks`), whoever it is addressed to; the notes line is written after the step's rows commit. A review stored with its own `blocking` flag uses that flag.
   Then the `evidence` step runs (run state `evidence`, plain
   code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds
   after the engine is built). It (1) empties and refills `<evidence>/factory/` with

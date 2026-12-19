@@ -1,6 +1,6 @@
 # Run statements
 
-Status: agreed with the user on 2026-12-13; build steps 1 and 2 are built (TASK-122.1, TASK-122.2 and TASK-122.3, see Build decisions); the rest is not built. The work is TASK-122 and its
+Status: agreed with the user on 2026-12-13; build steps 1, 2 and 3 are built (TASK-122.1, TASK-122.2, TASK-122.3 and TASK-122.4, see Build decisions); the rest is not built. The work is TASK-122 and its
 subtasks, in the build order below. When built, it replaces the report formats in `factory-design.md` section 8.3 and feeds the page in
 `evidence-presentation.md`. The page layout of decision-3 stays, with one change: the Problems
 groups "Wrong or missing" and "Incomplete" become one group (see Scorecard).
@@ -292,7 +292,7 @@ does not change for them.
 | "Gaps in the verification plan" in review prose | Problems with `next: verify` |
 | Review disagreeing with verify | A verdict on verify's verdict |
 | "Earlier blocking findings" in review prose | Verdicts that confirm or reopen threads |
-| Review `blocking` | Computed: an open red problem exists |
+| Review `blocking` | Computed: an open red problem exists (built, TASK-122.4) |
 | `checkAfterMerge` | `next: later` |
 | Verify `writeUp`, review `review` prose | Removed. What only the prose said becomes notes and problems |
 | Fix summary (`changed`, `left`) | Verdicts on the statements the round was given, plus notes |
@@ -373,7 +373,7 @@ Each step leaves the system working and can be verified with a live run.
    notes from earlier rounds are not passed forward. Review and verify answer earlier problems by
    id. After it, factory writes the run's full statement list to a file each round, which agents
    read on demand (TASK-122.15).
-3. **Fix rounds take a list of statements.** The review reports `next` on each problem, and
+3. **Fix rounds take a list of statements (built, TASK-122.4).** The review reports `next` on each problem, and
    automatic rounds start from open red problems addressed to fix.
 4. **Scorecard and Problems groups from statements.** The review stops reporting `group`.
 5. **The plan step returns scenarios and methods as a list**, and scenario steps become shoulds.
@@ -421,6 +421,20 @@ Decisions made while building the table, where the design left a gap.
 - **Page.** Open earlier problems and choices are appended to the round's own after the merge of review and factory problems, sorted by group and severity, count in the scorecard and Agent decisions, and show "(raised in round N)" after the id. A problem the reviewer raises again in a later round is the reviewer's own row and shows separately; the page does not match by wording.
 - **Approve.** Approve writes one operator verdict `approved while open` per open thread, in the transaction of the `approve` decision. A merge refusal that returns the run to awaiting-human keeps those threads closed.
 - **Rejected alternatives.** Matching problems by wording (fragile, and the design avoids it). Listing only problems (leaves choices open forever). Rejecting no ids (an agent could close a thread factory never listed).
+
+## Build decisions (build step 3, TASK-122.4)
+
+- **The review's `next`.** Each review problem has a required `next`: fix, verify, operator, later or nobody. `nobody` is stored as no `next`, which `STATEMENT_NEXT` has no value for. `checkAfterMerge` still wins and gives `later`, and the row's severity is stored as yellow then, so a problem for after merge never counts as an open red problem. The prompt names each value and uses a criterion only the operator can close (the operator must confirm the wording in the task, or a check on the operator's own machine) as the operator example. `group` stays until build step 4.
+- **`blocking` is gone from the review's schema.** `storedReviewReportSchema` (the pattern of `storedVerifyReportSchema`) reads reports saved before this change: `next` and `blocking` are optional. `reviewRows` falls back to `nextFor(group, checkAfterMerge)` for a problem with no `next`. A stored review that has a `blocking` flag is the marker of the old shape: it keeps the old behavior (a round from the flag, with the review text as the comment) and `reviewBlocks` returns the flag.
+- **"Blocks merging" is computed** (`RunEngine.reviewBlocks`): an open red problem of any author exists in the run's statements through the round. The task notes line, the evidence step's review standing, the page's standing line and the merge message all use it. The review step now appends its notes line after the step's rows commit, because the rows decide the wording. The evidence step's own rows of the round are left out of the count, so the notes it writes before those rows commit and the page rendered after them agree. The standing line for zero rounds says either automatic rounds are off or no open red problem is addressed to fix, since both now give zero rounds.
+- **Automatic rounds start from rows.** A round starts only when an open red problem has `next: fix` and automatic rounds remain. Its input lists every open problem with `next: fix`, whatever its severity, so the fix agent sees the yellow ones that go with the red one. A red problem addressed to the operator, verify or later starts nothing and the run goes on to evidence and awaiting-human.
+- **Round input.** The round-start event stores `{source, statements: [refs], comment?}`. Events stored before this change hold `{source, text}`; `fixInputParts` reads both, and `fixSourcesByRound`, `currentRoundStart` and the automatic-round count read only `source`. `startRound` takes `statementIds`, `own` (statements written inside the same transaction at the new round, with no step, and appended to the stored list) and `comment`, and refuses a round with none of them (`missing-fix-input`).
+- **Verify and conflict rounds** write their text as a factory `note` with `next: fix`, titled for the source, with `data.source`. A note and not a problem, because a problem would stay open for ever, appear in later prompts and count as an open red problem.
+- **Send-back.** The round lists the open problems with `next: fix` by id and carries the typed text as the comment. The operator's note statement is written as before, and the fix prompt leaves the current round's operator statement out of its threads section because the comment shows it.
+- **Fix prompt.** `buildFixPrompt` resolves the refs and gives each statement in full (title, kind, round, severity, next, whole body, with no `THREAD_BODY_MAX_CHARS` cut), then the comment. Listed statements are left out of the open-threads section. The `fixFromReview` audience is gone, because the review markdown is no longer pasted.
+- **Fix verdicts.** `THREAD_STATUS` gains `addressed` and `declined`, neither in `CLOSING_THREAD_STATUSES`, so addressed does not close a problem; the next review decides. The fix summary gains `verdicts` (default empty, so stored summaries parse). `recordFixStatements` writes one verdict row per valid id, authored `fix:<model>`; an id the round did not list, and a decline with no reason, are logged and dropped, and a missing verdict is logged and leaves the thread open. The thread lines in later prompts show the latest fix reply ("fix agent: declined, <reason>").
+- **Page.** Problems with `next: operator` form a first group, "Waiting for the operator", sorted by severity; the other groups leave them out and the scorecard still counts them. A page with none renders as before.
+- **Rejected alternatives.** Having factory write a problem row for a failing test rerun or a conflict (it would stay open and count as red). Keeping `blocking` as the trigger and adding `next` beside it (two flags that can disagree, which is what started two useless rounds in run 71). A separate `fix` kind for the round's input (the five kinds follow what the reader does with a statement, and a note already fits). Detecting a legacy review by the lack of rows (a clean new review writes no rows).
 
 ## Open points
 

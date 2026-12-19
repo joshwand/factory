@@ -25,12 +25,19 @@ beforeEach(async () => {
   const run = store.createRun({ projectId: project.id, taskId: "TASK-1", state: "awaiting-human", factoryVersion: "t" });
   runId = run.id;
   store.createStep({ runId, role: "implement", state: "done" });
-  for (const [round, source] of [[2, "verify"], [3, "review"]] as const) {
+  // A round stored before fix input became statements keeps its text; later rounds list statements and may carry a comment.
+  const inputs = [
+    [2, { text: "x", source: "verify" }],
+    [3, { source: "review", statements: ["s4", "s5"] }],
+    [4, { source: "human", statements: ["s4"], comment: "Rename it." }],
+    [5, { source: "conflict", statements: ["s9"] }],
+  ] as const;
+  for (const [round, fix] of inputs) {
     store.appendEvent({
       projectId: project.id,
       taskId: "TASK-1",
       kind: ENGINE_EVENT.roundStarted,
-      payload: { runId, round, from: "fix", fix: { text: "x", source } },
+      payload: { runId, round, from: "fix", fix },
     });
     store.updateRun(runId, { round });
     store.createStep({ runId, role: "fix", state: "done" });
@@ -52,6 +59,8 @@ describe("GET /api/runs/:id fix steps", () => {
       ["implement", null],
       ["fix", "verify"],
       ["fix", "review"],
+      ["fix", "human"],
+      ["fix", "conflict"],
     ]);
   });
 });
