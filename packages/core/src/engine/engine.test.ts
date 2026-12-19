@@ -16,13 +16,16 @@ import {
   ENGINE_EVENT,
   INTERRUPTED_NOTE,
   MAX_STEP_ATTEMPTS,
+  NOT_REPORTED_STEP_TEXT,
   OPERATOR_QUESTION_RECORDED_TEXT,
   OPERATOR_QUESTION_SERVER,
   OPERATOR_QUESTION_TOOL,
   RESUMABLE_RUN_STATES,
   RUN_STATE,
+  STATEMENT_KIND,
   STEP_STATE,
 } from "./constants.js";
+import { planStepShoulds } from "./statements.js";
 import {
   ENGINE_LOG,
   ReplyError,
@@ -36,7 +39,7 @@ import {
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { fixSummarySchema } from "./fix.js";
-import { planOutputSchema, planStepOutputSchema } from "./plan.js";
+import { planOutputSchema, planStepOutputSchema, verificationPlanMarkdown } from "./plan.js";
 import { numberItems } from "./task-items.js";
 import { storedVerifyReportSchema } from "./verify-report.js";
 import { ASK_OPERATOR_INSTRUCTION, buildVerifyPrompt, implementSummarySchema } from "./prompt.js";
@@ -4625,16 +4628,19 @@ describe("plan step", () => {
   });
 
   it("stores the scenarios and methods of the verification plan and gives them to the verify prompt", async () => {
-    const verificationPlan = "### Scenarios\n1. Empty list: open the page, see the empty message\n### Expected methods\n- AC1: observed\n- DoD1: read";
+    const scenarios = [{ name: "Empty list", spec: "the page shows the empty message", steps: ["open the page", "see the empty message"] }];
+    const expectedMethods = [{ kind: "ac", number: 1, method: "observed" }];
     const run = queueUnclaimed("TASK-P3B");
-    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult({ verificationPlan }));
+    const runner = new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult({ scenarios, expectedMethods }));
     await engine(runner).processNext();
-    expect(runner.planInputs[0]!.prompt).toContain("### Expected methods");
+    expect(runner.planInputs[0]!.prompt).toContain("`expectedMethods`");
     const stored = store.latestStepOutput(run.id, "plan", STEP_STATE.done) as { verificationPlan: string };
-    expect(stored.verificationPlan).toBe(verificationPlan);
-    expect(planStepOutputSchema.parse(stored).verificationPlan).toBe(verificationPlan);
-    const verifyPrompt = buildVerifyPrompt({ task: { id: "TASK-P3B", title: "t", acceptanceCriteria: [], definitionOfDone: [] } as never, evidenceDir: "/e", baseSha: "abc", liveCheckUsd: 2, diff: "", verificationPlan: stored.verificationPlan });
-    expect(verifyPrompt).toContain(`## Verification plan\n${verificationPlan}`);
+    const parsed = planStepOutputSchema.parse(stored);
+    expect(parsed.scenarios).toEqual(scenarios);
+    expect(parsed.expectedMethods).toEqual(expectedMethods);
+    const verifyPrompt = buildVerifyPrompt({ task: { id: "TASK-P3B", title: "t", acceptanceCriteria: [], definitionOfDone: [] } as never, evidenceDir: "/e", baseSha: "abc", liveCheckUsd: 2, diff: "", verificationPlan: verificationPlanMarkdown(parsed) });
+    expect(verifyPrompt).toContain("### Scenarios");
+    expect(verifyPrompt).toContain("- AC 1: observed");
   });
 
   it("parks in awaiting-plan when one context path is invalid, keeping the usable paths and storing the rejected ones", async () => {
@@ -4646,13 +4652,13 @@ describe("plan step", () => {
       { path: "/etc/passwd", why: "absolute" },
       { path: "../out", why: "escapes" },
     ];
-    expect(planOutputSchema.safeParse((planResult({ context }).output as { value: unknown }).value).success).toBe(true);
+    expect(planOutputSchema.safeParse((planResult({ context, scenarios: [{ name: "S", spec: "s", steps: ["x"] }], expectedMethods: [] }).output as { value: unknown }).value).success).toBe(true);
     const created = await engine(
       new FakeRunner(() => okResult(), undefined, undefined, undefined, async (input) => {
         await writeFile(join(input.cwd, "present.md"), "x\n");
         await mkdir(dirname(evidenceFile), { recursive: true });
         await writeFile(evidenceFile, "x\n");
-        return planResult({ context });
+        return planResult({ context, scenarios: [{ name: "S", spec: "s", steps: ["x"] }], expectedMethods: [] });
       }),
     ).processNext();
     expect(created!.state).toBe(RUN_STATE.awaitingPlan);
@@ -4920,6 +4926,94 @@ describe("approvePlan", () => {
     expect(backlog.plans[0]!.text).toContain(`## Run ${run.id} verification plan`);
     expect(backlog.plans[0]!.text).toContain("### Implementation plan\n\n1. Do the thing");
     expect(backlog.plans[0]!.text).toContain("### Verification plan\n\n### AC1\nWill run the tests");
+  });
+
+  describe("scenario step shoulds", () => {
+    const scenarios = [
+      { name: "Open the board", spec: "the board lists tasks", steps: ["open it", "reload it"] },
+      { name: "Empty board", spec: "the board says it is empty", steps: ["open it with no tasks"] },
+    ];
+    const withScenarios = (verify?: ConstructorParameters<typeof FakeRunner>[1]) =>
+      new FakeRunner(() => okResult(), verify, undefined, undefined, () => planResult({ scenarios, expectedMethods: [{ kind: "ac", number: 1, method: "observed" }] }));
+    const stepShoulds = (runId: number) => planStepShoulds(store.listStatements(runId, { kind: STATEMENT_KIND.should }));
+
+    it("writes one should per scenario step when the plan is approved, once, and leaves the task shoulds to verify", async () => {
+      const { run, eng } = await parked("TASK-SS1", withScenarios());
+      expect(stepShoulds(run.id)).toEqual([]);
+      await eng.approvePlan(run.id, "cli");
+      expect(stepShoulds(run.id).map((s) => [s.scenario, s.step, s.text])).toEqual([
+        ["Open the board", 1, "open it"],
+        ["Open the board", 2, "reload it"],
+        ["Empty board", 1, "open it with no tasks"],
+      ]);
+      expect(store.hasShoulds(run.id)).toBe(false);
+      store.updateRun(run.id, { state: RUN_STATE.awaitingPlan });
+      await eng.approvePlan(run.id, "cli");
+      expect(stepShoulds(run.id)).toHaveLength(3);
+      await eng.stop();
+    });
+
+    it("writes no step shoulds for a plan stored without scenarios", async () => {
+      const { run, eng } = await parked("TASK-SS2");
+      await eng.approvePlan(run.id, "cli");
+      expect(stepShoulds(run.id)).toEqual([]);
+      await eng.stop();
+    });
+
+    it("lists the step ids in the verify prompt and writes one walkthrough row per step in plan order, with a missing step not reported", async () => {
+      const verify = async (input: SessionRunInput) => {
+        const runId = store.getStep(input.stepId)!.runId;
+        const [first, , third] = stepShoulds(runId);
+        const dir = evidenceOutputDir(home, runId);
+        await mkdir(join(dir, "shots"), { recursive: true });
+        await writeFile(join(dir, "shots/board.txt"), "frame\n");
+        return okResult({
+          sessionId: "sess-verify",
+          output: {
+            ok: true,
+            value: {
+              writeUp: "verified",
+              driveGuidance: { found: true, source: "CLAUDE.md" },
+              walkthrough: [],
+              decisions: [],
+              criteria: [],
+              checks: [],
+              // Out of plan order, with an unknown id, a repeated id and no verdict for the second step.
+              stepVerdicts: [
+                { should: third!.ref, caption: "", notObserved: "the empty message" },
+                { should: "s999", caption: "x", notObserved: "nothing" },
+                { should: first!.ref, frame: "shots/board.txt", caption: "the board" },
+                { should: first!.ref, caption: "", notObserved: "ignored repeat" },
+              ],
+            },
+          },
+        });
+      };
+      const { run, eng, runner } = await parked("TASK-SS3", withScenarios(verify));
+      await eng.approvePlan(run.id, "cli");
+      const finished = await eng.processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      const refs = stepShoulds(run.id).map((s) => s.ref);
+      const prompt = runner.verifyInputs[0]!.prompt;
+      for (const ref of refs) expect(prompt).toContain(`- ${ref}: step`);
+      expect(prompt).toContain("### Open the board");
+      expect(prompt).toContain("In `stepVerdicts`, give exactly one entry");
+      const rows = store.listStatements(run.id).filter((st) => st.kind === STATEMENT_KIND.verdict && st.replyTo.some((r) => refs.includes(r)));
+      expect(rows.map((r) => [r.replyTo[0], r.status])).toEqual([
+        [refs[0], "pass"],
+        [refs[1], "not reported"],
+        [refs[2], "not reported"],
+      ]);
+      expect(store.hasShoulds(run.id)).toBe(true);
+      const md = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+      const walk = md.slice(md.indexOf("## Walkthrough"));
+      expect(walk.indexOf("### Open the board")).toBeLessThan(walk.indexOf("### Empty board"));
+      expect(walk).toContain("| open it | [shots/board.txt](shots/board.txt) | the board |");
+      expect(walk).toContain(`**Not observed**: ${NOT_REPORTED_STEP_TEXT}`);
+      expect(walk).toContain("**Not observed**: the empty message");
+      expect(walk).not.toContain("ignored repeat");
+      await eng.stop();
+    });
   });
 
   describe("acceptance criteria changes", () => {

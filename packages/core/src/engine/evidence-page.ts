@@ -16,12 +16,14 @@ import {
   SCORECARD_TITLE_MAX_CHARS,
   VERIFY_STATUS,
   CLAIMS_MET,
+  METHOD_STRENGTH,
   type DecisionSeverity,
   type ScorecardCell,
   type VerifyStatus,
 } from "./constants.js";
 import { NOT_ASKED_FOR, PROBLEM_GROUPS, type ProblemGroup, type ReviewDecision, type ReviewProblem } from "./review.js";
 import type { ProofRejected } from "./constants.js";
+import type { VerificationMethod } from "./plan.js";
 import type { VerifyReport } from "./verify-report.js";
 
 /** One item on the page's Problems list. The page never says which step raised it. */
@@ -89,6 +91,8 @@ export interface PageInput {
   results: readonly PageResult[];
   walkthrough: readonly PageScenario[];
   baseComparison: BaseComparison | undefined;
+  /** The method the approved plan expected for each numbered item, keyed "AC 3" or "DoD 1"; absent when the plan named none. */
+  plannedMethods?: Readonly<Record<string, VerificationMethod>>;
 }
 
 const KIND_LABEL = { ac: "AC", dod: "DoD" } as const;
@@ -143,6 +147,9 @@ function entryFor(report: VerifyReport | undefined, r: PageResult): Entry | unde
   return r.kind === "check" ? report.checks.find((c) => c.name === r.name) : report.criteria.find((c) => c.kind === r.kind && c.number === r.number);
 }
 
+/** The method the plan expected for a numbered item; a check has none. */
+const plannedFor = (input: PageInput, r: PageResult): VerificationMethod | undefined => (r.kind === "check" ? undefined : input.plannedMethods?.[resultKey(r)]);
+
 /** How one reported result reads on the page: its status words, severity and the problem it raises, if any. */
 interface Assessment {
   word: string;
@@ -150,7 +157,7 @@ interface Assessment {
   problem?: { group: ProblemGroup; severity: DecisionSeverity; title: string; actual: string; fix: string };
 }
 
-function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolean): Assessment {
+function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolean, planned?: VerificationMethod): Assessment {
   const id = resultId(r);
   const detail = entry?.note.trim() || r.note;
   if (!entry) {
@@ -183,6 +190,9 @@ function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolea
     return weak(`pass, ${limit}`, `Passed, limited: ${limit}.`, "Show it without the limit.");
   }
   if (entry.method === "none") return weak("pass, not shown", "Reported as pass without a method that shows it.", "Show it by a test, by reading the diff or in the real app.");
+  if (planned !== undefined && METHOD_STRENGTH[entry.method] < METHOD_STRENGTH[planned]) {
+    return weak(`pass, ${entry.method} (plan: ${planned})`, `Passed by ${entry.method}; the plan expected ${planned}.`, `Show it by ${planned}, or record why ${entry.method} is enough.`);
+  }
   return { word: "pass", severity: "green" };
 }
 
@@ -326,7 +336,7 @@ export function deriveProblems(input: PageInput): PageProblem[] {
   if (!ran) derived.push(failedPage(input.verify));
   for (const r of ran ? input.results : []) {
     const entry = entryFor(input.report, r);
-    const assessment = assess(r, entry, isTestRunResult(r) && input.baseComparison !== undefined);
+    const assessment = assess(r, entry, isTestRunResult(r) && input.baseComparison !== undefined, plannedFor(input, r));
     const label = resultLabel(r);
     const afterMerge = entry?.checkAfterMerge?.trim();
     let problem: PageProblem | undefined;
@@ -504,7 +514,7 @@ export function buildCoverage(input: PageInput, problems: readonly PageProblem[]
   return input.results.map((r) => {
     const entry = entryFor(input.report, r);
     const isTestRun = r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
-    const a = input.verify === VERIFY_STATUS.ran ? assess(r, entry, isTestRun && input.baseComparison !== undefined) : ({ word: "not reported", severity: "yellow" } as Assessment);
+    const a = input.verify === VERIFY_STATUS.ran ? assess(r, entry, isTestRun && input.baseComparison !== undefined, plannedFor(input, r)) : ({ word: "not reported", severity: "yellow" } as Assessment);
     const key = resultKey(r);
     const touching = problems.filter((p) => problemKeys(p).includes(key));
     const severity = touching.reduce((acc, p) => worse(acc, p.severity), a.severity);

@@ -1029,9 +1029,25 @@ export class Store {
     ).map(toStatement);
   }
 
-  /** Whether factory has already written the run's shoulds. */
+  /** Whether factory has already written the run's task shoulds; the shoulds of a plan's steps do not count. */
   hasShoulds(runId: number): boolean {
-    return this.get("SELECT 1 AS x FROM statements WHERE run_id = ? AND kind = 'should' AND step_id IS NULL LIMIT 1", runId) !== undefined;
+    return (
+      this.get(
+        "SELECT 1 AS x FROM statements WHERE run_id = ? AND kind = 'should' AND step_id IS NULL AND json_extract(data, '$.planStepId') IS NULL LIMIT 1",
+        runId,
+      ) !== undefined
+    );
+  }
+
+  /** Whether factory has already written the shoulds of the scenario steps of one plan step. */
+  hasPlanStepShoulds(runId: number, planStepId: number): boolean {
+    return (
+      this.get(
+        "SELECT 1 AS x FROM statements WHERE run_id = ? AND kind = 'should' AND step_id IS NULL AND json_extract(data, '$.planStepId') = ? LIMIT 1",
+        runId,
+        planStepId,
+      ) !== undefined
+    );
   }
 
   // Operator questions

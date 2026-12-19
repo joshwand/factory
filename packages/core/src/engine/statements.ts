@@ -8,6 +8,7 @@ import {
   STATEMENT_AUTHOR,
   STATEMENT_KIND,
   NO_LONGER_PRODUCED_NOTE,
+  NOT_REPORTED_STEP_TEXT,
   STATEMENT_NEXT,
   THREAD_STATUS,
   VERDICT_STATUS,
@@ -19,6 +20,7 @@ import { deriveProblems, requirementKeys, type PageInput, type PageProblem, type
 import type { ProblemGroup, ReviewReport, ThreadVerdict } from "./review.js";
 import { problemIdentity } from "./threads.js";
 import { taskItems, type ItemKind } from "./task-items.js";
+import type { PlanScenario } from "./plan.js";
 import type { VerifyReport } from "./verify-report.js";
 
 const ITEM_LABEL: Record<ItemKind, string> = { ac: "AC", dod: "DoD" };
@@ -26,7 +28,26 @@ const GROUP_UNOBSERVED = "unobserved or weakly checked";
 const BODY_SEPARATOR = "\n\n";
 
 /** What a should row's `data` holds: a task item, or one of factory's own checks. */
-type ShouldData = { source: ItemKind; number: number } | { key: string };
+type ShouldData = { source: ItemKind; number: number } | { key: string } | PlanStepShouldData;
+
+/** What a should for one scenario step of the approved plan keeps; `planStepId` is the plan step whose output listed it. */
+export interface PlanStepShouldData {
+  scenario: string;
+  spec: string;
+  /** 1-based position of the step in its scenario. */
+  step: number;
+  text: string;
+  planStepId: number;
+}
+
+/** A scenario step of the approved plan, with the ref of its should. */
+export interface PlanStepShould {
+  ref: string;
+  scenario: string;
+  spec: string;
+  step: number;
+  text: string;
+}
 
 /** What a verify verdict on a task item keeps beyond its status: the item, how it was shown and the limit of a qualified pass. */
 export interface CriterionVerdictData {
@@ -134,6 +155,68 @@ export function shouldRows(task: Pick<TaskDetail, "acceptanceCriteria" | "defini
   return [...items, ...own];
 }
 
+/** The shoulds for the scenario steps of a plan, one per step in plan order: factory writes them when the operator approves the plan. */
+export function planStepShouldRows(plan: { scenarios: readonly PlanScenario[] }, planStepId: number): NewStatement[] {
+  return plan.scenarios.flatMap((sc) =>
+    sc.steps.map(
+      (text, index): NewStatement => ({
+        kind: STATEMENT_KIND.should,
+        title: `${sc.name}, step ${index + 1}: ${text}`,
+        author: STATEMENT_AUTHOR.factory,
+        data: { scenario: sc.name, spec: sc.spec, step: index + 1, text, planStepId } satisfies PlanStepShouldData,
+      }),
+    ),
+  );
+}
+
+/** The step shoulds of the newest approved plan in the run's rows, in plan order. */
+export function planStepShoulds(statements: readonly Pick<Statement, "ref" | "data" | "kind">[]): PlanStepShould[] {
+  const rows = statements.flatMap((s) => {
+    const d = s.kind === STATEMENT_KIND.should ? (s.data as Partial<PlanStepShouldData> | null) : null;
+    return d && typeof d.planStepId === "number" ? [{ ref: s.ref, d: d as PlanStepShouldData }] : [];
+  });
+  const latest = Math.max(0, ...rows.map((r) => r.d.planStepId));
+  return rows.filter((r) => r.d.planStepId === latest).map(({ ref, d }) => ({ ref, scenario: d.scenario, spec: d.spec, step: d.step, text: d.text }));
+}
+
+/** One plan step with the verdict verify gave it; a step verify did not answer has `notObserved` set to NOT_REPORTED_STEP_TEXT. */
+export interface StepVerdict {
+  should: PlanStepShould;
+  frame?: string;
+  caption: string;
+  notObserved?: string;
+}
+
+/**
+ * The verdict of every plan step, in plan order. A verdict naming an id that is not a step should is dropped, the first
+ * of two verdicts for one id wins, and a step with no verdict gets NOT_REPORTED_STEP_TEXT as its Not observed text.
+ */
+export function stepVerdictsInPlanOrder(report: Pick<VerifyReport, "stepVerdicts">, stepShoulds: readonly PlanStepShould[], log?: (message: string) => void): StepVerdict[] {
+  const known = new Set(stepShoulds.map((s) => s.ref));
+  const given = new Map<string, VerifyReport["stepVerdicts"][number]>();
+  for (const v of report.stepVerdicts) {
+    if (!known.has(v.should)) log?.(`verify gave a verdict for ${v.should}, which is not a plan step should, so it was dropped`);
+    else if (given.has(v.should)) log?.(`verify gave two verdicts for ${v.should}, so the first one was kept`);
+    else given.set(v.should, v);
+  }
+  return stepShoulds.map((should): StepVerdict => {
+    const v = given.get(should.ref);
+    if (!v) return { should, caption: "", notObserved: NOT_REPORTED_STEP_TEXT };
+    return { should, caption: v.caption, ...(v.frame !== undefined ? { frame: v.frame } : { notObserved: v.notObserved }) };
+  });
+}
+
+/** The verdicts as the walkthrough the page checks: one section per scenario in plan order, one step per plan step. */
+export function walkthroughFromStepVerdicts(report: Pick<VerifyReport, "stepVerdicts">, stepShoulds: readonly PlanStepShould[], log?: (message: string) => void): VerifyReport["walkthrough"] {
+  const walkthrough: VerifyReport["walkthrough"] = [];
+  for (const v of stepVerdictsInPlanOrder(report, stepShoulds, log)) {
+    let section = walkthrough.find((w) => w.scenario === v.should.scenario);
+    if (!section) walkthrough.push((section = { scenario: v.should.scenario, spec: v.should.spec, steps: [] }));
+    section.steps.push({ step: v.should.text, caption: v.caption, ...(v.frame !== undefined ? { frame: v.frame } : { notObserved: v.notObserved }) });
+  }
+  return walkthrough;
+}
+
 /** Who a problem is addressed to: `later` when it can only be checked after merge, `verify` for a gap in the checking, otherwise `fix`. */
 export function nextFor(group: string, checkAfterMerge: string | undefined): StatementNext {
   if (checkAfterMerge?.trim()) return STATEMENT_NEXT.later;
@@ -176,7 +259,7 @@ const verdictTitle = (label: string, e: Pick<ReportedEntry, "status" | "qualifie
   `${label}: ${e.status}${e.status === "qualified pass" && e.qualifier?.trim() ? ` (${e.qualifier.trim()})` : ""}`;
 
 /** The rows a done verify step writes from its report. */
-export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: string): NewStatement[] {
+export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: string, stepShoulds: readonly PlanStepShould[] = [], log?: (message: string) => void): NewStatement[] {
   const rows: NewStatement[] = [];
   const later = (label: string, e: ReportedEntry, about: StatementAbout[], data: LaterProblemData): void => {
     const check = e.checkAfterMerge?.trim();
@@ -219,27 +302,32 @@ export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: strin
     });
     later(`check "${c.name}"`, c, [], { check: c.name });
   }
-  for (const scenario of report.walkthrough) {
-    scenario.steps.forEach((s, index) => {
-      const observed = s.frame !== undefined;
-      rows.push({
-        kind: STATEMENT_KIND.verdict,
-        title: `${scenario.scenario}, step ${index + 1}: ${s.step}`,
-        body: observed ? s.caption : (s.notObserved ?? s.caption),
-        replyTo: [],
-        status: observed ? VERDICT_STATUS.pass : VERDICT_STATUS.notReported,
-        proof: observed ? [{ method: PROOF_METHOD.observed, artifacts: [s.frame!], hunks: [], excerpt: s.caption }] : [],
-        data: {
-          scenario: scenario.scenario,
-          spec: scenario.spec,
-          step: index + 1,
-          text: s.step,
-          caption: s.caption,
-          ...(s.notObserved !== undefined ? { notObserved: s.notObserved } : {}),
-        } satisfies WalkthroughVerdictData,
-        author,
-      });
+  const walkthroughRows = (scenario: { scenario: string; spec: string }, s: { step: string; frame?: string; caption: string; notObserved?: string }, index: number, replyTo: string[]): void => {
+    const observed = s.frame !== undefined;
+    rows.push({
+      kind: STATEMENT_KIND.verdict,
+      title: `${scenario.scenario}, step ${index + 1}: ${s.step}`,
+      body: observed ? s.caption : (s.notObserved ?? s.caption),
+      replyTo,
+      status: observed ? VERDICT_STATUS.pass : VERDICT_STATUS.notReported,
+      proof: observed ? [{ method: PROOF_METHOD.observed, artifacts: [s.frame!], hunks: [], excerpt: s.caption }] : [],
+      data: {
+        scenario: scenario.scenario,
+        spec: scenario.spec,
+        step: index + 1,
+        text: s.step,
+        caption: s.caption,
+        ...(s.notObserved !== undefined ? { notObserved: s.notObserved } : {}),
+      } satisfies WalkthroughVerdictData,
+      author,
     });
+  };
+  if (stepShoulds.length > 0) {
+    for (const v of stepVerdictsInPlanOrder(report, stepShoulds, log)) {
+      walkthroughRows(v.should, { step: v.should.text, caption: v.caption, ...(v.frame !== undefined ? { frame: v.frame } : { notObserved: v.notObserved }) }, v.should.step - 1, [v.should.ref]);
+    }
+  } else {
+    for (const scenario of report.walkthrough) scenario.steps.forEach((s, index) => walkthroughRows(scenario, s, index, []));
   }
   if (report.testRun) {
     const t = report.testRun;
