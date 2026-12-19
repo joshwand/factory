@@ -25,6 +25,7 @@ const reviewProblem = (over: Partial<ReviewReport["problems"][number]> = {}): Re
   title: "Something is wrong",
   severity: "yellow",
   group: "wrong or missing",
+  next: "fix",
   requirements: [],
   expected: "",
   actual: "it breaks",
