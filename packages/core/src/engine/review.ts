@@ -105,7 +105,7 @@ export function formatVerifyResults(report: VerifyReport | undefined): string {
       : report.writeUp;
   const criteria = report.criteria.map((c) => `- ${c.kind === "ac" ? "Acceptance criterion" : "Definition of done item"} ${c.number}: ${c.status}, method ${c.method}. ${c.note}${c.proof.trim() ? ` Proof: "${c.proof.trim()}"` : ""}`);
   const checks = report.checks.map((c) => `- ${c.name}: ${c.status}, method ${c.method}. ${c.note}`);
-  const testRun = report.testRun ? `Test rerun: \`${report.testRun.command}\` exited ${report.testRun.exitCode}.` : "No test rerun was reported.";
+  const testRun = report.testRun ? `Test rerun: \`${report.testRun.command}\` exited ${report.testRun.exitCode} (log: ${report.testRun.transcript} in the evidence folder).` : "No test rerun was reported.";
   return [writeUp, "", "Results by item:", ...criteria, "", "Checks:", ...(checks.length ? checks : ["- (none)"]), "", testRun].join("\n");
 }
 

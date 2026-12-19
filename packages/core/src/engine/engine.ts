@@ -133,13 +133,13 @@ import {
   RUN_STATE,
   RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
+  testRunLogName,
   STEP_ROLE,
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
   ENDED_AFTER_OUTPUT_NOTE,
   VERIFY_SESSION_NOTE_HEADING,
   endedAfterOutputLog,
-  TRANSCRIPT_MTIME_SLACK_MS,
   UNKNOWN_SESSION_ID,
   VERIFY_BLOCK,
   VERIFY_STATUS,
@@ -185,7 +185,7 @@ import {
 } from "./fix.js";
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
-import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
+import type { SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
 import {
@@ -196,7 +196,7 @@ import {
   type MergeStepOutput,
   type WorkSummary,
 } from "./merge.js";
-import { BlockRun, evidenceOutputDir, prepareOutputDir, prepareWorktree } from "./prepare.js";
+import { BlockRun, CommandAborted, evidenceOutputDir, prepareOutputDir, prepareWorktree } from "./prepare.js";
 import { conflictFixText, conflictUnresolvedReason, syncMergeMessage, syncOutputSchema, type SyncOutput } from "./sync.js";
 import {
   buildImplementPrompt,
@@ -211,7 +211,8 @@ import {
 import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, type ReviewReport } from "./review.js";
 import { numberItems, taskItems } from "./task-items.js";
 import { checkDriveGuidance } from "./drive-guidance.js";
-import { storedVerifyReportSchema, verifyReportSchema, type VerifyReport } from "./verify-report.js";
+import { storedVerifyReportSchema, verifyReportSchema, type AgentVerifyReport, type VerifyReport } from "./verify-report.js";
+import { findReusableTestRun, isTestRunResult, runConfiguredTests, sha256, snapshotKey, type TestRunResult } from "./test-run.js";
 
 /** Fields attached to a log line. */
 export type EngineLogFields = Record<string, unknown>;
@@ -267,6 +268,8 @@ export interface RunEngineOptions {
   createWorktree?: CreateWorktreeFn;
   /** Per-command timeout for worktree.setup; defaults to SETUP_COMMAND_TIMEOUT_MS. */
   setupTimeoutMs?: number;
+  /** How long factory's run of verify.tests may take; defaults to the per-step minutes budget. */
+  testRunTimeoutMs?: number;
   /** How long an abort waits for the run's work to stop after firing its signal; defaults to ABORT_WAIT_MS. */
   abortWaitMs?: number;
   /** Environment the setup commands' allowlist is applied to; defaults to process.env. */
@@ -1498,7 +1501,7 @@ export class RunEngine {
    */
   private async verify(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
-    return this.runAskableStep<VerifyReport>(runId, ctx, {
+    return this.runAskableStep<AgentVerifyReport>(runId, ctx, {
       role: STEP_ROLE.verify,
       runState: RUN_STATE.verify,
       session: async (step, s) => {
@@ -1515,6 +1518,7 @@ export class RunEngine {
         try {
           if (app?.start) devServer = await this.startVerifyDevServer(ctx, app.start, app.url, worktreePath, s.evidenceDir);
           const before = await this.verifyBaseline(run, worktreePath);
+          const testRun = config.verify.tests === undefined ? undefined : await this.factoryTestRun(run, ctx, worktreePath, s.evidenceDir);
           const appUrl = devServer?.url ?? app?.url;
           const diff = await git(worktreePath, ["diff", run.baseSha!]);
           const featureMerge = await this.featureContext(run, s.task, ctx);
@@ -1528,7 +1532,7 @@ export class RunEngine {
                 verificationPlan: this.approvedPlan(runId)?.verificationPlan,
                 appUrl,
                 devServerStarted: devServer !== undefined,
-                testCommand: config.verify.tests,
+                testRun: testRun && { command: testRun.command, exitCode: testRun.exitCode, log: testRun.log },
                 appInstructions: app?.instructions,
                 liveCheckUsd: config.verify.liveCheckUsd,
                 resumeNote,
@@ -1536,7 +1540,7 @@ export class RunEngine {
               }),
             devServer && appUrl ? devServerRestartedNote(appUrl) : undefined,
           );
-          let outcome: AgentStepOutcome<VerifyReport>;
+          let outcome: AgentStepOutcome<AgentVerifyReport>;
           try {
             outcome = await this.runAgentStep(step, {
               taskId: run.taskId,
@@ -1570,7 +1574,7 @@ export class RunEngine {
               }
             }
             try {
-              await this.recordVerifyOutcome(step, outcome.result, ctx, { evidenceDir: s.evidenceDir, limits: s.limits });
+              await this.recordVerifyOutcome(step, outcome.result, ctx, { evidenceDir: s.evidenceDir, limits: s.limits }, testRun);
             } catch (err) {
               reportError = err;
             }
@@ -1708,6 +1712,56 @@ export class RunEngine {
   }
 
   /**
+   * Runs the project's verify.tests command itself, in the run's worktree, and returns the recorded result.
+   * A complete result of this round that matches the command and the worktree revision is reused, so a
+   * reply or a restart does not run the tests again; a new round, a changed command or a new commit
+   * runs them again. The run is a `test-run` step row; its log goes in the round's evidence folder under a
+   * name no earlier run of the round used. A nonzero exit is a result for Verify; a timeout, a launch
+   * failure or an unusable log blocks the run, and an engine stop leaves the row interrupted.
+   */
+  private async factoryTestRun(run: Run, ctx: EngineProject, worktreePath: string, evidenceDir: string): Promise<TestRunResult> {
+    const { store } = this.options;
+    const command = ctx.config.verify.tests!;
+    const rows = store.listSteps(run.id, run.round).filter((r) => r.role === STEP_ROLE.testRun);
+    const recorded = rows
+      .filter((r) => r.state === STEP_STATE.done)
+      .map((r) => store.getStepOutput(r.id))
+      .filter(isTestRunResult);
+    const reusable = await findReusableTestRun({ results: recorded, command, snapshot: await snapshotWorktree(worktreePath), evidenceDir });
+    if (reusable) return reusable;
+    const budgets = { ...this.options.budgets, ...ctx.config.budgets };
+    const step = store.createStep({ runId: run.id, role: STEP_ROLE.testRun, state: STEP_STATE.running, startedAt: Date.now() });
+    let state: string = STEP_STATE.failed;
+    let error: string | undefined;
+    try {
+      const ran = await runConfiguredTests({
+        command,
+        cwd: worktreePath,
+        env: this.options.env ?? process.env,
+        envAllow: ctx.config.worktree.envAllow,
+        evidenceDir,
+        logName: testRunLogName(rows.length + 1),
+        timeoutMs: this.options.testRunTimeoutMs ?? minutesToMs(budgets.perStepMinutes),
+        signal: this.abort?.signal,
+      });
+      const after = await snapshotWorktree(worktreePath);
+      const result: TestRunResult = { ...ran, head: after.head, revisionKey: snapshotKey(after) };
+      store.saveStepOutput(step.id, result);
+      state = STEP_STATE.done;
+      return result;
+    } catch (err) {
+      if (err instanceof CommandAborted || err instanceof EngineAborted || this.abort?.signal.aborted) {
+        state = STEP_STATE.interrupted;
+        throw new EngineAborted();
+      }
+      error = describe(err);
+      throw err;
+    } finally {
+      store.updateStep(step.id, { state, endedAt: Date.now(), ...(error ? { error } : {}) });
+    }
+  }
+
+  /**
    * The worktree state the verify step compares against. The round's first verify attempt takes it, after
    * the dev server is ready, and stores it as an event; every later attempt in that round (after an
    * interruption, a restart or a reply) reuses it, so an edit made before the interruption is still
@@ -1772,20 +1826,31 @@ export class RunEngine {
   }
 
   /**
-   * Saves the validated report on the verify step, then enforces the test rerun when the project configures one.
-   * A rerun that failed passes only when every failing test it lists also fails on the base commit, which a
-   * small agent checks on a temporary worktree there.
+   * Saves the validated report on the verify step, with the test run factory made as its `testRun` (the
+   * agent supplies only the failing test names and the excerpt), then enforces that run when the project
+   * configures one. A run that failed passes only when every failing test the agent lists also fails on
+   * the base commit, which a small agent checks on a temporary worktree there.
    */
-  private async recordVerifyOutcome(step: Step, result: SessionResult<VerifyReport>, ctx: EngineProject, session: VerifySession): Promise<void> {
+  private async recordVerifyOutcome(
+    step: Step,
+    result: SessionResult<AgentVerifyReport>,
+    ctx: EngineProject,
+    session: VerifySession,
+    factoryRun: TestRunResult | undefined,
+  ): Promise<void> {
     const { store } = this.options;
     const output = result.output;
     if (output?.ok !== true) throw new BlockRun(VERIFY_BLOCK.noReport(output && !output.ok ? output.message : undefined));
-    store.saveStepOutput(step.id, output.value);
-    if (!output.value.driveGuidance.found) throw new BlockRun(VERIFY_BLOCK.agentFoundNoGuidance(output.value.driveGuidance.source.trim()));
     const command = ctx.config.verify.tests;
+    const agentRun = output.value.testRun;
+    const testRun = command !== undefined && factoryRun
+      ? { command: factoryRun.command, exitCode: factoryRun.exitCode, transcript: factoryRun.log, ...(agentRun?.failures ? { failures: agentRun.failures } : {}), ...(agentRun?.excerpt ? { excerpt: agentRun.excerpt } : {}) }
+      : undefined;
+    const stored: VerifyReport = { ...output.value, testRun };
+    store.saveStepOutput(step.id, stored);
+    if (!output.value.driveGuidance.found) throw new BlockRun(VERIFY_BLOCK.agentFoundNoGuidance(output.value.driveGuidance.source.trim()));
     if (command === undefined) return;
-    const { testRun } = output.value;
-    if (!testRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
+    if (!testRun || !factoryRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
     const problems: string[] = [];
     if (testRun.command.trim() !== command.trim()) problems.push(VERIFY_BLOCK.testCommandMismatch(testRun.command.trim(), command.trim()));
     const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
@@ -1794,17 +1859,10 @@ export class RunEngine {
     if (!transcript.ok) problems.push(VERIFY_BLOCK.testTranscript(testRun.transcript, transcript.reason));
     else if (NOT_A_TRANSCRIPT.includes(transcript.path)) problems.push(VERIFY_BLOCK.testTranscriptNotAllowed(testRun.transcript));
     else {
-      const info = await stat(path.join(root, transcript.path));
-      const firstStart = store.listSteps(step.runId, step.round).find((s) => s.role === STEP_ROLE.verify)?.startedAt ?? step.startedAt ?? 0;
-      if (info.size === 0 || info.mtimeMs < firstStart - TRANSCRIPT_MTIME_SLACK_MS) {
-        problems.push(VERIFY_BLOCK.testTranscriptStale(testRun.transcript));
-      } else {
-        transcriptText = await readFile(path.join(root, transcript.path), "utf8");
-      }
-    }
-    if (transcript.ok) {
-      const logged = await readCheckLog(path.join(root, transcript.path));
-      if (logged && logged.exitCode !== testRun.exitCode) problems.push(VERIFY_BLOCK.testExitCodeMismatch(testRun.exitCode, logged.exitCode));
+      const content = await readFile(path.join(root, transcript.path));
+      if (sha256(content) !== factoryRun.logSha256) problems.push(VERIFY_BLOCK.testRunLogChanged(testRun.transcript));
+      else if (content.length === 0) problems.push(VERIFY_BLOCK.testTranscriptEmpty(testRun.transcript));
+      else transcriptText = content.toString("utf8");
     }
     if (testRun.exitCode !== 0) {
       const failures = [...new Set((testRun.failures ?? []).map((f) => f.trim()).filter((f) => f !== ""))];

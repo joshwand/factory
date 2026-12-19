@@ -113,6 +113,8 @@ export const STEP_ROLE = {
   review: "review",
   /** The small agent that reruns the verify step's failing tests on the base commit; it saves a BaseComparison on the step row. */
   baseTests: "base-tests",
+  /** Factory's own run of the project's verify.tests command before the verify session; it saves a TestRunResult on the step row. */
+  testRun: "test-run",
   evidence: "evidence",
   /** Merges the run branch into base after an approve and closes the task; it saves a MergeStepOutput on the step row. */
   merge: "merge",
@@ -468,28 +470,40 @@ export const VERIFICATION_PLAN_FILE = "verification-plan.md";
 /** Files in the evidence folder that cannot stand as the test rerun's transcript: factory or the implementer wrote them. */
 export const NOT_A_TRANSCRIPT: readonly string[] = [DEV_SERVER_LOG_FILE, VERIFICATION_PLAN_FILE];
 
-/** File times can be rounded down by this much on some file systems, so a transcript counts as fresh from this long before the step started. */
-export const TRANSCRIPT_MTIME_SLACK_MS = 1_000;
+/** Log of factory's first run of verify.tests in a round; a later run in the same round uses testRunLogName. */
+export const TEST_RUN_LOG_FILE = "test-run.log";
+
+/** Log name of factory's n-th run (1-based) of verify.tests in a round: test-run.log, then test-run-2.log, and so on. */
+export const testRunLogName = (n: number): string => (n <= 1 ? TEST_RUN_LOG_FILE : `test-run-${n}.log`);
+
+/** Matches the log names testRunLogName gives; verify may not write to them. */
+export const TEST_RUN_LOG_PATTERN = /^test-run(-\d+)?\.log$/;
 
 /** Why the verify step blocked the run, as it reads on the task. */
 export const VERIFY_BLOCK = {
   worktreeChanged: (paths: readonly string[], more: number): string =>
     `verify changed the worktree, which it may not (it may write only to the evidence folder). The changes may come from the agent, the test rerun or the dev server: ${paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
   testCommandMismatch: (ran: string, configured: string): string =>
-    `the verify report says the test rerun ran \`${ran}\`, but verify.tests is \`${configured}\``,
-  testTranscriptStale: (cited: string): string => `the test rerun transcript "${cited}" is empty or was not written during the verify step`,
+    `factory's test run recorded \`${ran}\`, but verify.tests is now \`${configured}\``,
+  testTranscriptEmpty: (cited: string): string => `the test rerun transcript "${cited}" is empty`,
+  testRunCouldNotStart: (command: string, log: string): string =>
+    `factory could not run verify.tests \`${command}\`: the command did not start or was killed before it exited (log: ${log} in the run's evidence folder)`,
+  testRunTimedOut: (command: string, timeoutMs: number, log: string): string =>
+    `factory's run of verify.tests \`${command}\` timed out after ${timeoutMs} ms (log: ${log} in the run's evidence folder)`,
+  testRunLogUnusable: (command: string, log: string, why: string): string =>
+    `factory ran verify.tests \`${command}\` but its log ${log} is not usable: ${why}`,
+  testRunLogChanged: (log: string): string =>
+    `the factory test log ${log} changed during the verify step; verify may not edit it`,
   testTranscriptNotAllowed: (cited: string): string => `the test rerun transcript "${cited}" is a file factory or the implementer wrote`,
   noReport: (failure: string | undefined): string =>
     `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
-  testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,
+  testRunMissing: (command: string): string => `verify.tests is set (${command}) but factory has no test run recorded for this round`,
   testFailuresNotListed: (command: string, exitCode: number): string =>
     `the test rerun \`${command}\` exited with code ${exitCode} and the report lists no failing tests (testRun.failures), so none could be compared with the base commit`,
   testFailureNotInTranscript: (names: readonly string[]): string =>
     `failing tests listed in testRun.failures do not appear in the transcript: ${names.join(", ")}`,
   newTestFailures: (command: string, exitCode: number, newFailures: readonly string[]): string =>
     `the test rerun \`${command}\` exited with code ${exitCode}; failing now and not shown to fail on the base commit: ${newFailures.join(", ")}`,
-  testExitCodeMismatch: (reported: number, logged: number | null): string =>
-    `the verify report says the test rerun exited ${reported}, but its transcript records ${logged === null ? "no exit code" : `exit code ${logged}`}`,
   baseTestsNoReport: (failure: string | undefined): string => `the base-tests session did not return a valid report${failure ? ` (${failure})` : ""}`,
   baseTestsAsked: (questions: readonly string[]): string => `the base-tests agent asked a question instead of checking the tests: ${questions.join(" / ")}`,
   baseTestsFailed: (message: string): string => `could not rerun the failing tests on the base commit: ${message}`,
