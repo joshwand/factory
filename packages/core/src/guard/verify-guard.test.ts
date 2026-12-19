@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { HookInput } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { VERIFICATION_PLAN_FILE } from "../engine/constants.js";
-import { buildGuardHook, DENY_PUSH_MESSAGE, DENY_VERIFY_PLAN_MESSAGE, DENY_VERIFY_WRITE_MESSAGE } from "./hook.js";
+import { TEST_RUN_LOG_FILE, VERIFICATION_PLAN_FILE } from "../engine/constants.js";
+import { buildGuardHook, DENY_PUSH_MESSAGE, DENY_VERIFY_PLAN_MESSAGE, DENY_VERIFY_TEST_LOG_MESSAGE, DENY_VERIFY_WRITE_MESSAGE } from "./hook.js";
 import { SHARED_EXCLUDE_LABEL, SHARED_HOOKS_LABEL, snapshotWorktree, worktreeChanges } from "./worktree-snapshot.js";
 
 let dir: string;
@@ -48,6 +48,16 @@ describe("guard hook in verify mode", () => {
     expect(await run("Write", { file_path: join(evidence, "shot.png") })).toEqual({});
     expect(await run("Write", { file_path: join(evidence, "deep/er/notes.md") })).toEqual({});
     expect(await run("Edit", { file_path: join(evidence, "notes.md") })).toEqual({});
+  });
+
+  it("denies changing factory's test-run logs but allows other logs beside them", async () => {
+    for (const name of [TEST_RUN_LOG_FILE, "test-run-2.log", "test-run-13.log"]) {
+      for (const tool of ["Write", "Edit", "MultiEdit"]) {
+        expect(reason(await run(tool, { file_path: join(evidence, name) })), `${tool} ${name}`).toBe(DENY_VERIFY_TEST_LOG_MESSAGE);
+      }
+    }
+    expect(await run("Write", { file_path: join(evidence, "test-run-notes.log") })).toEqual({});
+    expect(await run("Write", { file_path: join(evidence, "sub", TEST_RUN_LOG_FILE) })).toEqual({});
   });
 
   it("denies changing the implementer's saved plan file but allows other new files beside it", async () => {

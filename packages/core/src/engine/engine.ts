@@ -1843,9 +1843,17 @@ export class RunEngine {
     if (output?.ok !== true) throw new BlockRun(VERIFY_BLOCK.noReport(output && !output.ok ? output.message : undefined));
     const command = ctx.config.verify.tests;
     const agentRun = output.value.testRun;
-    const testRun = command !== undefined && factoryRun
-      ? { command: factoryRun.command, exitCode: factoryRun.exitCode, transcript: factoryRun.log, ...(agentRun?.failures ? { failures: agentRun.failures } : {}), ...(agentRun?.excerpt ? { excerpt: agentRun.excerpt } : {}) }
-      : undefined;
+    const failed = factoryRun !== undefined && factoryRun.exitCode !== 0;
+    const testRun =
+      command !== undefined && factoryRun
+        ? {
+            command: factoryRun.command,
+            exitCode: factoryRun.exitCode,
+            transcript: factoryRun.log,
+            ...(failed && agentRun?.failures ? { failures: agentRun.failures } : {}),
+            ...(failed && agentRun?.excerpt ? { excerpt: agentRun.excerpt } : {}),
+          }
+        : undefined;
     const stored: VerifyReport = { ...output.value, testRun };
     store.saveStepOutput(step.id, stored);
     if (!output.value.driveGuidance.found) throw new BlockRun(VERIFY_BLOCK.agentFoundNoGuidance(output.value.driveGuidance.source.trim()));
