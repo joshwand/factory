@@ -4643,6 +4643,18 @@ describe("plan step", () => {
     expect(verifyPrompt).toContain("- AC 1: observed");
   });
 
+  it("drops expected methods that name an item the task will not have or name one twice", async () => {
+    const run = queueUnclaimed("TASK-P3C");
+    const expectedMethods = [
+      { kind: "ac", number: 1, method: "observed" },
+      { kind: "ac", number: 1, method: "read" },
+      { kind: "ac", number: 5, method: "test" },
+    ];
+    await engine(new FakeRunner(() => okResult(), undefined, undefined, undefined, () => planResult({ scenarios: [], expectedMethods }))).processNext();
+    const stored = planStepOutputSchema.parse(store.latestStepOutput(run.id, "plan", STEP_STATE.done));
+    expect(stored.expectedMethods).toEqual([{ kind: "ac", number: 1, method: "observed" }]);
+  });
+
   it("parks in awaiting-plan when one context path is invalid, keeping the usable paths and storing the rejected ones", async () => {
     const run = queueUnclaimed("TASK-P3B");
     const evidenceFile = join(evidenceOutputDir(home, run.id), "a.md");

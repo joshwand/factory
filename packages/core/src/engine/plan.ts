@@ -105,8 +105,8 @@ export const VERIFICATION_METHODS_HEADING = "Expected methods";
  */
 export const VERIFICATION_PLAN_CONTENT_INSTRUCTION = [
   `Do not list the scenarios or the expected methods in the \`verificationPlan\` markdown; return them in the \`scenarios\` and \`expectedMethods\` fields, which factory shows to the operator and appends to the plan text.`,
-  `\`scenarios\`: the user scenarios the change affects, each user flow including error cases and empty cases as its own entry: \`name\` (unique), \`spec\` (one line) and \`steps\` (one string per step, in order; each step is checked and reported on its own, so give every edge case its own step). The "user" is whoever meets the change (for a prompt change, the agent that receives the prompt).`,
-  `\`expectedMethods\`: one entry for every acceptance criterion and every definition of done item, as {kind: ac or dod, number, method}, where method is one of ${VERIFICATION_METHODS.join(", ")} (observed: watched in the real app; test: an automated test assertion; read: code or diff reading).`,
+  `\`scenarios\`: the user scenarios the change affects (an empty list when the change has no user-facing flow), each user flow including error cases and empty cases as its own entry: \`name\` (unique), \`spec\` (one line) and \`steps\` (one string per step, in order; each step is checked and reported on its own, so give every edge case its own step). The "user" is whoever meets the change (for a prompt change, the agent that receives the prompt).`,
+  `\`expectedMethods\`: one entry for every acceptance criterion and every definition of done item, as {kind: ac or dod, number, method}, numbering acceptance criteria as they will be after your \`criteriaChanges\` (the numbers used in the verification plan), where method is one of ${VERIFICATION_METHODS.join(", ")} (observed: watched in the real app; test: an automated test assertion; read: code or diff reading).`,
 ].join(" ");
 
 /** One user scenario of the verification plan: its steps are the shoulds that verify answers one by one. */
@@ -120,7 +120,7 @@ export type PlanScenario = z.infer<typeof planScenarioSchema>;
 /** The method the plan expects to check one acceptance criterion or definition of done item. */
 export const expectedMethodSchema = z.object({
   kind: z.enum(["ac", "dod"]).describe("ac for an acceptance criterion, dod for a definition of done item"),
-  number: z.number().int().min(1).describe("The 1-based number of the item, as numbered in the verification plan"),
+  number: z.number().int().min(1).describe("The 1-based number of the item as the criteria are numbered after `criteriaChanges` are applied (definition of done items keep their task numbers)"),
   method: z.enum(VERIFICATION_METHODS),
 });
 export type ExpectedMethod = z.infer<typeof expectedMethodSchema>;
@@ -156,9 +156,8 @@ export const planOutputSchema = z
       ),
     scenarios: z
       .array(planScenarioSchema)
-      .min(1)
       .refine((list) => new Set(list.map((sc) => sc.name.trim())).size === list.length, { message: "scenario names must be unique" })
-      .describe("The user scenarios with their one-line specs and steps"),
+      .describe("The user scenarios with their one-line specs and steps; empty when the change has no user-facing flow"),
     expectedMethods: z.array(expectedMethodSchema).describe("The expected method for each acceptance criterion and definition of done item"),
     context: z
       .array(z.object({ path: contextPathSchema, why: z.string().min(1).describe("Why the implementer should read it first") }))
@@ -319,6 +318,41 @@ export function verificationPlanMarkdown(plan: { verificationPlan: string; scena
   if (plan.scenarios && plan.scenarios.length > 0) parts.push(PLAN_SCENARIOS_HEADING, scenarioLines(plan.scenarios).join("\n"));
   if (plan.expectedMethods && plan.expectedMethods.length > 0) parts.push(PLAN_METHODS_HEADING, expectedMethodLines(plan.expectedMethods).join("\n"));
   return parts.join("\n\n");
+}
+
+/** What `checkExpectedMethods` found wrong with a plan's expected methods. */
+export interface ExpectedMethodsCheck {
+  /** The methods that name an item the task will have, first one per item. */
+  kept: ExpectedMethod[];
+  /** Methods dropped because their number is out of range or the item already has one, each with the reason. */
+  dropped: { method: ExpectedMethod; reason: string }[];
+  /** Items the task will have that no method names, as "AC 3" or "DoD 1". */
+  missing: string[];
+}
+
+/**
+ * Checks the expected methods against the number of acceptance criteria (after the plan's changes) and definition of
+ * done items the task will have: numbers out of range and repeated items are dropped, items without a method are listed.
+ */
+export function checkExpectedMethods(methods: readonly ExpectedMethod[], counts: { ac: number; dod: number }): ExpectedMethodsCheck {
+  const kept: ExpectedMethod[] = [];
+  const dropped: ExpectedMethodsCheck["dropped"] = [];
+  const seen = new Set<string>();
+  for (const m of methods) {
+    const key = `${m.kind}:${m.number}`;
+    if (m.number > counts[m.kind]) dropped.push({ method: m, reason: "no such item" });
+    else if (seen.has(key)) dropped.push({ method: m, reason: "the item already has a method" });
+    else {
+      seen.add(key);
+      kept.push(m);
+    }
+  }
+  const missing = (["ac", "dod"] as const).flatMap((kind) =>
+    Array.from({ length: counts[kind] }, (_, i) => i + 1)
+      .filter((n) => !seen.has(`${kind}:${n}`))
+      .map((n) => `${EXPECTED_METHOD_LABEL[kind]} ${n}`),
+  );
+  return { kept, dropped, missing };
 }
 
 /** The stored form read back from the store; it trusts what factory itself wrote. */

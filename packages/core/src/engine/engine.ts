@@ -200,7 +200,7 @@ import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
 import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, verificationPlanMarkdown, type PlanOutput, type PlanRevision, type PlanStepOutput, type VerificationMethod } from "./plan.js";
+import { buildPlanPrompt, checkExpectedMethods, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, verificationPlanMarkdown, type PlanOutput, type PlanRevision, type PlanStepOutput, type VerificationMethod } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -1118,8 +1118,17 @@ export class RunEngine {
             this.options.log?.(`plan of run ${runId} proposed a change to criterion ${r.number} that was left out: ${r.reason}`);
           }
           const { criteriaChanges: _proposed, ...rest } = output.value;
+          // The plan numbers criteria as they will be after its changes: the kept and amended ones, then the added ones.
+          const acCount = s.task.acceptanceCriteria.length - criteria.remove.length + criteria.add.length;
+          const methods = checkExpectedMethods(rest.expectedMethods ?? [], { ac: acCount, dod: s.task.definitionOfDone.length });
+          for (const d of methods.dropped) {
+            this.options.log?.(`plan of run ${runId} named a method for ${d.method.kind} ${d.method.number} that was left out: ${d.reason}`);
+          }
+          if (methods.missing.length > 0) this.options.log?.(`plan of run ${runId} named no expected method for ${methods.missing.join(", ")}`);
           const stored: PlanStepOutput = {
             ...rest,
+            scenarios: rest.scenarios ?? [],
+            expectedMethods: methods.kept,
             context: valid,
             rejectedContext: rejected,
             missingContext,

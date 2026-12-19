@@ -12,6 +12,7 @@ import {
   PLAN_PROOF_INSTRUCTION,
   VERIFICATION_METHODS,
   verificationPlanMarkdown,
+  checkExpectedMethods,
   missingContextPaths,
   planOutputSchema,
   planStepOutputSchema,
@@ -52,7 +53,7 @@ describe("planOutputSchema", () => {
     const [first, second] = validPlan.scenarios;
     expect(planOutputSchema.safeParse({ ...validPlan, scenarios: [{ ...first, steps: [] }] }).success).toBe(false);
     expect(planOutputSchema.safeParse({ ...validPlan, scenarios: [first, { ...second, name: first!.name }] }).success).toBe(false);
-    expect(planOutputSchema.safeParse({ ...validPlan, scenarios: [] }).success).toBe(false);
+    expect(planOutputSchema.safeParse({ ...validPlan, scenarios: [] }).success).toBe(true);
     expect(planOutputSchema.safeParse({ ...validPlan, expectedMethods: [{ kind: "ac", number: 1, method: "guess" }] }).success).toBe(false);
     expect(planOutputSchema.safeParse({ ...validPlan, expectedMethods: [{ kind: "ac", number: 0, method: "test" }] }).success).toBe(false);
   });
@@ -433,5 +434,22 @@ describe("criteriaChanges", () => {
     });
     expect(withProposal).toContain("### Proposed acceptance criteria changes\n- remove 2. old\n- amend 1. a -> b\n- add: new");
     expect(buildPlanPrompt(task as never, 2, undefined, base)).not.toContain("### Proposed acceptance criteria changes");
+  });
+});
+
+describe("checkExpectedMethods", () => {
+  it("drops out-of-range and repeated items, keeps the first, and lists items with no method", () => {
+    const result = checkExpectedMethods(
+      [
+        { kind: "ac", number: 1, method: "observed" },
+        { kind: "ac", number: 1, method: "read" },
+        { kind: "ac", number: 4, method: "test" },
+        { kind: "dod", number: 1, method: "read" },
+      ],
+      { ac: 3, dod: 2 },
+    );
+    expect(result.kept).toEqual([{ kind: "ac", number: 1, method: "observed" }, { kind: "dod", number: 1, method: "read" }]);
+    expect(result.dropped.map((d) => d.reason)).toEqual(["the item already has a method", "no such item"]);
+    expect(result.missing).toEqual(["AC 2", "AC 3", "DoD 2"]);
   });
 });

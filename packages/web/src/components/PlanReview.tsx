@@ -234,8 +234,8 @@ function ExpectedMethodsView(props: { methods: PlanExpectedMethod[] | undefined;
     <>
       <Heading>{EXPECTED_METHODS_HEADING}</Heading>
       <ul className="plan-methods">
-        {methods.map((m) => (
-          <li key={`${m.kind}:${m.number}`}>
+        {methods.map((m, index) => (
+          <li key={`${index}:${m.kind}:${m.number}`}>
             {METHOD_ITEM_LABEL[m.kind]} {m.number} <span className="chip chip-run">{m.method}</span>
           </li>
         ))}
