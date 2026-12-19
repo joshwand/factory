@@ -1,4 +1,4 @@
-$ cd /private@FACTORY_HOME@/worktrees/vf-demo/TASK-7-r1 && git diff main...HEAD
+$ cd @FACTORY_HOME@/worktrees/vf-demo/TASK-7-r1 && git diff main...HEAD
 diff --git a/hello.txt b/hello.txt
 new file mode 100644
 index 0000000..b6fc4c6

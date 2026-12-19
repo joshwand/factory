@@ -80,6 +80,7 @@ OUT="$(FACTORY_HOME="$HOME/.factory" bash "$SHOTS" 2>&1)"; RC=$?
 OUT="$(FACTORY_PORT=4747 bash "$SHOTS" 2>&1)"; RC=$?
 [ "$RC" -ne 0 ] && echo "$OUT" | grep -q "refusing" && ok "screenshots.sh refuses FACTORY_PORT=4747" || bad "screenshots.sh with FACTORY_PORT=4747: rc $RC: $OUT"
 ls "$VERIFY_FACTORY_BASE/runs" 2>/dev/null | grep -q . && bad "a refused screenshots.sh created a scratch run" || ok "a refused screenshots.sh created no scratch run"
+grep -q 'export VERIFY_FACTORY_STATE=' "$HERE/screenshots.sh" && grep -q 'export VERIFY_FACTORY_STATE=' "$HERE/record-fixture.sh" && ok "screenshots.sh and record-fixture.sh use a state file of their own" || bad "a refresh script shares the checkout's state file"
 FIXTURE_CLI="$HERE/../../../../packages/daemon/dist/fixture-cli.js"
 if [ -f "$FIXTURE_CLI" ] && command -v node >/dev/null; then
   OUT="$(node "$FIXTURE_CLI" load --home "$HOME/.factory" --project /nonexistent --fixture /nonexistent 2>&1)"; RC=$?

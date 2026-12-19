@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # Regenerates every docs image from the recorded fixture in a scratch factoryd. Spends nothing: no agent runs.
 set -uo pipefail
+# This run keeps its own state file, so cleanup at exit only ever touches the instance this script started and never
+# another verify-factory session of the same checkout (launch.sh refuses when that session's state file exists).
+if [ "${VERIFY_FACTORY_STATE+set}" != set ] || [ -e "$VERIFY_FACTORY_STATE" ]; then
+  STATE_TMP="$(mktemp -d)"
+  export VERIFY_FACTORY_STATE="$STATE_TMP/state.env"
+fi
 . "$(dirname "$0")/lib.sh"
 
 DEFAULT_FIXTURE_DIR="$VF_REPO/.claude/skills/verify-factory/fixtures/docs"
@@ -49,7 +55,7 @@ TMP_IMAGES="$(mktemp -d)"
 EVIDENCE="$(mktemp -d)"
 cleanup_all() {
   "$VF_SCRIPTS_DIR/cleanup.sh" >&2
-  rm -rf "$TMP_IMAGES"
+  rm -rf "$TMP_IMAGES" "${STATE_TMP:-}"
   echo "launch and drive logs kept in $EVIDENCE"
 }
 trap cleanup_all EXIT

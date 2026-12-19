@@ -28,7 +28,7 @@ const HOLDS_TABLE = "task_holds";
 const PROJECT_COLUMN = "project_id";
 const TEXT_EXTENSIONS: ReadonlySet<string> = new Set([".md", ".txt", ".log", ".patch", ".diff", ".html", ".htm", ".json"]);
 /** Text that must not survive in an exported fixture: a machine path of the recording. */
-const LEAK_PATTERNS: readonly RegExp[] = [/\/Users\//, /\/tmp\/verify-factory/, /\/private\/var\//, /\/home\/[a-z]/];
+const LEAK_PATTERNS: readonly RegExp[] = [/\/Users\//, /\/tmp\/verify-factory/, /\/private\/(var|tmp)\//, /\/home\/[a-z]/];
 const TIMESTAMP_COLUMNS: readonly string[] = ["updated_at", "ended_at", "started_at", "created_at", "asked_at", "replied_at", "at"];
 
 export type Row = Record<string, string | number | null>;
@@ -64,6 +64,20 @@ export function assertScratchHome(home: string, homeDir: string = homedir()): vo
 }
 
 type Replacement = readonly [from: string, to: string];
+
+function realPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+/** Each path in its real form (macOS /tmp is /private/tmp, which agents print) before its given form, so no prefix is left behind. */
+function pathReplacements(pairs: readonly Replacement[]): Replacement[] {
+  const real = pairs.map(([from, to]): Replacement => [realPath(from), to]).filter(([from], i) => from !== pairs[i]![0]);
+  return [...real, ...pairs];
+}
 
 function substitute(text: string, replacements: readonly Replacement[]): string {
   return replacements.reduce((acc, [from, to]) => acc.split(from).join(to), text);
@@ -104,11 +118,11 @@ export interface ExportSummary {
 export function exportFixture(options: ExportOptions): ExportSummary {
   assertScratchHome(options.home, options.homeDir);
   const root = path.dirname(options.home);
-  const replacements: Replacement[] = [
+  const replacements = pathReplacements([
     [options.home, PLACEHOLDER_HOME],
     [options.projectPath, PLACEHOLDER_PROJECT],
     [root, PLACEHOLDER_SCRATCH_ROOT],
-  ];
+  ]);
   const db = openDatabaseReadOnly(path.join(options.home, STATE_DB_NAME));
   try {
     const project = db.prepare("SELECT id, slug FROM projects WHERE main_path = ?").get(options.projectPath) as

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Store } from "@factory/core";
@@ -90,6 +90,15 @@ describe("export and load", () => {
     const out = path.join(tmp, "fixture");
     exportFixture({ ...source, projectPath: source.project, outDir: out, homeDir: tmp });
     expect(() => loadFixture({ home: source.home, projectPath: source.project, fixtureDir: out, homeDir: tmp })).toThrow(/already has runs/);
+  });
+
+  it("replaces the real path of the project as well as the given one (macOS /tmp is /private/tmp)", () => {
+    const source = makeHome("source", true);
+    mkdirSync(source.project, { recursive: true });
+    writeFileSync(path.join(source.home, "runs", "7", "evidence", "check.txt"), `cd ${realpathSync(source.project)}\n`);
+    const out = path.join(tmp, "fixture");
+    exportFixture({ ...source, projectPath: source.project, outDir: out, homeDir: tmp });
+    expect(readFileSync(path.join(out, "evidence", "7", "check.txt"), "utf8")).toBe("cd @PROJECT@\n");
   });
 
   it("does not write a fixture that still holds a machine path", () => {

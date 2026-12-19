@@ -596,6 +596,15 @@ def journey_docs_screenshots(run, page):
     rows = json.load(open(os.path.join(run.fixture_dir, "rows.json")))
     clock = datetime.fromtimestamp((rows["referenceTime"] + DOCS_CLOCK_LEAD_MS) / 1000, tz=timezone.utc)
     page.page.context.clock.set_fixed_time(clock)
+    # The daemon must not have started any run of its own: the runs it reports are exactly the recorded ones, at the recorded cost.
+    recorded = {r["id"]: r for r in rows["tables"]["runs"]}
+    recorded_cost = round(sum(s["cost_usd"] or 0 for s in rows["tables"]["steps"]), 4)
+    _, body = run.api("/api/runs")
+    live = body["runs"] if isinstance(body, dict) else body
+    run.check("the daemon holds exactly the recorded runs, in their recorded states",
+              {r["id"]: r["state"] for r in live} == {i: r["state"] for i, r in recorded.items()}, str([(r["id"], r["state"]) for r in live]))
+    run.check("no agent ran during the replay: cost equals the recording", round(sum(r["costUsd"] for r in live), 4) == recorded_cost,
+              f"{sum(r['costUsd'] for r in live)} vs {recorded_cost}")
     runs = docs_runs(run)
     page.sign_in()
     task = lambda key: f"{run.base}/p/{run.slug}/t/{runs[key]['taskId']}"
