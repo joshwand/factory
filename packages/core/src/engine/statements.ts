@@ -2,11 +2,14 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import type { NewStatement, Statement, StatementAbout, StatementNext, StatementProof } from "../store/store.js";
 import {
   CLAIMS_MET,
+  FIX_NOTE_TITLE,
+  type FixSource,
   type ProofRejected,
   FACTORY_SHOULD,
   PROOF_METHOD,
   STATEMENT_AUTHOR,
   STATEMENT_KIND,
+  NEXT_NOBODY,
   NO_LONGER_PRODUCED_NOTE,
   STATEMENT_NEXT,
   THREAD_STATUS,
@@ -16,7 +19,8 @@ import {
   VERIFY_STATUS,
 } from "./constants.js";
 import { deriveProblems, requirementKeys, type PageInput, type PageProblem, type PageResult } from "./evidence-page.js";
-import type { ProblemGroup, ReviewReport, ThreadVerdict } from "./review.js";
+import type { FixVerdict } from "./fix.js";
+import type { ProblemGroup, StoredReviewReport, ThreadVerdict } from "./review.js";
 import { problemIdentity } from "./threads.js";
 import { taskItems, type ItemKind } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
@@ -138,6 +142,17 @@ export function shouldRows(task: Pick<TaskDetail, "acceptanceCriteria" | "defini
 export function nextFor(group: string, checkAfterMerge: string | undefined): StatementNext {
   if (checkAfterMerge?.trim()) return STATEMENT_NEXT.later;
   return group === GROUP_UNOBSERVED ? STATEMENT_NEXT.verify : STATEMENT_NEXT.fix;
+}
+
+/**
+ * The `next` a review problem is stored with: `later` when `checkAfterMerge` is set, else what the reviewer
+ * reported (`nobody` is stored as none), else, for a review stored before `next` existed, what its group and
+ * `checkAfterMerge` imply.
+ */
+export function reviewProblemNext(p: { group: string; checkAfterMerge?: string; next?: string }): StatementNext | null {
+  if (p.checkAfterMerge?.trim()) return STATEMENT_NEXT.later;
+  if (p.next === undefined) return nextFor(p.group, p.checkAfterMerge);
+  return p.next === NEXT_NOBODY ? null : (p.next as StatementNext);
 }
 
 const join = (parts: readonly (string | undefined)[]): string => parts.filter((p): p is string => p !== undefined && p.trim() !== "").join(BODY_SEPARATOR);
@@ -280,7 +295,7 @@ export function verifyRows(report: VerifyReport, refs: ShouldRefs, author: strin
 }
 
 /** The rows a done review step writes from its report. */
-export function reviewRows(review: Pick<ReviewReport, "problems" | "decisions">, refs: ShouldRefs, author: string): NewStatement[] {
+export function reviewRows(review: Pick<StoredReviewReport, "problems" | "decisions">, refs: ShouldRefs, author: string): NewStatement[] {
   const rows: NewStatement[] = [];
   for (const p of review.problems) {
     const { about, unmatched } = aboutRequirements(p.requirements, refs);
@@ -296,8 +311,9 @@ export function reviewRows(review: Pick<ReviewReport, "problems" | "decisions">,
         labelled("Requirements", unmatched.join("; ")),
       ]),
       about,
-      next: nextFor(p.group, p.checkAfterMerge),
-      severity: p.severity,
+      next: reviewProblemNext(p),
+      // A problem for after merge cannot block this run, whatever severity the reviewer gave it.
+      severity: p.checkAfterMerge?.trim() ? "yellow" : p.severity,
       data: {
         group: p.group,
         requirements: [...p.requirements],
@@ -425,6 +441,35 @@ export function reviewVerdictRows(verdicts: readonly ThreadVerdict[], givenIds: 
     rows.push({ kind: STATEMENT_KIND.verdict, title: replyTitle(v.id, v.status), body: v.note, replyTo: [v.id], status: v.status, author });
   }
   return { rows, rejected };
+}
+
+/**
+ * The statement factory writes for a fix round it starts itself, such as a failing test rerun or a merge
+ * conflict: a note addressed to fix, so the round's input is a statement like any other. It is a note, not a
+ * problem, so it is not carried into later rounds or counted as an open red problem.
+ */
+export function factoryFixNoteRow(source: FixSource, text: string): NewStatement {
+  return { kind: STATEMENT_KIND.note, title: FIX_NOTE_TITLE[source], body: text, author: STATEMENT_AUTHOR.factory, next: STATEMENT_NEXT.fix, data: { source } };
+}
+
+/**
+ * The verdict rows for the fix agent's answers to the statements its round listed. An answer about an id the
+ * round did not list, and a decline with no reason, are left out and reported; the others are kept.
+ */
+export function fixVerdictRows(
+  verdicts: readonly FixVerdict[],
+  givenIds: ReadonlySet<string>,
+  author: string,
+): { rows: NewStatement[]; unlisted: string[]; noReason: string[] } {
+  const rows: NewStatement[] = [];
+  const unlisted: string[] = [];
+  const noReason: string[] = [];
+  for (const v of verdicts) {
+    if (!givenIds.has(v.id)) unlisted.push(v.id);
+    else if (v.status === THREAD_STATUS.declined && v.note.trim() === "") noReason.push(v.id);
+    else rows.push({ kind: STATEMENT_KIND.verdict, title: replyTitle(v.id, v.status), body: v.note.trim(), replyTo: [v.id], status: v.status, author });
+  }
+  return { rows, unlisted, noReason };
 }
 
 /**

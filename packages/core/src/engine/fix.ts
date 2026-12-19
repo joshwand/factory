@@ -1,22 +1,52 @@
 import { open } from "node:fs/promises";
 import { z } from "zod";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
+import type { Statement } from "../store/store.js";
 import { threadsPromptSection, type ThreadsContext } from "./threads.js";
-import { FIX_SOURCE, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, type FixSource } from "./constants.js";
+import { FIX_SOURCE, FIX_THREAD_STATUSES, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, type FixSource } from "./constants.js";
 import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
 
-/** The text a fix step acts on and where it came from; a send-back comment from a human uses the same shape. */
-export interface FixInput {
-  text: string;
+/** A fix round's input: the statements it acts on, by short id, and the sender's comment, with where they came from. */
+export interface FixStatementsInput {
   source: FixSource;
+  statements: string[];
+  comment?: string;
 }
 
-/** Structured final output of a fix session: the same fields as the implement summary. */
-export const fixSummarySchema = implementSummarySchema;
+/** A fix round's input as stored before statements existed: one text blob. Old round-start events keep this shape. */
+export interface FixTextInput {
+  source: FixSource;
+  text: string;
+}
+
+export type FixInput = FixStatementsInput | FixTextInput;
+
+/** The refs and comment of a stored fix input; a text input counts as a comment with no statements. */
+export function fixInputParts(fix: FixInput): { statements: string[]; comment: string } {
+  if ("text" in fix) return { statements: [], comment: fix.text.trim() };
+  return { statements: fix.statements ?? [], comment: fix.comment?.trim() ?? "" };
+}
+
+/** The agent's answer to one statement the round listed. */
+export const fixVerdictSchema = z.object({
+  id: z.string().min(1).describe("The id of a statement listed in this round's input, such as s12"),
+  status: z.enum(FIX_THREAD_STATUSES).describe("addressed: you changed what the statement asks for (the next review confirms it); declined: you did not act on it, and the note says why"),
+  note: z.string().describe("What you did about it, or why you declined; required when declined"),
+});
+export type FixVerdict = z.infer<typeof fixVerdictSchema>;
+
+/** Structured final output of a fix session: the implement summary fields plus one verdict per statement the round listed. */
+export const fixSummarySchema = implementSummarySchema.extend({
+  verdicts: z.array(fixVerdictSchema).default([]).describe("One verdict for each statement the round's input listed, by id; an empty list when it listed none"),
+});
 export type FixSummary = z.infer<typeof fixSummarySchema>;
 
 export const FIX_SUMMARY_INSTRUCTION =
-  "Finish with a structured summary for this round: `changed` (what you changed in this round), `verified` (what you verified and how), `left` (what is left, or an empty string) and `evidence` (the files you saved in the evidence folder this round, one per line, each with what it shows).";
+  "Finish with a structured summary for this round: `changed` (what you changed in this round), `verified` (what you verified and how), `left` (what is left, or an empty string), `evidence` (the files you saved in the evidence folder this round, one per line, each with what it shows) and `verdicts` (see below).";
+
+/** What the fix agent is told about its verdicts, when the round listed statements. */
+export const FIX_VERDICT_INSTRUCTION =
+  "Give one entry in `verdicts` for each statement listed under \"Statements to address\", by its id: `addressed` (you changed what it asks for) or `declined` (you did not act on it; the note must say why). Use only ids from that list. Addressed is your claim: the next review decides whether the problem is closed.";
 
 const SOURCE_HEADING: Readonly<Record<FixSource, string>> = {
   [FIX_SOURCE.review]: "## Review to address",
@@ -27,11 +57,11 @@ const SOURCE_HEADING: Readonly<Record<FixSource, string>> = {
 
 const SOURCE_INSTRUCTION: Readonly<Record<FixSource, string>> = {
   [FIX_SOURCE.review]:
-    "An adversarial reviewer on a different model read your change; its full review is below. Address each blocking finding in it. If you disagree with a finding, fix what you can and say why in your summary instead of ignoring it.",
+    "An adversarial reviewer on a different model read your change and left the open problems below, addressed to you. Address each statement below. If you disagree with one, fix what you can and decline it with a reason instead of ignoring it.",
   [FIX_SOURCE.verify]:
     "The verify step reran the project's test command on your change and it failed; the details are below. Rerun the command, find the cause and fix it. Do not weaken, skip or delete tests to make them pass, unless a test is wrong for the behavior this task asks for, and then say so in your summary. Commit the fix.",
   [FIX_SOURCE.human]:
-    "The human who reviewed your change sent it back with the comment below. Address each point in it. If you disagree with a point, say why in your summary instead of ignoring it.",
+    "The human who reviewed your change sent it back with the comment below, along with the open problems addressed to you. Address each point in the comment and each statement. If you disagree with one, say why instead of ignoring it.",
   [FIX_SOURCE.conflict]:
     "The base branch moved while you worked, and merging it into your branch hit conflicts. Resolve them as described below and commit the merge.",
 };
@@ -48,6 +78,8 @@ export interface FixPromptInput {
   title: string;
   round: number;
   fix: FixInput;
+  /** The statements `fix` lists, in the order it lists them; an id with no statement is left out. */
+  listed?: readonly Statement[];
   evidenceDir: string;
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
@@ -57,9 +89,19 @@ export interface FixPromptInput {
   threads?: ThreadsContext;
 }
 
+/** Heading of the statements a fix round was given. */
+export const STATEMENTS_HEADING = "### Statements to address";
+
+/** One statement for the fix prompt, with its whole body. */
+const statementInFull = (s: Statement): string[] => [
+  `#### \`${s.ref}\` (${s.kind}, round ${s.round}${s.severity ? `, ${s.severity}` : ""}${s.next ? `, next: ${s.next}` : ""}) ${s.title}`,
+  ...(s.body.trim() ? [s.body.trim()] : []),
+  "",
+];
+
 /** What the fix agent is told about the listed threads. */
 export const THREADS_FIX_INSTRUCTION =
-  "The problems listed above were raised in earlier rounds and are still open. Fix each one addressed to fix, along with the rest of this round's input; if you disagree with one, say why in your summary instead of ignoring it. The operator's statements are what the operator asked for.";
+  "The problems listed above were raised in earlier rounds and are still open. Fix each one addressed to fix, along with the rest of this round's input; if you disagree with one, say why in your summary instead of ignoring it. They are context: you give a verdict only for the statements under \"Statements to address\". The operator's statements are what the operator asked for.";
 
 /**
  * Fix prompt for a session that resumes the implement (or an earlier fix) session: the review or the
@@ -67,18 +109,23 @@ export const THREADS_FIX_INSTRUCTION =
  */
 export function buildFixPrompt(input: FixPromptInput): string {
   const { fix } = input;
+  const { statements, comment } = fixInputParts(fix);
+  const listed = input.listed ?? [];
   const section = input.threads
-    ? threadsPromptSection(input.threads, { splitFix: true, skipOperatorRound: fix.source === FIX_SOURCE.human ? input.round : undefined })
+    ? threadsPromptSection(input.threads, { splitFix: true, skipOperatorRound: fix.source === FIX_SOURCE.human ? input.round : undefined, excludeRefs: statements })
     : "";
   const threadsLines = section ? [section, "", THREADS_FIX_INSTRUCTION, ""] : [];
+  const inputLines = [
+    ...(comment ? [comment, ""] : []),
+    ...(listed.length > 0 ? [STATEMENTS_HEADING, ...listed.flatMap(statementInFull), FIX_VERDICT_INSTRUCTION, ""] : []),
+  ];
   const lines = [
     `Fix round ${input.round} of ${input.taskId}: ${input.title}`,
     "",
     SOURCE_INSTRUCTION[fix.source],
     "",
     SOURCE_HEADING[fix.source],
-    fix.text.trim(),
-    "",
+    ...inputLines,
     ...threadsLines,
     "Factory owns task status and notes: do not edit task files or run `backlog` commands.",
     `${IMPLEMENT_COMMIT_INSTRUCTION} Commit the fixes of this round before you finish.`,
@@ -108,6 +155,7 @@ export function formatFixNotes(round: number, source: FixSource, sessionId: stri
     `Verified: ${summary.verified}`,
     `Left: ${summary.left}`,
     `Evidence: ${summary.evidence.trim() || "(none saved)"}`,
+    ...(summary.verdicts.length > 0 ? ["Verdicts:", ...summary.verdicts.map((v) => `- ${v.id}: ${v.status}${v.note.trim() ? `, ${v.note.trim()}` : ""}`)] : []),
   ].join("\n");
 }
 

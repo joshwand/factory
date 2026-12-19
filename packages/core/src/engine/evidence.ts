@@ -14,6 +14,9 @@ import {
   PAGE_DOT_SEPARATOR,
   PROBLEMS_INTRO,
   PROBLEM_GROUP_HEADINGS,
+  DECISION_SEVERITIES,
+  OPERATOR_PROBLEMS_HEADING,
+  STATEMENT_NEXT,
   FRAME_DROPPED_NOTE,
   HUNK_DROPPED_NOTE,
   NO_PROOF_NOTE,
@@ -59,7 +62,7 @@ import {
   withCarriedDecisions,
   withCarriedProblems,
 } from "./evidence-page.js";
-import type { ReviewReport } from "./review.js";
+import type { ReviewReport, StoredReviewProblem } from "./review.js";
 import type { ReportedEntry, VerifyReport } from "./verify-report.js";
 
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
@@ -310,7 +313,7 @@ export interface ReviewStanding {
   /** The reviewer's full markdown. */
   markdown: string;
   /** The review's structured problems and decisions; a review stored before they existed has none. */
-  problems?: readonly (ReviewReport["problems"][number] & { id?: string })[];
+  problems?: readonly (StoredReviewProblem & { id?: string })[];
   decisions?: readonly (ReviewReport["decisions"][number] & { id?: string })[];
   /** Automatic fix rounds used (rounds started from a review, not human send-backs). */
   fixRounds: number;
@@ -520,13 +523,20 @@ function problemLines(p: PageProblem): string[] {
 /** The Problems section: left out when there are none, and each group left out when empty. */
 function problemsLines(problems: readonly PageProblem[]): string[] {
   if (problems.length === 0) return [];
+  const forOperator = problems
+    .filter((p) => p.next === STATEMENT_NEXT.operator)
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => DECISION_SEVERITIES.indexOf(a.p.severity) - DECISION_SEVERITIES.indexOf(b.p.severity) || a.i - b.i)
+    .map(({ p }) => p);
+  const others = problems.filter((p) => p.next !== STATEMENT_NEXT.operator);
   return [
     "## Problems",
     "",
     PROBLEMS_INTRO,
     "",
+    ...(forOperator.length > 0 ? [`### ${OPERATOR_PROBLEMS_HEADING}`, "", ...forOperator.flatMap(problemLines)] : []),
     ...(Object.keys(PROBLEM_GROUP_HEADINGS) as (keyof typeof PROBLEM_GROUP_HEADINGS)[]).flatMap((group) => {
-      const inGroup = problems.filter((p) => p.group === group);
+      const inGroup = others.filter((p) => p.group === group);
       return inGroup.length === 0 ? [] : [`### ${PROBLEM_GROUP_HEADINGS[group]}`, "", ...inGroup.flatMap(problemLines)];
     }),
   ];

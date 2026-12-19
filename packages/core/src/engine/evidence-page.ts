@@ -5,6 +5,7 @@ import {
   EMPTY_LOG_NOTE,
   FAILURE_STATUS,
   MAIN_FLOW_SCENARIO_INDEX,
+  NEXT_NOBODY,
   NO_PROOF_NOTE,
   PAGE_DOT_SEPARATOR,
   PROOF_QUOTE_MAX_CHARS,
@@ -14,13 +15,15 @@ import {
   SCORECARD_DECISIONS_CELL,
   SCORECARD_NO_DECISIONS_TEXT,
   SCORECARD_TITLE_MAX_CHARS,
+  STATEMENT_NEXT,
   VERIFY_STATUS,
   CLAIMS_MET,
   type DecisionSeverity,
   type ScorecardCell,
   type VerifyStatus,
 } from "./constants.js";
-import { NOT_ASKED_FOR, PROBLEM_GROUPS, type ProblemGroup, type ReviewDecision, type ReviewProblem } from "./review.js";
+import { NOT_ASKED_FOR, PROBLEM_GROUPS, type ProblemGroup, type ReviewDecision, type StoredReviewProblem } from "./review.js";
+import type { StatementNext } from "../store/store.js";
 import type { ProofRejected } from "./constants.js";
 import type { VerifyReport } from "./verify-report.js";
 
@@ -42,6 +45,8 @@ export interface PageProblem {
   ids?: string[];
   /** The round the problem was raised in, set on a problem carried over from an earlier round that is still open. */
   raisedInRound?: number;
+  /** Who has to act on it, when the source says; the page lists the ones for the operator first. */
+  next?: StatementNext | null;
 }
 
 /** A report entry that may carry the id of the statement it was read from. */
@@ -85,7 +90,7 @@ export interface PageScenario {
 export interface PageInput {
   report: VerifyReport | undefined;
   verify: VerifyStatus;
-  review: { problems: readonly WithId<ReviewProblem>[]; decisions: readonly WithId<ReviewDecision>[] } | undefined;
+  review: { problems: readonly WithId<StoredReviewProblem>[]; decisions: readonly WithId<ReviewDecision>[] } | undefined;
   results: readonly PageResult[];
   walkthrough: readonly PageScenario[];
   baseComparison: BaseComparison | undefined;
@@ -210,6 +215,7 @@ export function mergeProblem(into: PageProblem, from: PageProblem): PageProblem 
   const requirements = [...into.requirements, ...from.requirements.filter((r) => !requirementKeys(r).every((k) => known.has(k)) && requirementKeys(r).every((k) => known.add(k)))];
   const afterMerge = joinNew(into.afterMerge ?? "", from.afterMerge ?? "");
   const ids = [...new Set([...(into.ids ?? []), ...(from.ids ?? [])])];
+  const next = into.next === STATEMENT_NEXT.operator || from.next === STATEMENT_NEXT.operator ? STATEMENT_NEXT.operator : into.next !== undefined ? into.next : from.next;
   return {
     severity: worse(into.severity, from.severity),
     group: moreSeriousGroup(into.group, from.group),
@@ -222,6 +228,7 @@ export function mergeProblem(into: PageProblem, from: PageProblem): PageProblem 
     scorecardCell: into.scorecardCell,
     ...(afterMerge ? { afterMerge } : {}),
     ...(ids.length > 0 ? { ids } : {}),
+    ...(next !== undefined ? { next } : {}),
   };
 }
 
@@ -378,6 +385,7 @@ export function mergeProblems(input: PageInput, derived: readonly PageProblem[])
     scorecardCell: cellFor(p.group, p.requirements),
     ...(later ? { afterMerge: p.checkAfterMerge!.trim() } : {}),
     ...(p.id ? { ids: [p.id] } : {}),
+    ...(p.next !== undefined ? { next: later ? STATEMENT_NEXT.later : p.next === NEXT_NOBODY ? null : p.next } : {}),
     };
   });
   const ran = input.verify === VERIFY_STATUS.ran;
