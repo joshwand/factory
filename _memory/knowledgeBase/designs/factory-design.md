@@ -362,18 +362,18 @@ implements. Runs claimed before the plan step existed continue without a plan or
 - **verify**: an agent session that reads the task's requirements and the repo,
   then exercises the change to produce the evidence for it: that the task's
   requirements are met, that nothing else broke and the repo's working
-  agreements were followed. It reruns the test suite as a backstop hard check,
+  agreements were followed. Factory itself runs the project's test command (`verify.tests`) before the session starts, and the agent works from that result,
   works through the verification plan, and packages the result in the evidence
   format factory presents (section 8.3). It can ask the operator a question like
-  implement, and the reply resumes it. A failing test rerun (non-zero exit code, with a
-  valid transcript, listed failures and no other problem) that has a failure not shown to fail on the base commit (see below) starts a fix round with source `verify` instead of
+  implement, and the reply resumes it. A failing test run (non-zero exit code, with an
+  unchanged log, listed failures and no other problem) that has a failure not shown to fail on the base commit (see below) starts a fix round with source `verify` instead of
   blocking (TASK-85; user, 2026-12-10, replacing the 2026-12-01 decision that blocked the run
   on it): the review and evidence steps of that round do not run, and the round counts against
   `review.maxFixRounds` together with review rounds. When no automatic rounds remain, or the cap
   is 0, the run blocks with a reason saying the tests still fail after N fix rounds. The other
   verify blocks stay blocks and start no round: a changed worktree, a dev server that did not
-  start, no documented way to drive the app, no valid report, a missing `testRun`, a command that differs from `verify.tests`, and a
-  transcript that is missing, stale or not allowed (the evidence step does not run and the run
+  start, no documented way to drive the app, no valid report, a test command that times out, cannot start or leaves an unusable log, a factory test log that verify changed, and failing
+  tests that are not listed or not in the log (the evidence step does not run and the run
   shows the block reason, user, 2026-12-01). A failing rerun that also has one of those
   problems blocks with all the reasons. A bare claim that tests pass is never
   taken as verification; the implementer's saved test output and the verify
@@ -852,9 +852,10 @@ and not applicable are stored as pass; every other status as fail), with status,
 proof in the note, so no database migration was needed. The report also carries the
 walkthrough (per scenario, a frame per step or a Not observed text) and the agent's
 decisions; factory checks each frame file like an artifact, turns a bad one into Not observed
-and writes both into evidence.md. The rerun is reported in the report's `testRun` (command,
-exit code, the transcript's path in the evidence folder and, when the exit code is
-not 0, `failures`: each failing test as named in the transcript). Agents run checks
+and writes both into evidence.md. The test run is recorded in the report's `testRun` (command,
+exit code, the log's path in the evidence folder and, when the exit code is
+not 0, `failures`: each failing test as named in the log), but factory fills command, exit code and
+path itself from its own run (TASK-126): the agent returns only `failures` and `excerpt`. Agents run checks
 through the factory `save_check` tool, which writes the command first and the exit
 code last into the log, so an empty typecheck log still shows the check ran; a check
 whose only logs are empty is reported "not reported". When the rerun failed, factory
@@ -864,10 +865,26 @@ reads the repo's own files to learn how to run a subset of tests and reports whi
 fail, and factory records each failure as "already failing on base" or "new" (a test the
 agent did not report is "not checked on base" and blocks like a new one). New failures start a fix round with source `verify` (TASK-85, user, 2026-12-10) and block the run only when no automatic round remains; failures that
 already fail on base show in a "Test failures compared with base" section of evidence.md.
-When `verify.tests` is set, factory also blocks the run if `testRun` is missing, the
-failures are not listed or not in the transcript, or the transcript is not a real file
-in the evidence folder, regardless of anything else; factory running the command itself
-for the verify rerun may come later (user, 2026-12-01). The agent may write only to the run's evidence folder, never to the
+When `verify.tests` is set, factory runs that exact command itself (TASK-126, operator-approved plan, 2026-12-18):
+in `RunEngine.verify`, in the run's worktree, after the dev server is ready and the round's baseline snapshot is
+taken and before the session starts, with the project's environment allowlist (`worktree.envAllow`), the per-step
+minutes budget as its time limit and the engine's abort signal. The run is a `test-run` step row in the round; its full
+output goes in the round's evidence folder as `test-run.log` (`test-run-<n>.log` for a later run of the same round), in the
+`save_check` format (command first, exit code last). A nonzero exit is a result handed to verify, not a block. A timeout,
+a command that cannot start or is killed, a missing or empty log, or a log without its command line and exit footer blocks
+the run before any session starts and is never a pass; an engine stop leaves the row interrupted so the command runs
+again after a restart. Verify gets the command, exit code and log path in its prompt and reads the log; it does not rerun
+the command and may not change the log (the guard hook refuses file-tool writes to it, `save_check` refuses its name, and
+factory blocks the run if the log's sha256 differs after the session). `save_check` stays available for extra checks, which
+do not replace the factory run. A complete result is reused within a round (after a question and reply, a block and a
+resume) only when the command (trimmed), the worktree revision (HEAD and a hash of the worktree snapshot taken after the
+run) and the log's bytes are unchanged; a new round, a changed command or a new commit runs the command again under a new
+log name that leaves the earlier log in place. When the exit code is not 0, factory blocks the run if the failures are not
+listed or are not in the log (ANSI codes are stripped before the match), then compares them with the base commit as before.
+Rejected: TASK-103's requirement that the verify agent run the backstop and report command, exit code and transcript
+(run 90 blocked despite exit 0 because the agent combined PATH setup, `test-isolation.sh` and `pnpm -r test`; run 58 omitted
+`testRun` although it had the log), and re-running the setup commands before the factory run (a new round already has its
+own folder and rows, so stale evidence is never reused). The agent may write only to the run's evidence folder, never to the
 worktree: the guard hook limits its file tools to that folder, and because Bash
 cannot be limited by pattern, factory compares the worktree before and after the
 session (HEAD, and every changed or untracked file that git does not ignore) and

@@ -243,10 +243,19 @@ queued by task priority, ordinal and run id. Each run runs inside an `AsyncLocal
 `AbortController`; `stop()` aborts all of them. `processNext()` still processes one run ignoring limits (tests). Run
 summaries have `queuePosition`; the web app shows "queued (#N)".
 
+**Verify test run** (TASK-126): when `verify.tests` is set, `RunEngine.verify` runs the command itself (`RunEngine.factoryTestRun`,
+`engine/test-run.ts`) in the worktree after the dev server and the round's baseline snapshot and before the verify session. The run is a
+`test-run` step row (output: command, exit code, `log`, `logSha256`, `head`, `revisionKey`) with its log in the round's evidence folder as
+`test-run.log` (`test-run-<n>.log` for a later run of the round). A nonzero exit goes to verify; a timeout, launch failure, kill or unusable log
+blocks the run; an abort leaves the row interrupted. A done result is reused within the round while the command, the worktree revision and the log's
+sha256 are unchanged. Verify's prompt carries the result; `recordVerifyOutcome` stores `testRun` from factory's values plus the agent's `failures`
+and `excerpt`, blocks when the log's hash changed, and keeps the failure-listing, ANSI-stripped transcript check and base comparison.
+`storedVerifyReportSchema` still reads reports whose agent supplied the whole `testRun`.
+
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review` or `verify`, so a restart keeps the count; 0 means no fix step), the engine calls
-`startRound(runId, "fix", {text: <review markdown>, source: "review"})`. A verify step whose test rerun exits non-zero
+`startRound(runId, "fix", {text: <review markdown>, source: "review"})`. A verify step whose factory test run (the `test-run` step, below) exits non-zero
 (and has no other problem) and has failures the base-tests comparison does not show failing on base starts a round the same way with source `verify` (TASK-85, `RunEngine.startVerifyFixRound`;
 fix text from `verifyFailureFixText` in `engine/fix.ts`: command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
 verify report's optional `testRun.excerpt`, or the saved log's tail, and the full log's path);
