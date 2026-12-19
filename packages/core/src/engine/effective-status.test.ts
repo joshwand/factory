@@ -94,3 +94,12 @@ describe("passedItemNumbersFromStatements", () => {
     expect(passedItemNumbersFromStatements(rows, task, 1)).toEqual({ ac: [1], dod: [] });
   });
 });
+
+describe("effectiveStatuses with thread verdicts", () => {
+  it("is not changed by verdicts on problems, from review, factory or the operator", () => {
+    const problem = row({ kind: "problem", author: "review:m", ref: "p1" });
+    const rows = [should("s1", 1, "one"), verdict("verify:m", ["s1"], "pass"), problem, verdict("review:m", ["p1"], "not addressed", 2), verdict("factory", ["p1"], "confirmed", 2), verdict("operator", ["p1"], "approved while open", 2)];
+    expect(effectiveStatuses(rows, 1)[0]).toMatchObject({ status: "pass" });
+    expect(effectiveStatuses(rows, 2)[0]).toMatchObject({ status: "not reported" });
+  });
+});

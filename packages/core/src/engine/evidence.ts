@@ -51,10 +51,13 @@ import {
   mergeDecisions,
   parseDiffStat,
   quoteProof,
+  type PageDecision,
   type PageInput,
   type PageProblem,
   type PageResult,
   mergeProblems,
+  withCarriedDecisions,
+  withCarriedProblems,
 } from "./evidence-page.js";
 import type { ReviewReport } from "./review.js";
 import type { ReportedEntry, VerifyReport } from "./verify-report.js";
@@ -449,6 +452,9 @@ export interface EvidenceMarkdownInput {
   results: readonly (Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note"> & Pick<PageResult, "id" | "proofRejected" | "hunksAccepted">)[];
   /** The problems factory wrote itself, from a page built from statement rows; when set, none are derived from the report. */
   derivedProblems?: readonly PageProblem[];
+  /** Problems and choices raised in earlier rounds that are still open; each shows once, with the round it was raised in. */
+  carriedProblems?: readonly PageProblem[];
+  carriedDecisions?: readonly PageDecision[];
   capturedFiles: readonly string[];
   /** How the verify rerun's failing tests compare with the base commit; shown as its own section. */
   baseComparison?: BaseComparison;
@@ -494,13 +500,14 @@ function walkthroughLines(scenarios: readonly CheckedScenario[], prefix: string)
 }
 
 /** The statement ids shown after a title or requirement, each as inline code and led by a space; nothing when there are none. */
-const idTokens = (ids: readonly string[] | undefined): string => (ids ?? []).map((id) => ` \`${id}\``).join("");
+const idTokens = (ids: readonly string[] | undefined, raisedInRound?: number): string =>
+  (ids ?? []).map((id) => ` \`${id}\``).join("") + (raisedInRound === undefined ? "" : ` (raised in round ${raisedInRound})`);
 
 /** One problem as a block: dot, bold title, requirements, then expected, actual, comments and the proposed fix. */
 function problemLines(p: PageProblem): string[] {
   const requirements = p.requirements.length > 0 ? p.requirements.map(cell).join(", ") : NO_REQUIREMENT_TEXT;
   return [
-    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${idTokens(p.ids)}${PAGE_DOT_SEPARATOR}${requirements}`,
+    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${idTokens(p.ids, p.raisedInRound)}${PAGE_DOT_SEPARATOR}${requirements}`,
     "",
     ...(p.expected ? [`- Expected: ${cell(p.expected)}`] : []),
     `- Actual: ${cell(p.actual) || "-"}`,
@@ -535,7 +542,7 @@ function decisionLines(decisions: ReturnType<typeof mergeDecisions>): string[] {
     "",
     ...decisions.map((d) => {
       const requirement = d.requirement ? cell(d.requirement) : DECISION_NOT_ASKED_FOR.replace(/\.$/, "");
-      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${idTokens(d.ids)}${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
+      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${idTokens(d.ids, d.raisedInRound)}${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
     }),
     "",
   ];
@@ -645,8 +652,8 @@ export function checkAfterMergeLinesOf(input: PageInputSource): { requirements: 
 export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
   const prefix = input.linkPrefix ?? "";
   const page = pageInputOf(input);
-  const problems = input.derivedProblems ? mergeProblems(page, input.derivedProblems) : buildProblems(page);
-  const decisions = mergeDecisions(input.report, page.review);
+  const problems = withCarriedProblems(input.derivedProblems ? mergeProblems(page, input.derivedProblems) : buildProblems(page), input.carriedProblems ?? []);
+  const decisions = withCarriedDecisions(mergeDecisions(input.report, page.review), input.carriedDecisions ?? []);
   const scorecard = computeScorecard(problems, decisions);
   const afterMerge = checkAfterMergeLines(problems);
   const commits = input.gitLog.split("\n").filter((l) => l.trim() !== "").length;

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { FIX_SOURCE, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, RESUMABLE_RUN_STATES, ASKABLE_STEP_ROLES, RUN_STATE, RUN_STATE_FOR_ROLE, STEP_ROLE } from "./constants.js";
 import { buildFixPrompt, fixNotesHeading, readLogTail, verifyFailureFixText, fixSummarySchema, formatFixNotes, formatMissingFixNotes } from "./fix.js";
 import { LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION } from "./prompt.js";
+import type { ThreadsContext } from "./threads.js";
 import { conflictFixText } from "./sync.js";
 import { formatEvidenceNotes, reviewStandingLine } from "./evidence.js";
 
@@ -142,5 +143,29 @@ describe("failing test rerun fix", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("buildFixPrompt with open threads", () => {
+  const threads = {
+    threads: [
+      { ref: "s7", kind: "problem", title: "AC 3 is not met", body: "Expected: x", round: 1, severity: "red", next: "fix" },
+      { ref: "s8", kind: "choice", title: "Uses mtime", body: "", round: 1, severity: "yellow", next: null },
+    ],
+    operator: [{ ref: "s9", kind: "note", title: "", body: "Rename the helper.", round: 2, severity: null, next: null }],
+  } as unknown as ThreadsContext;
+
+  it("lists the open problem to fix by id next to the operator's comment, which it shows once", () => {
+    const prompt = buildFixPrompt({ ...input, fix: { source: "human", text: "Rename the helper." }, threads });
+    expect(prompt).toContain("## Comment from the human reviewer\nRename the helper.");
+    expect(prompt).toContain("## Open problems to fix\n- `s7` (problem, round 1, red, next: fix) AC 3 is not met");
+    expect(prompt).toContain("## Also open\n- `s8`");
+    expect(prompt.split("Rename the helper.")).toHaveLength(2);
+  });
+
+  it("lists the operator's earlier statements for a review round, and nothing when no thread is open", () => {
+    const prompt = buildFixPrompt({ ...input, fix: { source: "review", text: "r" }, threads });
+    expect(prompt).toContain("## What the operator said");
+    expect(buildFixPrompt({ ...input, fix: { source: "review", text: "r" }, threads: { threads: [], operator: [] } })).toBe(buildFixPrompt({ ...input, fix: { source: "review", text: "r" } }));
   });
 });

@@ -40,6 +40,8 @@ export interface PageProblem {
   afterMerge?: string;
   /** The statement ids this problem stands for, more than one when problems were folded together; empty or absent for a page built from reports. */
   ids?: string[];
+  /** The round the problem was raised in, set on a problem carried over from an earlier round that is still open. */
+  raisedInRound?: number;
 }
 
 /** A report entry that may carry the id of the statement it was read from. */
@@ -53,6 +55,8 @@ export interface PageDecision {
   context: string;
   /** The statement ids of the choice, more than one when the same choice came from both steps; empty or absent for a page built from reports. */
   ids?: string[];
+  /** The round the choice was raised in, set on a choice carried over from an earlier round that is still open. */
+  raisedInRound?: number;
 }
 
 /** The stored result of one requirement or check, as the page reads it. */
@@ -404,6 +408,19 @@ export function mergeProblems(input: PageInput, derived: readonly PageProblem[])
     .map((p, i) => ({ p, i }))
     .sort((a, b) => PROBLEM_GROUPS.indexOf(a.p.group) - PROBLEM_GROUPS.indexOf(b.p.group) || severityRank(a.p.severity) - severityRank(b.p.severity) || a.i - b.i)
     .map(({ p }) => p);
+}
+
+/** The problems of the round followed by the open ones carried over from earlier rounds, in the page's group and severity order. */
+export function withCarriedProblems(problems: readonly PageProblem[], carried: readonly PageProblem[]): PageProblem[] {
+  return [...problems, ...carried]
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => PROBLEM_GROUPS.indexOf(a.p.group) - PROBLEM_GROUPS.indexOf(b.p.group) || severityRank(a.p.severity) - severityRank(b.p.severity) || a.i - b.i)
+    .map(({ p }) => p);
+}
+
+/** The decisions of the round followed by the open choices carried over from earlier rounds, most serious first. */
+export function withCarriedDecisions(decisions: readonly PageDecision[], carried: readonly PageDecision[]): PageDecision[] {
+  return [...decisions, ...carried].map((d, i) => ({ d, i })).sort((a, b) => severityRank(a.d.severity) - severityRank(b.d.severity) || a.i - b.i).map(({ d }) => d);
 }
 
 const NOT_ASKED_NORMALIZED = normalize(NOT_ASKED_FOR);

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { REVIEW_TOOLS, VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS } from "./constants.js";
 import { buildReviewPrompt, formatReviewNotes, formatVerifyResults, PROBLEM_GROUPS, reviewReportSchema } from "./review.js";
+import type { Statement } from "../store/store.js";
 import type { VerifyReport } from "./verify-report.js";
 
 const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -62,8 +63,8 @@ describe("buildReviewPrompt", () => {
     expect(prompt).toContain("Where you disagree with the verify report");
     expect(prompt).toContain("do not give a verdict for each one");
     expect(prompt).not.toContain("Say which are met");
-    expect(prompt).toContain("repeats every problem from the problems list in full");
-    expect(JSON.stringify(z.toJSONSchema(reviewReportSchema, { target: "draft-7" }))).toContain("including every problem in the problems list in full");
+    expect(prompt).toContain("repeats only this round's new problems");
+    expect(JSON.stringify(z.toJSONSchema(reviewReportSchema, { target: "draft-7" }))).toContain("Do not restate a problem or choice the prompt listed");
   });
 
   it("says so when there is no diff, no verify report or no plan", () => {
@@ -147,9 +148,35 @@ describe("reviewReportSchema", () => {
 
 describe("formatReviewNotes", () => {
   it("leads with the flag and the model, then the summary", () => {
-    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], review: "r", blocking: true, summary: " Bad. " })).toBe("Review of run 5 by opus: blocks merging\nBad.");
-    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], review: "r", blocking: false, summary: "Fine." })).toBe(
+    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], threadVerdicts: [], review: "r", blocking: true, summary: " Bad. " })).toBe("Review of run 5 by opus: blocks merging\nBad.");
+    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], threadVerdicts: [], review: "r", blocking: false, summary: "Fine." })).toBe(
       "Review of run 5 by opus: nothing blocks merging\nFine.",
     );
+  });
+});
+
+describe("review prompt with open threads", () => {
+  const p = { id: 1, runId: 1, ref: "s7", kind: "problem", title: "AC 3 is not met", body: "Expected: x", about: [], replyTo: [], replaces: [], next: "fix", status: null, severity: "red", proof: [], data: null, author: "review:m", stepId: 1, ordinal: 1, round: 1, at: 0 } as unknown as Statement;
+  const note = { ...p, ref: "s9", kind: "note", title: "Operator send-back, round 2", body: "Rename the helper.", author: "operator", round: 2, next: null, severity: null } as unknown as Statement;
+  const base = { task, baseSha: BASE_SHA, diff: "d", verifyReport };
+
+  it("lists the open problems and the operator's statements and says to answer by id, and has no previous-review section", () => {
+    const prompt = buildReviewPrompt({ ...base, threads: { threads: [p], operator: [note] } });
+    expect(prompt).toContain("`s7` (problem, round 1, red, next: fix) AC 3 is not met");
+    expect(prompt).toContain("Rename the helper.");
+    expect(prompt).toContain("`threadVerdicts`");
+    expect(prompt).toContain("Do not restate a listed problem");
+    expect(prompt).not.toContain("Previous review");
+  });
+
+  it("adds nothing when no thread is open", () => {
+    expect(buildReviewPrompt({ ...base, threads: { threads: [], operator: [] } })).toBe(buildReviewPrompt(base));
+  });
+
+  it("parses a report with thread verdicts and one without", () => {
+    const report = { review: "r", blocking: false, summary: "s" };
+    expect(reviewReportSchema.parse(report).threadVerdicts).toEqual([]);
+    expect(reviewReportSchema.safeParse({ ...report, threadVerdicts: [{ id: "s7", status: "confirmed", note: "fixed" }] }).success).toBe(true);
+    expect(reviewReportSchema.safeParse({ ...report, threadVerdicts: [{ id: "s7", status: "approved while open", note: "" }] }).success).toBe(false);
   });
 });

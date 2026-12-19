@@ -1,6 +1,6 @@
 # Run statements
 
-Status: agreed with the user on 2026-12-13; build step 1 is built, including the page and Approve (TASK-122.1 and TASK-122.2, see Build decisions); the rest is not built. The work is TASK-122 and its
+Status: agreed with the user on 2026-12-13; build steps 1 and 2 are built (TASK-122.1, TASK-122.2 and TASK-122.3, see Build decisions); the rest is not built. The work is TASK-122 and its
 subtasks, in the build order below. When built, it replaces the report formats in `factory-design.md` section 8.3 and feeds the page in
 `evidence-presentation.md`. The page layout of decision-3 stays, with one change: the Problems
 groups "Wrong or missing" and "Incomplete" become one group (see Scorecard).
@@ -368,7 +368,7 @@ Each step leaves the system working and can be verified with a live run.
    verify and review reports and its own checks, with `next` worked out from today's fields (a
    problem's group, `checkAfterMerge`). The page is rendered from the rows and shows ids. Agents
    and prompts do not change.
-2. **Later prompts list what is still open.** From round 2, the verify, review and fix prompts
+2. **Later prompts list what is still open (built, TASK-122.3).** From round 2, the verify, review and fix prompts
    list the run's open problems and choices by id, plus the operator's statements. Verdicts and
    notes from earlier rounds are not passed forward. Review and verify answer earlier problems by
    id. After it, factory writes the run's full statement list to a file each round, which agents
@@ -408,6 +408,19 @@ Decisions made while building the table, where the design left a gap.
 - **One effective status per should and round (`effective-status.ts`).** Verify's verdict on the should in the round; when verify's status is met (pass or qualified pass) and a verdict by factory or review in the same round replies to the should or to verify's verdict with a status that is not met, the status is `not met` and cites that verdict; no verify verdict gives `not reported`. Shoulds are written once, in the first round, and apply to every later round, so the function reads the run's rows of every round and filters verdicts by round. Approve ticks only an effective `pass` with the item's text unchanged, so a qualified pass is not ticked (an old run's stored result ticked it). A pass whose proof factory rejected is `not met` for Approve, while the coverage row still reads "pass, proof not accepted" as before.
 - **Ids on the page.** A problem line is the dot, the bold title, the ids as inline code, then the dot separator and the requirements, so the web layout's "dot then bold" test still matches. A problem factory folded into a review problem lists every id. A decision lists the ids of both writers when both stated it. The Requirement cell of a coverage row ends with the should's id; a check, which has no should, shows its judged verdict's id. The rows-versus-reports test strips the id tokens and compares the two pages for the run 37 fixture in rounds 1 and 2.
 - **Left as it was.** The collapsed narrative still shows the verify write-up and the review's markdown, which are step output and not statements (build step 7 removes them). The check-after-merge event that creates follow-up tasks is still computed from the report path. A verify problem for a check-after-merge entry and factory's problem for the same result are folded into one on the page, matched by the requirement label. A walkthrough scenario with no steps has no rows and so does not appear on a rows-based page. A frame path is shown as verify cited it, not as factory normalized it.
+
+## Build decisions (build step 2, TASK-122.3)
+
+- **Open and closed.** A thread is a problem or choice. It is open until the latest verdict that replies to it and carries a thread status has a closing one: `confirmed` (review, verify or factory) or `approved while open` (the operator, at Approve). `partly addressed` and `not addressed` leave it open, and the latest verdict wins, so `not addressed` on a closed thread reopens it. `openThreads` in `engine/threads.ts` takes the round the prompt is for and reads verdicts up to that round.
+- **Choices are closed too.** The review answers every listed problem and every listed choice; `confirmed` on a choice means it stands. Without this a choice such as "DoD out of scope" would be listed in every later prompt. Acceptance criteria 3, 4 and 5 were amended from "problem" to "problem or choice".
+- **Reopening in production is for the statements file.** Factory rejects a verdict that names an id it did not list, and a closed thread is not listed, so a review cannot reopen one until the statements file of TASK-122.15 exists. In this task reopening is a rule of `openThreads`, tested on stored rows.
+- **Only a send-back to a run waiting for review is an operator statement.** It is a `note` authored `operator`, in the new round, with no step. A plan send-back stays a decision plus a plan revision, because round 1 plan feedback is stale once the plan is revised.
+- **Each listed thing is answered once.** The review prompt lists open problems, choices and the operator's statements, and says to give one `threadVerdicts` entry per id and not to restate a listed item. A verdict on an id factory did not list is logged and dropped; the valid ones are kept, as the design says. The earlier review's markdown is no longer pasted into the prompt and `RunEngine.previousReview` is gone. The review's `review` text now holds only the round's new problems.
+- **Verify and fix.** Verify reads the same section and is told not to restate it. The fix prompt lists the open problems addressed to fix under "Open problems to fix" and the rest under "Also open"; for a send-back it leaves out the current round's operator statement, which is already under the comment heading. The fix agent's own "addressed or declined" verdicts are not part of this step.
+- **Problems factory and verify write themselves.** The evidence step's derived problems and verify's check-after-merge problems are produced again every round. `reconcileOwnProblems` drops a new row whose identity (title plus the requirements, check or task item in its `data`, never the wording of the body) matches an open earlier problem of the same author role, so it is not listed twice, and writes a factory `confirmed` verdict for an open earlier one the round no longer produces.
+- **Page.** Open earlier problems and choices are appended to the round's own after the merge of review and factory problems, sorted by group and severity, count in the scorecard and Agent decisions, and show "(raised in round N)" after the id. A problem the reviewer raises again in a later round is the reviewer's own row and shows separately; the page does not match by wording.
+- **Approve.** Approve writes one operator verdict `approved while open` per open thread, in the transaction of the `approve` decision. A merge refusal that returns the run to awaiting-human keeps those threads closed.
+- **Rejected alternatives.** Matching problems by wording (fragile, and the design avoids it). Listing only problems (leaves choices open forever). Rejecting no ids (an agent could close a thread factory never listed).
 
 ## Open points
 
