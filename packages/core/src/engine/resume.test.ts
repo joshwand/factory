@@ -9,6 +9,7 @@ import type { SessionResult, SessionRunInput, SessionRunner } from "../runner/ty
 import { Store, type Project } from "../store/index.js";
 import { commitDriveGuidance, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import { MAX_STEP_ATTEMPTS, RESUME_ERROR_CODE, RUN_STATE, STEP_STATE } from "./constants.js";
+import { submitVerifyOutput } from "./submit-test-helper.js";
 import { ResumeError, RunEngine, type EngineBacklog, type RunEngineOptions } from "./engine.js";
 
 const VERSION = "v-test";
@@ -49,6 +50,7 @@ class ScriptedRunner implements SessionRunner {
     list.push(input as SessionRunInput);
     const defaults: Record<string, Behavior> = { implement: () => ok({ sessionId: "sess-impl" }), verify: verifyOk, review: reviewOk, fix: () => ok() };
     const result = (this.behaviors[input.step] ?? defaults[input.step]!)(input as SessionRunInput, list.length);
+    await submitVerifyOutput(input as SessionRunInput, result);
     store.recordSessionMetrics(input.stepId, { sessionId: result.sessionId, exitSubtype: result.exitSubtype, costUsd: result.costUsd });
     return result as SessionResult<T>;
   }

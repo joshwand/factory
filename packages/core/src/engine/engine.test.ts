@@ -18,6 +18,7 @@ import {
   OPERATOR_QUESTION_RECORDED_TEXT,
   OPERATOR_QUESTION_SERVER,
   OPERATOR_QUESTION_TOOL,
+  SUBMIT_REPORT_TOOL,
   RESUMABLE_RUN_STATES,
   RUN_STATE,
   STEP_STATE,
@@ -116,6 +117,8 @@ class FakeRunner implements SessionRunner {
   baseBehavior: FakeRunner["behavior"] = () => okResult({ output: { ok: true, value: { results: [], summary: "" } } });
   active = 0;
   maxActive = 0;
+  /** When true, a verify result's `output` is handed in through submit_report; tests that script their own submissions turn it off. */
+  autoSubmit = true;
   /** Sessions with step "implement" use `behavior`; sessions with step "verify" use `verifyBehavior`. */
   constructor(
     private behavior: (input: SessionRunInput) => Promise<SessionResult> | SessionResult = () => okResult(),
@@ -134,6 +137,8 @@ class FakeRunner implements SessionRunner {
       const behaviors: Record<string, FakeRunner["behavior"]> = { review: this.reviewBehavior, verify: this.verifyBehavior, fix: this.fixBehavior, plan: this.planBehavior, "base-tests": this.baseBehavior };
       const behavior = behaviors[input.step] ?? this.behavior;
       const result = await behavior(input as SessionRunInput);
+      // A verify session hands in its report through submit_report, as the real agent does; a result's `output` stands for that report.
+      if (this.autoSubmit && input.step === "verify" && result.output?.ok === true) await submitReport(input as SessionRunInput, result.output.value);
       if (result.sessionId) store.recordSessionMetrics(input.stepId, { sessionId: result.sessionId });
       return result as SessionResult<T>;
     } finally {
@@ -392,6 +397,7 @@ describe("RunEngine", () => {
         `info ${ENGINE_LOG.stepEnded} sync`,
         `info ${ENGINE_LOG.runState} verify`,
         `info ${ENGINE_LOG.stepStarted} verify`,
+        `info ${ENGINE_LOG.verifySubmission} verify`,
         `info ${ENGINE_LOG.stepEnded} verify`,
         `info ${ENGINE_LOG.runState} review`,
         `info ${ENGINE_LOG.stepStarted} review`,
@@ -1108,6 +1114,24 @@ async function askOperator(input: SessionRunInput, question: string) {
     instance: { _registeredTools: Record<string, { handler: (args: unknown, extra: unknown) => Promise<unknown> }> };
   };
   return server.instance._registeredTools[OPERATOR_QUESTION_TOOL]!.handler({ question }, {});
+}
+
+/** Calls the submit_report tool of the factory MCP server a step was given, as the agent would, and returns its answer. */
+async function submitReport(input: SessionRunInput, candidate: unknown): Promise<{ accepted: boolean; attempt: string; remaining: number; message: string; errors?: { path: string; reason: string; guidance: string }[] }> {
+  const server = input.mcpServers?.[OPERATOR_QUESTION_SERVER] as unknown as {
+    instance: { _registeredTools: Record<string, { handler: (args: unknown, extra: unknown) => Promise<{ content: { text: string }[] }> }> };
+  };
+  const result = await server.instance._registeredTools[SUBMIT_REPORT_TOOL]!.handler(candidate, {});
+  return JSON.parse(result.content[0]!.text);
+}
+
+/** The run's verify submission events, oldest first. */
+function submissionEvents(runId: number): { outcome: string; attempt: number; correctable?: boolean; reasons: string[]; guidance?: string[]; stepId: number; path?: string }[] {
+  return store
+    .listEvents({ kind: ENGINE_EVENT.verifySubmission })
+    .map((e) => e.payload as { runId: number; outcome: string; attempt: number; correctable?: boolean; reasons: string[]; guidance?: string[]; stepId: number; path?: string })
+    .filter((p) => p.runId === runId)
+    .reverse();
 }
 
 const askingRunner = (...questions: string[]) =>
@@ -2218,7 +2242,9 @@ describe("verify step", () => {
     expect(input.cwd).toBe(finished!.worktreePath);
     expect(input.step).toBe("verify");
     expect(input.model).toBe(modelsSchema.parse({}).implement);
-    expect(input.outputSchema).toBeDefined();
+    // Verify's report comes only from the submit_report tool: no structured output is asked for.
+    expect(input.outputSchema).toBeUndefined();
+    expect(input.isSubmissionAccepted).toBeTypeOf("function");
     expect(input.preToolUseHooks).toHaveLength(1);
     expect(Object.keys(input.mcpServers ?? {})).toEqual([OPERATOR_QUESTION_SERVER]);
     expect(Object.keys(runner.inputs[0]!.mcpServers ?? {})).toEqual([OPERATOR_QUESTION_SERVER]);
@@ -2239,6 +2265,366 @@ describe("verify step", () => {
       ["dod", "pass", [PROOF]],
     ]);
     expect(backlog.statuses.map((s) => s.status)).toEqual([TEST_STATUSES.active, TEST_STATUSES.review]);
+  });
+
+  describe("submit_report", () => {
+    const FILES = { [PROOF]: "proof\n" };
+    /** A report with a qualified pass that has no qualifier and a step that gives both `frame` and `notObserved`. */
+    const badReport = () =>
+      report({
+        criteria: [{ kind: "ac", number: 1, status: "qualified pass", method: "test", proof: "", artifacts: [PROOF], note: "limited" }],
+        walkthrough: [{ scenario: "Open", spec: "loads", steps: [{ step: "Open it", caption: "page", frame: PROOF, notObserved: "the page" }] }],
+      });
+    /** A verify session that saves `files`, runs `script` (which calls submit_report as it likes) and ends with no structured output. */
+    const scripted =
+      (script: (input: SessionRunInput, dir: string) => Promise<void>, files: Record<string, string> = FILES) =>
+      async (input: SessionRunInput) => {
+        const dir = evidenceOutputDir(home, store.getStep(input.stepId)!.runId);
+        await mkdir(dir, { recursive: true });
+        for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
+        await script(input, dir);
+        store.recordSessionMetrics(input.stepId, { costUsd: 0.25 });
+        return okResult({ sessionId: "sess-verify" });
+      };
+    const abortSession = async (input: SessionRunInput) => {
+      await new Promise<void>((resolve) => {
+        if (input.signal!.aborted) resolve();
+        input.signal!.addEventListener("abort", () => resolve());
+      });
+      return okResult({ exitSubtype: "factory_aborted", isError: true, error: "session aborted by factory" });
+    };
+    /** Starts the engine, lets `session` run until it signals, then stops the engine: the verify step is left interrupted. */
+    const interruptVerify = async (config: Record<string, unknown>, session: (input: SessionRunInput, dir: string, ready: () => void) => Promise<void>) => {
+      let ready: () => void = () => {};
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const runner = new FakeRunner(undefined, async (input) => {
+        await scripted((i, d) => session(i, d, ready))(input);
+        return abortSession(input);
+      });
+      const eng = engine(runner, config);
+      eng.start();
+      await started;
+      await eng.stop();
+      return runner;
+    };
+    const noDownstream = (runId: number) => {
+      expect(stepsOf(runId, "evidence")).toHaveLength(0);
+      expect(stepsOf(runId, "review")).toHaveLength(0);
+      expect(stepsOf(runId, "base-tests")).toHaveLength(0);
+      expect(store.listEvidenceResults(runId)).toHaveLength(0);
+      expect(store.getRun(runId)!.round).toBe(1);
+    };
+
+    it("takes a valid report on the first submission: one session, one stored report, an accepted first-pass event and log line", async () => {
+      const run = queue("TASK-S1");
+      const { logger, lines } = recordingLogger();
+      let answer: Awaited<ReturnType<typeof submitReport>> | undefined;
+      const runner = new FakeRunner(undefined, scripted(async (input) => void (answer = await submitReport(input, report()))));
+      const finished = await engine(runner, {}, undefined, undefined, { logger }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(answer).toMatchObject({ accepted: true, attempt: "1 of 3", remaining: 2 });
+      expect(runner.verifyInputs).toHaveLength(1);
+      expect(runner.verifyInputs[0]!.outputSchema).toBeUndefined();
+      expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.done]);
+      expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ writeUp: "# Verified\n\nChecked it." });
+      expect(submissionEvents(run.id)).toEqual([expect.objectContaining({ outcome: "accepted", attempt: 1, path: "first-pass", reasons: [] })]);
+      const logged = lines.filter((l) => l.message === ENGINE_LOG.verifySubmission);
+      expect(logged.map((l) => l.fields)).toEqual([expect.objectContaining({ runId: run.id, attempt: 1, outcome: "accepted", path: "first-pass" })]);
+      expect(JSON.stringify(store.listEvents({ kind: ENGINE_EVENT.verifySubmission }))).not.toContain("Checked it.");
+    });
+
+    it("rejects an invalid report with every error, then accepts the corrected one in the same session, round and evidence folder", async () => {
+      const run = queue("TASK-S2");
+      const { logger, lines } = recordingLogger();
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      let before: unknown;
+      const runner = new FakeRunner(
+        undefined,
+        scripted(async (input, dir) => {
+          answers.push(await submitReport(input, badReport()));
+          // Nothing is published by a rejection, and the evidence already saved stays.
+          before = { output: store.getStepOutput(input.stepId), proof: await readFile(join(dir, PROOF), "utf8"), results: store.listEvidenceResults(run.id).length };
+          await writeFile(join(dir, "extra.txt"), "more evidence\n");
+          answers.push(await submitReport(input, report({ criteria: [{ kind: "ac", number: 1, status: "pass", method: "test", proof: "", artifacts: ["extra.txt"], note: "n" }, { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: [PROOF], note: "n" }] })));
+        }),
+      );
+      const finished = await engine(runner, {}, undefined, undefined, { logger }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(answers[0]).toMatchObject({ accepted: false, attempt: "1 of 3", remaining: 2 });
+      expect(answers[0]!.errors!.map((e) => e.path)).toEqual(expect.arrayContaining(["criteria[0].qualifier", "walkthrough[0].steps[0]"]));
+      for (const e of answers[0]!.errors!) expect(e.guidance.length).toBeGreaterThan(0);
+      expect(answers[1]).toMatchObject({ accepted: true, attempt: "2 of 3" });
+      expect(before).toEqual({ output: undefined, proof: "proof\n", results: 0 });
+      expect(runner.verifyInputs).toHaveLength(1);
+      expect(stepsOf(run.id, "verify")).toHaveLength(1);
+      expect(submissionEvents(run.id).map((e) => [e.outcome, e.attempt, e.path])).toEqual([["rejected", 1, undefined], ["accepted", 2, "recovery"]]);
+      expect(submissionEvents(run.id)[0]!.reasons.join("\n")).toContain("criteria[0].qualifier");
+      expect(lines.filter((l) => l.message === ENGINE_LOG.verifySubmission).map((l) => [l.fields.attempt, l.fields.outcome])).toEqual([[1, "rejected"], [2, "accepted"]]);
+      expect(store.listEvidenceResults(run.id).map((r) => r.artifacts)).toEqual([["extra.txt"], [PROOF]]);
+    });
+
+    it("blocks on the third rejection with the attempt count, paths and guidance, and publishes nothing", async () => {
+      const run = queue("TASK-S3");
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      const runner = new FakeRunner(
+        undefined,
+        scripted(async (input) => {
+          for (let i = 0; i < 3; i++) answers.push(await submitReport(input, badReport()));
+          answers.push(await submitReport(input, report()));
+        }),
+      );
+      const finished = await engine(runner, {}).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(answers.map((a) => [a.accepted, a.attempt])).toEqual([[false, "1 of 3"], [false, "2 of 3"], [false, "3 of 3"], [false, "3 of 3"]]);
+      expect(answers[2]!.message).toContain("no submissions remain");
+      expect(answers[3]!.message).toContain("No submissions remain");
+      expect(finished!.outcome).toContain("not accepted after 3 of 3 submissions");
+      expect(finished!.outcome).toContain("criteria[0].qualifier");
+      expect(finished!.outcome).toContain("to fix:");
+      expect(submissionEvents(run.id).map((e) => e.outcome)).toEqual(["rejected", "rejected", "rejected"]);
+      expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
+      expect(store.getStepOutput(stepsOf(run.id, "verify")[0]!.id)).toBeUndefined();
+      noDownstream(run.id);
+    });
+
+    it("blocks a session that ends after one rejection, naming that rejection", async () => {
+      const run = queue("TASK-S3B");
+      const runner = new FakeRunner(undefined, scripted(async (input) => void (await submitReport(input, badReport()))));
+      const finished = await engine(runner, {}).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("not accepted after 1 of 3 submissions");
+      expect(finished!.outcome).toContain("walkthrough[0].steps[0]");
+      noDownstream(run.id);
+    });
+
+    it("blocks a session that never submits, whatever its final text or structured output says", async () => {
+      const fenced = `\`\`\`json\n${JSON.stringify(report())}\n\`\`\``;
+      for (const [taskId, result] of [
+        ["TASK-S4A", okResult({ resultText: "all verified" })],
+        ["TASK-S4B", okResult({ resultText: fenced })],
+        ["TASK-S4C", okResult({ output: { ok: true, value: report() } })],
+      ] as const) {
+        const run = queue(taskId);
+        const runner = new FakeRunner(undefined, () => result);
+        runner.autoSubmit = false;
+        const finished = await engine(runner, {}).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("never called submit_report");
+        expect(submissionEvents(run.id)).toHaveLength(0);
+        expect(store.getStepOutput(stepsOf(run.id, "verify")[0]!.id)).toBeUndefined();
+        noDownstream(run.id);
+        store.updateRun(run.id, { state: RUN_STATE.done });
+      }
+    });
+
+    it("keeps the count across an interruption: the second session has two submissions left and the fourth call is refused", async () => {
+      const run = queue("TASK-S5");
+      await interruptVerify({}, async (input, _dir, ready) => {
+        expect((await submitReport(input, badReport())).attempt).toBe("1 of 3");
+        ready();
+      });
+      expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      const second = new FakeRunner(
+        undefined,
+        scripted(async (input) => {
+          for (let i = 0; i < 3; i++) answers.push(await submitReport(input, badReport()));
+        }),
+      );
+      const finished = await engine(second, {}).processNext();
+      expect(second.verifyInputs[0]!.prompt).toContain("Submissions already used for this step: 1 of 3");
+      expect(answers.map((a) => a.attempt)).toEqual(["2 of 3", "3 of 3", "3 of 3"]);
+      expect(answers[2]!.message).toContain("No submissions remain");
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(submissionEvents(run.id).map((e) => e.outcome)).toEqual(["rejected", "rejected", "rejected"]);
+    });
+
+    it("publishes an accepted report once after a restart, with no new session and no second run of the test command", async () => {
+      const fixture = await fixtureTests();
+      const run = queue("TASK-S6");
+      await interruptVerify({ verify: fixture.config }, async (input, _dir, ready) => {
+        expect((await submitReport(input, report())).accepted).toBe(true);
+        ready();
+      });
+      expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+      const second = new FakeRunner(undefined, () => {
+        throw new Error("no new verify session is expected");
+      });
+      const finished = await engine(second, { verify: fixture.config }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(second.verifyInputs).toHaveLength(0);
+      expect(await fixture.invocations()).toBe(1);
+      expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
+      expect(submissionEvents(run.id).map((e) => e.outcome)).toEqual(["accepted"]);
+      expect(store.listSteps(run.id).filter((s) => s.role === "verify" && store.getStepOutput(s.id) !== undefined && s.state === STEP_STATE.done)).toHaveLength(1);
+      expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ testRun: { command: fixture.command, exitCode: 0 } });
+      expect(stepsOf(run.id, "evidence")).toHaveLength(1);
+    });
+
+    it("refuses duplicate, concurrent and late calls without a second write", async () => {
+      const run = queue("TASK-S7");
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      let stored: unknown;
+      const runner = new FakeRunner(
+        undefined,
+        scripted(async (input) => {
+          answers.push(...(await Promise.all([submitReport(input, report()), submitReport(input, report({ writeUp: "second" }))])));
+          stored = store.getStepOutput(input.stepId);
+          answers.push(await submitReport(input, report({ writeUp: "late" })));
+        }),
+      );
+      const finished = await engine(runner, {}).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(answers.map((a) => a.accepted)).toEqual([true, false, false]);
+      expect(answers[1]!.message).toContain("already accepted");
+      expect(stored).toMatchObject({ writeUp: "# Verified\n\nChecked it." });
+      expect(submissionEvents(run.id).map((e) => e.outcome)).toEqual(["accepted"]);
+      expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ writeUp: "# Verified\n\nChecked it." });
+    });
+
+    it("rejects failure names the saved log does not contain, points at the log, and compares with base once after the correction", async () => {
+      const FAILED = "src/a.test.ts > adds numbers";
+      const fixture = await fixtureTests({ exits: [1], output: `\u001b[31mFAIL\u001b[0m ${FAILED}\n` });
+      const run = queue("TASK-S8");
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      const runner = new FakeRunner(
+        undefined,
+        scripted(async (input) => {
+          answers.push(await submitReport(input, report({ testRun: { failures: ["src/zzz.test.ts > invented"], excerpt: "x" } })));
+          expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
+          answers.push(await submitReport(input, report({ testRun: { failures: [FAILED], excerpt: `FAIL ${FAILED}` } })));
+        }),
+      );
+      runner.baseBehavior = () => okResult({ output: { ok: true, value: { results: [{ test: FAILED, failsOnBase: true, note: "ran" }], summary: "s" } } });
+      const finished = await engine(runner, { verify: fixture.config }).processNext();
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(answers[0]!.errors).toEqual([
+        expect.objectContaining({ path: "testRun.failures[0]", reason: expect.stringContaining("src/zzz.test.ts > invented"), guidance: expect.stringContaining("test-run.log") }),
+      ]);
+      expect(answers[1]!.accepted).toBe(true);
+      expect(stepsOf(run.id, "base-tests")).toHaveLength(1);
+      expect(await fixture.invocations()).toBe(1);
+      expect(runner.verifyInputs).toHaveLength(1);
+    });
+
+    it("accepts a truthful report of failing tests, then compares with base and starts one verify fix round", async () => {
+      const FAILED = "src/a.test.ts > adds numbers";
+      const fixture = await fixtureTests({ exits: [1], output: `FAIL ${FAILED}\n` });
+      const run = queue("TASK-S9");
+      const runner = new FakeRunner(
+        undefined,
+        scripted(async (input) => {
+          const failing = report({ criteria: [{ kind: "ac", number: 1, status: "fail", method: "test", proof: "", artifacts: [PROOF], note: "the test fails" }, { kind: "dod", number: 1, status: "pass", method: "test", proof: "", artifacts: [PROOF], note: "n" }], testRun: { failures: [FAILED], excerpt: `FAIL ${FAILED}` } });
+          expect((await submitReport(input, failing)).accepted).toBe(true);
+        }),
+      );
+      runner.baseBehavior = () => okResult({ output: { ok: true, value: { results: [{ test: FAILED, failsOnBase: false, note: "passes on base" }], summary: "s" } } });
+      await engine(runner, { verify: fixture.config, review: { maxFixRounds: 1 } }).processNext();
+      const fixRounds = store.listEvents({ kind: ENGINE_EVENT.roundStarted }).filter((e) => {
+        const p = e.payload as { runId: number; from?: string; fix?: { source?: string } };
+        return p.runId === run.id && p.from === "fix" && p.fix?.source === "verify";
+      });
+      expect(fixRounds).toHaveLength(1);
+      // Round 1: one acceptance, one comparison with base.
+      expect(store.listSteps(run.id, 1).filter((s) => s.role === "base-tests")).toHaveLength(1);
+      const roundOneEvents = store.listEvents({ kind: ENGINE_EVENT.verifySubmission }).map((e) => e.payload as { runId: number; round: number; outcome: string }).filter((p) => p.runId === run.id && p.round === 1);
+      expect(roundOneEvents.map((p) => p.outcome)).toEqual(["accepted"]);
+    });
+
+    it("refuses a call after the agent changed the worktree without using a submission, and blocks the run on the change", async () => {
+      const run = queue("TASK-S10");
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      const runner = new FakeRunner(
+        implementWithCommit,
+        scripted(async (input) => {
+          await writeFile(join(input.cwd, "app.txt"), "changed by verify\n");
+          answers.push(await submitReport(input, report()));
+          await writeFile(join(input.cwd, "app.txt"), "v1\n");
+          answers.push(await submitReport(input, report()));
+        }),
+      );
+      const finished = await engine(runner, {}).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(answers.map((a) => a.accepted)).toEqual([false, false]);
+      expect(answers[0]!.message).toContain("worktree changed");
+      expect(answers[0]!.attempt).toBe("0 of 3");
+      expect(submissionEvents(run.id).map((e) => e.outcome)).toEqual(["refused-safety", "refused-safety"]);
+      expect(store.getStepOutput(stepsOf(run.id, "verify")[0]!.id)).toBeUndefined();
+      noDownstream(run.id);
+    });
+
+    it("refuses a call made while the engine stops, writes nothing and publishes nothing", async () => {
+      const run = queue("TASK-S11");
+      let late: Awaited<ReturnType<typeof submitReport>> | undefined;
+      let ready: () => void = () => {};
+      const started = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const runner = new FakeRunner(undefined, async (input) => {
+        ready();
+        await abortSession(input);
+        late = await submitReport(input, report());
+        return okResult({ exitSubtype: "factory_aborted", isError: true, error: "session aborted by factory" });
+      });
+      const eng = engine(runner);
+      eng.start();
+      await started;
+      await eng.stop();
+      expect(late).toMatchObject({ accepted: false });
+      expect(late!.message).toContain("stopping");
+      expect(submissionEvents(run.id)).toHaveLength(0);
+      expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+      expect(store.getStepOutput(stepsOf(run.id, "verify")[0]!.id)).toBeUndefined();
+    });
+
+    it("discards an accepted report when the session then hits a turn limit, and blocks on the limit", async () => {
+      const run = queue("TASK-S13");
+      const runner = new FakeRunner(undefined, async (input) => {
+        await scripted(async (i) => void (await submitReport(i, report())))(input);
+        return okResult({ exitSubtype: "error_max_turns", isError: true });
+      });
+      const finished = await engine(runner, {}).processNext();
+      expect(finished!.state).toBe(RUN_STATE.blocked);
+      expect(finished!.outcome).toContain("max turns");
+      expect(submissionEvents(run.id).map((e) => e.outcome)).toEqual(["accepted"]);
+      expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toBeUndefined();
+      noDownstream(run.id);
+    });
+
+    it("gives a resumed run three fresh submissions after the operator resumes a blocked step", async () => {
+      const run = queue("TASK-S14");
+      const first = new FakeRunner(undefined, scripted(async (input) => void (await submitReport(input, badReport()))));
+      const eng = engine(first, {});
+      expect((await eng.processNext())!.state).toBe(RUN_STATE.blocked);
+      await eng.resumeRun(run.id, "cli", {});
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      const second = new FakeRunner(undefined, scripted(async (input) => void answers.push(await submitReport(input, report()))));
+      const finished = await engine(second, {}).processNext();
+      expect(answers[0]).toMatchObject({ accepted: true, attempt: "1 of 3" });
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    });
+
+    it("keeps the count when the verify step asks the operator a question and the reply resumes it", async () => {
+      const run = queue("TASK-S15");
+      const first = new FakeRunner(
+        undefined,
+        scripted(async (input) => {
+          expect((await submitReport(input, badReport())).attempt).toBe("1 of 3");
+          await askOperator(input, "Which user?");
+        }),
+      );
+      const eng = engine(first, {});
+      const asked = await eng.processNext();
+      expect(asked!.state).toBe(RUN_STATE.awaitingHuman);
+      await eng.reply(run.id, "admin");
+      const answers: Awaited<ReturnType<typeof submitReport>>[] = [];
+      const second = new FakeRunner(undefined, scripted(async (input) => void answers.push(await submitReport(input, report()))));
+      const finished = await engine(second, {}).processNext();
+      expect(answers[0]).toMatchObject({ accepted: true, attempt: "2 of 3" });
+      expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    });
   });
 
   it("says in the task notes when factory ended the verify session after its output", async () => {
@@ -2725,7 +3111,7 @@ describe("verify step", () => {
         const runner = new FakeRunner(undefined, verifySession(failing(["src/zzz.test.ts > invented"]), { files: FILES }));
         const finished = await engine(runner, { verify: fixture.config }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
-        expect(finished!.outcome).toContain("do not appear in the transcript: src/zzz.test.ts > invented");
+        expect(finished!.outcome).toContain('"src/zzz.test.ts > invented" does not appear in the saved test log');
         expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
       });
 
@@ -2908,7 +3294,7 @@ describe("verify step", () => {
     });
 
     describe("a verify session that tampers", () => {
-      it("blocks the run when Verify overwrites factory's log, and keeps the agent's own values out of the stored report", async () => {
+      it("blocks the run when Verify overwrites factory's log, with no way to resubmit, and publishes no report", async () => {
         const fixture = await fixtureTests();
         const run = queue("TASK-V10");
         const runner = new FakeRunner(
@@ -2921,8 +3307,9 @@ describe("verify step", () => {
         const finished = await engine(runner, { verify: fixture.config }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
         expect(finished!.outcome).toContain("the factory test log test-run.log changed during the verify step");
-        const verifyOutput = store.getStepOutput(stepsOf(run.id, "verify")[0]!.id) as { testRun: { command: string; transcript: string } };
-        expect(verifyOutput.testRun).toMatchObject({ command: fixture.command, transcript: "test-run.log" });
+        expect(finished!.outcome).toContain("cannot be corrected by resubmitting");
+        expect(store.getStepOutput(stepsOf(run.id, "verify")[0]!.id)).toBeUndefined();
+        expect(submissionEvents(run.id).map((e) => [e.outcome, e.correctable])).toEqual([["rejected", false]]);
       });
 
       it("refuses a save_check log named like the factory log", async () => {
@@ -2944,14 +3331,14 @@ describe("verify step", () => {
     });
   });
 
-  it("blocks the run when the session returns no valid report, saves nothing and skips evidence", async () => {
+  it("blocks the run when the session ends without submitting, saves nothing and skips evidence", async () => {
     const run = queue("TASK-V7");
     const runner = new FakeRunner(undefined, () =>
       okResult({ output: { ok: false, kind: "schema_mismatch", message: "criteria is required" } }),
     );
     const finished = await engine(runner).processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
-    expect(finished!.outcome).toContain("the verify session did not return a valid report (criteria is required)");
+    expect(finished!.outcome).toContain("the verify session ended without an accepted report: it never called submit_report");
     expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
     expect(store.latestStepOutput(run.id, "verify", STEP_STATE.failed)).toBeUndefined();
     expect(stepsOf(run.id, "evidence")).toHaveLength(0);
@@ -2961,7 +3348,7 @@ describe("verify step", () => {
     queue("TASK-V7B");
     const finished = await engine(new FakeRunner(undefined, () => okResult())).processNext();
     expect(finished!.state).toBe(RUN_STATE.blocked);
-    expect(finished!.outcome).toContain("did not return a valid report");
+    expect(finished!.outcome).toContain("never called submit_report");
   });
 
   it("blocks before the session when the run budget is already spent", async () => {
@@ -3150,14 +3537,14 @@ describe("verify step", () => {
       expect(finished!.outcome).toContain("app.txt");
     });
 
-    it("lists the changed paths next to a structured output failure", async () => {
+    it("blocks on the changed paths, not on the missing report, when the session changed the worktree and submitted nothing", async () => {
       queue("TASK-V12E");
       const runner = new FakeRunner(implementWithCommit, async (input) => {
         await editApp()(input);
         return okResult({ output: { ok: false, kind: "invalid_json", message: "not json" } });
       });
       const finished = await engine(runner).processNext();
-      expect(finished!.outcome).toContain("did not return a valid report");
+      expect(finished!.outcome).toContain("verify changed the worktree");
       expect(finished!.outcome).toContain("app.txt");
     });
 

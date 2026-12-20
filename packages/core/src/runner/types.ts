@@ -49,6 +49,12 @@ export interface SessionRunInput<T = unknown> {
   preToolUseHooks?: HookCallbackMatcher[];
   /** When it fires the runner aborts the query and reports exitSubtype `factory_aborted`. */
   signal?: AbortSignal;
+  /**
+   * Says whether the caller has accepted a result through a tool (verify's `submit_report`). Checked on each
+   * message after the rename result; once true the runner starts the grace period that ends a session which
+   * sends no final result, and returns it as a success with no `output`.
+   */
+  isSubmissionAccepted?: () => boolean;
   /** Receives every SDK message as it streams, for live state tracking. */
   onMessage?: (message: SDKMessage) => void;
 }
@@ -64,7 +70,7 @@ export type StructuredOutput<T> = { ok: true; value: T } | ({ ok: false } & Stru
 
 export interface SessionResult<T = unknown> {
   sessionId: string | null;
-  /** SDK result subtype, or `factory_wall_clock` / `factory_max_turns` when factory aborted, `factory_aborted` when the caller's signal fired, or `factory_ended_after_output` when factory ended a session that had already returned its output. */
+  /** SDK result subtype, or `factory_wall_clock` / `factory_max_turns` when factory aborted, `factory_aborted` when the caller's signal fired, or `factory_ended_after_output` when factory ended a session that had already returned its output or whose caller had accepted a submission. */
   exitSubtype: string;
   /** Set when factory aborted the query because its own limit was crossed. */
   limitHit: FactoryLimit | null;

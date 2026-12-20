@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, TEST_RUN_LOG_FILE, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { MAX_VERIFY_SUBMISSIONS, RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, SUBMIT_REPORT_TOOL, TEST_RUN_LOG_FILE, submissionsUsedNote, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 
@@ -159,6 +159,14 @@ export const VERIFY_REPORT_INSTRUCTION = [
   "In `decisions`, list the choices visible in the diff that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for. Leave out plain bugs and unchanged behavior.",
 ].join("\n");
 
+/** Tells the verify agent to hand in its report through `submit_report`, how rejections work and what it may not change. */
+export const VERIFY_SUBMIT_INSTRUCTION = [
+  `Hand in your report by calling the factory \`${SUBMIT_REPORT_TOOL}\` tool; its arguments are the report. Factory checks it at once and answers \`accepted: true\` or \`accepted: false\` with every error found (its path, the reason and what to fix). Your final message, a fenced JSON block and structured output are never read as a report.`,
+  `You have ${MAX_VERIFY_SUBMISSIONS} submissions in all, the first included. After a rejection, change only your report, or add evidence to the evidence folder under the rules below (new files only; checks through \`${SAVE_CHECK_TOOL}\`), then submit again. Evidence you already saved stays valid.`,
+  `Factory's test log and its result (command and exit code) cannot be changed, and the command is not run again. Report what you found: a report of a failing check or a failed result is a valid report. Never change a result to get a report accepted.`,
+  `When the answer says \`accepted: true\`, end your turn. When no submission is accepted, factory blocks the run.`,
+].join("\n");
+
 /**
  * The operator's standing approval for live checks that spend money outside the verify session,
  * for example agent runs inside a scratch copy of the app. The amount applies to each verify session, fix rounds included.
@@ -204,7 +212,7 @@ export function verifyTestInstruction(testRun: VerifyTestRunInput): string {
   ];
   if (testRun.exitCode !== 0) {
     lines.push(
-      "Because the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the log. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory blocks the run when no failing test is listed or a listed name is not in the log.",
+      "Because the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the log. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory rejects the submission when no failing test is listed or a listed name is not in the log, and tells you which.",
     );
   } else {
     lines.push("The run passed, so `testRun` needs nothing from you.");
@@ -233,6 +241,8 @@ export interface VerifyPromptInput {
   verificationPlan?: string;
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
+  /** Submissions the step already used in earlier sessions; the prompt says how many remain. */
+  submissionsUsed?: number;
   /** Set for a feature merge run: the subtasks the combined diff came from. */
   featureMerge?: FeatureMergeContext;
 }
@@ -273,7 +283,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     );
   }
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
-  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "");
+  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "", VERIFY_SUBMIT_INSTRUCTION, "");
   lines.push(liveCheckSpendInstruction(input.liveCheckUsd, "verify"), "");
   if (input.testRun) lines.push(verifyTestInstruction(input.testRun), "");
   lines.push(
@@ -282,8 +292,9 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     ASK_OPERATOR_INSTRUCTION,
     NO_BACKGROUND_INSTRUCTION,
     "",
-    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testRun && input.testRun.exitCode !== 0 ? " and `testRun` (the failing tests and an excerpt)" : ""}.`,
+    `Finish by submitting the report through \`${SUBMIT_REPORT_TOOL}\`: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testRun && input.testRun.exitCode !== 0 ? " and `testRun` (the failing tests and an excerpt)" : ""}.`,
   );
   if (input.resumeNote) lines.push("", input.resumeNote);
+  if (input.submissionsUsed) lines.push("", submissionsUsedNote(input.submissionsUsed));
   return lines.join("\n");
 }

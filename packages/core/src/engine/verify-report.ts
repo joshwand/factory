@@ -28,7 +28,7 @@ const diffHunkSchema = z.object({
 });
 
 const QUALIFIED_PASS = "qualified pass" satisfies (typeof REQUIREMENT_STATUSES)[number];
-const QUALIFIER_MESSAGE = "a qualified pass must say what limits it in `qualifier`";
+export const QUALIFIER_MESSAGE = "a qualified pass must say what limits it in `qualifier`";
 /** At least one non-whitespace character. */
 const NOT_BLANK = /\S/;
 
@@ -51,9 +51,9 @@ function withStatus<F extends z.ZodRawShape>(fields: F) {
     }),
   ]);
 }
-const STEP_MESSAGE = "a walkthrough step needs exactly one of `frame` and `notObserved`";
+export const STEP_MESSAGE = "a walkthrough step needs exactly one of `frame` and `notObserved`";
 /** The two step fields of which a walkthrough step needs exactly one. */
-const STEP_ONE_OF_FIELDS: ReadonlySet<PropertyKey> = new Set(["frame", "notObserved"]);
+export const STEP_ONE_OF_FIELDS: ReadonlySet<PropertyKey> = new Set(["frame", "notObserved"]);
 /**
  * Whether every branch of a failed step union failed only on `frame` or `notObserved`, so the step rule is
  * the cause. Any other failure, such as a missing `caption`, keeps Zod's own message and nested errors.

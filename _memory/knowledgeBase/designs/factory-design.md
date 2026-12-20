@@ -625,6 +625,36 @@ implements. Runs claimed before the plan step existed continue without a plan or
   exists.
 - Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
   Factory aborts the query when a limit is crossed and moves the run to `blocked`.
+- Verify's report comes only from the `submit_report` tool (TASK-127). Verify's session sets no
+  `outputFormat`, so the SDK's early output, the final `structured_output` and a fenced json block
+  in the result text have no path to a report; plan, review, implement, fix and base-tests keep the
+  structured-output contract. The tool is on the always-loaded `factory` MCP server beside
+  `ask_operator` and `save_check`, and advertises the report's top-level fields with their JSON Schema
+  but accepts any value for each: the SDK checks arguments before a handler runs and answers a bad
+  call with an error that has no field paths and is not counted, so factory does the checking itself
+  (`engine/verify-submission.ts`, the same function the engine runs again before it publishes). A
+  rejected call answers `accepted: false` with every error (path, reason, what to fix in the
+  report; never advice to change a verdict, status or exit code), and the session corrects and
+  resubmits in the same session, round and evidence folder. Three submissions in all per verify
+  step; the count is stored as `run.verifySubmission` events (outcome, attempt, a few short reasons,
+  never the report), so an interruption, restart or question cannot reset it, and an operator
+  resume starts a fresh count like the step attempt limit. Only an acceptance writes the report (on
+  the step row, in one transaction with its event, after checking that none was accepted yet);
+  calls run one at a time, and a call after acceptance or after the limit is refused without a
+  write. A worktree change, an abort or a stopping engine refuses a call without using a
+  submission, and the run blocks as before. A third rejection, a rejection that no resubmission
+  can fix (the test log is missing, empty, changed or not a transcript) or a session that ends
+  without an accepted report blocks the run with the attempt count and the last paths and
+  guidance. A truthful report of a failing check, failing tests or `driveGuidance.found: false` is
+  accepted; the engine then blocks or starts a fix round as before. After an acceptance the runner
+  ends a session that sends no final result after the same grace period, as a success with no
+  output (`SessionRunInput.isSubmissionAccepted`). A restart after an acceptance publishes the
+  stored report without a new session or a test rerun. Missing observations, dropped frames and
+  downgraded evidence stay in `evidence.ts` and never cause a rejection. Rejected alternatives:
+  keeping `StructuredOutput` and adding a second tool (two ways to produce a report, and the SDK's
+  early output could still bypass acceptance); counting in memory (a restart would reset the count
+  or publish twice); a fresh session per attempt (it loses the context and evidence that make the
+  correction cheap); rejecting unlisted failure names without a count (the agent could loop).
 - A session that has returned its structured output but sends no final result (the CLI
   waits for background shell tasks) is ended after a grace period (30 s): factory kills the
   session's process tree, keeps the output and records exit subtype
@@ -925,10 +955,10 @@ its test rerun), and the check output the implementer saved. The only structured
 acceptance criterion and DoD item, each linked to its artifacts, which the review
 page arranges evidence by and which factory uses to check them in the task on
 Approve. Git sha and cost come from the run and its steps (decision 2026-11-28).
-The verify session hands its report back as its structured output: the write-up,
-one result for each acceptance criterion and DoD item (numbered the way the task
-numbers them, with the artifacts that show it and a note), and any named checks it
-ran besides. Factory stores that report on the verify step. In the evidence folder
+The verify session hands its report in through the `submit_report` tool (TASK-127,
+below): the write-up, one result for each acceptance criterion and DoD item (numbered
+the way the task numbers them, with the artifacts that show it and a note), and any
+named checks it ran besides. Factory stores the accepted report on the verify step. In the evidence folder
 factory keeps two names for itself: `evidence.md` and the `factory/` folder (the
 git log, diffstat, uncommitted changes and setup logs it captures). The agent may
 save anything else there and cite it, but may not cite factory's own files. Once the

@@ -68,12 +68,23 @@ const planResult: SessionResult = {
   },
 };
 
+/** Hands the verify result's report in through the submit_report tool of the factory MCP server, as a verify agent does. */
+async function submitVerifyReport(input: SessionRunInput): Promise<void> {
+  const server = input.mcpServers?.factory as unknown as {
+    instance: { _registeredTools: Record<string, { handler: (args: unknown, extra: unknown) => Promise<unknown> }> };
+  };
+  await server.instance._registeredTools.submit_report!.handler((verifyResult.output as { value: unknown }).value, {});
+}
+
 class FakeRunner implements SessionRunner {
   /** Inputs of implement sessions; verify and review sessions answer with canned results and are not recorded. */
   inputs: SessionRunInput[] = [];
   constructor(private readonly behavior: (input: SessionRunInput) => Promise<SessionResult> = async () => okResult) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "verify") {
+      await submitVerifyReport(input as SessionRunInput);
+      return verifyResult as SessionResult<T>;
+    }
     if (input.step === "review") return reviewResult as SessionResult<T>;
     if (input.step === "plan") return planResult as SessionResult<T>;
     this.inputs.push(input as SessionRunInput);
@@ -175,6 +186,9 @@ afterEach(async () => {
   await removeDir(home);
   await removeDir(projectDir);
 });
+
+const LOCK_RETRIES = 10;
+const LOCK_RETRY_DELAY_MS = 300;
 
 describe("factoryd run engine", () => {
   it("processes a run queued by the watcher to awaiting-human", async () => {
@@ -289,7 +303,16 @@ describe("factoryd run engine", () => {
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
       const runId = daemon.store.listRuns({})[0]!.id;
       const env = { ...process.env, BACKLOG_CWD: projectDir, ASDF_NODEJS_VERSION: NODE_VERSION };
-      await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", "In Progress"], { cwd: projectDir, env });
+      // The engine writes to the same task file while it parks the run, so the CLI can report a lock collision; retry as the adapter does.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", "In Progress"], { cwd: projectDir, env });
+          break;
+        } catch (err) {
+          if (attempt >= LOCK_RETRIES || !String(err).includes("is being modified by another process")) throw err;
+          await new Promise((r) => setTimeout(r, LOCK_RETRY_DELAY_MS));
+        }
+      }
       await waitFor(() => daemon.store.getRun(runId)!.state === "awaiting-human");
       expect(daemon.store.listDecisions(runId)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by backlog" }]);
       expect(daemon.store.listSteps(runId).map((s) => s.role)).toEqual(
@@ -317,7 +340,10 @@ class ScriptedRunner implements SessionRunner {
     return result as SessionResult<T>;
   }
   private async session<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "verify") {
+      await submitVerifyReport(input as SessionRunInput);
+      return verifyResult as SessionResult<T>;
+    }
     if (input.step === "review") return reviewResult as SessionResult<T>;
     if (input.step === "plan") {
       this.planInputs.push(input as SessionRunInput);
