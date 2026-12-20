@@ -886,25 +886,25 @@ export class RunEngine {
   }
 
   /**
-   * The statements the review's own judgement rests on: the problems and verdicts of the review step, and
-   * every verdict on them except the operator's "approved while open". Problems that factory and verify write
-   * themselves are left out: they are reconciled by the evidence step after the review, so one from an earlier
+   * The statements the review's own judgement rests on: every statement except the problems that factory and
+   * verify write themselves, which are left out: they are reconciled by the evidence step after the review, so one from an earlier
    * round may be stale when the review ends and must not start a round or word the notes.
    */
   private reviewStatements(runId: number): Statement[] {
-    const rows = this.options.store.listStatements(runId);
     const ownRoles: readonly string[] = [STATEMENT_AUTHOR.factory, STATEMENT_AUTHOR.verify];
-    return rows.filter((s) => !(s.kind === STATEMENT_KIND.problem && ownRoles.includes(statementRole(s.author))) && s.status !== THREAD_STATUS.approvedWhileOpen);
+    return this.options.store.listStatements(runId).filter((s) => !(s.kind === STATEMENT_KIND.problem && ownRoles.includes(statementRole(s.author))));
   }
 
   /**
    * Whether the review blocks merging: an open red problem the review raised exists, whoever it is
-   * addressed to. The operator's approval does not close it for this purpose, so the merge message still
-   * says the review blocked. A review stored before `next` existed carries its own `blocking` flag, which is used instead.
+   * addressed to. The operator's approval closes a thread, so a run sent back after a refused merge does not
+   * count it; the merge message passes `ignoreApproval` so that it still says the review blocked. A review
+   * stored before `next` existed carries its own `blocking` flag, which is used instead.
    */
-  private reviewBlocks(runId: number, round: number, report: StoredReviewReport): boolean {
+  private reviewBlocks(runId: number, round: number, report: StoredReviewReport, options: { ignoreApproval?: boolean } = {}): boolean {
     if (report.blocking !== undefined) return report.blocking;
-    return openRedProblems(this.reviewStatements(runId), round).length > 0;
+    const rows = this.reviewStatements(runId).filter((s) => !options.ignoreApproval || s.status !== THREAD_STATUS.approvedWhileOpen);
+    return openRedProblems(rows, round).length > 0;
   }
 
   /**
@@ -2411,7 +2411,7 @@ export class RunEngine {
         try {
           round = this.startRound(runId, STEP_ROLE.fix, {
             source: FIX_SOURCE.human,
-            statementIds: openFixProblems(store.listStatements(runId), run.round).map((p) => p.ref),
+            statementIds: openFixProblems(this.reviewStatements(runId), run.round).map((p) => p.ref),
             comment: text,
           });
           store.addStatements(runId, null, round, [
@@ -2993,7 +2993,7 @@ export class RunEngine {
   /** The review of the run's final round, when it has one. */
   private finalReview(run: Run): { blocking: boolean; summary: string } | undefined {
     const review = this.roundReview(run.id, run.round);
-    return review && { blocking: this.reviewBlocks(run.id, run.round, review), summary: review.summary };
+    return review && { blocking: this.reviewBlocks(run.id, run.round, review, { ignoreApproval: true }), summary: review.summary };
   }
 
   /**

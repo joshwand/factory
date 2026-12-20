@@ -4326,6 +4326,25 @@ describe("fix loop", () => {
       expect((eng as unknown as { finalReview(r: unknown): { blocking: boolean } | undefined }).finalReview(store.getRun(run.id)!)).toMatchObject({ blocking: true });
     });
 
+    it("counts a problem the operator approved while open as closed when the run is sent back after a refused merge", async () => {
+      const run = queue("TASK-R12");
+      const nothingNew = { review: "## Review\nNothing new.", summary: "Nothing new." };
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), nothingNew), fixSession("sess-fix"));
+      const eng = engine(runner, { review: { maxFixRounds: 0 } });
+      await eng.processNext();
+      const ref = refOf(run.id, "Finding A blocks the change");
+      // What Approve writes on every open thread; the merge then refuses and the run returns to awaiting-human.
+      store.addStatements(run.id, null, 1, [{ kind: "verdict", title: "Approved with this still open", body: "", replyTo: [ref], status: "approved while open", author: "operator" }]);
+      await eng.sendBack(run.id, "Rename it.", "web");
+      expect(roundStarts(run.id).map((r) => r.fix)).toEqual([{ source: "human", statements: [], comment: "Rename it." }]);
+      await engine(runner, { review: { maxFixRounds: 2 } }).processNext();
+
+      expect(roundStarts(run.id).map((r) => r.round)).toEqual([2]);
+      expect(backlog.notes.filter((n) => n.text.startsWith("Review of run")).at(-1)!.text).toContain("nothing blocks merging");
+      // The merge message still says the review blocked, whatever the approval closed.
+      expect((eng as unknown as { finalReview(r: unknown): { blocking: boolean } | undefined }).finalReview(store.getRun(run.id)!)).toMatchObject({ blocking: true });
+    });
+
     it("sends a run back with a comment alone when nothing is addressed to fix", async () => {
       const run = queue("TASK-R8");
       const eng = engine(new FakeRunner(implementSession, undefined, reviews(clean)), { review: { maxFixRounds: 0 } });
