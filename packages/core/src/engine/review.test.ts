@@ -2,7 +2,8 @@ import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import type { TaskDetail } from "../backlog/schemas.js";
 import { REVIEW_TOOLS, VERIFICATION_PLAN_FILE, VERIFY_DIFF_MAX_CHARS } from "./constants.js";
-import { buildReviewPrompt, formatReviewNotes, formatVerifyResults, PROBLEM_GROUPS, reviewReportSchema } from "./review.js";
+import { buildReviewPrompt, formatReviewNotes, formatVerifyResults, PROBLEM_GROUPS, reviewReportSchema, storedReviewReportSchema } from "./review.js";
+import { REVIEW_NEXT_VALUES } from "./constants.js";
 import type { Statement } from "../store/store.js";
 import type { VerifyReport } from "./verify-report.js";
 
@@ -56,7 +57,15 @@ describe("buildReviewPrompt", () => {
     expect(prompt).toContain("definition of done");
     expect(prompt).toContain("did not ask for");
     expect(prompt).toContain("verification plan missed");
-    expect(prompt).toContain("`blocking`");
+    expect(prompt).not.toContain("`blocking`");
+  });
+
+  it("explains each value of next, with a criterion only the operator can close as the example for operator", () => {
+    for (const value of REVIEW_NEXT_VALUES) expect(prompt).toContain(`\`${value}\``);
+    expect(prompt).toContain("the operator must confirm the wording in the task");
+    expect(prompt).toContain("the operator's own machine");
+    expect(prompt).toContain("\"fix this, or confirm it is intended\" is addressed to fix");
+    expect(prompt).toContain("only for a red problem addressed to fix");
   });
 
   it("asks for problems and decisions in the page's shape and for disagreements with verify, and no per-criterion verdict", () => {
@@ -97,6 +106,7 @@ const problem = {
   title: "The review prompt still asks for a verdict per criterion",
   severity: "yellow",
   group: "incomplete",
+  next: "fix",
   requirements: ["AC2: prompt"],
   expected: "No per-criterion verdict",
   actual: "The prompt asks for one",
@@ -106,7 +116,7 @@ const problem = {
 const decision = { text: "Kept the markdown review field", severity: "green", requirement: "not asked for", context: "Other code reads it" };
 
 describe("reviewReportSchema problems and decisions", () => {
-  const base = { review: "r", blocking: false, summary: "s" };
+  const base = { review: "r", summary: "s" };
 
   it("accepts problems and decisions in the page's shape", () => {
     const parsed = reviewReportSchema.parse({ ...base, problems: [problem, { ...problem, requirements: [], expected: "" }], decisions: [decision] });
@@ -119,6 +129,26 @@ describe("reviewReportSchema problems and decisions", () => {
     const parsed = reviewReportSchema.parse(base);
     expect(parsed.problems).toEqual([]);
     expect(parsed.decisions).toEqual([]);
+  });
+
+  it("needs next on each problem and accepts the five values only", () => {
+    for (const next of REVIEW_NEXT_VALUES) expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, next }] }).success).toBe(true);
+    expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, next: "someone" }] }).success).toBe(false);
+    expect(reviewReportSchema.safeParse({ ...base, problems: [{ ...problem, next: undefined }] }).success).toBe(false);
+  });
+
+  it("has no blocking flag, and describes every next value for the agent", () => {
+    expect(Object.keys(reviewReportSchema.shape)).not.toContain("blocking");
+    const shape = JSON.stringify(z.toJSONSchema(reviewReportSchema, { target: "draft-7" }));
+    for (const value of REVIEW_NEXT_VALUES) expect(shape).toContain(value);
+  });
+
+  it("reads a review stored before next existed, with its blocking flag", () => {
+    const { next: _next, ...old } = problem;
+    const parsed = storedReviewReportSchema.parse({ ...base, blocking: true, problems: [old] });
+    expect(parsed.blocking).toBe(true);
+    expect(parsed.problems[0]?.next).toBeUndefined();
+    expect(storedReviewReportSchema.safeParse({ ...base, problems: [{ ...old, next: "operator" }] }).success).toBe(true);
   });
 
   it("rejects a bad severity or group, and a problem with no title or proposed fix", () => {
@@ -139,18 +169,17 @@ describe("reviewReportSchema as JSON schema", () => {
 });
 
 describe("reviewReportSchema", () => {
-  it("needs a markdown review, a boolean flag and a summary", () => {
-    expect(reviewReportSchema.safeParse({ review: "r", blocking: false, summary: "s" }).success).toBe(true);
-    expect(reviewReportSchema.safeParse({ review: "r", blocking: "no", summary: "s" }).success).toBe(false);
-    expect(reviewReportSchema.safeParse({ review: "", blocking: true, summary: "s" }).success).toBe(false);
-    expect(reviewReportSchema.safeParse({ review: "r", blocking: true }).success).toBe(false);
+  it("needs a markdown review and a summary", () => {
+    expect(reviewReportSchema.safeParse({ review: "r", summary: "s" }).success).toBe(true);
+    expect(reviewReportSchema.safeParse({ review: "", summary: "s" }).success).toBe(false);
+    expect(reviewReportSchema.safeParse({ review: "r" }).success).toBe(false);
   });
 });
 
 describe("formatReviewNotes", () => {
-  it("leads with the flag and the model, then the summary", () => {
-    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], threadVerdicts: [], review: "r", blocking: true, summary: " Bad. " })).toBe("Review of run 5 by opus: blocks merging\nBad.");
-    expect(formatReviewNotes(5, "opus", { problems: [], decisions: [], threadVerdicts: [], review: "r", blocking: false, summary: "Fine." })).toBe(
+  it("leads with whether it blocks merging and the model, then the summary", () => {
+    expect(formatReviewNotes(5, "opus", { summary: " Bad. " }, true)).toBe("Review of run 5 by opus: blocks merging\nBad.");
+    expect(formatReviewNotes(5, "opus", { summary: "Fine." }, false)).toBe(
       "Review of run 5 by opus: nothing blocks merging\nFine.",
     );
   });
@@ -175,7 +204,7 @@ describe("review prompt with open threads", () => {
   });
 
   it("parses a report with thread verdicts and one without", () => {
-    const report = { review: "r", blocking: false, summary: "s" };
+    const report = { review: "r", summary: "s" };
     expect(reviewReportSchema.parse(report).threadVerdicts).toEqual([]);
     expect(reviewReportSchema.safeParse({ ...report, threadVerdicts: [{ id: "s7", status: "confirmed", note: "fixed" }] }).success).toBe(true);
     expect(reviewReportSchema.safeParse({ ...report, threadVerdicts: [{ id: "s7", status: "approved while open", note: "" }] }).success).toBe(false);
@@ -216,6 +245,5 @@ describe("replacing and withdrawing in the review's report and prompt", () => {
     expect(prompt).toContain("only problems and choices you wrote yourself");
     expect(prompt).toContain("`withdrawn`");
     expect(prompt).toContain("Use an id only from the list above");
-    expect(prompt).toContain("`blocking` stays true while a listed problem is not addressed");
   });
 });

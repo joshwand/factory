@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Statement } from "../store/store.js";
 import { THREAD_BODY_MAX_CHARS } from "./constants.js";
-import { openThreads, operatorStatements, problemIdentity, threadsBlock, threadsPromptSection } from "./threads.js";
+import { latestFixReplies, openFixProblems, openRedProblems, openThreads, operatorStatements, problemIdentity, threadsBlock, threadsPromptSection } from "./threads.js";
 
 let counter = 0;
 const row = (over: Partial<Statement> & Pick<Statement, "kind" | "author">): Statement => {
@@ -158,5 +158,57 @@ describe("openThreads with replacements and withdrawals", () => {
     const p = problem({ about: [{ type: "statement", ref: should1.ref }] });
     const [open] = openThreads([should1, should2, should3, p], { raisedBefore: 4, throughRound: 4 });
     expect(open!.about).toEqual([{ type: "statement", ref: should3.ref }]);
+  });
+});
+
+describe("open problems for fix rounds", () => {
+  it("picks the open red problems of any author, and the open problems addressed to fix at any severity", () => {
+    const redFix = problem();
+    const redOperator = problem({ next: "operator" });
+    const yellowFix = problem({ severity: "yellow" });
+    const factoryRed = problem({ author: "factory", severity: "red", next: "fix" });
+    const redChoice = choice({ severity: "red" });
+    const rows = [redFix, redOperator, yellowFix, factoryRed, redChoice];
+    expect(openRedProblems(rows, 1).map((s) => s.ref)).toEqual([redFix.ref, redOperator.ref, factoryRed.ref]);
+    expect(openFixProblems(rows, 1).map((s) => s.ref)).toEqual([redFix.ref, yellowFix.ref, factoryRed.ref]);
+  });
+
+  it("drops a problem a confirmed verdict closed, but not one the fix agent only claims to have addressed or declined", () => {
+    const closed = problem();
+    const claimed = problem();
+    const declined = problem();
+    const rows = [closed, claimed, declined, verdict(closed.ref, "confirmed", 2), verdict(claimed.ref, "addressed", 2, "fix:m"), verdict(declined.ref, "declined", 2, "fix:m")];
+    expect(openRedProblems(rows, 2).map((s) => s.ref)).toEqual([claimed.ref, declined.ref]);
+    expect(openFixProblems(rows, 2).map((s) => s.ref)).toEqual([claimed.ref, declined.ref]);
+  });
+
+  it("reopens a claimed problem when a later review says not addressed, and counts only verdicts up to the round", () => {
+    const p = problem();
+    const rows = [p, verdict(p.ref, "addressed", 2, "fix:m"), verdict(p.ref, "confirmed", 3)];
+    expect(openRedProblems(rows, 2).map((s) => s.ref)).toEqual([p.ref]);
+    expect(openRedProblems(rows, 3)).toEqual([]);
+  });
+});
+
+describe("fix agent replies in a prompt", () => {
+  it("keeps the latest reply per statement and shows a decline with its reason under the thread", () => {
+    const p = problem();
+    const first = row({ kind: "verdict", author: "fix:m", replyTo: [p.ref], status: "addressed", body: "tried", round: 2 });
+    const last = row({ kind: "verdict", author: "fix:m", replyTo: [p.ref], status: "declined", body: "It is intended", round: 3 });
+    const review = verdict(p.ref, "not addressed", 3);
+    const replies = latestFixReplies([p, first, review, last]);
+    expect(replies.get(p.ref)).toBe(last);
+    const text = threadsPromptSection({ threads: [p], operator: [], fixReplies: replies });
+    expect(text).toContain("  fix agent: declined, It is intended");
+    expect(threadsPromptSection({ threads: [p], operator: [] })).not.toContain("fix agent");
+  });
+
+  it("leaves out the threads a prompt lists elsewhere", () => {
+    const a = problem();
+    const b = problem({ next: "operator" });
+    const text = threadsPromptSection({ threads: [a, b], operator: [] }, { splitFix: true, excludeRefs: [a.ref] });
+    expect(text).not.toContain(`\`${a.ref}\``);
+    expect(text).toContain(`## Also open\n- \`${b.ref}\``);
+    expect(text).not.toContain("## Open problems to fix");
   });
 });

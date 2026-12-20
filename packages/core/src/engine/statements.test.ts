@@ -3,7 +3,7 @@ import type { NewStatement, Statement } from "../store/store.js";
 import { FACTORY_SHOULD, NOT_REPORTED_STEP_TEXT } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
 import { run37BaseComparison, run37Report, run37Results, run37Review, run37Walkthrough } from "./__fixtures__/run-37/run-37.js";
-import { checkStatementRows, checkWithdrawals, factoryRows, nextFor, planStepShouldRows, planStepShoulds, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, stepVerdictsInPlanOrder, verifyRows, walkthroughFromStepVerdicts } from "./statements.js";
+import { checkStatementRows, checkWithdrawals, factoryFixNoteRow, factoryRows, fixVerdictRows, nextFor, planStepShouldRows, planStepShoulds, reconcileOwnProblems, reviewProblemNext, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, stepVerdictsInPlanOrder, verifyRows, walkthroughFromStepVerdicts } from "./statements.js";
 import { replacementIndex } from "./replacements.js";
 import type { ReviewReport } from "./review.js";
 import type { VerifyReport } from "./verify-report.js";
@@ -396,6 +396,54 @@ describe("reviewVerdictRows with withdrawals, reviewRows with replaces and shoul
     expect(lookup.item("ac", 1)).toBe("s2");
     expect(lookup.item("ac", 2)).toBeUndefined();
     expect(shouldRefsOf(all).item("ac", 1)).toBe("s2");
+  });
+});
+
+describe("review problem next", () => {
+  const base = { group: "wrong or missing" };
+  it("stores the reviewer's next, nobody as none, and later whenever checkAfterMerge is set", () => {
+    expect(reviewProblemNext({ ...base, next: "operator" })).toBe("operator");
+    expect(reviewProblemNext({ ...base, next: "verify" })).toBe("verify");
+    expect(reviewProblemNext({ ...base, next: "nobody" })).toBeNull();
+    expect(reviewProblemNext({ ...base, next: "fix", checkAfterMerge: "after release" })).toBe("later");
+  });
+
+  it("falls back to the group for a review stored before next existed", () => {
+    expect(reviewProblemNext(base)).toBe("fix");
+    expect(reviewProblemNext({ group: "unobserved or weakly checked" })).toBe("verify");
+    expect(reviewProblemNext({ ...base, checkAfterMerge: "after release" })).toBe("later");
+  });
+
+  it("writes the reviewer's next on the row, and a problem for after merge as yellow", () => {
+    const problem = { title: "t", severity: "red" as const, group: "wrong or missing" as const, next: "operator" as const, requirements: [], expected: "", actual: "a", comments: "", proposedFix: "f" };
+    const rows = reviewRows({ problems: [problem, { ...problem, next: "fix", checkAfterMerge: "after release" }], decisions: [] }, refs, "review:m");
+    expect(rows.map((r) => [r.next, r.severity])).toEqual([["operator", "red"], ["later", "yellow"]]);
+  });
+});
+
+describe("fixVerdictRows and factoryFixNoteRow", () => {
+  const given = new Set(["s4", "s5"]);
+  it("keeps verdicts on listed ids, drops unlisted ids and declines with no reason", () => {
+    const { rows, unlisted, noReason } = fixVerdictRows(
+      [
+        { id: "s4", status: "addressed", note: " done " },
+        { id: "s5", status: "declined", note: "  " },
+        { id: "s9", status: "addressed", note: "x" },
+        { id: "s5", status: "declined", note: "intended" },
+      ],
+      given,
+      "fix:m",
+    );
+    expect(rows).toMatchObject([
+      { kind: "verdict", title: "Reply to s4: addressed", body: "done", replyTo: ["s4"], status: "addressed", author: "fix:m" },
+      { replyTo: ["s5"], status: "declined", body: "intended" },
+    ]);
+    expect(unlisted).toEqual(["s9"]);
+    expect(noReason).toEqual(["s5"]);
+  });
+
+  it("writes a factory note addressed to fix for a round factory starts", () => {
+    expect(factoryFixNoteRow("verify", "Test command: x")).toMatchObject({ kind: "note", author: "factory", next: "fix", body: "Test command: x", data: { source: "verify" } });
   });
 });
 

@@ -348,7 +348,7 @@ class ScriptedRunner implements SessionRunner {
       return {
         ...okResult,
         sessionId: "sess-fix",
-        output: { ok: true, value: { changed: "fixed", verified: "checked", left: "", evidence: "none" } },
+        output: { ok: true, value: { changed: "fixed", verified: "checked", left: "", evidence: "none", verdicts: [] } },
       } as SessionResult<T>;
     }
     this.inputs.push(input as SessionRunInput);

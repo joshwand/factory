@@ -3,20 +3,30 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { FIX_SOURCE, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, RESUMABLE_RUN_STATES, ASKABLE_STEP_ROLES, RUN_STATE, RUN_STATE_FOR_ROLE, STEP_ROLE } from "./constants.js";
-import { buildFixPrompt, fixNotesHeading, readLogTail, verifyFailureFixText, fixSummarySchema, formatFixNotes, formatMissingFixNotes } from "./fix.js";
+import { buildFixPrompt, fixInputParts, fixNotesHeading, readLogTail, verifyFailureFixText, fixSummarySchema, formatFixNotes, formatMissingFixNotes } from "./fix.js";
 import { LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION } from "./prompt.js";
 import type { ThreadsContext } from "./threads.js";
+import type { Statement } from "../store/store.js";
+import { THREAD_BODY_MAX_CHARS } from "./constants.js";
 import { conflictFixText } from "./sync.js";
 import { formatEvidenceNotes, reviewStandingLine } from "./evidence.js";
 
 const input = { taskId: "TASK-9", title: "Do it", round: 2, evidenceDir: "/evidence/round-2" };
 
+const statement = (over: Partial<Statement>): Statement =>
+  ({ id: 1, runId: 1, ref: "s7", kind: "problem", title: "AC 3 is not met", body: "Expected: x", about: [], replyTo: [], replaces: [], next: "fix", status: null, severity: "red", proof: [], data: null, author: "review:m", stepId: 1, ordinal: 1, round: 1, at: 0, ...over }) as Statement;
+
 describe("buildFixPrompt", () => {
-  it("gives a review as the text to address, with the commit, notes and evidence instructions", () => {
-    const prompt = buildFixPrompt({ ...input, fix: { source: "review", text: "## Review\nBlocking: AC 2 unmet." } });
+  it("gives a review's statements in full to address, with the commit, notes and evidence instructions", () => {
+    const body = `Expected: x. ${"long ".repeat(THREAD_BODY_MAX_CHARS)}END-OF-BODY`;
+    const prompt = buildFixPrompt({ ...input, fix: { source: "review", statements: ["s7"] }, listed: [statement({ body })] });
     expect(prompt).toContain("Fix round 2 of TASK-9: Do it");
-    expect(prompt).toContain("## Review to address\n## Review\nBlocking: AC 2 unmet.");
-    expect(prompt).toContain("Address each blocking finding");
+    expect(prompt).toContain("## Review to address\n### Statements to address\n#### `s7` (problem, round 1, red, next: fix) AC 3 is not met\nExpected: x.");
+    expect(prompt).toContain("END-OF-BODY");
+    expect(prompt).not.toContain("[cut:");
+    expect(prompt).toContain("Address each statement below");
+    expect(prompt).toContain("one entry in `verdicts` for each statement listed under \"Statements to address\"");
+    expect(prompt).toContain("`verdicts`");
     expect(prompt).toContain("Commit your work on the current branch");
     expect(prompt).toContain("/evidence/round-2");
     expect(prompt).toContain("`changed`");
@@ -27,11 +37,40 @@ describe("buildFixPrompt", () => {
     expect(prompt).not.toContain("human reviewer");
   });
 
-  it("takes a human comment through the same input", () => {
-    const prompt = buildFixPrompt({ ...input, fix: { source: "human", text: "  Rename the helper.  " } });
-    expect(prompt).toContain("## Comment from the human reviewer\nRename the helper.");
+  it("takes a human comment together with the statements", () => {
+    const prompt = buildFixPrompt({ ...input, fix: { source: "human", statements: ["s7"], comment: "  Rename the helper.  " }, listed: [statement({})] });
+    expect(prompt).toContain("## Comment from the human reviewer\nRename the helper.\n\n### Statements to address\n#### `s7`");
     expect(prompt).toContain("Address each point");
     expect(prompt).not.toContain("adversarial reviewer");
+  });
+
+  it("gives a comment alone with no statements section or verdict request", () => {
+    const prompt = buildFixPrompt({ ...input, fix: { source: "human", statements: [], comment: "Rename the helper." } });
+    expect(prompt).toContain("## Comment from the human reviewer\nRename the helper.");
+    expect(prompt).not.toContain("Statements to address");
+    expect(prompt).not.toContain("one entry in `verdicts`");
+  });
+
+  it("prints an input stored before statements existed as it was", () => {
+    const prompt = buildFixPrompt({ ...input, fix: { source: "review", text: "## Review\nBlocking: AC 2 unmet." } });
+    expect(prompt).toContain("## Review to address\n## Review\nBlocking: AC 2 unmet.");
+    expect(fixInputParts({ source: "review", text: " x " })).toEqual({ statements: [], comment: "x" });
+    expect(fixInputParts({ source: "review", statements: ["s1"] })).toEqual({ statements: ["s1"], comment: "" });
+  });
+
+  it("leaves a listed statement out of the open threads and shows the fix agent's earlier reply", () => {
+    const other = statement({ ref: "s8", title: "Other open problem", next: "operator" });
+    const declined = statement({ ref: "s9", kind: "verdict", author: "fix:m", status: "declined", body: "It is intended", replyTo: ["s8"], round: 2, severity: null, next: null });
+    const prompt = buildFixPrompt({
+      ...input,
+      fix: { source: "review", statements: ["s7"] },
+      listed: [statement({})],
+      threads: { threads: [statement({}), other], operator: [], fixReplies: new Map([["s8", declined]]) },
+    });
+    const open = prompt.slice(prompt.indexOf("## Also open"));
+    expect(open).toContain("`s8`");
+    expect(open).toContain("fix agent: declined, It is intended");
+    expect(prompt).not.toContain("## Open problems to fix");
   });
 
   it("lists the conflicted files and tells the agent to resolve them and commit the merge", () => {
@@ -41,7 +80,7 @@ describe("buildFixPrompt", () => {
     expect(prompt).toContain("`git commit --no-edit`");
     expect(prompt).toContain("`main`");
     expect(prompt).not.toContain("adversarial reviewer");
-    expect(formatFixNotes(2, "conflict", "s", { changed: "a", verified: "b", left: "", evidence: "" }).split("\n")[0]).toBe(
+    expect(formatFixNotes(2, "conflict", "s", { changed: "a", verified: "b", left: "", evidence: "", verdicts: [] }).split("\n")[0]).toBe(
       "Fix round 2 (merge conflict), session s:",
     );
   });
@@ -53,9 +92,9 @@ describe("buildFixPrompt", () => {
 
 describe("fix notes", () => {
   it("lists the round, its source and the summary fields", () => {
-    const notes = formatFixNotes(2, "review", "sess-9", { changed: "a", verified: "b", left: "", evidence: "" });
+    const notes = formatFixNotes(2, "review", "sess-9", { changed: "a", verified: "b", left: "", evidence: "", verdicts: [] });
     expect(notes).toBe(["Fix round 2 (review), session sess-9:", "Changed: a", "Verified: b", "Left: ", "Evidence: (none saved)"].join("\n"));
-    expect(formatFixNotes(3, "human", "s", { changed: "a", verified: "b", left: "c", evidence: "e" }).split("\n")[0]).toBe("Fix round 3 (human comment), session s:");
+    expect(formatFixNotes(3, "human", "s", { changed: "a", verified: "b", left: "c", evidence: "e", verdicts: [] }).split("\n")[0]).toBe("Fix round 3 (human comment), session s:");
   });
 
   it("says the summary was missing", () => {
@@ -64,8 +103,17 @@ describe("fix notes", () => {
     );
   });
 
-  it("has no verification plan in the summary schema", () => {
-    expect(Object.keys(fixSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence"]);
+  it("has no verification plan in the summary schema, and a verdicts list that stored summaries lack", () => {
+    expect(Object.keys(fixSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence", "verdicts"]);
+    expect(fixSummarySchema.parse({ changed: "a", verified: "b", left: "", evidence: "" }).verdicts).toEqual([]);
+  });
+
+  it("accepts addressed and declined verdicts only, and lists them in the notes", () => {
+    const base = { changed: "a", verified: "b", left: "", evidence: "" };
+    expect(fixSummarySchema.safeParse({ ...base, verdicts: [{ id: "s7", status: "addressed", note: "done" }] }).success).toBe(true);
+    expect(fixSummarySchema.safeParse({ ...base, verdicts: [{ id: "s7", status: "confirmed", note: "" }] }).success).toBe(false);
+    const notes = formatFixNotes(2, "review", "s", fixSummarySchema.parse({ ...base, verdicts: [{ id: "s7", status: "declined", note: "intended" }] }));
+    expect(notes).toContain("Verdicts:\n- s7: declined, intended");
   });
 });
 

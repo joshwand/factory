@@ -83,11 +83,10 @@ const reviewProblem = (
   actual: string,
   comments: string,
   proposedFix: string,
-): ReviewReport["problems"][number] => ({ severity, group, title, requirements, expected, actual, comments, proposedFix });
+): ReviewReport["problems"][number] => ({ severity, group, next: group === "unobserved or weakly checked" ? "verify" : "fix", title, requirements, expected, actual, comments, proposedFix });
 
 export const run37Review: ReviewReport = {
   threadVerdicts: [],
-  blocking: true,
   summary: "Memory was not updated and one log case is missed.",
   review: "Run 37 review (hand-built from the mockup).",
   problems: [

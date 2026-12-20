@@ -72,7 +72,7 @@ function emptyVerifyResult(): SessionResult {
 function cleanReviewResult(): SessionResult {
   return okResult({
     sessionId: "sess-review",
-    output: { ok: true, value: { review: "## Review\nLooks fine.", blocking: false, summary: "Nothing blocks merging." } },
+    output: { ok: true, value: { review: "## Review\nLooks fine.", summary: "Nothing blocks merging." } },
   });
 }
 
@@ -80,7 +80,7 @@ function cleanReviewResult(): SessionResult {
 function cleanFixResult(): SessionResult {
   return okResult({
     sessionId: "sess-fix",
-    output: { ok: true, value: { changed: "fixed it", verified: "reran checks", left: "", evidence: "fix.log: the rerun" } },
+    output: { ok: true, value: { changed: "fixed it", verified: "reran checks", left: "", evidence: "fix.log: the rerun", verdicts: [] } },
   });
 }
 
@@ -829,7 +829,7 @@ describe("RunEngine", () => {
 
     it("drops verificationPlan from the implement and fix summary schemas", () => {
       expect(Object.keys(implementSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence"]);
-      expect(Object.keys(fixSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence"]);
+      expect(Object.keys(fixSummarySchema.shape)).toEqual(["changed", "verified", "left", "evidence", "verdicts"]);
     });
 
     it("appends the structured summary to the notes, prefixed with the session id", async () => {
@@ -3415,17 +3415,40 @@ describe("rounds", () => {
 });
 
 describe("fix loop", () => {
-  const blocking = (label: string) => ({ review: `## Review\nBlocking finding ${label}.`, blocking: true, summary: `Finding ${label} blocks.` });
-  const clean = { review: "## Review\nAll findings addressed.", blocking: false, summary: "Nothing blocks merging." };
-  /** A review behavior that returns the given reviews in order, repeating the last one. */
+  const problemOf = (label: string, over: Record<string, unknown> = {}) => ({
+    title: `Finding ${label} blocks the change`,
+    severity: "red",
+    group: "wrong or missing",
+    next: "fix",
+    requirements: [],
+    expected: "",
+    actual: `Defect ${label} in the code.`,
+    comments: "",
+    proposedFix: `Repair defect ${label}.`,
+    ...over,
+  });
+  /** A review with one red problem addressed to fix. */
+  const blocking = (label: string, over: Record<string, unknown> = {}) => ({ review: `## Review\nBlocking finding ${label}.`, problems: [problemOf(label, over)], summary: `Finding ${label} blocks.` });
+  /** The ids of the open problems a review prompt lists. */
+  const listedIds = (prompt: string): string[] => [...prompt.matchAll(/^- `(s\d+)` \(problem/gm)].map((m) => m[1]!);
+  /** A review that finds nothing new and confirms every problem its prompt lists. */
+  const clean = (prompt: string) => ({
+    review: "## Review\nAll findings addressed.",
+    summary: "Nothing blocks merging.",
+    threadVerdicts: listedIds(prompt).map((id) => ({ id, status: "confirmed", note: "fixed" })),
+  });
+  /** A review behavior that returns the given reviews in order, repeating the last one; a function gets the prompt. */
   const reviews = (...values: unknown[]) => {
     let n = 0;
-    return () => okResult({ sessionId: `sess-review-${n}`, output: { ok: true, value: values[Math.min(n++, values.length - 1)] } });
+    return (input: SessionRunInput) => {
+      const value = values[Math.min(n, values.length - 1)];
+      return okResult({ sessionId: `sess-review-${n++}`, output: { ok: true, value: typeof value === "function" ? (value as (p: string) => unknown)(input.prompt) : value } });
+    };
   };
   const fixSession = (id: string) => () =>
     okResult({
       sessionId: id,
-      output: { ok: true, value: { changed: `changed by ${id}`, verified: "reran checks", left: "", evidence: "fix.log: the rerun" } },
+      output: { ok: true, value: { changed: `changed by ${id}`, verified: "reran checks", left: "", evidence: "fix.log: the rerun", verdicts: [] } },
     });
   const implementSession = () => okResult({ sessionId: "sess-implement" });
   const stepsOf = (runId: number, round: number, role: string) => store.listSteps(runId, round).filter((s) => s.role === role);
@@ -3435,7 +3458,7 @@ describe("fix loop", () => {
     store
       .listEvents({ projectId: project.id })
       .filter((e) => e.kind === "run.roundStarted" && (e.payload as { runId: number }).runId === runId)
-      .map((e) => e.payload as { round: number; from: string; fix: { text: string; source: string } })
+      .map((e) => e.payload as { round: number; from: string; fix: { statements?: string[]; comment?: string; text?: string; source: string } })
       .sort((a, b) => a.round - b.round);
 
   it("runs no fix step after a clean first review", async () => {
@@ -3466,13 +3489,17 @@ describe("fix loop", () => {
     expect(fix.model).toBe("sonnet-x");
     expect(fix.cwd).toBe(runner.inputs[0]!.cwd);
     expect(fix.limits).toMatchObject({ maxTurns: budgetsSchema.parse({}).perStepTurns });
-    expect(fix.prompt).toContain("Blocking finding A.");
-    expect(fix.prompt).toContain("Address each blocking finding");
+    expect(fix.prompt).toContain("Defect A in the code.");
+    expect(fix.prompt).toContain("Address each statement below");
     expect(fix.prompt).toContain("Commit");
     expect(fix.prompt).toContain(evidenceOutputDir(home, run.id, 2));
     expect(Object.keys(fix.mcpServers ?? {})).toContain(OPERATOR_QUESTION_SERVER);
     expect(stepsOf(run.id, 2, "fix")[0]).toMatchObject({ state: STEP_STATE.done, model: "sonnet-x", sessionId: "sess-fix-1" });
-    expect(roundStarts(run.id)).toEqual([{ runId: run.id, round: 2, from: "fix", fix: { text: blocking("A").review, source: "review" } }]);
+    // The round's input lists the review's problem by its id, and the prompt gives it in full.
+    const problemRef = store.listStatements(run.id).find((s) => s.kind === "problem")!.ref;
+    expect(roundStarts(run.id)).toEqual([{ runId: run.id, round: 2, from: "fix", fix: { source: "review", statements: [problemRef] } }]);
+    expect(fix.prompt).toContain(`#### \`${problemRef}\` (problem, round 1, red, next: fix) Finding A blocks the change`);
+    expect(fix.prompt).toContain("Proposed fix: Repair defect A.");
     expect(lines.filter((l) => l.message === ENGINE_LOG.runState).map((l) => `${l.fields.from}>${l.fields.to}`)).toContain("review>fix");
     expect(lines.some((l) => l.message === ENGINE_LOG.stepStarted && l.fields.step === "fix")).toBe(true);
 
@@ -3537,7 +3564,7 @@ describe("fix loop", () => {
     expect(runner.fixInputs).toHaveLength(2);
     expect(runner.fixInputs[0]!.resumeSessionId).toBe("sess-implement");
     expect(runner.fixInputs[1]!.resumeSessionId).toBe("sess-fix");
-    expect(runner.fixInputs[1]!.prompt).toContain("Blocking finding B.");
+    expect(runner.fixInputs[1]!.prompt).toContain("Defect B in the code.");
     expect(rolesOf(run.id, 3)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
     expect(roundStarts(run.id).map((r) => r.round)).toEqual([2, 3]);
     expect(backlog.statuses.at(-1)).toMatchObject({ status: TEST_STATUSES.review });
@@ -3569,14 +3596,14 @@ describe("fix loop", () => {
     await eng.processNext();
     expect(runner.fixInputs).toHaveLength(0);
 
-    expect(eng.startRound(run.id, "fix", { text: "Please rename the helper.", source: "human" })).toBe(2);
+    expect(eng.startRound(run.id, "fix", { comment: "Please rename the helper.", source: "human" })).toBe(2);
     expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.fix });
     await eng.processNext();
     // Round 2 (human) ended with a blocking review: the one automatic round is still available.
     expect(runner.fixInputs).toHaveLength(2);
     expect(runner.fixInputs[0]!.prompt).toContain("Please rename the helper.");
     expect(runner.fixInputs[0]!.prompt).toContain("Comment from the human reviewer");
-    expect(runner.fixInputs[1]!.prompt).toContain("Blocking finding A.");
+    expect(runner.fixInputs[1]!.prompt).toContain("Defect A in the code.");
     expect(roundStarts(run.id).map((r) => r.fix.source)).toEqual(["human", "review"]);
     expect(store.getRun(run.id)).toMatchObject({ round: 3, state: RUN_STATE.awaitingHuman });
   });
@@ -3585,7 +3612,7 @@ describe("fix loop", () => {
     const run = queue("TASK-F7");
     const eng = engine(new FakeRunner());
     await eng.processNext();
-    for (const fix of [undefined, { text: "  ", source: "human" as const }]) {
+    for (const fix of [undefined, { comment: "  ", source: "human" as const }, { statementIds: [], source: "review" as const }]) {
       try {
         eng.startRound(run.id, "fix", fix);
         throw new Error("no error");
@@ -3787,6 +3814,24 @@ describe("fix loop", () => {
       expect(runner.verifyInputs).toHaveLength(2);
     });
 
+    it("stores the failing rerun as a factory note addressed to fix, lists it in the round input and gives it in full", async () => {
+      const run = queue("TASK-VF-N");
+      const runner = new FakeRunner(implementSession, verifyExits([1, 0]), reviews(clean), fixSession("sess-fix"));
+      await engine(runner, TESTS).processNext();
+      const [start] = roundStarts(run.id);
+      const note = store.listStatements(run.id).find((r) => r.kind === "note" && r.author === "factory")!;
+      expect(start!.fix).toEqual({ source: "verify", statements: [note.ref] });
+      expect(note).toMatchObject({ next: "fix", round: 2, stepId: null, data: { source: "verify" } });
+      expect(note.body).toContain("Test command: pnpm -r test");
+      expect(note.body).toContain("suite > adds");
+      const prompt = runner.fixInputs[0]!.prompt;
+      expect(prompt).toContain("## Failing test rerun to fix\n### Statements to address");
+      expect(prompt).toContain(`#### \`${note.ref}\` (note, round 2, next: fix)`);
+      expect(prompt).toContain("Test command: pnpm -r test");
+      // A note is not an open problem, so it is not carried into later rounds.
+      expect(openThreads(store.listStatements(run.id)).filter((t) => t.kind === "note")).toEqual([]);
+    });
+
     it("counts review and verify rounds together against the cap", async () => {
       const run = queue("TASK-VF7");
       // Round 1: verify passes, review blocks (round 2). Round 2: verify fails, no round left.
@@ -3972,7 +4017,7 @@ describe("fix loop", () => {
       expect(after.fixInputs).toHaveLength(1);
       expect(after.fixInputs[0]!.resumeSessionId).toBe("sess-fix-a");
       expect(after.fixInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
-      expect(after.fixInputs[0]!.prompt).toContain("Blocking finding A.");
+      expect(after.fixInputs[0]!.prompt).toContain("Defect A in the code.");
       expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
       // The count came from the stored round start: the blocking review of round 2 starts no third round.
       expect(roundStarts(run.id)).toHaveLength(1);
@@ -4036,7 +4081,7 @@ describe("fix loop", () => {
       const run = queue("TASK-F13");
       const eng = engine(new FakeRunner(implementSession, undefined, reviews(clean)));
       await eng.processNext();
-      eng.startRound(run.id, "fix", { text: "Rename it.", source: "human" });
+      eng.startRound(run.id, "fix", { comment: "Rename it.", source: "human" });
       for (let i = 0; i < MAX_STEP_ATTEMPTS; i++) store.createStep({ runId: run.id, role: "fix", state: STEP_STATE.interrupted });
       const finished = await eng.processNext();
       expect(finished!.state).toBe(RUN_STATE.blocked);
@@ -4077,6 +4122,251 @@ describe("fix loop", () => {
       expect(rolesOf(run.id, 2)).toEqual(["fix", "fix", "sync", "verify", "review", "evidence"]);
     });
   });
+
+  describe("rounds from statements", () => {
+    const withOperator = { next: "operator", title: "The operator must confirm the wording in the task" };
+    const reviewOf = (...problems: Record<string, unknown>[]) => ({ review: "## Review\nProblems found.", problems, summary: "Problems found." });
+    const listedInPrompt = (prompt: string): string[] => [...prompt.matchAll(/^#### `(s\d+)`/gm)].map((m) => m[1]!);
+    /** The open problems and choices the review wrote, through the given round. */
+    const openReviewThreads = (runId: number, round: number) => openThreads(store.listStatements(runId), { throughRound: round }).filter((t) => t.author.startsWith("review:"));
+    const refOf = (runId: number, title: string): string => store.listStatements(runId).find((r) => r.title === title)!.ref;
+    /** A fix session that answers each statement it was given with the given verdict builder, plus extra verdicts. */
+    const verdictFix = (answer: (ids: string[]) => unknown[]) => (input: SessionRunInput) =>
+      okResult({ sessionId: "sess-fix", output: { ok: true, value: { changed: "c", verified: "v", left: "", evidence: "", verdicts: answer(listedInPrompt(input.prompt)) } } });
+    const fixVerdictRows = (runId: number) => store.listStatements(runId).filter((r) => r.kind === "verdict" && r.author.startsWith("fix:"));
+
+    it("starts a round for a red problem addressed to fix and stores the fix agent's verdict without closing the problem", async () => {
+      const run = queue("TASK-R1");
+      const nothingNew = { review: "## Review\nStill open.", summary: "Still open." };
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), nothingNew), verdictFix((ids) => [{ id: ids[0], status: "addressed", note: "Repaired it." }]));
+      const finished = await engine(runner, { review: { maxFixRounds: 1 } }).processNext();
+
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      const ref = refOf(run.id, "Finding A blocks the change");
+      expect(roundStarts(run.id).map((r) => r.fix)).toEqual([{ source: "review", statements: [ref] }]);
+      const [verdict] = fixVerdictRows(run.id);
+      expect(verdict).toMatchObject({ replyTo: [ref], status: "addressed", body: "Repaired it.", round: 2 });
+      expect(verdict!.author).toMatch(/^fix:/);
+      // The verdict is a claim: the problem is still open, and the next review sees the claim.
+      expect(openReviewThreads(run.id, 2).map((s) => s.ref)).toEqual([ref]);
+      expect(runner.reviewInputs[1]!.prompt).toContain("fix agent: addressed, Repaired it.");
+      // The fix notes list the verdict.
+      expect(backlog.notes.some((n) => n.text.startsWith("Fix round 2") && n.text.includes(`- ${ref}: addressed, Repaired it.`))).toBe(true);
+    });
+
+    it("closes the problem when the next review confirms it, and starts no further round", async () => {
+      const run = queue("TASK-R1b");
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), clean), verdictFix((ids) => [{ id: ids[0], status: "addressed", note: "ok" }]));
+      const finished = await engine(runner).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(roundStarts(run.id)).toHaveLength(1);
+      expect(openReviewThreads(run.id, 2)).toEqual([]);
+    });
+
+    it("keeps a decline with its reason in front of the next review, drops answers about unlisted ids and declines with no reason, and logs them", async () => {
+      const run = queue("TASK-R2");
+      const logged: string[] = [];
+      const two = { review: "## Review\nTwo.", problems: [problemOf("A"), problemOf("B")], summary: "Two." };
+      const nothingNew = { review: "## Review\nStill open.", summary: "Still open." };
+      const runner = new FakeRunner(
+        implementSession,
+        undefined,
+        reviews(two, nothingNew),
+        verdictFix((ids) => [
+          { id: ids[0], status: "declined", note: "It is intended." },
+          { id: ids[1], status: "declined", note: "  " },
+          { id: "s9999", status: "addressed", note: "not listed" },
+        ]),
+      );
+      await engine(runner, { review: { maxFixRounds: 1 } }, undefined, (m) => logged.push(m)).processNext();
+
+      const rows = fixVerdictRows(run.id);
+      expect(rows.map((r) => [r.replyTo[0], r.status])).toEqual([[refOf(run.id, "Finding A blocks the change"), "declined"]]);
+      expect(runner.reviewInputs[1]!.prompt).toContain("fix agent: declined, It is intended.");
+      expect(logged.some((m) => m.includes("s9999") && m.includes("did not list"))).toBe(true);
+      expect(logged.some((m) => m.includes(refOf(run.id, "Finding B blocks the change")) && m.includes("without a reason"))).toBe(true);
+    });
+
+    it("logs a statement the fix agent gave no verdict for, and leaves it open", async () => {
+      const run = queue("TASK-R2b");
+      const logged: string[] = [];
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), { review: "## Review\nOpen.", summary: "Open." }), verdictFix(() => []));
+      await engine(runner, { review: { maxFixRounds: 1 } }, undefined, (m) => logged.push(m)).processNext();
+      const ref = refOf(run.id, "Finding A blocks the change");
+      expect(logged.some((m) => m.includes("gave no verdict") && m.includes(ref))).toBe(true);
+      expect(fixVerdictRows(run.id)).toEqual([]);
+      expect(openReviewThreads(run.id, 2).map((s) => s.ref)).toEqual([ref]);
+    });
+
+    it("starts no round when every open red problem is addressed to the operator, and shows those problems first on the page", async () => {
+      const run = queue("TASK-R3");
+      const fixable = problemOf("Y", { severity: "yellow" });
+      const runner = new FakeRunner(implementSession, undefined, reviews(reviewOf(problemOf("O", withOperator), fixable)), fixSession("sess-fix"));
+      const eng = engine(runner);
+      const finished = await eng.processNext();
+
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 1 });
+      expect(runner.fixInputs).toHaveLength(0);
+      expect(roundStarts(run.id)).toEqual([]);
+      expect((eng as unknown as { automaticFixRounds(r: unknown): number }).automaticFixRounds(store.getRun(run.id)!)).toBe(0);
+      expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "sync", "verify", "review", "evidence"]);
+      const page = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+      const problems = page.slice(page.indexOf("## Problems"));
+      expect(problems.match(/^### .*$/gm)!.slice(0, 2)).toEqual(["### Waiting for the operator", "### Wrong or missing"]);
+      expect(problems).toMatch(/### Waiting for the operator\n\n\S+ \*\*The operator must confirm the wording in the task\*\*/);
+      // The review blocked merging, whoever the problem is addressed to.
+      expect(backlog.notes.some((n) => n.text.startsWith("Review of run") && n.text.includes("blocks merging") && !n.text.includes("nothing blocks"))).toBe(true);
+      expect(evidenceNote()).toContain("The review blocks merging");
+      expect((eng as unknown as { finalReview(r: unknown): { blocking: boolean } | undefined }).finalReview(store.getRun(run.id)!)).toMatchObject({ blocking: true });
+    });
+
+    it("starts a round for the problems addressed to fix when the review also has a red problem for the operator", async () => {
+      const run = queue("TASK-R4");
+      const nothingNew = { review: "## Review\nStill open.", summary: "Still open." };
+      const runner = new FakeRunner(implementSession, undefined, reviews(reviewOf(problemOf("O", withOperator), problemOf("F")), nothingNew), verdictFix((ids) => ids.map((id) => ({ id, status: "addressed", note: "done" }))));
+      const finished = await engine(runner, { review: { maxFixRounds: 1 } }).processNext();
+
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      const fixRef = refOf(run.id, "Finding F blocks the change");
+      const operatorRef = refOf(run.id, withOperator.title);
+      expect(roundStarts(run.id).map((r) => r.fix)).toEqual([{ source: "review", statements: [fixRef] }]);
+      const prompt = runner.fixInputs[0]!.prompt;
+      expect(listedInPrompt(prompt)).toEqual([fixRef]);
+      expect(prompt).toContain("## Also open");
+      expect(prompt).toContain(`\`${operatorRef}\``);
+      // The operator's problem stays open and is listed first on the final page.
+      const page = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
+      const problems = page.slice(page.indexOf("## Problems"));
+      expect(problems.match(/^### .*$/gm)![0]).toBe("### Waiting for the operator");
+      expect(problems).toMatch(/### Waiting for the operator\n\n\S+ \*\*The operator must confirm the wording in the task\*\* `s\d+` \(raised in round 1\)/);
+    });
+
+    it("starts no round for a yellow or green problem addressed to fix, or for a red one addressed to verify or for later", async () => {
+      const run = queue("TASK-R5");
+      const review = reviewOf(
+        problemOf("Y", { severity: "yellow" }),
+        problemOf("G", { severity: "green" }),
+        problemOf("V", { next: "verify" }),
+        problemOf("L", { next: "later" }),
+        problemOf("N", { next: "nobody" }),
+      );
+      const runner = new FakeRunner(implementSession, undefined, reviews(review), fixSession("sess-fix"));
+      const finished = await engine(runner).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 1 });
+      expect(runner.fixInputs).toHaveLength(0);
+      const stored = store.listStatements(run.id).filter((r) => r.kind === "problem" && r.author.startsWith("review:"));
+      expect(stored.map((r) => r.next)).toEqual(["fix", "fix", "verify", "later", null]);
+    });
+
+    it("stores a problem for after merge as yellow, so it never counts as an open red problem", async () => {
+      const run = queue("TASK-R5b");
+      const runner = new FakeRunner(implementSession, undefined, reviews(reviewOf(problemOf("M", { checkAfterMerge: "Check the log after deploy" }))), fixSession("sess-fix"));
+      await engine(runner).processNext();
+      expect(store.listStatements(run.id).find((r) => r.kind === "problem")).toMatchObject({ next: "later", severity: "yellow" });
+      expect(runner.fixInputs).toHaveLength(0);
+      expect(backlog.notes.some((n) => n.text.startsWith("Review of run") && n.text.includes("nothing blocks merging"))).toBe(true);
+    });
+
+    it("starts no round when no automatic rounds remain, and the run goes to awaiting-human", async () => {
+      const run = queue("TASK-R6");
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A")), fixSession("sess-fix"));
+      const finished = await engine(runner, { review: { maxFixRounds: 0 } }).processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 1 });
+      expect(roundStarts(run.id)).toEqual([]);
+    });
+
+    it("sends a run back with the open problems addressed to fix, listed by id, and the operator's comment", async () => {
+      const run = queue("TASK-R7");
+      const runner = new FakeRunner(implementSession, undefined, reviews(reviewOf(problemOf("A"), problemOf("O", withOperator))), fixSession("sess-fix"));
+      const eng = engine(runner, { review: { maxFixRounds: 0 } });
+      await eng.processNext();
+      expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+      await eng.sendBack(run.id, "  Rename the helper.  ", "web");
+
+      const fixRef = refOf(run.id, "Finding A blocks the change");
+      expect(roundStarts(run.id).map((r) => r.fix)).toEqual([{ source: "human", statements: [fixRef], comment: "Rename the helper." }]);
+      // The comment is also stored as the operator's own statement.
+      expect(store.listStatements(run.id).find((r) => r.author === "operator")).toMatchObject({ kind: "note", body: "Rename the helper.", round: 2 });
+      await eng.processNext();
+      const prompt = runner.fixInputs[0]!.prompt;
+      expect(prompt).toContain("## Comment from the human reviewer\nRename the helper.");
+      expect(prompt).toContain(`#### \`${fixRef}\` (problem, round 1, red, next: fix) Finding A blocks the change`);
+      expect(prompt).toContain("Defect A in the code.");
+      // The operator's statement of this round is in the comment, not listed a second time.
+      expect(prompt.match(/Rename the helper\./g)).toHaveLength(1);
+    });
+
+    it("starts no round from a red problem factory derived in an earlier round, and the review notes say nothing blocks", async () => {
+      const run = queue("TASK-R10");
+      let call = 0;
+      const verify = () => {
+        call += 1;
+        return okResult({
+          sessionId: "sess-verify",
+          output: { ok: true, value: { writeUp: "v", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], checks: [], criteria: [{ kind: "ac", number: 1, status: call === 1 ? "fail" : "pass", method: "test", proof: "quoted", artifacts: [], note: "n" }] } },
+        });
+      };
+      const runner = new FakeRunner(implementSession, verify, reviews(clean), fixSession("sess-fix"));
+      const eng = engine(runner, { review: { maxFixRounds: 2 } });
+      await eng.processNext();
+      const stale = store.listStatements(run.id).filter((r) => r.kind === "problem" && r.author === "factory" && r.severity === "red" && r.next === "fix");
+      expect(stale.length).toBeGreaterThan(0);
+      await eng.sendBack(run.id, "again", "web");
+      await eng.processNext();
+
+      expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.awaitingHuman });
+      expect(roundStarts(run.id).map((r) => r.round)).toEqual([2]);
+      const notes = backlog.notes.filter((n) => n.text.startsWith("Review of run"));
+      expect(notes.at(-1)!.text).toContain("nothing blocks merging");
+    });
+
+    it("still says the review blocked merging after the operator approves a run with an operator-only red problem", async () => {
+      const run = queue("TASK-R11");
+      const eng = engine(new FakeRunner(implementSession, undefined, reviews(reviewOf(problemOf("O", withOperator))), fixSession("sess-fix")));
+      await eng.processNext();
+      await eng.approveRun(run.id, "web");
+      expect(store.listStatements(run.id).some((r) => r.status === "approved while open")).toBe(true);
+      expect((eng as unknown as { finalReview(r: unknown): { blocking: boolean } | undefined }).finalReview(store.getRun(run.id)!)).toMatchObject({ blocking: true });
+    });
+
+    it("counts a problem the operator approved while open as closed when the run is sent back after a refused merge", async () => {
+      const run = queue("TASK-R12");
+      const nothingNew = { review: "## Review\nNothing new.", summary: "Nothing new." };
+      const runner = new FakeRunner(implementSession, undefined, reviews(blocking("A"), nothingNew), fixSession("sess-fix"));
+      const eng = engine(runner, { review: { maxFixRounds: 0 } });
+      await eng.processNext();
+      const ref = refOf(run.id, "Finding A blocks the change");
+      // What Approve writes on every open thread; the merge then refuses and the run returns to awaiting-human.
+      store.addStatements(run.id, null, 1, [{ kind: "verdict", title: "Approved with this still open", body: "", replyTo: [ref], status: "approved while open", author: "operator" }]);
+      await eng.sendBack(run.id, "Rename it.", "web");
+      expect(roundStarts(run.id).map((r) => r.fix)).toEqual([{ source: "human", statements: [], comment: "Rename it." }]);
+      await engine(runner, { review: { maxFixRounds: 2 } }).processNext();
+
+      expect(roundStarts(run.id).map((r) => r.round)).toEqual([2]);
+      expect(backlog.notes.filter((n) => n.text.startsWith("Review of run")).at(-1)!.text).toContain("nothing blocks merging");
+      // The merge message still says the review blocked, whatever the approval closed.
+      expect((eng as unknown as { finalReview(r: unknown): { blocking: boolean } | undefined }).finalReview(store.getRun(run.id)!)).toMatchObject({ blocking: true });
+    });
+
+    it("sends a run back with a comment alone when nothing is addressed to fix", async () => {
+      const run = queue("TASK-R8");
+      const eng = engine(new FakeRunner(implementSession, undefined, reviews(clean)), { review: { maxFixRounds: 0 } });
+      await eng.processNext();
+      await eng.sendBack(run.id, "Rename the helper.", "web");
+      expect(roundStarts(run.id).map((r) => r.fix)).toEqual([{ source: "human", statements: [], comment: "Rename the helper." }]);
+    });
+
+    it("still starts a round from a review stored with a blocking flag and no next, using the review text as the comment", async () => {
+      const run = queue("TASK-R9");
+      const old = { review: "## Review\nOld style finding.", blocking: true, summary: "Blocks." };
+      const eng = engine(new FakeRunner(implementSession, undefined, reviews(old, { ...old, blocking: false }), fixSession("sess-fix")));
+      const finished = await eng.processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
+      expect(roundStarts(run.id).map((r) => r.fix)).toEqual([{ source: "review", statements: [], comment: "## Review\nOld style finding." }]);
+      expect(backlog.notes.some((n) => n.text.startsWith("Review of run") && n.text.includes("blocks merging") && !n.text.includes("nothing blocks"))).toBe(true);
+    });
+  });
+
 });
 
 describe("sync step", () => {
@@ -4087,7 +4377,7 @@ describe("sync step", () => {
     return () => okResult({ sessionId: `sess-review-${n}`, output: { ok: true, value: values[Math.min(n++, values.length - 1)] } });
   };
   const fixResult = () =>
-    okResult({ sessionId: "sess-fix", output: { ok: true, value: { changed: "fixed", verified: "reran", left: "", evidence: "" } } });
+    okResult({ sessionId: "sess-fix", output: { ok: true, value: { changed: "fixed", verified: "reran", left: "", evidence: "", verdicts: [] } } });
   const SETUP = { worktree: { setup: ["echo setup >> setup.log"] } };
 
   const commit = async (dir: string, file: string, text: string): Promise<void> => {
@@ -4467,6 +4757,10 @@ describe("sync step", () => {
         [2, "fix", "conflict"],
         [3, "fix", "review"],
       ]);
+      const conflictNote = store.listStatements(run.id).find((r) => r.kind === "note" && r.author === "factory")!;
+      expect(roundStarts(run.id)[0]!.fix).toEqual({ source: "conflict", statements: [conflictNote.ref] });
+      expect(conflictNote).toMatchObject({ next: "fix", round: 2, data: { source: "conflict" } });
+      expect(conflictNote.body).toContain("- conflict.txt");
       expect(rolesOf(run.id, 3)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
       expect(syncOutput(run.id, 2)).toMatchObject({ status: "unchanged", setupRan: true });
       expect(await readFile(join(finished!.worktreePath!, "conflict.txt"), "utf8")).toBe("mine\ntheirs\n");
@@ -5864,6 +6158,7 @@ describe("open problems and choices in later rounds", () => {
     title: "The reader drops a case",
     severity: "red",
     group: "wrong or missing",
+    next: "fix",
     requirements: ["AC 1: it works"],
     expected: "all cases",
     actual: "one case",
@@ -5871,7 +6166,7 @@ describe("open problems and choices in later rounds", () => {
     proposedFix: "handle it",
   };
   const reviewChoice = { text: "Detects a newer build by file mtime", severity: "yellow", requirement: "not asked for", context: "Because." };
-  const reviewValue = (extra: Record<string, unknown>) => ({ review: "## Review", blocking: false, summary: "ok", problems: [], decisions: [], ...extra });
+  const reviewValue = (extra: Record<string, unknown>) => ({ review: "## Review", summary: "ok", problems: [], decisions: [], ...extra });
   const logged: string[] = [];
 
   /** A runner whose reviews are chosen by call number from the refs of the problem and choice round 1 raised. */
@@ -5921,7 +6216,7 @@ describe("open problems and choices in later rounds", () => {
     expect(round2.map((r) => r.title)).toEqual([REWORDED, "A plain new problem"]);
     expect(round2[0]!.replaces).toEqual([original.ref]);
     expect(logged.join("\n")).toMatch(/review: statement 'A replacement of an unlisted statement' not stored: s1 was not listed for this step/);
-    expect(logged.join("\n")).not.toMatch(new RegExp(`gave no verdict for [^\\n]*${original.ref}\\b`));
+    expect(logged.join("\n")).not.toMatch(new RegExp(`the review of run \\d+ gave no verdict for [^\\n]*${original.ref}\\b`));
 
     await eng.sendBack(run.id, "Once more.", "web");
     await eng.processNext();
@@ -5983,8 +6278,9 @@ describe("open problems and choices in later rounds", () => {
     await eng.processNext();
 
     const fix = runner.fixInputs[0]!.prompt;
-    expect(fix).toContain(`## Open problems to fix\n- \`${problem.ref}\``);
-    expect(fix).toContain("The reader drops a case");
+    // The problem addressed to fix is the round's input, in full; the choice is listed as context.
+    expect(fix).toContain(`### Statements to address\n#### \`${problem.ref}\` (problem, round 1, red, next: fix) The reader drops a case`);
+    expect(fix).not.toContain("## Open problems to fix");
     expect(fix).toContain(`## Also open\n- \`${choice.ref}\``);
     expect(fix.split("Rename the helper.")).toHaveLength(2);
     for (const prompt of [runner.verifyInputs[1]!.prompt, runner.reviewInputs[1]!.prompt]) {
@@ -6089,7 +6385,7 @@ describe("open threads: review audience, own problems and automatic rounds", () 
   const reviewOf = (value: (call: number, runId: number) => Record<string, unknown>) => {
     let call = 0;
     let runId = 0;
-    return { setRun: (id: number) => (runId = id), fn: () => okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review", blocking: false, summary: "ok", problems: [], decisions: [], ...value(++call, runId) } } }) };
+    return { setRun: (id: number) => (runId = id), fn: () => okResult({ sessionId: "sess-review", output: { ok: true, value: { review: "## Review", summary: "ok", problems: [], decisions: [], ...value(++call, runId) } } }) };
   };
   const rowsOf = (runId: number) => store.listStatements(runId);
 
@@ -6139,13 +6435,12 @@ describe("open threads: review audience, own problems and automatic rounds", () 
     await eng.stop();
   });
 
-  it("lists a problem of the previous review once in an automatic fix round, in the review's markdown and not again as an open thread", async () => {
+  it("lists a problem of the previous review once in an automatic fix round, as the round's statement and not again as an open thread", async () => {
     const review = reviewOf((call) =>
       call === 1
         ? {
-            review: "## Review\nTHE-NEW-PROBLEM-TEXT",
-            blocking: true,
-            problems: [{ title: "THE-NEW-PROBLEM-TEXT", severity: "red", group: "wrong or missing", requirements: [], expected: "", actual: "one", comments: "", proposedFix: "fix" }],
+            review: "## Review\nThe markdown is not pasted into the fix prompt.",
+            problems: [{ title: "THE-NEW-PROBLEM-TEXT", severity: "red", group: "wrong or missing", next: "fix", requirements: [], expected: "", actual: "one", comments: "", proposedFix: "fix" }],
           }
         : {},
     );
@@ -6155,8 +6450,11 @@ describe("open threads: review audience, own problems and automatic rounds", () 
     await eng.processNext();
     expect(runner.fixInputs).toHaveLength(1);
     const prompt = runner.fixInputs[0]!.prompt;
-    expect(prompt.split("THE-NEW-PROBLEM-TEXT").length - 1).toBe(1); // only the review markdown, nothing from a thread list
-    expect(prompt).not.toContain("## Open problems to fix\n- `s");
+    expect(prompt.split("THE-NEW-PROBLEM-TEXT").length - 1).toBe(1); // only the statement the round lists, nothing from a thread list
+    expect(prompt).toContain("#### `s");
+    expect(prompt).not.toContain("## Open problems to fix");
+    expect(prompt).not.toContain("## Also open");
+    expect(prompt).not.toContain("is not pasted into the fix prompt");
     await eng.stop();
   });
 });

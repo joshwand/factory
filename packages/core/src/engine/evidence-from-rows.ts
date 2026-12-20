@@ -2,6 +2,7 @@ import type { Statement } from "../store/store.js";
 import type { BaseComparison } from "./base-tests.js";
 import {
   FACTORY_SHOULD,
+  NEXT_NOBODY,
   STATEMENT_AUTHOR,
   STATEMENT_KIND,
   STATEMENT_NEXT,
@@ -209,6 +210,7 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
       comments: d.comments.join(COMMENT_SEPARATOR),
       proposedFix: d.proposedFix,
       ...(p.replaces.length > 0 ? { replaces: [...p.replaces] } : {}),
+      next: p.next ?? NEXT_NOBODY,
       ...(d.checkAfterMerge !== undefined ? { checkAfterMerge: d.checkAfterMerge } : {}),
     } as ReviewReport["problems"][number];
   });
@@ -230,6 +232,7 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
       scorecardCell: cellFor(d.group, d.requirements),
       ...(d.afterMerge !== undefined ? { afterMerge: d.afterMerge } : {}),
       ids: [p.ref],
+      next: p.next,
     };
   });
   // A requirement checked only after merge: verify's problem folds into factory's problem for the same result, as the report-based page does.
@@ -281,6 +284,7 @@ function carriedProblem(p: Statement): PageProblem {
     ids: [p.ref],
     ...(p.replaces.length > 0 ? { replaces: [...p.replaces] } : {}),
     raisedInRound: p.round,
+    next: p.next,
   };
 }
 
