@@ -155,6 +155,14 @@ export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.fix, STEP_ROLE.ve
 export const FIX_SOURCE = { review: "review", verify: "verify", human: "human", conflict: "conflict" } as const;
 export type FixSource = (typeof FIX_SOURCE)[keyof typeof FIX_SOURCE];
 
+/** The title of the statement factory writes when it starts a fix round from a failing test rerun or a merge conflict. */
+export const FIX_NOTE_TITLE: Readonly<Record<FixSource, string>> = {
+  review: "Open problems from the review",
+  verify: "The test command fails on this change",
+  human: "Operator send-back",
+  conflict: "The merge with the base branch has conflicts",
+};
+
 /** Error codes of RunEngine.startRound. */
 export const ROUND_ERROR_CODE = {
   notFound: "not-found",
@@ -563,6 +571,8 @@ export const PROBLEM_GROUP_HEADINGS = {
   incomplete: "Incomplete",
   "unobserved or weakly checked": "Unobserved or weakly checked",
 } as const;
+/** The heading of the Problems group for open problems addressed to the operator, listed before the others. */
+export const OPERATOR_PROBLEMS_HEADING = "Waiting for the operator";
 export const PROBLEMS_INTRO = "Proposed fixes have not been made. Adopt them in a send-back, or leave them.";
 export const NO_REQUIREMENT_TEXT = "no requirement";
 export const DECISIONS_INTRO = "These are in the change as built. Overrule any you disagree with.";
@@ -605,7 +615,7 @@ export const ROUND_ONE_EVIDENCE_FILE = "round-1-evidence.md";
 export const REVIEW_STANDING = {
   blocksAfterRounds: (rounds: number): string =>
     `The review still blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
-  blocksNoRounds: "The review blocks merging; automatic fix rounds are turned off (review.maxFixRounds is 0).",
+  blocksNoRounds: "The review blocks merging and no automatic fix round was started: automatic fix rounds are turned off (review.maxFixRounds is 0), or no open red problem is addressed to fix.",
   clean: (rounds: number): string =>
     rounds === 0 ? "The review found nothing that blocks merging." : `The review found nothing that blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
 } as const;
@@ -845,11 +855,15 @@ export const planRevisionNote = (version: number, comment: string): string =>
   `The operator read version ${version} of your plan and sent it back with this comment:\n\n${comment}\n\nMake a new version of the plan that answers the comment, and return the full plan again, not only the changes.`;
 
 /** Statement rows (run-statements.md): the author names, the statuses factory writes itself and the factory shoulds. */
-export const STATEMENT_AUTHOR = { factory: "factory", verify: "verify", review: "review", operator: "operator" } as const;
+export const STATEMENT_AUTHOR = { factory: "factory", verify: "verify", review: "review", fix: "fix", operator: "operator" } as const;
 /** An author name for a step's model, such as `verify:claude-opus`. */
 export const statementAuthor = (role: string, model: string | null): string => (model ? `${role}${STATEMENT_AUTHOR_SEPARATOR}${model}` : role);
 
 export const STATEMENT_NEXT = { fix: "fix", verify: "verify", operator: "operator", later: "later" } as const;
+/** Who a review says acts next on a problem: a statement `next` value, or `nobody` (stored as no `next`). */
+export const NEXT_NOBODY = "nobody";
+export const REVIEW_NEXT_VALUES = [STATEMENT_NEXT.fix, STATEMENT_NEXT.verify, STATEMENT_NEXT.operator, STATEMENT_NEXT.later, NEXT_NOBODY] as const;
+export type ReviewNext = (typeof REVIEW_NEXT_VALUES)[number];
 export const STATEMENT_KIND = { should: "should", verdict: "verdict", problem: "problem", choice: "choice", note: "note" } as const;
 /** The status a verdict on a test rerun or the drive-guidance check carries. */
 export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported", qualifiedPass: "qualified pass" } as const;
@@ -859,10 +873,16 @@ export const THREAD_STATUS = {
   partlyAddressed: "partly addressed",
   notAddressed: "not addressed",
   approvedWhileOpen: "approved while open",
+  /** The fix agent's claim that it dealt with a statement; it does not close the thread. */
+  addressed: "addressed",
+  /** The fix agent's refusal to act on a statement, with a reason. */
+  declined: "declined",
 } as const;
 export type ThreadStatus = (typeof THREAD_STATUS)[keyof typeof THREAD_STATUS];
 /** The statuses a reviewer may give a listed problem or choice. */
 export const REVIEW_THREAD_STATUSES = [THREAD_STATUS.confirmed, THREAD_STATUS.partlyAddressed, THREAD_STATUS.notAddressed] as const;
+/** The statuses the fix agent may give a statement its round listed. */
+export const FIX_THREAD_STATUSES = [THREAD_STATUS.addressed, THREAD_STATUS.declined] as const;
 /** The statuses that close a thread; the latest verdict on it decides. */
 export const CLOSING_THREAD_STATUSES: readonly string[] = [THREAD_STATUS.confirmed, THREAD_STATUS.approvedWhileOpen];
 /** The most characters of one statement's body a prompt shows. */

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { DECISION_SEVERITIES, REVIEW_THREAD_STATUSES, REVIEW_VERIFY_WRITEUP_MAX_CHARS, reviewNotesHeading } from "./constants.js";
+import { DECISION_SEVERITIES, NEXT_NOBODY, REVIEW_NEXT_VALUES, REVIEW_THREAD_STATUSES, REVIEW_VERIFY_WRITEUP_MAX_CHARS, STATEMENT_NEXT, reviewNotesHeading } from "./constants.js";
 import { threadsBlock, type ThreadsContext } from "./threads.js";
 import { NO_VERIFICATION_PLAN_NOTE, capDiff } from "./prompt.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
@@ -23,6 +23,11 @@ export const reviewProblemSchema = z.object({
   group: z
     .enum(PROBLEM_GROUPS)
     .describe("wrong or missing: a bug, or a required item not done; incomplete: done in part, or met in wording but not in intent; unobserved or weakly checked: not shown, shown only by reading where more is needed, or proved by a test that could not fail"),
+  next: z
+    .enum(REVIEW_NEXT_VALUES)
+    .describe(
+      `Who acts next on it: ${STATEMENT_NEXT.fix} (the fix agent can change the code or tests to resolve it; a problem that says "fix this, or confirm it is intended" goes here), ${STATEMENT_NEXT.verify} (the verify step has to show or check something it did not), ${STATEMENT_NEXT.operator} (only the operator can close it: a criterion that depends on their judgment, their machine or their ruling), ${STATEMENT_NEXT.later} (can be checked only after merge, or is follow-up work outside this task), ${NEXT_NOBODY} (shown for information; nobody has to act)`,
+    ),
   requirements: z.array(z.string().min(1)).describe("The requirements it touches, each as an id and short name; an empty list when the problem is a defect the spec did not anticipate"),
   expected: z.string().describe("What the requirement or plan called for; empty when there is nothing to compare against"),
   actual: z.string().min(1).describe("What the run did or showed"),
@@ -59,12 +64,21 @@ export const reviewReportSchema = z.object({
   decisions: z.array(reviewDecisionSchema).default([]).describe("The choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats, changes the task did not ask for. Not plain bugs, and not keeping existing behavior"),
   threadVerdicts: z.array(threadVerdictSchema).default([]).describe("One verdict for each problem or choice the prompt listed from earlier rounds, by id; an empty list when none were listed"),
   review: z.string().min(1).describe("The review as markdown: this round's new problems in full and any disagreement with the verify report. Do not restate a problem or choice the prompt listed"),
-  blocking: z
-    .boolean()
-    .describe("True when anything in the review should stop the change from being merged as it is, false when it can merge"),
   summary: z.string().min(1).describe("One to three plain sentences that say what the review found, for the task notes"),
 });
 export type ReviewReport = z.infer<typeof reviewReportSchema>;
+
+/**
+ * A review as stored: reports saved before `next` existed have no `next` on their problems and carry the
+ * `blocking` flag the review used to return. Factory reads every stored review with this schema.
+ */
+export const storedReviewReportSchema = reviewReportSchema.extend({
+  problems: z.array(reviewProblemSchema.extend({ next: z.enum(REVIEW_NEXT_VALUES).optional() })).default([]),
+  blocking: z.boolean().optional(),
+});
+export type StoredReviewReport = z.infer<typeof storedReviewReportSchema>;
+/** One problem of a stored review: `next` is absent on a review saved before it existed. */
+export type StoredReviewProblem = StoredReviewReport["problems"][number];
 
 export const REVIEW_JOBS_INSTRUCTION = [
   "You are the review step: an adversarial reviewer on a different model from the implementer. You have read-only tools (Read, Grep, Glob) and cannot change anything; the diff is below. Your jobs:",
@@ -76,12 +90,22 @@ export const REVIEW_JOBS_INSTRUCTION = [
   "Treat the implementer's own claims and the verify results as claims to test, not as facts.",
 ].join("\n");
 
+const NEXT_INSTRUCTION = [
+  "- `next` on each problem says who acts on it. Factory starts a fix round only for a red problem addressed to fix, so choose it with care:",
+  `  - \`${STATEMENT_NEXT.fix}\`: the fix agent can resolve it by changing the code, tests or docs. A problem that says "fix this, or confirm it is intended" is addressed to fix, and the operator can close it by accepting it as it is.`,
+  `  - \`${STATEMENT_NEXT.verify}\`: the verify step has to show or check something it did not (a gap in the checking).`,
+  `  - \`${STATEMENT_NEXT.operator}\`: only the operator can close it. Example: a criterion that needs the operator's judgment, such as "the operator must confirm the wording in the task", or a check that has to run on the operator's own machine. A fix agent cannot help with these.`,
+  `  - \`${STATEMENT_NEXT.later}\`: it can be checked only after merge, or it is follow-up work outside this task.`,
+  `  - \`${NEXT_NOBODY}\`: shown for information; nobody has to act.`,
+  "  A problem you list that nobody addresses stays open, so list only what you want the run to carry forward.",
+].join("\n");
+
 export const REVIEW_REPORT_INSTRUCTION = [
   "Finish with the structured result:",
-  `- \`problems\`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (${PROBLEM_GROUPS.join("; ")}), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it. Add \`checkAfterMerge\` (what to check, and when or where) only for a requirement that can be checked only after merge.`,
+  `- \`problems\`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (${PROBLEM_GROUPS.join("; ")}), who acts next (\`next\`, below), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it. Add \`checkAfterMerge\` (what to check, and when or where) only for a requirement that can be checked only after merge.`,
+  NEXT_INSTRUCTION,
   `- \`decisions\`: the choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for (use "${NOT_ASKED_FOR}" as the requirement then). Each has a severity, a requirement and one line of context. Leave out plain bugs, which are problems, and unchanged behavior.`,
   "- `review`: markdown with a heading for each of the five jobs above. It repeats only this round's new problems from the problems list in full, and never a problem or choice the prompt listed from an earlier round. State each disagreement with the verify report.",
-  "- `blocking`: true when anything in the review blocks merging: an unmet criterion, a broken rule, a bug, an unrequested change that must come out; false otherwise.",
   "- `summary`: one to three sentences for the task notes.",
 ].join("\n");
 
@@ -104,7 +128,7 @@ export interface ReviewPromptInput {
 }
 
 export const THREADS_REVIEW_INSTRUCTION = [
-  "Give one entry in `threadVerdicts` for each problem or choice listed above, by its id: confirmed (a problem is fixed, or a choice stands), partly addressed or not addressed, with a short note on what the diff shows. Do not restate a listed problem in `problems` or in `review`. Use an id only from the list above. `blocking` stays true while a listed problem is not addressed or only partly addressed. The operator's statements are context only, with no id: give them no `threadVerdicts` entry. They are what the operator asked for; do not report a change they asked for as unrequested.",
+  "Give one entry in `threadVerdicts` for each problem or choice listed above, by its id: confirmed (a problem is fixed, or a choice stands), partly addressed or not addressed, with a short note on what the diff shows. Do not restate a listed problem in `problems` or in `review`. Use an id only from the list above. A listed problem you do not confirm stays open. The operator's statements are context only, with no id: give them no `threadVerdicts` entry. They are what the operator asked for; do not report a change they asked for as unrequested.",
 ].join("\n");
 
 /** The verify results as prompt text. */
@@ -152,7 +176,7 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
   return lines.join("\n");
 }
 
-/** Notes block for a finished review: the flag and the reviewer's summary. */
-export function formatReviewNotes(runId: number, model: string, report: ReviewReport): string {
-  return [reviewNotesHeading(runId, report.blocking, model), report.summary.trim()].join("\n");
+/** Notes block for a finished review: whether it blocks merging (an open red problem exists) and the reviewer's summary. */
+export function formatReviewNotes(runId: number, model: string, report: Pick<ReviewReport, "summary">, blocking: boolean): string {
+  return [reviewNotesHeading(runId, blocking, model), report.summary.trim()].join("\n");
 }
