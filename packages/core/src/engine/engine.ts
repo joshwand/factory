@@ -1703,7 +1703,7 @@ export class RunEngine {
           true,
         );
       }
-      const evidenceRoot = await trustedEvidenceFolder(factoryHome, step.runId, run.round);
+      const evidenceRoot = input.command === undefined ? "" : await trustedEvidenceFolder(factoryHome, step.runId, run.round);
       const check = await validateVerifySubmission(candidate, { factoryRun: input.factoryRun, command: input.command, evidenceRoot });
       const attempt = state.used + 1;
       if (!check.ok) {
@@ -2017,7 +2017,8 @@ export class RunEngine {
   ): Promise<void> {
     const { store } = this.options;
     const command = ctx.config.verify.tests;
-    const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
+    // The folder matters only to the test log rules, so a project without a test command never reads it here.
+    const root = command === undefined ? "" : await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
     // The same checks the submit_report tool ran, once more before anything is saved.
     const check = await validateVerifySubmission(submitted, { factoryRun, command, evidenceRoot: root });
     const report = check.ok ? check.report : verifyReportSchema.safeParse(submitted).data;

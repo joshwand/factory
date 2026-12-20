@@ -40,6 +40,16 @@ const input = (overrides: Partial<VerifyPromptInput> = {}): VerifyPromptInput =>
 });
 
 describe("buildVerifyPrompt", () => {
+  it("tells the agent to submit through submit_report, within three submissions, with an immutable test log", () => {
+    const prompt = buildVerifyPrompt(input({ testRun: { command: "pnpm test", exitCode: 1, log: "test-run.log" }, submissionsUsed: 1 }));
+    expect(prompt).toContain("`submit_report`");
+    expect(prompt).toContain("3 submissions in all");
+    expect(prompt).toContain("cannot be changed, and the command is not run again");
+    expect(prompt).toContain("Never change a result to get a report accepted");
+    expect(prompt).toContain("Submissions already used for this step: 1 of 3");
+    expect(prompt).not.toContain("structured report");
+  });
+
   it("lists the task with the numbers the evidence step stores", () => {
     const prompt = buildVerifyPrompt(input());
     expect(prompt).toContain("Verify TASK-15: Verify step");

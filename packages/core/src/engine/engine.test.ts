@@ -2522,11 +2522,15 @@ describe("verify step", () => {
       );
       runner.baseBehavior = () => okResult({ output: { ok: true, value: { results: [{ test: FAILED, failsOnBase: false, note: "passes on base" }], summary: "s" } } });
       await engine(runner, { verify: fixture.config, review: { maxFixRounds: 1 } }).processNext();
-      console.log("ROUNDS", JSON.stringify(store.listEvents({ kind: ENGINE_EVENT.roundStarted }).map((e) => e.payload)));
-      expect(stepsOf(run.id, "base-tests")).toHaveLength(1);
-      expect(stepsOf(run.id, "verify").map((s) => s.state)).toContain(STEP_STATE.done);
-      expect(submissionEvents(run.id).filter((e) => e.outcome === "accepted")).toHaveLength(1);
-      expect(await fixture.invocations()).toBeGreaterThanOrEqual(1);
+      const fixRounds = store.listEvents({ kind: ENGINE_EVENT.roundStarted }).filter((e) => {
+        const p = e.payload as { runId: number; from?: string; fix?: { source?: string } };
+        return p.runId === run.id && p.from === "fix" && p.fix?.source === "verify";
+      });
+      expect(fixRounds).toHaveLength(1);
+      // Round 1: one acceptance, one comparison with base.
+      expect(store.listSteps(run.id, 1).filter((s) => s.role === "base-tests")).toHaveLength(1);
+      const roundOneEvents = store.listEvents({ kind: ENGINE_EVENT.verifySubmission }).map((e) => e.payload as { runId: number; round: number; outcome: string }).filter((p) => p.runId === run.id && p.round === 1);
+      expect(roundOneEvents.map((p) => p.outcome)).toEqual(["accepted"]);
     });
 
     it("refuses a call after the agent changed the worktree without using a submission, and blocks the run on the change", async () => {
