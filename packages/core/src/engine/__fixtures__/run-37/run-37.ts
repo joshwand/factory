@@ -66,6 +66,7 @@ export const run37Report: VerifyReport = {
     { name: "Typecheck", ...entry("pass", "test", "`typecheck.log` empty") },
   ],
   walkthrough: [],
+  stepVerdicts: [],
   decisions: [
     { severity: "yellow", text: "Only the supervisors get the setting, not the jobs they run", requirement: "AC 3: supervisors inherit the setting" },
     { severity: "green", text: "An empty-string `NODE_USE_SYSTEM_CA` is kept as-is", requirement: "AC 2: host value passes through unchanged" },

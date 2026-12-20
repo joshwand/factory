@@ -49,6 +49,8 @@ export interface RowsPageExtras {
   writeUp: string;
   /** Prefix for each stored result's artifact paths; empty for the round's own folder, `round-N/` for the bundle. */
   artifactPrefix: string;
+  /** The method the approved plan expected for each numbered item, keyed "AC 3" or "DoD 1". */
+  plannedMethods?: PageInput["plannedMethods"];
 }
 
 /** The page's inputs as rebuilt from the rows of one round. */
@@ -178,6 +180,7 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
           criteria,
           checks,
           walkthrough: rawWalkthrough,
+          stepVerdicts: [],
           decisions,
           ...(testRun ? { testRun } : {}),
         }
@@ -239,6 +242,7 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
     results,
     walkthrough,
     baseComparison: extras.baseComparison,
+    ...(extras.plannedMethods ? { plannedMethods: extras.plannedMethods } : {}),
   };
   const carried = openThreads(statements, { raisedBefore: round, throughRound: round });
   const carriedProblems = carried.filter((s) => s.kind === STATEMENT_KIND.problem).map(carriedProblem);

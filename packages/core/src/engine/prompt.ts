@@ -154,9 +154,35 @@ export const VERIFY_JOBS_INSTRUCTION = [
 export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If that guidance does not tell you how to drive the real app, set \`driveGuidance.found\` to false and say what is missing in \`driveGuidance.source\`: factory then blocks the run so the repo can add it.`;
 
 /** Tells the verify agent how to report each requirement, the walkthrough and its decisions. */
+/** The walkthrough part of the report instruction for a run whose plan has no listed steps. */
+export const WALKTHROUGH_INSTRUCTION =
+  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.";
+
+/** Heading of the plan steps with their ids in the verify prompt. */
+export const VERIFY_STEPS_HEADING = "## Plan steps to answer";
+
+/** The report instruction for the plan steps listed with ids: one `stepVerdicts` entry per id, and no `walkthrough`. */
+export const STEP_VERDICTS_INSTRUCTION =
+  "In `stepVerdicts`, give exactly one entry for each plan step id listed above: `should` (the id), then a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out, and leave `walkthrough` empty.";
+
+/** The plan steps as prompt lines, grouped by scenario in plan order, each with its id. */
+export function stepShouldLines(steps: NonNullable<VerifyPromptInput["stepShoulds"]>): string[] {
+  const lines: string[] = [VERIFY_STEPS_HEADING];
+  let current: string | undefined;
+  for (const st of steps) {
+    if (st.scenario !== current) {
+      current = st.scenario;
+      lines.push(`### ${st.scenario}`, st.spec);
+    }
+    lines.push(`- ${st.ref}: step ${st.step}: ${st.text}`);
+  }
+  lines.push("");
+  return lines;
+}
+
 export const VERIFY_REPORT_INSTRUCTION = [
   "For each requirement report a status (pass, fail, not met, not reported, not applicable, flaky, reason wrong, or qualified pass with its qualifier), the method that showed it (observed in the real app, test, read, or none), a proof excerpt quoted in the report (the test name and assertion, the diff lines, the log lines; \"71 passed\" alone shows only that tests ran) and a note.",
-  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.",
+  WALKTHROUGH_INSTRUCTION,
   "In `decisions`, list the choices visible in the diff that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for. Leave out plain bugs and unchanged behavior.",
 ].join("\n");
 
@@ -216,6 +242,8 @@ export interface VerifyPromptInput {
   liveCheckUsd: number;
   /** The verification plan the operator approved at the plan step. */
   verificationPlan?: string;
+  /** The scenario steps of the approved plan with the ids of their shoulds; when there are some, verify answers each by id. */
+  stepShoulds?: readonly { ref: string; scenario: string; spec: string; step: number; text: string }[];
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
   /** Set for a feature merge run: the subtasks the combined diff came from. */
@@ -265,7 +293,9 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     );
   }
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
-  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "");
+  const steps = input.stepShoulds ?? [];
+  if (steps.length > 0) lines.push(...stepShouldLines(steps));
+  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", steps.length > 0 ? VERIFY_REPORT_INSTRUCTION.replace(WALKTHROUGH_INSTRUCTION, STEP_VERDICTS_INSTRUCTION) : VERIFY_REPORT_INSTRUCTION, "");
   lines.push(liveCheckSpendInstruction(input.liveCheckUsd, "verify"), "");
   if (input.testCommand) lines.push(verifyTestInstruction(input.testCommand), "");
   lines.push(
