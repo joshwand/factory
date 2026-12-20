@@ -117,6 +117,19 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
         }),
       )
       .describe("One section per scenario of the approved verification plan, with a frame for each step or Not observed"),
+    stepVerdicts: z
+      .array(
+        z
+          .object({
+            should: z.string().min(1).describe("The id of the plan step this answers, as listed in the prompt"),
+            frame: pathSchema.optional().describe(`The screenshot, recording, terminal session or log excerpt captured for this step, in the evidence folder, as a path relative to it. ${RESERVED_NAMES_DESCRIPTION}`),
+            caption: z.string().describe("What the frame shows"),
+            notObserved: z.string().min(1).optional().describe("When you did not capture this step: what the frame needed to show. Set this or `frame`, not both"),
+          })
+          .refine(stepHasOneOf, STEP_MESSAGE),
+      )
+      .default([])
+      .describe("When the prompt lists plan steps with ids: one verdict per id, a frame and caption or `notObserved`. Leave `walkthrough` empty then"),
     decisions: z
       .array(
         z.object({

@@ -174,7 +174,7 @@ a long plan does not bury the criteria.
 
 The approved verification plan sets the expected method for each requirement. A result shown
 by that method, or a stronger one, is 🟢 (user, 2026-12-09). A result shown by a weaker method
-than the plan named is 🟡. When the plan named no method, a pass shown only by test or reading,
+than the plan named is 🟡 (built in TASK-122.6: `expectedMethods` from the plan step, compared by `METHOD_STRENGTH` in `assess`). When the plan named no method, a pass shown only by test or reading,
 on a requirement whose point is user-visible behavior, is 🟡.
 
 ## Proof rules

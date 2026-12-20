@@ -18,7 +18,7 @@ const withStep = (step: Record<string, unknown>) => ({ ...valid, walkthrough: [{
 
 describe("verifyReportSchema", () => {
   it("parses a valid report", () => {
-    expect(verifyReportSchema.parse(valid)).toEqual(valid);
+    expect(verifyReportSchema.parse(valid)).toEqual({ ...valid, stepVerdicts: [] });
   });
 
   it.each(REQUIREMENT_STATUSES)("accepts status %s", (status) => {

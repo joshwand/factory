@@ -531,6 +531,10 @@ export const STORED_AS_PASS: readonly RequirementStatus[] = ["pass", "qualified 
 /** How a result was shown (evidence-presentation.md, Coverage). */
 export const PROOF_METHODS = ["observed", "test", "read", "none"] as const;
 export type ProofMethod = (typeof PROOF_METHODS)[number];
+/** How strongly each method shows user-visible behavior; a pass by a method weaker than the plan's is weak. */
+export const METHOD_STRENGTH: Readonly<Record<ProofMethod, number>> = { observed: 3, test: 2, read: 1, none: 0 };
+/** What the walkthrough says for a plan step that verify gave no verdict for. */
+export const NOT_REPORTED_STEP_TEXT = "verify gave no verdict for this step";
 /** Severity of an agent decision, on the design's three-level scale. */
 export const DECISION_SEVERITIES = ["red", "yellow", "green"] as const;
 export type DecisionSeverity = (typeof DECISION_SEVERITIES)[number];

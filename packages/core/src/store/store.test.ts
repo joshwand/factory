@@ -447,6 +447,16 @@ describe("statements", () => {
     expect(store.hasShoulds(run.id)).toBe(true);
   });
 
+  it("does not count the shoulds of a plan's steps as the run's shoulds", () => {
+    const { run } = seedRun();
+    store.addStatements(run.id, null, 1, [row("step", { kind: "should", data: { scenario: "S", spec: "s", step: 1, text: "t", planStepId: 5 } })]);
+    expect(store.hasShoulds(run.id)).toBe(false);
+    expect(store.hasPlanStepShoulds(run.id, 5)).toBe(true);
+    expect(store.hasPlanStepShoulds(run.id, 6)).toBe(false);
+    store.addStatements(run.id, null, 1, [row("task", { kind: "should", data: { source: "ac", number: 1 } })]);
+    expect(store.hasShoulds(run.id)).toBe(true);
+  });
+
   it("deletes a run's rows with the run", () => {
     const { run } = seedRun();
     store.addStatements(run.id, stepOf(run.id, "verify").id, 1, [row("a")]);
