@@ -207,6 +207,7 @@ In each project, factory's own settings are in `factory.yml` at the project root
 Pages under `docs/`:
 
 <!-- docs-index:start -->
+- [How a task moves through factory](docs/workflow.md): one run from trigger to merge, operator questions, subtask feature branches, limits, and what factory will not do.
 - [Refreshing the docs screenshots](docs/screenshots.md): one command regenerates `docs/images/` from recorded runs (contributors).
 <!-- docs-index:end -->
 
