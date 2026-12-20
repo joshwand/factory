@@ -886,17 +886,25 @@ export class RunEngine {
   }
 
   /**
-   * Whether the review blocks merging: an open red problem exists in the run's statements, whoever it is
-   * addressed to. A review stored before `next` existed carries its own `blocking` flag, which is used instead.
-   * The evidence step's own rows of the round are not counted, so the notes it writes and the page rendered
-   * after it agree.
+   * The statements the review's own judgement rests on: the problems and verdicts of the review step, and
+   * every verdict on them except the operator's "approved while open". Problems that factory and verify write
+   * themselves are left out: they are reconciled by the evidence step after the review, so one from an earlier
+   * round may be stale when the review ends and must not start a round or word the notes.
+   */
+  private reviewStatements(runId: number): Statement[] {
+    const rows = this.options.store.listStatements(runId);
+    const ownRoles: readonly string[] = [STATEMENT_AUTHOR.factory, STATEMENT_AUTHOR.verify];
+    return rows.filter((s) => !(s.kind === STATEMENT_KIND.problem && ownRoles.includes(statementRole(s.author))) && s.status !== THREAD_STATUS.approvedWhileOpen);
+  }
+
+  /**
+   * Whether the review blocks merging: an open red problem the review raised exists, whoever it is
+   * addressed to. The operator's approval does not close it for this purpose, so the merge message still
+   * says the review blocked. A review stored before `next` existed carries its own `blocking` flag, which is used instead.
    */
   private reviewBlocks(runId: number, round: number, report: StoredReviewReport): boolean {
     if (report.blocking !== undefined) return report.blocking;
-    const { store } = this.options;
-    const evidenceStepIds = new Set(store.listSteps(runId, round).filter((s) => s.role === STEP_ROLE.evidence).map((s) => s.id));
-    const statements = store.listStatements(runId).filter((s) => s.stepId === null || !evidenceStepIds.has(s.stepId));
-    return openRedProblems(statements, round).length > 0;
+    return openRedProblems(this.reviewStatements(runId), round).length > 0;
   }
 
   /**
@@ -918,7 +926,7 @@ export class RunEngine {
       if (review.blocking) this.startRound(runId, STEP_ROLE.fix, { source: FIX_SOURCE.review, comment: review.review });
       return;
     }
-    const statements = store.listStatements(runId);
+    const statements = this.reviewStatements(runId);
     if (!openRedProblems(statements, run.round).some((p) => p.next === STATEMENT_NEXT.fix)) return;
     this.startRound(runId, STEP_ROLE.fix, { source: FIX_SOURCE.review, statementIds: openFixProblems(statements, run.round).map((p) => p.ref) });
   }

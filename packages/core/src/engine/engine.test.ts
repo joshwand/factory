@@ -4293,6 +4293,39 @@ describe("fix loop", () => {
       expect(prompt.match(/Rename the helper\./g)).toHaveLength(1);
     });
 
+    it("starts no round from a red problem factory derived in an earlier round, and the review notes say nothing blocks", async () => {
+      const run = queue("TASK-R10");
+      let call = 0;
+      const verify = () => {
+        call += 1;
+        return okResult({
+          sessionId: "sess-verify",
+          output: { ok: true, value: { writeUp: "v", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], checks: [], criteria: [{ kind: "ac", number: 1, status: call === 1 ? "fail" : "pass", method: "test", proof: "quoted", artifacts: [], note: "n" }] } },
+        });
+      };
+      const runner = new FakeRunner(implementSession, verify, reviews(clean), fixSession("sess-fix"));
+      const eng = engine(runner, { review: { maxFixRounds: 2 } });
+      await eng.processNext();
+      const stale = store.listStatements(run.id).filter((r) => r.kind === "problem" && r.author === "factory" && r.severity === "red" && r.next === "fix");
+      expect(stale.length).toBeGreaterThan(0);
+      await eng.sendBack(run.id, "again", "web");
+      await eng.processNext();
+
+      expect(store.getRun(run.id)).toMatchObject({ round: 2, state: RUN_STATE.awaitingHuman });
+      expect(roundStarts(run.id).map((r) => r.round)).toEqual([2]);
+      const notes = backlog.notes.filter((n) => n.text.startsWith("Review of run"));
+      expect(notes.at(-1)!.text).toContain("nothing blocks merging");
+    });
+
+    it("still says the review blocked merging after the operator approves a run with an operator-only red problem", async () => {
+      const run = queue("TASK-R11");
+      const eng = engine(new FakeRunner(implementSession, undefined, reviews(reviewOf(problemOf("O", withOperator))), fixSession("sess-fix")));
+      await eng.processNext();
+      await eng.approveRun(run.id, "web");
+      expect(store.listStatements(run.id).some((r) => r.status === "approved while open")).toBe(true);
+      expect((eng as unknown as { finalReview(r: unknown): { blocking: boolean } | undefined }).finalReview(store.getRun(run.id)!)).toMatchObject({ blocking: true });
+    });
+
     it("sends a run back with a comment alone when nothing is addressed to fix", async () => {
       const run = queue("TASK-R8");
       const eng = engine(new FakeRunner(implementSession, undefined, reviews(clean)), { review: { maxFixRounds: 0 } });

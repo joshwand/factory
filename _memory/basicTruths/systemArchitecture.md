@@ -805,7 +805,7 @@ notes say the review still blocks and quote it.
   appends `Review of run N by <model>: blocks merging | nothing blocks merging` plus the summary to
   the task notes. A failed session, a limit, a missing or invalid report or a changed worktree
   blocks the run; a done review step is never rerun, an interrupted one reruns with the
-  interruption note (at most `MAX_STEP_ATTEMPTS` steps). "Blocks merging" means an open red problem exists in the run's statements (`RunEngine.reviewBlocks`), whoever it is addressed to; the notes line is written after the step's rows commit. A review stored with its own `blocking` flag uses that flag.
+  interruption note (at most `MAX_STEP_ATTEMPTS` steps). "Blocks merging" means an open red problem the review raised exists in the run's statements (`RunEngine.reviewBlocks`), whoever it is addressed to (factory's and verify's own problems and the operator's "approved while open" verdicts are not counted); the notes line is written after the step's rows commit. A review stored with its own `blocking` flag uses that flag.
   Then the `evidence` step runs (run state `evidence`, plain
   code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds
   after the engine is built). It (1) empties and refills `<evidence>/factory/` with
