@@ -187,6 +187,9 @@ afterEach(async () => {
   await removeDir(projectDir);
 });
 
+const LOCK_RETRIES = 10;
+const LOCK_RETRY_DELAY_MS = 300;
+
 describe("factoryd run engine", () => {
   it("processes a run queued by the watcher to awaiting-human", async () => {
     await makeProject(projectDir);
@@ -300,7 +303,16 @@ describe("factoryd run engine", () => {
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
       const runId = daemon.store.listRuns({})[0]!.id;
       const env = { ...process.env, BACKLOG_CWD: projectDir, ASDF_NODEJS_VERSION: NODE_VERSION };
-      await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", "In Progress"], { cwd: projectDir, env });
+      // The engine writes to the same task file while it parks the run, so the CLI can report a lock collision; retry as the adapter does.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", "In Progress"], { cwd: projectDir, env });
+          break;
+        } catch (err) {
+          if (attempt >= LOCK_RETRIES || !String(err).includes("is being modified by another process")) throw err;
+          await new Promise((r) => setTimeout(r, LOCK_RETRY_DELAY_MS));
+        }
+      }
       await waitFor(() => daemon.store.getRun(runId)!.state === "awaiting-human");
       expect(daemon.store.listDecisions(runId)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by backlog" }]);
       expect(daemon.store.listSteps(runId).map((s) => s.role)).toEqual(
