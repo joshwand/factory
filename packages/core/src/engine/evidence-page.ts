@@ -42,6 +42,8 @@ export interface PageProblem {
   afterMerge?: string;
   /** The statement ids this problem stands for, more than one when problems were folded together; empty or absent for a page built from reports. */
   ids?: string[];
+  /** The statement ids this problem replaces, when it is the newer version of an earlier problem. */
+  replaces?: string[];
   /** The round the problem was raised in, set on a problem carried over from an earlier round that is still open. */
   raisedInRound?: number;
 }
@@ -57,6 +59,8 @@ export interface PageDecision {
   context: string;
   /** The statement ids of the choice, more than one when the same choice came from both steps; empty or absent for a page built from reports. */
   ids?: string[];
+  /** The statement ids this choice replaces. */
+  replaces?: string[];
   /** The round the choice was raised in, set on a choice carried over from an earlier round that is still open. */
   raisedInRound?: number;
 }
@@ -230,6 +234,7 @@ export function mergeProblem(into: PageProblem, from: PageProblem): PageProblem 
   const requirements = [...into.requirements, ...from.requirements.filter((r) => !requirementKeys(r).every((k) => known.has(k)) && requirementKeys(r).every((k) => known.add(k)))];
   const afterMerge = joinNew(into.afterMerge ?? "", from.afterMerge ?? "");
   const ids = [...new Set([...(into.ids ?? []), ...(from.ids ?? [])])];
+  const replaces = [...new Set([...(into.replaces ?? []), ...(from.replaces ?? [])])];
   return {
     severity: worse(into.severity, from.severity),
     group: moreSeriousGroup(into.group, from.group),
@@ -242,6 +247,7 @@ export function mergeProblem(into: PageProblem, from: PageProblem): PageProblem 
     scorecardCell: into.scorecardCell,
     ...(afterMerge ? { afterMerge } : {}),
     ...(ids.length > 0 ? { ids } : {}),
+    ...(replaces.length > 0 ? { replaces } : {}),
   };
 }
 
@@ -398,6 +404,7 @@ export function mergeProblems(input: PageInput, derived: readonly PageProblem[])
     scorecardCell: cellFor(p.group, p.requirements),
     ...(later ? { afterMerge: p.checkAfterMerge!.trim() } : {}),
     ...(p.id ? { ids: [p.id] } : {}),
+    ...(p.replaces?.length ? { replaces: [...p.replaces] } : {}),
     };
   });
   const ran = input.verify === VERIFY_STATUS.ran;
@@ -456,10 +463,12 @@ export function mergeDecisions(
     const had = byText.get(key);
     const ids = [...new Set([...(had?.ids ?? []), ...(d.ids ?? [])])];
     const idsPart = ids.length > 0 ? { ids } : {};
-    byText.set(key, had ? { severity: worse(had.severity, d.severity), text: had.text, requirement: had.requirement || d.requirement, context: had.context || d.context, ...idsPart } : d);
+    const replaces = [...new Set([...(had?.replaces ?? []), ...(d.replaces ?? [])])];
+    const replacesPart = replaces.length > 0 ? { replaces } : {};
+    byText.set(key, had ? { severity: worse(had.severity, d.severity), text: had.text, requirement: had.requirement || d.requirement, context: had.context || d.context, ...idsPart, ...replacesPart } : d);
   };
   for (const d of review?.decisions ?? []) {
-    add({ severity: d.severity, text: d.text.trim(), requirement: normalize(d.requirement) === NOT_ASKED_NORMALIZED ? "" : d.requirement.trim(), context: d.context.trim(), ...(d.id ? { ids: [d.id] } : {}) });
+    add({ severity: d.severity, text: d.text.trim(), requirement: normalize(d.requirement) === NOT_ASKED_NORMALIZED ? "" : d.requirement.trim(), context: d.context.trim(), ...(d.id ? { ids: [d.id] } : {}), ...(d.replaces?.length ? { replaces: [...d.replaces] } : {}) });
   }
   for (const d of report?.decisions ?? []) add({ severity: d.severity, text: d.text.trim(), requirement: d.requirement?.trim() ?? "", context: "", ...(d.id ? { ids: [d.id] } : {}) });
   return [...byText.values()].map((d, i) => ({ d, i })).sort((a, b) => severityRank(a.d.severity) - severityRank(b.d.severity) || a.i - b.i).map(({ d }) => d);

@@ -201,6 +201,7 @@ describe("the evidence page with a replaced should and a replaced problem", () =
     const md = renderEvidenceFromStatements(input(3), [...rows, next]);
     expect(md).toContain("A reworded version of the problem");
     expect(md).not.toContain(old.title);
+    expect(md).toContain(`(replaces \`${old.ref}\`)`);
   });
 });
 

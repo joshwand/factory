@@ -5931,6 +5931,35 @@ describe("open problems and choices in later rounds", () => {
     expect(prompt).not.toContain(`\`${original.ref}\``);
   });
 
+  it("leaves a listed choice open and logs that the review gave it no verdict when its replacement of another role's choice is refused", async () => {
+    let runId = 0;
+    const verifyChoice = () => {
+      const result = verifyWith("pass")() as ReturnType<typeof okResult>;
+      (result as { output: { value: { decisions: unknown[] } } }).output.value.decisions = [{ severity: "yellow", text: "Verify's own choice", requirement: "AC 1" }];
+      return result;
+    };
+    const sc = scenario(
+      {},
+      {
+        2: () => {
+          const ref = rowsOf(runId).find((r) => r.kind === "choice" && r.author.startsWith("verify"))!.ref;
+          return { decisions: [{ ...reviewChoice, text: "Review's take on it", replaces: [ref] }] };
+        },
+      },
+    );
+    const { run, eng } = sc.start("TASK-RP2", verifyChoice as never);
+    runId = run.id;
+    await eng.processNext();
+    const theirs = rowsOf(run.id).find((r) => r.kind === "choice" && r.author.startsWith("verify"))!;
+    await eng.sendBack(run.id, "Again.", "web");
+    await eng.processNext();
+
+    expect(rowsOf(run.id, 2).some((r) => r.title === "Review's take on it")).toBe(false);
+    const log = logged.join("\n");
+    expect(log).toContain("statement 'Review's take on it' not stored");
+    expect(log).toMatch(new RegExp(`gave no verdict for [^\\n]*${theirs.ref}\\b`));
+  });
+
   it("gives the fix, verify and review prompts of round 2 the open problem, the choice and the operator's comment, then closes them by verdict", async () => {
     const sc = scenario({
       2: (p, c) => [

@@ -508,11 +508,14 @@ function walkthroughLines(scenarios: readonly CheckedScenario[], prefix: string)
 const idTokens = (ids: readonly string[] | undefined, raisedInRound?: number): string =>
   (ids ?? []).map((id) => ` \`${id}\``).join("") + (raisedInRound === undefined ? "" : ` (raised in round ${raisedInRound})`);
 
+/** What a newer version of a problem or choice says it replaces, led by a space; nothing for one that replaces nothing. */
+const replacesToken = (replaces: readonly string[] | undefined): string => (replaces?.length ? ` (replaces ${replaces.map((r) => `\`${r}\``).join(", ")})` : "");
+
 /** One problem as a block: dot, bold title, requirements, then expected, actual, comments and the proposed fix. */
 function problemLines(p: PageProblem): string[] {
   const requirements = p.requirements.length > 0 ? p.requirements.map(cell).join(", ") : NO_REQUIREMENT_TEXT;
   return [
-    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${idTokens(p.ids, p.raisedInRound)}${PAGE_DOT_SEPARATOR}${requirements}`,
+    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${idTokens(p.ids, p.raisedInRound)}${replacesToken(p.replaces)}${PAGE_DOT_SEPARATOR}${requirements}`,
     "",
     ...(p.expected ? [`- Expected: ${cell(p.expected)}`] : []),
     `- Actual: ${cell(p.actual) || "-"}`,
@@ -547,7 +550,7 @@ function decisionLines(decisions: ReturnType<typeof mergeDecisions>): string[] {
     "",
     ...decisions.map((d) => {
       const requirement = d.requirement ? cell(d.requirement) : DECISION_NOT_ASKED_FOR.replace(/\.$/, "");
-      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${idTokens(d.ids, d.raisedInRound)}${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
+      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${idTokens(d.ids, d.raisedInRound)}${replacesToken(d.replaces)}${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
     }),
     "",
   ];

@@ -162,6 +162,15 @@ describe("factoryRows for run 37", () => {
     expect(titles.filter((t) => t.includes("AC 1"))).toEqual(["AC 1 is only weakly shown"]);
   });
 
+  it("derives no problem about a should the round shows as replaced, withdrawn or not yet judged, and keeps the others", () => {
+    const dod1 = refs.item("dod", 1)!;
+    const without = factoryRows(input, refs, new Set([dod1]));
+    expect(rows.some((r) => r.title === "DoD 1 failed")).toBe(true);
+    expect(without.some((r) => r.title === "DoD 1 failed")).toBe(false);
+    expect(without.some((r) => r.title === "The test failures were not compared with base")).toBe(true);
+    expect(without.filter((r) => r.kind === "problem").length).toBe(rows.filter((r) => r.kind === "problem").length - 1);
+  });
+
   it("addresses a failure to fix and a gap in the checking to verify", () => {
     const next = (title: string) => rows.find((r) => r.title === title)!.next;
     expect(next("DoD 1 failed")).toBe("fix");

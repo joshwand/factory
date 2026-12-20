@@ -164,6 +164,7 @@ import {
   STATEMENT_KIND,
   statementRole,
   APPROVED_OPEN_TITLE,
+  VERDICT_STATUS,
   OPERATOR_SEND_BACK_SOURCE,
   OPERATOR_SEND_BACK_TITLE,
   THREAD_STATUS,
@@ -172,6 +173,7 @@ import {
 import type { PageInput } from "./evidence-page.js";
 import { renderEvidenceFromStatements } from "./evidence-from-rows.js";
 import { checkStatementRows, factoryRows, planStepShouldRows, planStepShoulds, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, walkthroughFromStepVerdicts, type ShouldRefs } from "./statements.js";
+import { effectiveStatuses } from "./effective-status.js";
 import { replacementIndex } from "./replacements.js";
 import { openThreads, operatorStatements, type ThreadAudience, type ThreadsContext } from "./threads.js";
 import {
@@ -1721,6 +1723,12 @@ export class RunEngine {
     store.addStatements(runId, null, run.round, shouldRows(task));
   }
 
+  /** The refs of the shoulds the round shows as replaced, withdrawn or not yet judged: nothing judges them in that round. */
+  private unjudgedShoulds(runId: number, round: number): Set<string> {
+    const unjudged: readonly string[] = [VERDICT_STATUS.replaced, VERDICT_STATUS.withdrawn, VERDICT_STATUS.notYetJudged];
+    return new Set(effectiveStatuses(this.options.store.listStatements(runId), round).filter((e) => unjudged.includes(e.status)).map((e) => e.should));
+  }
+
   private shouldRefs(runId: number): ShouldRefs {
     const statements = this.options.store.listStatements(runId);
     return shouldRefsOf(statements.filter((s) => s.kind === STATEMENT_KIND.should), replacementIndex(statements));
@@ -1758,14 +1766,14 @@ export class RunEngine {
     const author = statementAuthor(STATEMENT_AUTHOR.review, finished.model);
     const given = new Set(this.threadsFor(runId, finished.round, "review").threads.map((t) => t.ref));
     const statements = store.listStatements(runId);
-    const replaced = new Set([...parsed.data.problems, ...parsed.data.decisions].flatMap((r) => r.replaces ?? []));
-    const answered = new Set([...parsed.data.threadVerdicts.map((v) => v.id), ...replaced]);
-    const unanswered = [...given].filter((ref) => !answered.has(ref));
-    if (unanswered.length > 0) this.options.log?.(`the review of run ${runId} gave no verdict for ${unanswered.join(", ")}, which factory listed for it, so they stay open`);
     const { rows: verdicts, rejected, refused: refusedVerdicts } = reviewVerdictRows(parsed.data.threadVerdicts, given, author, statements);
     for (const id of rejected) this.options.log?.(`the review of run ${runId} answered ${id}, which factory did not list for it, so that verdict was not stored`);
     const { rows: changed, refused } = checkStatementRows(reviewRows(parsed.data, this.shouldRefs(runId), author), statements, { listed: given });
     for (const r of [...refused, ...refusedVerdicts]) this.options.log?.(`run ${runId} review: statement '${r.row.title}' not stored: ${r.reason}`);
+    // A listed thread is answered by a stored verdict or by a stored row that replaces it; a refused one leaves it open.
+    const answered = new Set([...verdicts.flatMap((v) => v.replyTo ?? []), ...changed.flatMap((r) => r.replaces ?? [])]);
+    const unanswered = [...given].filter((ref) => !answered.has(ref));
+    if (unanswered.length > 0) this.options.log?.(`the review of run ${runId} gave no verdict for ${unanswered.join(", ")}, which factory listed for it, so they stay open`);
     store.addStatements(runId, step.id, finished.round, [...changed, ...verdicts]);
   }
 
@@ -3144,7 +3152,7 @@ export class RunEngine {
       };
     }, undefined, (input, step) => {
       const open = openThreads(store.listStatements(runId), { raisedBefore: run.round, throughRound: run.round });
-      const { rows, closing } = reconcileOwnProblems(open, factoryRows(input, this.shouldRefs(runId)), STATEMENT_AUTHOR.factory);
+      const { rows, closing } = reconcileOwnProblems(open, factoryRows(input, this.shouldRefs(runId), this.unjudgedShoulds(runId, run.round)), STATEMENT_AUTHOR.factory);
       store.addStatements(runId, step.id, run.round, [...rows, ...closing]);
     });
     if (fromRows) await this.writeEvidenceFromRows(runId, ctx);

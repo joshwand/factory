@@ -461,7 +461,9 @@ The rules in "Changing a statement" are built in core only. There is no operator
 - **Review output.** Only the review agent returns `replaces`, as an optional list on a problem and on a decision, so a stored report without it still parses. Verify's report is unchanged. `threadVerdicts` has no `replaces` field.
 - **Data for the statements inspector (TASK-122.16).** `statementHistory` returns, for each should, problem and choice, its own ref, the refs standing in for it now, the refs it replaced, the original refs at the start of its chain, the kind of change, the round the change was written in and the round it takes effect (the change round for a problem or choice, the next round for a should). Given a `throughRound` it shows what a prompt of that round saw. It is exported from core; the inspector only has to render it.
 - **Open point.** For an operator send-back, the new round's statements and verify's verdicts share a round, so "counts from the next round" means the round after the one the statement was written in. If the operator's change is to take effect for the verify run of the same round, the writer has to run before verify and the rule has to change to the same round.
-- **Left out.** The evidence step derives factory's problems from the verify report, not from rows, so a verify `fail` on a should that is `not yet judged` still derives a problem in its round.
+- **Page history.** A problem or choice that replaces earlier ones shows "(replaces `sA`, `sB`)" after its ids, and a replaced should shows a coverage row "Replaced by sN". The replaced problem itself is not shown; the full chain, in both directions, is `statementHistory` for TASK-122.16.
+- **Nothing judges a should in the round it changes.** The evidence step leaves out the problems it would derive from verify's status for a should that round shows as replaced, withdrawn or not yet judged (`factoryRows` takes those refs).
+- **A refused replacement leaves the listed thread open.** The review's "gave no verdict" log counts only stored verdicts and stored replacing rows, so a thread whose replacement was refused is named in it.
 
 ## Open points
 

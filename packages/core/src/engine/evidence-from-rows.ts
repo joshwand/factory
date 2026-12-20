@@ -208,11 +208,12 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
       actual: d.actual,
       comments: d.comments.join(COMMENT_SEPARATOR),
       proposedFix: d.proposedFix,
+      ...(p.replaces.length > 0 ? { replaces: [...p.replaces] } : {}),
       ...(d.checkAfterMerge !== undefined ? { checkAfterMerge: d.checkAfterMerge } : {}),
     } as ReviewReport["problems"][number];
   });
   const reviewDecisions: ReviewReport["decisions"] = byRole(review, STATEMENT_KIND.choice, STATEMENT_AUTHOR.review).map(
-    (c) => ({ id: c.ref, text: c.title, severity: c.severity!, requirement: asData<ChoiceData>(c).requirement, context: asData<ChoiceData>(c).context }) as ReviewReport["decisions"][number],
+    (c) => ({ id: c.ref, text: c.title, severity: c.severity!, requirement: asData<ChoiceData>(c).requirement, context: asData<ChoiceData>(c).context, ...(c.replaces.length > 0 ? { replaces: [...c.replaces] } : {}) }) as ReviewReport["decisions"][number],
   );
 
   const derived = byRole(factory, STATEMENT_KIND.problem, STATEMENT_AUTHOR.factory).map((p): PageProblem => {
@@ -278,6 +279,7 @@ function carriedProblem(p: Statement): PageProblem {
     scorecardCell: cellFor(group, requirements),
     ...(afterMerge ? { afterMerge } : {}),
     ids: [p.ref],
+    ...(p.replaces.length > 0 ? { replaces: [...p.replaces] } : {}),
     raisedInRound: p.round,
   };
 }
@@ -285,7 +287,7 @@ function carriedProblem(p: Statement): PageProblem {
 /** An open choice of an earlier round as a page decision. */
 function carriedDecision(c: Statement): PageDecision {
   const d = dataOf(c) as Partial<ChoiceData>;
-  return { severity: c.severity ?? "yellow", text: c.title, requirement: d.requirement ?? "", context: d.context ?? "", ids: [c.ref], raisedInRound: c.round };
+  return { severity: c.severity ?? "yellow", text: c.title, requirement: d.requirement ?? "", context: d.context ?? "", ids: [c.ref], ...(c.replaces.length > 0 ? { replaces: [...c.replaces] } : {}), raisedInRound: c.round };
 }
 
 /** Everything the evidence page needs that is not a statement: the task, the steps, the git facts and the review's standing. */

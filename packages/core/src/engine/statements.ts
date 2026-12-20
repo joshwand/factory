@@ -492,14 +492,21 @@ function droppedFrameRows(input: PageInput): NewStatement[] {
  * proof, unobserved scenarios and the base comparison, a judged verdict on each task item and check (pass or
  * fail, with the proof it accepted), and a verdict for each walkthrough frame it dropped. Entries that name
  * `checkAfterMerge` are left out of the derivation, because the verify step already wrote a later problem for each.
+ * Problems about only the shoulds in `notJudged` (refs the round shows as replaced, withdrawn or not yet judged) are left out.
  */
-export function factoryRows(input: PageInput, refs: ShouldRefs): NewStatement[] {
+export function factoryRows(input: PageInput, refs: ShouldRefs, notJudged: ReadonlySet<string> = new Set()): NewStatement[] {
   const report = input.report && {
     ...input.report,
     criteria: input.report.criteria.map(({ checkAfterMerge: _c, ...rest }) => rest),
     checks: input.report.checks.map(({ checkAfterMerge: _c, ...rest }) => rest),
   };
-  const problems = deriveProblems({ ...input, report: report as VerifyReport | undefined }).map((p) => problemRow(p, refs));
+  const problems = deriveProblems({ ...input, report: report as VerifyReport | undefined })
+    .map((p) => problemRow(p, refs))
+    // A should the round shows as replaced, withdrawn or not yet judged is not judged this round, so no problem is derived from verify's status for it.
+    .filter((row) => {
+      const refsAbout = (row.about ?? []).flatMap((a) => (a.type === "statement" ? [a.ref] : []));
+      return refsAbout.length === 0 || !refsAbout.every((ref) => notJudged.has(ref));
+    });
   return [...problems, ...input.results.map((r) => judgedRow(r, refs)), ...droppedFrameRows(input)];
 }
 
