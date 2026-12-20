@@ -304,6 +304,8 @@ describe("fixVerdictRows and factoryFixNoteRow", () => {
 
   it("writes a factory note addressed to fix for a round factory starts", () => {
     expect(factoryFixNoteRow("verify", "Test command: x")).toMatchObject({ kind: "note", author: "factory", next: "fix", body: "Test command: x", data: { source: "verify" } });
+  });
+});
 
 describe("plan step shoulds", () => {
   const plan = {
