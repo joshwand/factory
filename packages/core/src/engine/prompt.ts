@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, TEST_RUN_LOG_FILE, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
 
@@ -182,19 +182,34 @@ export function liveCheckSpendInstruction(usd: number, role: "plan" | "verify"):
 export function verifyWriteInstruction(evidenceDir: string): string {
   return [
     `The evidence folder is: ${evidenceDir}`,
-    `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved; add new files instead.`,
+    `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved or the test log factory saved (${TEST_RUN_LOG_FILE}, test-run-<n>.log); add new files instead.`,
     `Save the output of each check by running it through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name in the evidence folder): factory writes the command first and the exit code last. Other captured output can go into the evidence folder from the shell; a log written that way carries no exit code. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run \`backlog\` commands.`,
     `${RESERVED_NAMES_DESCRIPTION}.`,
   ].join("\n");
 }
 
-/** Tells the verify agent to rerun the project's test command and report it. */
-export function verifyTestInstruction(testCommand: string): string {
-  return [
-    `Rerun the project's test command as a backstop and report it in \`testRun\`: \`${testCommand}\``,
-    `Run it through the factory \`${SAVE_CHECK_TOOL}\` tool so its full output is saved in the evidence folder with the command and exit code. Set \`testRun.transcript\` to that log's path relative to the evidence folder, \`testRun.exitCode\` to the exit code the tool returned and \`testRun.command\` to what you ran.`,
-    "When the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the transcript. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory also blocks the run when the file is missing or `testRun` is absent.",
-  ].join("\n");
+/** What the prompt says about factory's own run of the project's test command. */
+export interface VerifyTestRunInput {
+  command: string;
+  exitCode: number;
+  /** The log path relative to the evidence folder. */
+  log: string;
+}
+
+/** Tells the verify agent factory already ran the project's test command and what is left for it to report. */
+export function verifyTestInstruction(testRun: VerifyTestRunInput): string {
+  const lines = [
+    `Factory already ran the project's test command in the worktree: \`${testRun.command}\`. It exited with code ${testRun.exitCode}; the full output is in \`${testRun.log}\` in the evidence folder. Read that log. Do not run the command again as the backstop, and do not report its command, exit code or transcript: factory records them. Do not change the log.`,
+    `The \`${SAVE_CHECK_TOOL}\` tool stays available for extra checks of your own. They do not replace factory's test run.`,
+  ];
+  if (testRun.exitCode !== 0) {
+    lines.push(
+      "Because the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the log. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory blocks the run when no failing test is listed or a listed name is not in the log.",
+    );
+  } else {
+    lines.push("The run passed, so `testRun` needs nothing from you.");
+  }
+  return lines.join("\n");
 }
 
 export interface VerifyPromptInput {
@@ -208,7 +223,8 @@ export interface VerifyPromptInput {
   appUrl?: string;
   /** Whether factory started the app's dev server itself. */
   devServerStarted?: boolean;
-  testCommand?: string;
+  /** Factory's run of the project's test command, when the project sets one. */
+  testRun?: VerifyTestRunInput;
   /** Project config `verify.app.instructions`. */
   appInstructions?: string;
   /** Project config `verify.liveCheckUsd`: the approved spend on live checks outside the session. */
@@ -259,14 +275,14 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
   lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "");
   lines.push(liveCheckSpendInstruction(input.liveCheckUsd, "verify"), "");
-  if (input.testCommand) lines.push(verifyTestInstruction(input.testCommand), "");
+  if (input.testRun) lines.push(verifyTestInstruction(input.testRun), "");
   lines.push(
     verifyWriteInstruction(input.evidenceDir),
     "",
     ASK_OPERATOR_INSTRUCTION,
     NO_BACKGROUND_INSTRUCTION,
     "",
-    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
+    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testRun && input.testRun.exitCode !== 0 ? " and `testRun` (the failing tests and an excerpt)" : ""}.`,
   );
   if (input.resumeNote) lines.push("", input.resumeNote);
   return lines.join("\n");

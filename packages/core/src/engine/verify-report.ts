@@ -61,8 +61,31 @@ const STEP_ONE_OF_FIELDS: ReadonlySet<PropertyKey> = new Set(["frame", "notObser
 const onlyStepFieldsFailed = (branches: readonly (readonly { path: readonly PropertyKey[] }[])[]): boolean =>
   branches.every((issues) => issues.every((i) => i.path[0] !== undefined && STEP_ONE_OF_FIELDS.has(i.path[0])));
 
-/** The report schema, built around the schema each cited artifact path must satisfy. */
-function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
+/** What the verify agent says about factory's own run of the project's test command. */
+const agentTestRunSchema = z
+  .object({
+    failures: z
+      .array(z.string().min(1))
+      .optional()
+      .describe("When factory's test run exited non-zero: every failing test, each named as it appears in its log (file and test name). Factory reruns these on the base commit"),
+    excerpt: z.string().optional().describe("When factory's test run exited non-zero: the lines of the output that show the failures"),
+  })
+  .optional()
+  .describe("Your findings about the test run factory made of the project's test command; leave out when the prompt names no test command or the run passed");
+
+/** The test run as stored: factory fills command, exitCode and transcript itself; reports stored before that also have them from the agent. */
+const storedTestRunSchema = z
+  .object({
+    command: z.string().min(1).describe("The test command that was run"),
+    exitCode: z.number().int().describe("Its exit code"),
+    transcript: z.string().describe("The file in the evidence folder that holds the command's full output, as a path relative to it"),
+    failures: z.array(z.string().min(1)).optional(),
+    excerpt: z.string().optional(),
+  })
+  .optional();
+
+/** The report schema, built around the schema each cited artifact path must satisfy and the schema of its `testRun` entry. */
+function reportSchemaFor<P extends z.ZodType<string>, T extends z.ZodType>(pathSchema: P, testRun: T) {
   const artifacts = z
     .array(pathSchema)
     .describe(`Files in the evidence folder that show the result, as paths relative to it. ${RESERVED_NAMES_DESCRIPTION}`);
@@ -71,19 +94,6 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
     .describe(
       `Diff hunks that show the result. A hunk (file and line range at the run's commit) is valid proof for a requirement about docs, config or code structure; factory checks that the lines changed since the base commit. A pass that cites no valid artifact or hunk counts as fail. Statuses that claim a pass: ${CLAIMS_MET.join(", ")}`,
     );
-  const testRun = z
-    .object({
-      command: z.string().min(1).describe("The test command you ran, as you ran it"),
-      exitCode: z.number().int().describe("Its exit code"),
-      transcript: pathSchema.describe(`The file in the evidence folder that holds the command's full output, as a path relative to it. ${RESERVED_NAMES_DESCRIPTION}`),
-      failures: z
-        .array(z.string().min(1))
-        .optional()
-        .describe("When the exit code is not 0: every failing test, each named as it appears in the transcript (file and test name). Factory reruns these on the base commit"),
-      excerpt: z.string().optional().describe("When the exit code is not 0: the lines of the output that show the failures"),
-    })
-    .optional()
-    .describe("The rerun of the project's configured test command. Required when the prompt names a test command");
   /*
    * A step has exactly one of `frame` and `notObserved`. The rule is a union of two closed objects so that
    * it appears in the JSON Schema the SDK enforces during the session; a Zod refinement would not.
@@ -173,9 +183,10 @@ function reportSchemaFor<P extends z.ZodType<string>>(pathSchema: P) {
  * done item, the regression and working-agreement checks, a walkthrough of frames per scenario step and
  * the decisions the agent can see in the diff. Every cited artifact path must be relative to the evidence folder.
  */
-export const verifyReportSchema = reportSchemaFor(relativePathSchema);
-export type VerifyReport = z.infer<typeof verifyReportSchema>;
-export type ReportedEntry = VerifyReport["criteria"][number];
+export const verifyReportSchema = reportSchemaFor(relativePathSchema, agentTestRunSchema);
+/** The report as the verify agent returns it. */
+export type AgentVerifyReport = z.infer<typeof verifyReportSchema>;
+export type ReportedEntry = AgentVerifyReport["criteria"][number];
 export type DiffHunkCitation = z.infer<typeof diffHunkSchema>;
 
 /**
@@ -183,4 +194,8 @@ export type DiffHunkCitation = z.infer<typeof diffHunkSchema>;
  * here, because the evidence step checks each one itself and drops the bad ones with a reason instead
  * of discarding the whole report.
  */
-export const storedVerifyReportSchema = reportSchemaFor(z.string());
+export const storedVerifyReportSchema = reportSchemaFor(z.string(), storedTestRunSchema);
+/** The report as stored and read by the evidence step, the review and the fix text. */
+export type VerifyReport = z.infer<typeof storedVerifyReportSchema>;
+/** The `testRun` of a stored report. */
+export type StoredTestRun = NonNullable<VerifyReport["testRun"]>;

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -32,6 +32,7 @@ import {
   type EngineLogger,
   type RunEngineOptions,
 } from "./engine.js";
+import { saveCheck, SaveCheckError } from "./check-log.js";
 import { replyableQuestions } from "./open-questions.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { fixSummarySchema } from "./fix.js";
@@ -2131,6 +2132,31 @@ describe("evidence step", () => {
   });
 });
 
+/** A test command for verify.tests: counts its invocations in a file, prints `output`, and exits with the next of `exits` (the last one repeats). */
+const FIXTURE_SCRIPT = [
+  'const fs = require("fs");',
+  "const [counter, exits, out, mode] = process.argv.slice(2);",
+  'fs.appendFileSync(counter, "run\\n");',
+  'const n = fs.readFileSync(counter, "utf8").split("\\n").filter(Boolean).length;',
+  'process.stdout.write(fs.readFileSync(out, "utf8"));',
+  'if (mode === "hang-first" && n === 1) setTimeout(() => {}, 120000);',
+  "else { const codes = exits.split(\",\").map(Number); process.exit(codes[Math.min(n, codes.length) - 1]); }",
+].join("\n");
+
+async function fixtureTests(opts: { exits?: number[]; output?: string; hangFirst?: boolean; name?: string } = {}) {
+  const dir = join(home, "tests-fixture", opts.name ?? "default");
+  await mkdir(dir, { recursive: true });
+  const script = join(dir, "run-tests.cjs");
+  const counter = join(dir, "counter.txt");
+  const out = join(dir, "output.txt");
+  await writeFile(script, FIXTURE_SCRIPT);
+  await writeFile(out, opts.output ?? "all green\n");
+  const quoted = [script, counter].map((p) => JSON.stringify(p));
+  const command = `${JSON.stringify(process.execPath)} ${quoted[0]} ${quoted[1]} ${(opts.exits ?? [0]).join(",")} ${JSON.stringify(out)}${opts.hangFirst ? " hang-first" : ""}`;
+  const invocations = async () => (await readFile(counter, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+  return { command, config: { tests: command }, invocations };
+}
+
 describe("verify step", () => {
   const PROOF = "proof.txt";
   const NODE = JSON.stringify(process.execPath);
@@ -2539,58 +2565,121 @@ describe("verify step", () => {
     });
   });
 
-  describe("test rerun", () => {
-    const tests = { tests: "pnpm -r test" };
-    const testRun = (overrides: Record<string, unknown> = {}) => ({
-      testRun: { command: "pnpm -r test", exitCode: 0, transcript: "tests.log", ...overrides },
-    });
-    const FILES = { [PROOF]: "proof\n", "tests.log": "all green\n" };
+  describe("test run by factory", () => {
+    const FILES = { [PROOF]: "proof\n" };
+    const agentRun = (failures?: string[], excerpt?: string) => report({ testRun: { ...(failures ? { failures } : {}), ...(excerpt ? { excerpt } : {}) } });
+    const testLog = (runId: number, name = "test-run.log") => readFile(join(evidenceOutputDir(home, runId), name), "utf8");
 
-    it("accepts a passing rerun whose transcript exists, and asks for it in the prompt", async () => {
+    it("runs the configured command once, gives Verify the result and stores factory's own values, whatever the extra checks do (run 90)", async () => {
+      const fixture = await fixtureTests();
       const run = queue("TASK-V6");
-      const runner = new FakeRunner(undefined, verifySession(report(testRun()), { files: FILES }));
-      const finished = await engine(runner, { verify: tests }).processNext();
+      // The agent saves extra checks, one of them combining a PATH setup with another command, and reports its own testRun fields.
+      const runner = new FakeRunner(
+        undefined,
+        verifySession(report({ testRun: { command: "something else", exitCode: 7, transcript: "elsewhere.log" } }), {
+          files: FILES,
+          act: async (input, dir) => {
+            await saveCheck("echo extra one", "extra-1.log", { cwd: input.cwd, evidenceDir: dir });
+            await saveCheck(`export PATH="$PATH:/usr/local/bin"; ${NODE} -e "console.log('isolation ok')"`, "extra-2.log", { cwd: input.cwd, evidenceDir: dir });
+          },
+        }),
+      );
+      const finished = await engine(runner, { verify: fixture.config }).processNext();
+
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
-      expect(runner.verifyInputs[0]!.prompt).toContain("`pnpm -r test`");
-      expect(runner.verifyInputs[0]!.prompt).toContain("`testRun.transcript`");
+      expect(await fixture.invocations()).toBe(1);
+      const prompt = runner.verifyInputs[0]!.prompt;
+      expect(prompt).toContain(`Factory already ran the project's test command in the worktree: \`${fixture.command}\``);
+      expect(prompt).toContain("It exited with code 0; the full output is in `test-run.log`");
+      expect(prompt).not.toContain("Run it through the factory");
+      expect(prompt).not.toContain("and `testRun`");
+      const stored = store.latestStepOutput(run.id, "verify", STEP_STATE.done) as { testRun: unknown };
+      expect(stored.testRun).toEqual({ command: fixture.command, exitCode: 0, transcript: "test-run.log" });
+      const rows = stepsOf(run.id, "test-run");
+      expect(rows.map((s) => s.state)).toEqual([STEP_STATE.done]);
+      expect(store.getStepOutput(rows[0]!.id)).toMatchObject({ command: fixture.command, exitCode: 0, log: "test-run.log" });
+      const log = await testLog(run.id);
+      expect(log.startsWith(`$ ${fixture.command}\nall green\n`)).toBe(true);
+      expect(log).toContain("[exit code: 0]");
       expect(stepsOf(run.id, "evidence")).toHaveLength(1);
-      expect(store.latestStepOutput(run.id, "verify", STEP_STATE.done)).toMatchObject({ testRun: { exitCode: 0 } });
     });
 
-    it.each([
-      ["a non-zero exit code and a transcript that does not exist", testRun({ exitCode: 1, transcript: "missing.log" }), FILES, "exited with code 1"],
-      ["no testRun at all", {}, FILES, "verify.tests is set (pnpm -r test) but the verify report has no testRun"],
-      ["a transcript that does not exist", testRun({ transcript: "missing.log" }), FILES, "the file does not exist"],
-      ["a transcript outside the evidence folder", testRun({ transcript: "../tests.log" }), FILES, "leaves the evidence folder"],
-      ["a transcript under a name factory reserves", testRun({ transcript: "evidence.md" }), FILES, "reserved"],
-    ])("blocks the run for %s, even when every result passes", async (_label, extra, files, reason) => {
-      const run = queue("TASK-V6B");
-      const runner = new FakeRunner(undefined, verifySession(report(extra), { files }));
-      const finished = await engine(runner, { verify: tests }).processNext();
-      expect(finished!.state).toBe(RUN_STATE.blocked);
-      expect(finished!.outcome).toContain(reason);
-      expect(lastComment()).toContain("blocked: verify");
-      expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
-      expect(stepsOf(run.id, "evidence")).toHaveLength(0);
-      expect(store.listEvidenceResults(run.id)).toHaveLength(0);
+    it("runs no tests and asks for none when the project sets no test command, and drops a testRun the agent reports", async () => {
+      const run = queue("TASK-V6C");
+      const runner = new FakeRunner(undefined, verifySession(report({ testRun: { failures: ["a"], excerpt: "x" } }), { files: FILES }));
+      expect((await engine(runner, {}).processNext())!.state).toBe(RUN_STATE.awaitingHuman);
+      expect(stepsOf(run.id, "test-run")).toHaveLength(0);
+      expect(existsSync(join(evidenceOutputDir(home, run.id), "test-run.log"))).toBe(false);
+      expect(runner.verifyInputs[0]!.prompt).not.toContain("Factory already ran");
+      expect((store.latestStepOutput(run.id, "verify", STEP_STATE.done) as { testRun?: unknown }).testRun).toBeUndefined();
+    });
+
+    it("asks for the failing tests, and only for them, when the run exited non-zero", async () => {
+      const fixture = await fixtureTests({ exits: [1], output: "FAIL src/a.test.ts > adds numbers\n" });
+      queue("TASK-V6P");
+      const runner = new FakeRunner(undefined, verifySession(agentRun(["src/a.test.ts > adds numbers"]), { files: FILES }));
+      runner.baseBehavior = () => okResult({ output: { ok: true, value: { results: [{ test: "src/a.test.ts > adds numbers", failsOnBase: true, note: "ran it" }], summary: "s" } } });
+      await engine(runner, { verify: fixture.config }).processNext();
+      const prompt = runner.verifyInputs[0]!.prompt;
+      expect(prompt).toContain("It exited with code 1");
+      expect(prompt).toContain("list every failing test in `testRun.failures`");
+      expect(prompt).toContain("and `testRun` (the failing tests and an excerpt)");
+    });
+
+    describe("a test command that cannot give a usable result", () => {
+      const NEVER = `${NODE} -e "setTimeout(() => {}, 60000)"`;
+
+      it.each([
+        ["times out", NEVER, { testRunTimeoutMs: 300 }, "timed out after 300 ms"],
+        ["is killed before it exits", "kill -9 $$", {}, "did not start or was killed before it exited"],
+      ])("blocks the run, without a verify session, when the command %s", async (_label, command, extra, reason) => {
+        const run = queue("TASK-V6B");
+        const runner = new FakeRunner(undefined, verifySession(report(), { files: FILES }));
+        const finished = await engine(runner, { verify: { tests: command } }, undefined, undefined, extra).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain(reason);
+        expect(finished!.outcome).toContain(command);
+        expect(finished!.outcome).toContain("test-run.log");
+        expect(runner.verifyInputs).toHaveLength(0);
+        expect(stepsOf(run.id, "test-run").map((s) => s.state)).toEqual([STEP_STATE.failed]);
+        expect(stepsOf(run.id, "verify")[0]!.state).toBe(STEP_STATE.failed);
+        expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+      });
+
+      it.each([
+        ["is deleted", (log: string) => `rm -f ${JSON.stringify(log)}`, "the file is missing"],
+        ["has lost its header", (log: string) => `: > ${JSON.stringify(log)}`, "no command line or exit code footer"],
+      ])("blocks the run when the log %s", async (_label, make, reason) => {
+        const run = queue("TASK-V6L");
+        const runner = new FakeRunner(undefined, verifySession(report(), { files: FILES }));
+        const command = make(join(evidenceOutputDir(home, run.id), "test-run.log"));
+        const finished = await engine(runner, { verify: { tests: command } }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain(reason);
+        expect(runner.verifyInputs).toHaveLength(0);
+      });
     });
 
     describe("failing tests compared with the base commit", () => {
       const FAILED = "src/a.test.ts > adds numbers";
-      const FAIL_FILES = { [PROOF]: "proof\n", "tests.log": `FAIL ${FAILED}\nFAIL src/b.test.ts > subtracts\n` };
-      const failing = (failures: string[]) => report(testRun({ exitCode: 1, failures }));
+      const OTHER = "src/b.test.ts > subtracts";
+      const ANSI_OUTPUT = `\u001b[31mFAIL\u001b[0m ${FAILED}\nFAIL ${OTHER}\n`;
+      const failing = (failures: string[]) => agentRun(failures, `FAIL ${FAILED}`);
       const baseReport = (results: Array<{ test: string; failsOnBase: boolean }>) => () =>
         okResult({ output: { ok: true, value: { results: results.map((r) => ({ ...r, note: "ran it" })), summary: "ran on base" } } });
+      const failingFixture = () => fixtureTests({ exits: [1], output: ANSI_OUTPUT });
 
       it("lets the run continue and records the failures when every one also fails on base", async () => {
+        const fixture = await failingFixture();
         const run = queue("TASK-V6D");
-        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, "src/b.test.ts > subtracts"]), { files: FAIL_FILES }));
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, OTHER]), { files: FILES }));
         runner.baseBehavior = baseReport([
           { test: FAILED, failsOnBase: true },
-          { test: "src/b.test.ts > subtracts", failsOnBase: true },
+          { test: OTHER, failsOnBase: true },
         ]);
-        const finished = await engine(runner, { verify: tests }).processNext();
+        const finished = await engine(runner, { verify: fixture.config }).processNext();
         expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(await fixture.invocations()).toBe(1);
         const baseStep = stepsOf(run.id, "base-tests");
         expect(baseStep).toHaveLength(1);
         expect(baseStep[0]!.state).toBe(STEP_STATE.done);
@@ -2598,98 +2687,260 @@ describe("verify step", () => {
         expect(runner.baseInputs[0]!.prompt).toContain(FAILED);
         expect(runner.baseInputs[0]!.prompt).toContain(store.getRun(run.id)!.baseSha!);
         expect(existsSync(runner.baseInputs[0]!.cwd)).toBe(false);
+        const stored = store.latestStepOutput(run.id, "verify", STEP_STATE.done) as { testRun: unknown };
+        expect(stored.testRun).toEqual({ command: fixture.command, exitCode: 1, transcript: "test-run.log", failures: [FAILED, OTHER], excerpt: `FAIL ${FAILED}` });
         const markdown = await readFile(join(evidenceOutputDir(home, run.id), "evidence.md"), "utf8");
         expect(markdown).toContain("## Test failures compared with base");
         expect(markdown).toContain("| src/a.test.ts \\> adds numbers | already failing on base |");
       });
 
       it("blocks the run, with no rounds left, for a failure that does not fail on base and names it", async () => {
+        const fixture = await failingFixture();
         const run = queue("TASK-V6E");
-        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, "src/b.test.ts > subtracts"]), { files: FAIL_FILES }));
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED, OTHER]), { files: FILES }));
         runner.baseBehavior = baseReport([
           { test: FAILED, failsOnBase: true },
-          { test: "src/b.test.ts > subtracts", failsOnBase: false },
+          { test: OTHER, failsOnBase: false },
         ]);
-        const finished = await engine(runner, { verify: tests, review: { maxFixRounds: 0 } }).processNext();
+        const finished = await engine(runner, { verify: fixture.config, review: { maxFixRounds: 0 } }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
-        expect(finished!.outcome).toContain("not shown to fail on the base commit: src/b.test.ts > subtracts");
+        expect(finished!.outcome).toContain(`not shown to fail on the base commit: ${OTHER}`);
         expect(finished!.outcome).not.toContain(`commit: ${FAILED}`);
+        expect(stepsOf(run.id, "base-tests")).toHaveLength(1);
         expect(stepsOf(run.id, "evidence")).toHaveLength(0);
       });
 
       it("treats a test the base agent did not report on as not checked, which blocks", async () => {
+        const fixture = await failingFixture();
         queue("TASK-V6F");
-        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
-        const finished = await engine(runner, { verify: tests, review: { maxFixRounds: 0 } }).processNext();
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FILES }));
+        const finished = await engine(runner, { verify: fixture.config, review: { maxFixRounds: 0 } }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
         expect(finished!.outcome).toContain(FAILED);
       });
 
-      it("blocks without a base check when a listed failure is not in the transcript", async () => {
+      it("blocks without a base check when a listed failure is not in the log", async () => {
+        const fixture = await failingFixture();
         const run = queue("TASK-V6G");
-        const runner = new FakeRunner(undefined, verifySession(failing(["src/zzz.test.ts > invented"]), { files: FAIL_FILES }));
-        const finished = await engine(runner, { verify: tests }).processNext();
+        const runner = new FakeRunner(undefined, verifySession(failing(["src/zzz.test.ts > invented"]), { files: FILES }));
+        const finished = await engine(runner, { verify: fixture.config }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
         expect(finished!.outcome).toContain("do not appear in the transcript: src/zzz.test.ts > invented");
         expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
       });
 
-      it("blocks when the report lists no failing tests for a failed rerun", async () => {
+      it("blocks without a base check when the report lists no failing tests for a failed run", async () => {
+        const fixture = await failingFixture();
         const run = queue("TASK-V6H");
-        const runner = new FakeRunner(undefined, verifySession(failing([]), { files: FAIL_FILES }));
-        const finished = await engine(runner, { verify: tests }).processNext();
+        const runner = new FakeRunner(undefined, verifySession(failing([]), { files: FILES }));
+        const finished = await engine(runner, { verify: fixture.config }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("lists no failing tests");
+        expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
+      });
+
+      it("blocks without a base check when the report has no testRun for a failed run", async () => {
+        const fixture = await failingFixture();
+        const run = queue("TASK-V6N");
+        const runner = new FakeRunner(undefined, verifySession(report(), { files: FILES }));
+        const finished = await engine(runner, { verify: fixture.config }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
         expect(finished!.outcome).toContain("lists no failing tests");
         expect(stepsOf(run.id, "base-tests")).toHaveLength(0);
       });
 
       it("blocks when the base agent asked a question instead of reporting", async () => {
+        const fixture = await failingFixture();
         queue("TASK-V6J");
-        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FILES }));
         runner.baseBehavior = () => okResult({ output: { ok: true, value: { results: [], summary: "" } } });
         const orig = runner.run.bind(runner);
         runner.run = (async (input: SessionRunInput) => {
-          if (input.step === "base-tests") await (input.mcpServers as never as Record<string, { instance: { _registeredTools: Record<string, { handler: (a: unknown, e: unknown) => Promise<unknown> }> } }>).factory!.instance._registeredTools.ask_operator!.handler({ question: "which runner?" }, {});
+          if (input.step === "base-tests") await askOperator(input, "which runner?");
           return orig(input);
         }) as never;
-        const finished = await engine(runner, { verify: tests }).processNext();
+        const finished = await engine(runner, { verify: fixture.config }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
         expect(finished!.outcome).toContain("asked a question");
       });
 
       it("gives the base session limits no larger than the small-agent caps", async () => {
+        const fixture = await failingFixture();
         queue("TASK-V6K");
-        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FILES }));
         runner.baseBehavior = baseReport([{ test: FAILED, failsOnBase: true }]);
-        await engine(runner, { verify: tests }).processNext();
+        await engine(runner, { verify: fixture.config }).processNext();
         expect(runner.baseInputs[0]!.limits.maxTurns).toBeLessThanOrEqual(40);
         expect(runner.baseInputs[0]!.limits.wallClockMs).toBeLessThanOrEqual(20 * 60_000);
       });
 
-      it("blocks when the reported exit code differs from the one the transcript records", async () => {
-        queue("TASK-V6L");
-        const files = { [PROOF]: "proof\n", "tests.log": "$ pnpm -r test\nok\n\n[exit code: 0] [duration: 5 ms]\n" };
-        const runner = new FakeRunner(undefined, verifySession(report(testRun({ exitCode: 1, failures: ["ok"] })), { files }));
-        const finished = await engine(runner, { verify: tests }).processNext();
-        expect(finished!.state).toBe(RUN_STATE.blocked);
-        expect(finished!.outcome).toContain("transcript records exit code 0");
-      });
-
       it("blocks and records the failed step when the base session fails", async () => {
+        const fixture = await failingFixture();
         const run = queue("TASK-V6I");
-        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FAIL_FILES }));
+        const runner = new FakeRunner(undefined, verifySession(failing([FAILED]), { files: FILES }));
         runner.baseBehavior = () => okResult({ output: { ok: false, kind: "missing", message: "no output" } });
-        const finished = await engine(runner, { verify: tests }).processNext();
+        const finished = await engine(runner, { verify: fixture.config }).processNext();
         expect(finished!.state).toBe(RUN_STATE.blocked);
         expect(finished!.outcome).toContain("could not rerun the failing tests on the base commit");
         expect(stepsOf(run.id, "base-tests")[0]!.state).toBe(STEP_STATE.failed);
       });
     });
 
-    it("does not look at a rerun when the project configures no test command", async () => {
-      queue("TASK-V6C");
-      const runner = new FakeRunner(undefined, verifySession(report(testRun({ exitCode: 2, transcript: "nope.log" }))));
-      expect((await engine(runner, {}).processNext())!.state).toBe(RUN_STATE.awaitingHuman);
+    describe("interruption, resume and reuse", () => {
+      const asksOnce = () => {
+        let calls = 0;
+        return async (input: SessionRunInput) => {
+          if (++calls === 1) {
+            await askOperator(input, "Which user should I log in as?");
+            return okResult({ sessionId: "sess-vask", resultText: "waiting" });
+          }
+          return verifySession(report(), { files: FILES })(input);
+        };
+      };
+      const answer = async (eng: RunEngine, runId: number) => {
+        await eng.reply(runId, "Use admin.");
+        eng.start();
+        await eng.idle();
+      };
+
+      it("leaves the test-run row interrupted when the engine stops during the command, starts no agent and runs the command again after a restart", async () => {
+        const fixture = await fixtureTests({ hangFirst: true });
+        const run = queue("TASK-V7I");
+        const first = new FakeRunner(undefined, verifySession(report(), { files: FILES }));
+        const eng = engine(first, { verify: fixture.config });
+        const processing = eng.processNext();
+        for (let i = 0; i < 400 && (await fixture.invocations()) === 0; i++) await new Promise((r) => setTimeout(r, 25));
+        expect(await fixture.invocations()).toBe(1);
+        await eng.stop();
+        await processing;
+
+        expect(first.verifyInputs).toHaveLength(0);
+        expect(stepsOf(run.id, "test-run").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+        expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+        expect(stepsOf(run.id, "evidence")).toHaveLength(0);
+
+        const second = new FakeRunner(undefined, verifySession(report(), { files: FILES }));
+        const finished = await engine(second, { verify: fixture.config }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(await fixture.invocations()).toBe(2);
+        expect(stepsOf(run.id, "test-run").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
+        expect(await testLog(run.id, "test-run-2.log")).toContain("all green");
+      });
+
+      it("reuses the complete result when Verify asks a question and is resumed after the reply", async () => {
+        const fixture = await fixtureTests();
+        const run = queue("TASK-V8");
+        const runner = new FakeRunner(undefined, asksOnce());
+        const eng = engine(runner, { verify: fixture.config });
+        await eng.processNext();
+        expect(await fixture.invocations()).toBe(1);
+        await answer(eng, run.id);
+
+        expect(runner.verifyInputs).toHaveLength(2);
+        expect(store.getRun(run.id)!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(await fixture.invocations()).toBe(1);
+        expect(stepsOf(run.id, "test-run")).toHaveLength(1);
+        expect(existsSync(join(evidenceOutputDir(home, run.id), "test-run-2.log"))).toBe(false);
+      });
+
+      it("runs the command again, under a new log name that leaves the first log in place, when HEAD moved between attempts", async () => {
+        const fixture = await fixtureTests();
+        const run = queue("TASK-V8H");
+        const runner = new FakeRunner(undefined, asksOnce());
+        const eng = engine(runner, { verify: fixture.config });
+        await eng.processNext();
+        const worktree = store.getRun(run.id)!.worktreePath!;
+        const firstLog = await testLog(run.id);
+        await gitIn(worktree, "commit", "-q", "--allow-empty", "-m", "moved");
+        await answer(eng, run.id);
+
+        expect(await fixture.invocations()).toBe(2);
+        expect(stepsOf(run.id, "test-run").map((s) => s.state)).toEqual([STEP_STATE.done, STEP_STATE.done]);
+        expect(await testLog(run.id)).toBe(firstLog);
+        expect(await testLog(run.id, "test-run-2.log")).toContain("all green");
+      });
+
+      it("runs the command again when the configured command changed between attempts", async () => {
+        const first = await fixtureTests();
+        const run = queue("TASK-V8C");
+        const runner = new FakeRunner(undefined, asksOnce());
+        await engine(runner, { verify: first.config }).processNext();
+        const changed = await fixtureTests({ name: "changed" });
+        await answer(engine(runner, { verify: changed.config }), run.id);
+
+        expect(await first.invocations()).toBe(1);
+        expect(await changed.invocations()).toBe(1);
+        expect(stepsOf(run.id, "test-run").map((s) => s.state)).toEqual([STEP_STATE.done, STEP_STATE.done]);
+        expect(await testLog(run.id)).toContain(first.command);
+        expect(await testLog(run.id, "test-run-2.log")).toContain(changed.command);
+      });
+
+      it("runs the command again when the log changed since factory wrote it", async () => {
+        const fixture = await fixtureTests();
+        const run = queue("TASK-V8T");
+        const runner = new FakeRunner(undefined, asksOnce());
+        const eng = engine(runner, { verify: fixture.config });
+        await eng.processNext();
+        await writeFile(join(evidenceOutputDir(home, run.id), "test-run.log"), "edited\n");
+        await answer(eng, run.id);
+        expect(await fixture.invocations()).toBe(2);
+        expect(await testLog(run.id)).toBe("edited\n");
+        expect(await testLog(run.id, "test-run-2.log")).toContain("all green");
+      });
+
+      it("runs the command again in a fresh round, with its log in that round's evidence folder", async () => {
+        const fixture = await fixtureTests();
+        const run = queue("TASK-V9R");
+        const runner = new FakeRunner(undefined, verifySession(report(), { files: FILES }));
+        const eng = engine(runner, { verify: fixture.config });
+        await eng.processNext();
+        expect(await fixture.invocations()).toBe(1);
+
+        expect(eng.startRound(run.id, "verify")).toBe(2);
+        const finished = await eng.processNext();
+        expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+        expect(await fixture.invocations()).toBe(2);
+        expect(store.listSteps(run.id, 2).map((s) => s.role)).toEqual(["sync", "verify", "test-run", "review", "evidence"]);
+        expect(await readFile(join(evidenceOutputDir(home, run.id, 2), "test-run.log"), "utf8")).toContain("all green");
+        expect(await testLog(run.id)).toContain("all green");
+        expect(runner.verifyInputs[1]!.prompt).toContain(evidenceOutputDir(home, run.id, 2));
+      });
+    });
+
+    describe("a verify session that tampers", () => {
+      it("blocks the run when Verify overwrites factory's log, and keeps the agent's own values out of the stored report", async () => {
+        const fixture = await fixtureTests();
+        const run = queue("TASK-V10");
+        const runner = new FakeRunner(
+          undefined,
+          verifySession(report({ testRun: { command: "forged", exitCode: 0, transcript: "mine.log" } }), {
+            files: { ...FILES, "mine.log": "$ x\nok\n\n[exit code: 0] [duration: 1 ms]\n" },
+            act: async (_input, dir) => writeFile(join(dir, "test-run.log"), "rewritten\n"),
+          }),
+        );
+        const finished = await engine(runner, { verify: fixture.config }).processNext();
+        expect(finished!.state).toBe(RUN_STATE.blocked);
+        expect(finished!.outcome).toContain("the factory test log test-run.log changed during the verify step");
+        const verifyOutput = store.getStepOutput(stepsOf(run.id, "verify")[0]!.id) as { testRun: { command: string; transcript: string } };
+        expect(verifyOutput.testRun).toMatchObject({ command: fixture.command, transcript: "test-run.log" });
+      });
+
+      it("refuses a save_check log named like the factory log", async () => {
+        const fixture = await fixtureTests();
+        queue("TASK-V10S");
+        let refusal: unknown;
+        const runner = new FakeRunner(
+          undefined,
+          verifySession(report(), {
+            files: FILES,
+            act: async (input, dir) => {
+              refusal = await saveCheck("echo hi", "test-run.log", { cwd: input.cwd, evidenceDir: dir, refuseExisting: true }).catch((err: unknown) => err);
+            },
+          }),
+        );
+        await engine(runner, { verify: fixture.config }).processNext();
+        expect(refusal).toBeInstanceOf(SaveCheckError);
+      });
     });
   });
 
@@ -2972,47 +3223,6 @@ describe("verify step", () => {
       const runner = new FakeRunner(undefined, verifySession());
       const finished = await engine(runner).processNext();
       expect(runner.verifyInputs[0]!.prompt).toContain(`## Diff against the base commit ${finished!.baseSha}`);
-    });
-  });
-
-  describe("test rerun checks beyond the exit code", () => {
-    const tests = { tests: "pnpm -r test" };
-    const rerun = (overrides: Record<string, unknown> = {}) => ({
-      testRun: { command: "pnpm -r test", exitCode: 0, transcript: "tests.log", ...overrides },
-    });
-
-    it("accepts the configured command with surrounding whitespace", async () => {
-      queue("TASK-V13");
-      const runner = new FakeRunner(undefined, verifySession(report(rerun({ command: "  pnpm -r test \n" })), { files: { [PROOF]: "p\n", "tests.log": "green\n" } }));
-      expect((await engine(runner, { verify: tests }).processNext())!.state).toBe(RUN_STATE.awaitingHuman);
-    });
-
-    it.each([
-      ["a different command than the configured one", rerun({ command: "true" }), { [PROOF]: "p\n", "tests.log": "green\n" }, "but verify.tests is `pnpm -r test`"],
-      ["an empty transcript", rerun(), { [PROOF]: "p\n", "tests.log": "" }, "is empty or was not written during the verify step"],
-      ["the dev server log as the transcript", rerun({ transcript: "dev-server.log" }), { [PROOF]: "p\n", "dev-server.log": "x\n" }, "a file factory or the implementer wrote"],
-      ["the implementer's plan file as the transcript", rerun({ transcript: "verification-plan.md" }), { [PROOF]: "p\n", "verification-plan.md": "plan\n" }, "a file factory or the implementer wrote"],
-    ])("blocks the run for %s", async (_label, extra, files, reason) => {
-      queue("TASK-V13B");
-      const runner = new FakeRunner(undefined, verifySession(report(extra), { files }));
-      const finished = await engine(runner, { verify: tests }).processNext();
-      expect(finished!.state).toBe(RUN_STATE.blocked);
-      expect(finished!.outcome).toContain(reason);
-    });
-
-    it("blocks the run when the transcript was written before the verify step started", async () => {
-      queue("TASK-V13C");
-      const old = new Date("2001-01-01T00:00:00Z");
-      const runner = new FakeRunner(
-        undefined,
-        verifySession(report(rerun()), {
-          files: { [PROOF]: "p\n", "tests.log": "green from an earlier run\n" },
-          act: async (_input, dir) => utimes(join(dir, "tests.log"), old, old),
-        }),
-      );
-      const finished = await engine(runner, { verify: tests }).processNext();
-      expect(finished!.state).toBe(RUN_STATE.blocked);
-      expect(finished!.outcome).toContain("is empty or was not written during the verify step");
     });
   });
 
@@ -3621,18 +3831,25 @@ describe("fix loop", () => {
   });
 
   describe("a failing verify test rerun", () => {
-    const TESTS = { verify: { tests: "pnpm -r test" } };
+    /** The verify.tests config of the test in progress: verifyExits sets it up with a command that exits as listed. */
+    let TESTS: { verify: { tests: string } } = { verify: { tests: "" } };
     const failure = { failures: ["suite > adds", "suite > removes"], excerpt: "FAIL suite > adds\nexpected 1 to be 2" };
-    /** A verify session whose Nth call (0-based) reports the given exit code; it writes the transcript into that round's evidence folder. */
+    /**
+     * A verify session that reports what the agent adds to factory's test run (`extra`), and sets TESTS to a
+     * fixture command whose Nth invocation (0-based) exits as `exits` says and prints `log`.
+     */
     const verifyExits = (exits: number[], extra: Record<string, unknown> = failure, log = "FAIL suite > adds\nFAIL suite > removes\nfull failing output\n") => {
-      let call = 0;
+      const dir = join(home, "tests-fixture", "default");
+      mkdirSync(dir, { recursive: true });
+      const script = join(dir, "run-tests.cjs");
+      writeFileSync(script, FIXTURE_SCRIPT);
+      writeFileSync(join(dir, "output.txt"), log);
+      TESTS = { verify: { tests: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)} ${JSON.stringify(join(dir, "counter.txt"))} ${exits.join(",")} ${JSON.stringify(join(dir, "output.txt"))}` } };
       return async (input: SessionRunInput) => {
         const step = store.getStep(input.stepId)!;
-        const dir = evidenceOutputDir(home, step.runId, step.round);
-        await mkdir(dir, { recursive: true });
-        await writeFile(join(dir, "check.log"), "checked\n");
-        await writeFile(join(dir, "tests.log"), log);
-        const exitCode = exits[Math.min(call++, exits.length - 1)]!;
+        const evidence = evidenceOutputDir(home, step.runId, step.round);
+        await mkdir(evidence, { recursive: true });
+        await writeFile(join(evidence, "check.log"), "checked\n");
         return okResult({
           sessionId: "sess-verify",
           output: {
@@ -3644,7 +3861,7 @@ describe("fix loop", () => {
               decisions: [],
               criteria: [],
               checks: [],
-              testRun: { command: "pnpm -r test", exitCode, transcript: "tests.log", ...(exitCode === 0 ? {} : extra) },
+              testRun: extra,
             },
           },
         });
@@ -3657,9 +3874,9 @@ describe("fix loop", () => {
       const finished = await engine(runner, { ...TESTS, review: { maxFixRounds: 1 } }).processNext();
 
       expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 2 });
-      expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "sync", "verify", "base-tests"]);
+      expect(rolesOf(run.id, 1)).toEqual(["claim", "worktree", "prepare", "implement", "sync", "verify", "test-run", "base-tests"]);
       expect(stepsOf(run.id, 1, "verify")[0]!.state).toBe(STEP_STATE.done);
-      expect(rolesOf(run.id, 2)).toEqual(["fix", "sync", "verify", "review", "evidence"]);
+      expect(rolesOf(run.id, 2)).toEqual(["fix", "sync", "verify", "test-run", "review", "evidence"]);
       expect(roundStarts(run.id)).toHaveLength(1);
       expect(roundStarts(run.id)[0]).toMatchObject({ round: 2, from: "fix", fix: { source: "verify" } });
       expect(runner.reviewInputs).toHaveLength(1);
@@ -3672,12 +3889,12 @@ describe("fix loop", () => {
 
       const prompt = runner.fixInputs[0]!.prompt;
       expect(prompt).toContain("Failing test rerun to fix");
-      expect(prompt).toContain("Test command: pnpm -r test");
+      expect(prompt).toContain(`Test command: ${TESTS.verify.tests}`);
       expect(prompt).toContain("Exit code: 2");
       expect(prompt).toContain("- suite > adds");
       expect(prompt).toContain("- suite > removes");
       expect(prompt).toContain("expected 1 to be 2");
-      expect(prompt).toContain(join(evidenceOutputDir(home, run.id), "tests.log"));
+      expect(prompt).toContain(join(evidenceOutputDir(home, run.id), "test-run.log"));
       expect(runner.fixInputs[0]!.resumeSessionId).toBe("sess-implement");
     });
 
@@ -3732,7 +3949,7 @@ describe("fix loop", () => {
       expect(finished!.outcome).toContain("the tests still fail after 2 fix rounds");
       expect(finished!.outcome).toContain("exited with code 1");
       expect(runner.fixInputs).toHaveLength(2);
-      expect(rolesOf(run.id, 3)).toEqual(["fix", "sync", "verify", "base-tests"]);
+      expect(rolesOf(run.id, 3)).toEqual(["fix", "sync", "verify", "test-run", "base-tests"]);
       expect(runner.reviewInputs).toHaveLength(0);
       expect(stepsOf(run.id, 3, "evidence")).toHaveLength(0);
     });
@@ -3746,18 +3963,20 @@ describe("fix loop", () => {
       expect(store.listSteps(run.id).some((s) => s.role === "fix")).toBe(false);
     });
 
-    it("reruns verify when a run blocked by the cap is resumed, and goes on to review and evidence when the tests now pass", async () => {
+    it("reruns verify and the tests when a run blocked by the cap is resumed with a changed test command, and goes on to review and evidence when they pass", async () => {
       const run = queue("TASK-VF6B");
-      const runner = new FakeRunner(implementSession, verifyExits([1, 0]), reviews(clean), fixSession("sess-fix"));
-      const eng = engine(runner, { ...TESTS, review: { maxFixRounds: 0 } });
-      expect((await eng.processNext())!.state).toBe(RUN_STATE.blocked);
+      const runner = new FakeRunner(implementSession, verifyExits([1]), reviews(clean), fixSession("sess-fix"));
+      expect((await engine(runner, { ...TESTS, review: { maxFixRounds: 0 } }).processNext())!.state).toBe(RUN_STATE.blocked);
       expect(stepsOf(run.id, 1, "verify").map((s) => s.state)).toEqual([STEP_STATE.failed]);
 
+      const passing = await fixtureTests({ name: "passing" });
+      const eng = engine(runner, { verify: passing.config, review: { maxFixRounds: 0 } });
       await eng.resumeRun(run.id, "web");
       const finished = await eng.processNext();
       expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 1 });
       expect(runner.verifyInputs).toHaveLength(2);
       expect(stepsOf(run.id, 1, "verify").map((s) => s.state)).toEqual([STEP_STATE.failed, STEP_STATE.done]);
+      expect(stepsOf(run.id, 1, "test-run").map((s) => s.state)).toEqual([STEP_STATE.done, STEP_STATE.done]);
       expect(stepsOf(run.id, 1, "evidence")).toHaveLength(1);
     });
 
@@ -3840,25 +4059,24 @@ describe("fix loop", () => {
     it("blocks and starts no round when the dev server does not start", async () => {
       const run = queue("TASK-VF11");
       const runner = new FakeRunner(implementSession, verifyExits([1]));
-      const config = { verify: { tests: "pnpm -r test", app: { start: `${JSON.stringify(process.execPath)} -e "process.exit(3)"`, url: "http://127.0.0.1:{port}/" } }, review: { maxFixRounds: 2 } };
+      const config = { verify: { tests: TESTS.verify.tests, app: { start: `${JSON.stringify(process.execPath)} -e "process.exit(3)"`, url: "http://127.0.0.1:{port}/" } }, review: { maxFixRounds: 2 } };
       const finished = await engine(runner, config, undefined, undefined, {}).processNext();
       expect(finished!.state).toBe(RUN_STATE.blocked);
       expect(finished!.outcome).toContain("the dev server did not start");
       expect(store.listSteps(run.id).some((s) => s.role === "fix")).toBe(false);
     });
 
-    it("blocks and starts no round when a failing rerun comes with a transcript that does not exist", async () => {
+    it("blocks and starts no round when Verify changed factory's log of a failing run", async () => {
       const run = queue("TASK-VF12");
+      const session = verifyExits([1]);
       const runner = new FakeRunner(implementSession, async (input) => {
-        const result = await verifyExits([1])(input);
-        const value = (result.output as { value: { testRun: { transcript: string } } }).value;
-        value.testRun.transcript = "gone.log";
+        const result = await session(input);
+        await writeFile(join(evidenceOutputDir(home, run.id), "test-run.log"), "FAIL suite > adds\nrewritten\n");
         return result;
       });
       const finished = await engine(runner, { ...TESTS, review: { maxFixRounds: 2 } }).processNext();
       expect(finished!.state).toBe(RUN_STATE.blocked);
-      expect(finished!.outcome).toContain("exited with code 1");
-      expect(finished!.outcome).toContain("the file does not exist");
+      expect(finished!.outcome).toContain("the factory test log test-run.log changed during the verify step");
       expect(store.listSteps(run.id).some((s) => s.role === "fix")).toBe(false);
     });
 
