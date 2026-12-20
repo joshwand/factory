@@ -130,6 +130,8 @@ export const ENGINE_EVENT = {
   evidenceNotesWritten: "run.evidenceNotesWritten",
   /** The worktree state the verify step compares against; stored once, by the run's first verify attempt. */
   verifyBaseline: "run.verifyBaseline",
+  /** Verify called submit_report; the payload has the run, round, step, attempt, outcome and a few short reasons, never the report. Counts the step's submissions across restarts. */
+  verifySubmission: "run.verifySubmission",
   /** A new round began; the payload names the run, the round and the role it starts from. */
   roundStarted: "run.roundStarted",
   /** The sync step merged the base branch into the run branch (cleanly or with conflicts); the payload has the run, the round and the base commit merged. Lets a restart rerun the setup commands the merge called for. */
@@ -180,6 +182,45 @@ export const RUN_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
   [STEP_ROLE.fix]: RUN_STATE.fix,
   [STEP_ROLE.verify]: RUN_STATE.verify,
 };
+
+/** Verify may submit its report this many times in all (the first submission included) before the run blocks. */
+export const MAX_VERIFY_SUBMISSIONS = 3;
+/** A verify submission event and log line carry at most this many `path: reason` strings. */
+export const MAX_LOGGED_SUBMISSION_REASONS = 5;
+/** How a submit_report call ended. `accepted` and `rejected` count against MAX_VERIFY_SUBMISSIONS. */
+export const VERIFY_SUBMISSION_OUTCOME = {
+  accepted: "accepted",
+  rejected: "rejected",
+  exhausted: "exhausted",
+  refusedSafety: "refused-safety",
+  duplicate: "duplicate",
+} as const;
+export type VerifySubmissionOutcome = (typeof VERIFY_SUBMISSION_OUTCOME)[keyof typeof VERIFY_SUBMISSION_OUTCOME];
+/** How a submission that was accepted relates to the earlier ones of the step: first try, or after at least one rejection. */
+export const VERIFY_SUBMISSION_PATH = { firstPass: "first-pass", recovery: "recovery" } as const;
+
+/** What the submit_report tool says besides the error list. */
+export const SUBMISSION_MESSAGE = {
+  accepted: "Accepted. The report is recorded. End your turn now and do not call this tool again.",
+  rejected: (remaining: number): string =>
+    `Not accepted; nothing was recorded. Correct every error listed (change only your report, or gather more evidence in the evidence folder) and call ${SUBMIT_REPORT_TOOL} again. ${remaining} submission${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""}.`,
+  lastRejected:
+    "Not accepted, and no submissions remain. End your turn now. Factory blocks the run and shows the operator these errors.",
+  notCorrectable:
+    "Not accepted, and a new submission cannot change that: the cause is a factory-owned input, such as the saved test log. End your turn now. Factory blocks the run and tells the operator.",
+  exhausted: "No submissions remain for this step. Nothing was recorded. End your turn now.",
+  alreadyAccepted: "A report was already accepted for this step. Nothing was changed. End your turn now.",
+  worktreeChanged:
+    "Not accepted: the worktree changed during this session, which verify may not do. No correction is possible and nothing was recorded. End your turn now.",
+  stopping: "Factory is stopping or this run was aborted, so the report was not taken. End your turn now.",
+} as const;
+
+/** The prompt line for a verify session that resumes after earlier submissions of the same step. */
+export const submissionsUsedNote = (used: number): string =>
+  `Submissions already used for this step: ${used} of ${MAX_VERIFY_SUBMISSIONS}. Rejected ones recorded nothing; submit the corrected report through \`${SUBMIT_REPORT_TOOL}\`.`;
+
+/** exitSubtype of the stand-in result when a restart publishes an already accepted report without a new session. */
+export const RESTORED_SUBMISSION_SUBTYPE = "factory_restored_submission";
 
 /** An agent step is attempted at most this many times (first run plus reruns) before the run is blocked. */
 export const MAX_STEP_ATTEMPTS = 3;
@@ -369,6 +410,12 @@ export const OPERATOR_QUESTION_ARG_DESCRIPTION = "The question for the operator,
 export const OPERATOR_QUESTION_RECORDED_TEXT =
   "Your question was recorded. End your turn now; the operator's reply will be your next message. If a structured summary is required, give it with `left` saying you are waiting on the operator.";
 
+/** The factory tool verify calls to hand in its report. Factory validates it at once and answers with the errors to correct. */
+export const SUBMIT_REPORT_TOOL = "submit_report";
+export const SUBMIT_REPORT_TOOL_DESCRIPTION = `Submit your verify report. Factory checks it at once and answers \`accepted: true\` (end your turn then) or \`accepted: false\` with every error found: its path, the reason and what to correct. Fix only the report and call this tool again; you have ${MAX_VERIFY_SUBMISSIONS} submissions in all. Every field below is required except \`testRun\`. The report is the arguments of this call.`;
+/** The tool is advertised with the report's fields so the model sees the schema; every call still reaches factory's own validation, which counts it. */
+export const SUBMIT_REPORT_FIELD_NOTE = "Part of the verify report; factory validates it after the call and reports every error with its path.";
+
 /** The factory tool that runs a check command and saves its log with the command and exit code. */
 export const SAVE_CHECK_TOOL = "save_check";
 export const SAVE_CHECK_TOOL_DESCRIPTION =
@@ -481,6 +528,11 @@ export const TEST_RUN_LOG_PATTERN = /^test-run(-\d+)?\.log$/;
 
 /** Why the verify step blocked the run, as it reads on the task. */
 export const VERIFY_BLOCK = {
+  noSubmission: (used: number): string =>
+    `the verify session ended without an accepted report: it never called ${SUBMIT_REPORT_TOOL}${used > 0 ? ` after ${used} rejected submission${used === 1 ? "" : "s"}` : ""}. Free text, fenced JSON and structured output are not read as a report`,
+  submissionsRejected: (used: number, max: number, problems: readonly string[]): string =>
+    `the verify report was not accepted after ${used} of ${max} submissions; the last rejection: ${problems.join("; ")}`,
+  submissionRejectedFinal: (problems: readonly string[]): string => `the verify report was rejected and cannot be corrected by resubmitting: ${problems.join("; ")}`,
   worktreeChanged: (paths: readonly string[], more: number): string =>
     `verify changed the worktree, which it may not (it may write only to the evidence folder). The changes may come from the agent, the test rerun or the dev server: ${paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
   testCommandMismatch: (ran: string, configured: string): string =>

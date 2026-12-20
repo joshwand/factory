@@ -252,6 +252,28 @@ sha256 are unchanged. Verify's prompt carries the result; `recordVerifyOutcome` 
 and `excerpt`, blocks when the log's hash changed, and keeps the failure-listing, ANSI-stripped transcript check and base comparison.
 `storedVerifyReportSchema` still reads reports whose agent supplied the whole `testRun`.
 
+**Verify submission** (TASK-127): verify's report comes only from the `submit_report` tool on the `factory` MCP server (added by
+`createQuestionCollector` when `runAgentStep` is given a `submitReport` handler; the tool advertises the report's top-level fields with their
+JSON Schema and accepts any value, so every call reaches factory's validation). Verify's session has no `outputFormat`, so the final
+`structured_output`, a fenced json block and the SDK's early output are never read. `validateVerifySubmission` (`engine/verify-submission.ts`,
+side-effect free: it reads the test log, writes nothing) checks the report schema (Zod issues flattened to paths such as `walkthrough[2].steps[1]`,
+including the step frame rule and the qualified-pass qualifier) and, when `verify.tests` is set, the saved log (readable, non-empty, not a
+reserved file, sha256 equal to factory's) and the listed failing tests against the ANSI-stripped log. `recordVerifyOutcome` runs the same function
+again before it saves. A call answers JSON: `accepted`, `attempt` ("2 of 3"), `remaining`, `message` and, on a rejection, every error with
+`path`, `reason` and `guidance` (never advice to change a verdict, status or exit code). At most `MAX_VERIFY_SUBMISSIONS` (3) count per verify
+step, stored as `run.verifySubmission` events (run, round, step, attempt, outcome `accepted`/`rejected`/`exhausted`/`refused-safety`/`duplicate`,
+short reasons, never the report) counted from the round's events after the last resume (`attemptBoundary`), so restarts and questions keep the
+count and an operator resume resets it. Calls of one session run one at a time. A call is refused without using a submission (a worktree change
+writes a `refused-safety` event; an abort or stopping engine only logs) or without any write (after an acceptance or after the limit). An
+acceptance saves the agent's report on the verify step row and appends its event in one transaction after re-checking that none is accepted. A
+rejection writes only the event and one log line (`verify report submission`: run, step, attempt, outcome, reasons). After the session the worktree
+check, budget, limit and abort handling come first and discard an unpublished report; then an accepted report is rechecked and published
+(`recordVerifyOutcome`: `testRun`, drive guidance block, base comparison, which runs only after acceptance), and no accepted report blocks the run
+with the attempt count and the last rejection's paths and guidance (`VERIFY_BLOCK.submissionsRejected`, `submissionRejectedFinal`, `noSubmission`).
+A restart after an acceptance whose step was interrupted publishes the stored report without a new session. The runner takes
+`SessionRunInput.isSubmissionAccepted`: once true it starts the `STRUCTURED_OUTPUT_GRACE_MS` timer and ends a session that sends no result as a
+success with no `output` (`factory_ended_after_output`; a wall-clock limit after acceptance does the same).
+
 **Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review` or `verify`, so a restart keeps the count; 0 means no fix step), the engine calls
@@ -260,7 +282,7 @@ source is `review` or `verify`, so a restart keeps the count; 0 means no fix ste
 fix text from `verifyFailureFixText` in `engine/fix.ts`: command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
 verify report's optional `testRun.excerpt`, or the saved log's tail, and the full log's path);
 when no automatic round remains the run blocks with "the tests still fail after N fix rounds". Other verify blocks
-(worktree changed, dev server, no drive guidance, bad report or transcript, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
+(worktree changed, dev server, no drive guidance, no accepted report after three submissions or a transcript problem, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
 run state `fix`, role `fix`, `engine/fix.ts`) resumes the latest implement or fix session on the
 implement model (`models.fix` no longer exists), can ask the operator, and its summary is appended
 to the task notes as "Fix round N (<source label>)". The round then runs verify, review (which also gets the previous
@@ -336,7 +358,7 @@ notes say the review still blocks and quote it.
   schema and returns the errors to the agent, which retries in the same session. Zod refinements
   do not appear in the JSON schema, so a rule the agent must meet in-session is written as schema
   structure (a union, a required field) and the refinement alone is checked only after the session ends; the result's
-  `structured_output` is validated, with a fenced json block as fallback. Every session
+  `structured_output` is validated, with a fenced json block as fallback (verify sets no `outputSchema`: its report comes from the `submit_report` tool, see Verify submission). Every session
   also gets `settings: {autoMemoryEnabled: false}`, and its prompt is a streaming
   input whose first user message is `/rename [factory] <task-id> <step>` (Claude Code
   answers it locally with its own result and writes a `custom-title` transcript

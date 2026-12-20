@@ -239,7 +239,7 @@ export class SdkSessionRunner implements SessionRunner {
     if (input.signal?.aborted) onCallerAbort();
     input.signal?.addEventListener("abort", onCallerAbort, { once: true });
     // When the wall clock fires after valid structured output, factory keeps that output and ends the session the way the grace period would.
-    const timer = setTimeout(() => (earlyOutput && result === null ? endAfterOutput() : stop("wall_clock")), input.limits.wallClockMs);
+    const timer = setTimeout(() => ((earlyOutput || submissionAccepted || input.isSubmissionAccepted?.()) && result === null ? endAfterOutput() : stop("wall_clock")), input.limits.wallClockMs);
 
     let sessionId: string | null = input.resumeSessionId ?? null;
     let turns = 0;
@@ -249,6 +249,8 @@ export class SdkSessionRunner implements SessionRunner {
     let childPid: number | null = null;
     // Set once the session returned valid structured output; the grace timer ends the session if no result follows.
     let earlyOutput: { value: T } | null = null;
+    // Set once the caller reports an accepted submission; it starts the same grace period and keeps no output.
+    let submissionAccepted = false;
     let graceTimer: NodeJS.Timeout | undefined;
     let endedAfterOutput = false;
     // Ends the session after its output: kill before aborting, because the abort ends the child and its tasks would then be reparented out of reach.
@@ -321,6 +323,10 @@ export class SdkSessionRunner implements SessionRunner {
           // The first result answers /rename and is not the step's outcome.
           if (resultsSeen >= TITLED_RESULT_COUNT) result = messageResult;
         }
+        if (input.isSubmissionAccepted && !submissionAccepted && resultsSeen >= 1 && result === null && input.isSubmissionAccepted()) {
+          submissionAccepted = true;
+          graceTimer ??= setTimeout(endAfterOutput, this.outputGraceMs);
+        }
         if (input.outputSchema && resultsSeen >= 1 && result === null) {
           const candidate = structuredOutputInput(message);
           const parsed = candidate === undefined ? undefined : input.outputSchema.safeParse(candidate);
@@ -343,22 +349,23 @@ export class SdkSessionRunner implements SessionRunner {
     const endedAt = this.now();
     const limit = limitHit as FactoryLimit | null;
     const aborted = callerAborted && !limit && result === null;
-    const keptOutput = endedAfterOutput && !limit && !aborted && result === null ? (earlyOutput as { value: T } | null) : null;
+    const keptSession = endedAfterOutput && !limit && !aborted && result === null;
+    const keptOutput = keptSession ? (earlyOutput as { value: T } | null) : null;
     const exitSubtype = limit
       ? `factory_${limit === "turns" ? "max_turns" : "wall_clock"}`
       : aborted
         ? FACTORY_ABORTED_SUBTYPE
-        : keptOutput
+        : keptSession
           ? FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE
           : (result?.subtype ?? "error_no_result");
     const resultText = result && result.subtype === "success" ? result.result : null;
     const isError =
-      limit !== null || aborted || (keptOutput === null && (result === null || result.subtype !== "success" || result.is_error));
+      limit !== null || aborted || (!keptSession && (result === null || result.subtype !== "success" || result.is_error));
     const error = limit
       ? `factory limit hit: ${limit}`
       : aborted
         ? "session aborted by factory"
-        : keptOutput
+        : keptSession
           ? null
           : result === null
         ? (thrown ?? "query ended without a result message") + (stderrTail ? `\n${stderrTail}` : "")

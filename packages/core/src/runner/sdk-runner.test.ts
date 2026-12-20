@@ -586,3 +586,72 @@ describe("structured output without a final result", () => {
     expect(out).toMatchObject({ exitSubtype: "success", isError: false, output: { ok: true, value } });
   });
 });
+
+describe("an accepted submission without a final result", () => {
+  const GRACE_MS = 40;
+  const chatter = () =>
+    msg({ type: "assistant", session_id: "sess-1", parent_tool_use_id: null, message: { id: "m1", content: [{ type: "text", text: "submitting" }] } });
+
+  /** A query that yields one message after the rename, flips `state.accepted` when the tool would have answered, then stays open until aborted. */
+  function submittingQuery(state: { accepted: boolean }, finalResult?: SDKMessage): QueryFn {
+    return async function* (params) {
+      const iterator = (params.prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]();
+      await iterator.next();
+      await iterator.next();
+      yield init;
+      yield renameResult();
+      yield chatter();
+      state.accepted = true;
+      yield chatter();
+      if (finalResult) {
+        yield finalResult;
+        return;
+      }
+      await new Promise<void>((resolve) => params.options!.abortController!.signal.addEventListener("abort", () => resolve()));
+    };
+  }
+
+  it("ends the session after the grace period as a success with no output", async () => {
+    const state = { accepted: false };
+    const killed: number[] = [];
+    const started = Date.now();
+    const out = await new SdkSessionRunner({ store, query: submittingQuery(state), env: {}, outputGraceMs: GRACE_MS, killProcessGroup: (pid) => killed.push(pid) }).run(
+      input({ isSubmissionAccepted: () => state.accepted }),
+    );
+    expect(Date.now() - started).toBeGreaterThanOrEqual(GRACE_MS);
+    expect(out).toMatchObject({ exitSubtype: "factory_ended_after_output", limitHit: null, isError: false, error: null });
+    expect(out.output).toBeUndefined();
+    expect(store.listStepsInState("running")[0]!.exitSubtype).toBe("factory_ended_after_output");
+  });
+
+  it("ends it the same way when the wall clock fires after the acceptance", async () => {
+    const state = { accepted: false };
+    const out = await new SdkSessionRunner({ store, query: submittingQuery(state), env: {}, outputGraceMs: 60_000, killProcessGroup: () => {} }).run(
+      input({ isSubmissionAccepted: () => state.accepted, limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 150 } }),
+    );
+    expect(out).toMatchObject({ exitSubtype: "factory_ended_after_output", limitHit: null, isError: false });
+    expect(out.output).toBeUndefined();
+  });
+
+  it("uses the normal result when it arrives inside the grace period", async () => {
+    const state = { accepted: false };
+    const out = await new SdkSessionRunner({ store, query: submittingQuery(state, resultMsg({ result: "done" })), env: {}, outputGraceMs: 60_000 }).run(
+      input({ isSubmissionAccepted: () => state.accepted }),
+    );
+    expect(out).toMatchObject({ exitSubtype: "success", isError: false, resultText: "done" });
+    expect(out.output).toBeUndefined();
+  });
+
+  it("leaves a session without the callback on the wall-clock limit", async () => {
+    const state = { accepted: false };
+    const out = await new SdkSessionRunner({ store, query: submittingQuery(state), env: {}, outputGraceMs: GRACE_MS }).run(
+      input({ limits: { maxTurns: 20, maxBudgetUsd: 1, wallClockMs: 150 } }),
+    );
+    expect(out).toMatchObject({ exitSubtype: "factory_wall_clock", limitHit: "wall_clock", isError: true });
+  });
+
+  it("sends no output format when the call has no output schema", () => {
+    const options = new SdkSessionRunner({ store, env: {} }).buildOptions(input({ isSubmissionAccepted: () => true }), new AbortController());
+    expect(options.outputFormat).toBeUndefined();
+  });
+});
