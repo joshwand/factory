@@ -208,6 +208,7 @@ Pages under `docs/`:
 
 <!-- docs-index:start -->
 - [Configuration reference](docs/configuration.md): every field of the global `config.yml` and each project's `factory.yml`, `FACTORY_HOME`, the Backlog.md status mapping and a complete example of each file.
+- [How a task moves through factory](docs/workflow.md): one run from trigger to merge, operator questions, subtask feature branches, limits, and what factory will not do.
 <!-- docs-index:end -->
 
 ## Development
