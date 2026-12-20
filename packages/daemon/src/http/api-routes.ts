@@ -514,6 +514,8 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
           comment: revisionComments.get(version) ?? null,
           implementationPlan: output.data.implementationPlan,
           verificationPlan: output.data.verificationPlan,
+          scenarios: output.data.scenarios,
+          expectedMethods: output.data.expectedMethods,
           criteriaChanges: output.data.criteriaChanges,
           criteriaRejected: output.data.criteriaRejected,
         },

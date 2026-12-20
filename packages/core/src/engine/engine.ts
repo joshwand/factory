@@ -171,7 +171,7 @@ import {
 } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
 import { renderEvidenceFromStatements } from "./evidence-from-rows.js";
-import { checkStatementRows, factoryRows, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
+import { checkStatementRows, factoryRows, planStepShouldRows, planStepShoulds, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, walkthroughFromStepVerdicts, type ShouldRefs } from "./statements.js";
 import { replacementIndex } from "./replacements.js";
 import { openThreads, operatorStatements, type ThreadAudience, type ThreadsContext } from "./threads.js";
 import {
@@ -201,7 +201,7 @@ import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
 import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, checkExpectedMethods, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, verificationPlanMarkdown, type PlanOutput, type PlanRevision, type PlanStepOutput, type VerificationMethod } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
@@ -1119,8 +1119,17 @@ export class RunEngine {
             this.options.log?.(`plan of run ${runId} proposed a change to criterion ${r.number} that was left out: ${r.reason}`);
           }
           const { criteriaChanges: _proposed, ...rest } = output.value;
+          // The plan numbers criteria as they will be after its changes: the kept and amended ones, then the added ones.
+          const acCount = s.task.acceptanceCriteria.length - criteria.remove.length + criteria.add.length;
+          const methods = checkExpectedMethods(rest.expectedMethods ?? [], { ac: acCount, dod: s.task.definitionOfDone.length });
+          for (const d of methods.dropped) {
+            this.options.log?.(`plan of run ${runId} named a method for ${d.method.kind} ${d.method.number} that was left out: ${d.reason}`);
+          }
+          if (methods.missing.length > 0) this.options.log?.(`plan of run ${runId} named no expected method for ${methods.missing.join(", ")}`);
           const stored: PlanStepOutput = {
             ...rest,
+            scenarios: rest.scenarios ?? [],
+            expectedMethods: methods.kept,
             context: valid,
             rejectedContext: rejected,
             missingContext,
@@ -1188,7 +1197,7 @@ export class RunEngine {
     const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
     if (!plan.success) return;
     const run = store.getRun(runId)!;
-    await ctx.backlog.mergePlan(run.taskId, runId, approvedPlanText(plan.data.implementationPlan, plan.data.verificationPlan));
+    await ctx.backlog.mergePlan(run.taskId, runId, approvedPlanText(plan.data.implementationPlan, verificationPlanMarkdown(plan.data)));
   }
 
   /**
@@ -1265,10 +1274,17 @@ export class RunEngine {
     });
   }
 
-  /** The latest approved plan of the run, as the plan step stored it. */
+  /** The latest approved plan of the run, as the plan step stored it, with `verificationPlan` holding the text with its scenarios and methods rendered in. */
   private approvedPlan(runId: number): PlanStepOutput | undefined {
     const parsed = planStepOutputSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? { ...parsed.data, verificationPlan: verificationPlanMarkdown(parsed.data) } : undefined;
+  }
+
+  /** The method the approved plan expected for each numbered item, keyed "AC 3" or "DoD 1"; undefined when the plan names none. */
+  private plannedMethods(runId: number): Record<string, VerificationMethod> | undefined {
+    const methods = this.approvedPlan(runId)?.expectedMethods ?? [];
+    if (methods.length === 0) return undefined;
+    return Object.fromEntries(methods.map((m) => [`${m.kind === "ac" ? "AC" : "DoD"} ${m.number}`, m.method]));
   }
 
   /**
@@ -1550,6 +1566,7 @@ export class RunEngine {
                 baseSha: run.baseSha!,
                 diff,
                 verificationPlan: this.approvedPlan(runId)?.verificationPlan,
+                stepShoulds: planStepShoulds(this.options.store.listStatements(runId, { kind: STATEMENT_KIND.should })),
                 appUrl,
                 devServerStarted: devServer !== undefined,
                 testCommand: config.verify.tests,
@@ -1719,7 +1736,13 @@ export class RunEngine {
       return;
     }
     const open = openThreads(store.listStatements(runId), { raisedBefore: finished.round, throughRound: finished.round });
-    const { rows, closing } = reconcileOwnProblems(open, verifyRows(parsed.data as VerifyReport, this.shouldRefs(runId), statementAuthor(STATEMENT_AUTHOR.verify, finished.model)), STATEMENT_AUTHOR.verify);
+    const { rows, closing } = reconcileOwnProblems(open, verifyRows(
+        parsed.data as VerifyReport,
+        this.shouldRefs(runId),
+        statementAuthor(STATEMENT_AUTHOR.verify, finished.model),
+        planStepShoulds(store.listStatements(runId, { kind: STATEMENT_KIND.should })),
+        (m) => this.options.log?.(`run ${runId}: ${m}`),
+      ), STATEMENT_AUTHOR.verify);
     store.addStatements(runId, step.id, finished.round, [...rows, ...closing]);
   }
 
@@ -2412,7 +2435,7 @@ export class RunEngine {
       version: event.version - 1,
       comment: event.comment,
       implementationPlan: plan.data.implementationPlan,
-      verificationPlan: plan.data.verificationPlan,
+      verificationPlan: verificationPlanMarkdown(plan.data),
       criteriaChanges: plan.data.criteriaChanges,
     };
   }
@@ -2475,6 +2498,7 @@ export class RunEngine {
         throw new ApprovePlanError(APPROVE_PLAN_ERROR_CODE.notAwaitingPlan, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingPlan}`);
       }
       store.addDecision({ runId, kind: APPROVE_PLAN_DECISION_KIND, comment: approvePlanDecisionComment(actor) });
+      this.writePlanStepShoulds(run);
       this.setRunState(runId, RUN_STATE.claimed);
       store.appendEvent({
         projectId: run.projectId,
@@ -2493,6 +2517,19 @@ export class RunEngine {
       this.options.log?.(`could not comment the plan approval on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
     this.kick();
+  }
+
+  /**
+   * Writes one should per scenario step of the run's latest done plan step, once per plan step. A plan stored without
+   * scenarios (made before they were returned as a list) gets none.
+   */
+  private writePlanStepShoulds(run: Run): void {
+    const { store } = this.options;
+    const planStep = store.listSteps(run.id).filter((s) => s.role === STEP_ROLE.plan && s.state === STEP_STATE.done).at(-1);
+    if (!planStep || store.hasPlanStepShoulds(run.id, planStep.id)) return;
+    const plan = planStepOutputSchema.safeParse(store.getStepOutput(planStep.id));
+    if (!plan.success || plan.data.scenarios.length === 0) return;
+    store.addStatements(run.id, null, run.round, planStepShouldRows(plan.data, planStep.id));
   }
 
   /** Every event of this kind written for the run, newest first (the order the store lists them in). */
@@ -3028,6 +3065,7 @@ export class RunEngine {
       const prefix = evidencePrefix(run.round);
       const results = await buildEvidenceResults(root, taskItems(task), report, prefix, { worktreePath: run.worktreePath!, baseSha: run.baseSha! });
       const walkthrough = await checkWalkthrough(root, report);
+      const plannedMethods = this.plannedMethods(runId);
       if (!fromRows) store.replaceEvidenceResults(runId, results);
       const fixRounds = this.automaticFixRounds(run);
       const finalReview = this.roundReview(runId, run.round);
@@ -3048,6 +3086,7 @@ export class RunEngine {
         capturedFiles: captured.files,
         review,
         baseComparison: this.latestBaseComparison(runId, run.round),
+        ...(plannedMethods ? { plannedMethods } : {}),
       };
       // The round's own evidence.md sits in the round's folder, so its links are relative to that folder. A run with
       // statement rows has its page written after this step's rows commit.
@@ -3101,6 +3140,7 @@ export class RunEngine {
         results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
         walkthrough,
         baseComparison: markdownInput.baseComparison,
+        ...(plannedMethods ? { plannedMethods } : {}),
       };
     }, undefined, (input, step) => {
       const open = openThreads(store.listStatements(runId), { raisedBefore: run.round, throughRound: run.round });
@@ -3143,6 +3183,7 @@ export class RunEngine {
       writeUp: report?.writeUp ?? "",
       baseComparison: this.latestBaseComparison(runId, run.round),
       review: finalReview && { blocking: finalReview.blocking, markdown: finalReview.review, fixRounds: this.automaticFixRounds(run) },
+      plannedMethods: this.plannedMethods(runId),
     };
     if (run.round !== FIRST_ROUND) {
       const prefix = evidencePrefix(run.round);
@@ -3195,7 +3236,12 @@ export class RunEngine {
     const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done, round);
     if (stored === undefined) return { report: undefined, status: VERIFY_STATUS.missing };
     const parsed = storedVerifyReportSchema.safeParse(stored);
-    if (parsed.success) return { report: parsed.data, status: VERIFY_STATUS.ran };
+    if (parsed.success) {
+      const stepShoulds = planStepShoulds(this.options.store.listStatements(runId, { kind: STATEMENT_KIND.should }));
+      // A run whose plan has step shoulds is answered by id: the page's walkthrough is rebuilt from those verdicts in plan order.
+      const report = stepShoulds.length > 0 ? { ...parsed.data, walkthrough: walkthroughFromStepVerdicts(parsed.data, stepShoulds) } : parsed.data;
+      return { report, status: VERIFY_STATUS.ran };
+    }
     this.options.log?.(`the verify report of run ${runId} is not valid and was ignored: ${parsed.error.message}`);
     return { report: undefined, status: VERIFY_STATUS.invalid };
   }

@@ -461,6 +461,8 @@ export interface EvidenceMarkdownInput {
   capturedFiles: readonly string[];
   /** How the verify rerun's failing tests compare with the base commit; shown as its own section. */
   baseComparison?: BaseComparison;
+  /** The method the approved plan expected for each numbered item, keyed "AC 3" or "DoD 1"; a pass by a weaker method shows as weak. */
+  plannedMethods?: PageInput["plannedMethods"];
   /** The round's review, with where it stands; shown as its own section. */
   review?: ReviewStanding;
   /** Prefix for the links this function builds from the report and the captured files (results carry their own paths); empty for the round's own folder. */
@@ -629,7 +631,7 @@ function narrativeLines(input: EvidenceMarkdownInput, prefix: string): string[] 
   ];
 }
 
-type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison" | "shouldChanges">;
+type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison" | "shouldChanges" | "plannedMethods">;
 
 function pageInputOf(input: PageInputSource): PageInput {
   return {
@@ -640,6 +642,7 @@ function pageInputOf(input: PageInputSource): PageInput {
     walkthrough: input.walkthrough ?? [],
     baseComparison: input.baseComparison,
     ...(input.shouldChanges ? { shouldChanges: input.shouldChanges } : {}),
+    ...(input.plannedMethods ? { plannedMethods: input.plannedMethods } : {}),
   };
 }
 

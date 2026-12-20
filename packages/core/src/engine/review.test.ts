@@ -23,6 +23,7 @@ const verifyReport: VerifyReport = {
   writeUp: "Verified by running the suite.",
   driveGuidance: { found: true, source: "CLAUDE.md" },
   walkthrough: [],
+  stepVerdicts: [],
   decisions: [],
   criteria: [{ kind: "ac", number: 1, status: "pass", method: "test", proof: "it passes", artifacts: ["a.log"], note: "worked" }],
   checks: [{ name: "regression", status: "fail", method: "observed", proof: "", artifacts: [], note: "broke the board" }],
@@ -86,7 +87,7 @@ describe("buildReviewPrompt", () => {
 
 describe("formatVerifyResults", () => {
   it("lists a missing test rerun and empty checks", () => {
-    const text = formatVerifyResults({ writeUp: "w", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] });
+    const text = formatVerifyResults({ writeUp: "w", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], stepVerdicts: [], decisions: [], criteria: [], checks: [] });
     expect(text).toContain("No test rerun was reported.");
     expect(text).toContain("- (none)");
   });

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { NewStatement, Statement } from "../store/store.js";
-import { FACTORY_SHOULD } from "./constants.js";
+import { FACTORY_SHOULD, NOT_REPORTED_STEP_TEXT } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
 import { run37BaseComparison, run37Report, run37Results, run37Review, run37Walkthrough } from "./__fixtures__/run-37/run-37.js";
-import { checkStatementRows, checkWithdrawals, factoryRows, nextFor, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
+import { checkStatementRows, checkWithdrawals, factoryRows, nextFor, planStepShouldRows, planStepShoulds, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, stepVerdictsInPlanOrder, verifyRows, walkthroughFromStepVerdicts } from "./statements.js";
 import { replacementIndex } from "./replacements.js";
 import type { ReviewReport } from "./review.js";
 import type { VerifyReport } from "./verify-report.js";
@@ -100,7 +100,7 @@ describe("verifyRows for run 37", () => {
   });
 
   it("writes only the drive guidance verdict for a report with nothing in it", () => {
-    const empty: VerifyReport = { writeUp: "", driveGuidance: { found: true, source: "CLAUDE.md" }, criteria: [], checks: [], walkthrough: [], decisions: [] };
+    const empty: VerifyReport = { writeUp: "", driveGuidance: { found: true, source: "CLAUDE.md" }, criteria: [], checks: [], walkthrough: [], stepVerdicts: [], decisions: [] };
     expect(verifyRows(empty, refs, AUTHOR).map((r) => [r.kind, r.status])).toEqual([["verdict", "pass"]]);
   });
 });
@@ -387,5 +387,77 @@ describe("reviewVerdictRows with withdrawals, reviewRows with replaces and shoul
     expect(lookup.item("ac", 1)).toBe("s2");
     expect(lookup.item("ac", 2)).toBeUndefined();
     expect(shouldRefsOf(all).item("ac", 1)).toBe("s2");
+  });
+});
+
+describe("plan step shoulds", () => {
+  const plan = {
+    scenarios: [
+      { name: "A", spec: "sa", steps: ["open", "close"] },
+      { name: "B", spec: "sb", steps: ["edge one", "edge two", "edge three"] },
+    ],
+  };
+  const rows = planStepShouldRows(plan, 7);
+  const stepShoulds = planStepShoulds(stored(rows));
+
+  it("writes one should per scenario step in plan order, titled with the scenario and step number", () => {
+    expect(rows.map((r) => r.title)).toEqual(["A, step 1: open", "A, step 2: close", "B, step 1: edge one", "B, step 2: edge two", "B, step 3: edge three"]);
+    expect(rows[2]).toMatchObject({ kind: "should", author: "factory", data: { scenario: "B", spec: "sb", step: 1, text: "edge one", planStepId: 7 } });
+  });
+
+  it("is not read as a task should or a factory should", () => {
+    const lookup = shouldRefsOf([...shoulds, ...stored(rows).map((r, i) => ({ ...r, ref: `p${i}` }))]);
+    expect(lookup.item("ac", 1)).toBe("s1");
+    expect(lookup.factory("p0")).toBeUndefined();
+    expect(lookup.named("A, step 1: open")).toBeUndefined();
+  });
+
+  it("returns only the steps of the newest plan step", () => {
+    const older = stored(planStepShouldRows({ scenarios: [{ name: "Old", spec: "o", steps: ["x"] }] }, 3)).map((r) => ({ ...r, ref: "old" }));
+    expect(planStepShoulds([...older, ...stored(rows)]).map((s) => s.scenario)).toEqual(["A", "A", "B", "B", "B"]);
+  });
+
+  const reportWith = (stepVerdicts: VerifyReport["stepVerdicts"]): VerifyReport => ({ ...run37Report, walkthrough: [], stepVerdicts });
+  const [a1, a2, b1, b2, b3] = stepShoulds.map((s) => s.ref);
+
+  it("writes one verdict per plan step replying to its should, with a missing step not reported", () => {
+    const report = reportWith([
+      { should: b1!, caption: "", notObserved: "edge one frame" },
+      { should: a1!, frame: "f/a.png", caption: "the page" },
+      { should: b2!, frame: "f/b.png", caption: "edge two" },
+      { should: a2!, frame: "f/c.png", caption: "closed" },
+    ]);
+    const steps = verifyRows(report, refs, AUTHOR, stepShoulds).filter((r) => r.data && "scenario" in (r.data as object));
+    expect(steps.map((r) => [r.replyTo, r.status])).toEqual([
+      [[a1], "pass"],
+      [[a2], "pass"],
+      [[b1], "not reported"],
+      [[b2], "pass"],
+      [[b3], "not reported"],
+    ]);
+    expect(steps[4]).toMatchObject({ body: NOT_REPORTED_STEP_TEXT, data: { scenario: "B", step: 3, text: "edge three", notObserved: NOT_REPORTED_STEP_TEXT } });
+  });
+
+  it("drops a verdict for an unknown id and keeps the first of two for one id, logging both", () => {
+    const log: string[] = [];
+    const report = reportWith([
+      { should: "s999", caption: "x", notObserved: "n" },
+      { should: a1!, frame: "first.png", caption: "first" },
+      { should: a1!, frame: "second.png", caption: "second" },
+    ]);
+    const found = stepVerdictsInPlanOrder(report, stepShoulds, (m) => log.push(m));
+    expect(found[0]).toMatchObject({ frame: "first.png", caption: "first" });
+    expect(found).toHaveLength(5);
+    expect(log).toHaveLength(2);
+    expect(log[0]).toContain("s999");
+  });
+
+  it("builds the walkthrough in plan order, one step per plan step, and leaves the report's own walkthrough out", () => {
+    const report = { ...reportWith([{ should: a2!, frame: "f/c.png", caption: "closed" }]), walkthrough: [{ scenario: "Z", spec: "z", steps: [{ step: "stray", caption: "c", notObserved: "n" }] }] };
+    const walk = walkthroughFromStepVerdicts(report, stepShoulds);
+    expect(walk.map((s) => [s.scenario, s.steps.length])).toEqual([["A", 2], ["B", 3]]);
+    expect(walk[0]!.steps[0]).toEqual({ step: "open", caption: "", notObserved: NOT_REPORTED_STEP_TEXT });
+    expect(walk[0]!.steps[1]).toEqual({ step: "close", caption: "closed", frame: "f/c.png" });
+    expect(verifyRows(report, refs, AUTHOR, stepShoulds).some((r) => r.title.includes("stray"))).toBe(false);
   });
 });

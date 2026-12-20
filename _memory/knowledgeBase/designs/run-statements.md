@@ -1,6 +1,6 @@
 # Run statements
 
-Status: agreed with the user on 2026-12-13; build steps 1 and 2 and subtask 6.1 are built (TASK-122.1, TASK-122.2, TASK-122.3 and TASK-122.7, see Build decisions); the rest is not built. The work is TASK-122 and its
+Status: agreed with the user on 2026-12-13; build steps 1, 2 and 5 and subtask 6.1 are built (TASK-122.1, TASK-122.2, TASK-122.3, TASK-122.6 and TASK-122.7, see Build decisions); the rest is not built. The work is TASK-122 and its
 subtasks, in the build order below. When built, it replaces the report formats in `factory-design.md` section 8.3 and feeds the page in
 `evidence-presentation.md`. The page layout of decision-3 stays, with one change: the Problems
 groups "Wrong or missing" and "Incomplete" become one group (see Scorecard).
@@ -326,7 +326,7 @@ These have no field. A field is added only if agents are seen to leave the conte
 - **Criteria edits.** The plan-approval path (`writeApprovedCriteria` in `engine.ts`) edits
   acceptance criteria only and blocks the run when the write is held. The gap table in "Operator
   changes to requirements and the task file" lists what is missing.
-- **Plan output.** `verificationPlan` is one markdown string, and factory does not parse its
+- **Plan output.** (Built in TASK-122.6; this is what it was before.) `verificationPlan` was one markdown string, and factory did not parse its
   Scenarios and Expected methods headings. In run 80 the plan's steps and verify's walkthrough rows
   did not line up (4 steps and 5 rows in scenario 2). For scenario steps to be shoulds with ids, the
   plan step has to return scenarios, steps and expected methods as a list. The plan already returns
@@ -376,7 +376,7 @@ Each step leaves the system working and can be verified with a live run.
 3. **Fix rounds take a list of statements.** The review reports `next` on each problem, and
    automatic rounds start from open red problems addressed to fix.
 4. **Scorecard and Problems groups from statements.** The review stops reporting `group`.
-5. **The plan step returns scenarios and methods as a list**, and scenario steps become shoulds.
+5. **The plan step returns scenarios and methods as a list**, and scenario steps become shoulds (built, TASK-122.6).
 6. **Changing statements and writing requirement changes to the task.** Its subtasks, each
    closing one gap in the table under "Operator changes to requirements and the task file":
    1. Statements should support `replaces` and withdrawal, with the author check. (Built, TASK-122.7.)
@@ -421,6 +421,32 @@ Decisions made while building the table, where the design left a gap.
 - **Page.** Open earlier problems and choices are appended to the round's own after the merge of review and factory problems, sorted by group and severity, count in the scorecard and Agent decisions, and show "(raised in round N)" after the id. A problem the reviewer raises again in a later round is the reviewer's own row and shows separately; the page does not match by wording.
 - **Approve.** Approve writes one operator verdict `approved while open` per open thread, in the transaction of the `approve` decision. A merge refusal that returns the run to awaiting-human keeps those threads closed.
 - **Rejected alternatives.** Matching problems by wording (fragile, and the design avoids it). Listing only problems (leaves choices open forever). Rejecting no ids (an agent could close a thread factory never listed).
+
+## Build decisions (build step 5, TASK-122.6)
+
+- **Plan output.** The plan step returns `scenarios` (name, one-line spec, steps; names unique) and
+  `expectedMethods` (ac or dod, number, observed, test or read) next to the `verificationPlan` markdown,
+  which no longer repeats them. The stored form defaults both to empty lists, so a plan stored earlier still
+  parses. `verificationPlanMarkdown` renders the lists back as `### Scenarios` and `### Expected methods`
+  for the task's plan text, the verify, review and implement prompts and the plan revision prompt.
+- **Step shoulds.** `approvePlan` writes one should per scenario step, in plan order, in its transaction.
+  The data holds scenario, spec, step, text and `planStepId`. The `planStepId` guards against writing twice
+  and against mixing plan versions: `planStepShoulds` returns the rows of the newest plan step only. A plan
+  with no scenarios writes none and its run keeps the report's walkthrough.
+- **`hasShoulds` ignores step shoulds.** It still means "the run has its task shoulds". Otherwise the first
+  verify would skip writing them and the evidence step would pick the rows page too early.
+- **`stepVerdicts` beside `walkthrough`.** Verify answers by id in a new `stepVerdicts` list (should id, frame
+  and caption or `notObserved`) when the prompt lists step ids. `walkthrough` stays for runs whose plan has no
+  step shoulds, so old reports and old runs still parse. Reusing `walkthrough` was rejected because its
+  scenario and step names are free text that a model can change.
+- **A missing verdict.** `walkthroughFromStepVerdicts` returns the plan's steps in plan order; a step with no
+  verdict gets the text `NOT_REPORTED_STEP_TEXT` as its Not observed line, and `verifyRows` writes a
+  `not reported` verdict row for it replying to its should, so effective status and the page agree. A verdict
+  naming an unknown id is dropped and logged; the first of two verdicts for one id wins.
+- **Method comparison.** `METHOD_STRENGTH` (observed 3, test 2, read 1, none 0) orders the methods. When a
+  pass uses a method weaker than the one the plan expected for that requirement, `assess` returns a weak
+  result ("pass, read (plan: observed)"): a yellow Coverage row and a yellow problem under Unobserved or
+  weakly checked. A plan that names no method for an item, or a method as strong or stronger, changes nothing.
 
 ## Build decisions (build step 6.1, TASK-122.7)
 

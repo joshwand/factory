@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { NewStatement, Statement } from "../store/store.js";
 import { renderEvidenceMarkdown, type EvidenceMarkdownInput } from "./evidence.js";
-import { renderEvidenceFromStatements, type EvidenceFromRowsInput } from "./evidence-from-rows.js";
+import { pageFromStatements, renderEvidenceFromStatements, type EvidenceFromRowsInput } from "./evidence-from-rows.js";
 import type { PageInput } from "./evidence-page.js";
 import { run37BaseComparison, run37Report, run37Results, run37Review, run37Walkthrough } from "./__fixtures__/run-37/run-37.js";
-import { factoryRows, reviewRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
+import { factoryRows, planStepShouldRows, planStepShoulds, reviewRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
 import type { VerifyReport } from "./verify-report.js";
 
 const itemTexts = (kind: "ac" | "dod") => run37Results.filter((r) => r.kind === kind).map((r, i) => ({ index: i + 1, text: r.text, checked: false }));
@@ -127,7 +127,7 @@ describe("the evidence page rendered from statement rows (run 37 fixture)", () =
   });
 
   it("renders a page with no review rows or problems without a Problems heading when nothing is wrong", () => {
-    const clean: VerifyReport = { writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [], checks: [], walkthrough: [], decisions: [] };
+    const clean: VerifyReport = { writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [], checks: [], walkthrough: [], stepVerdicts: [], decisions: [] };
     const shoulds = stored(shouldRows({ acceptanceCriteria: [], definitionOfDone: [] }), 1, 1, null);
     const verify = stored(verifyRows(clean, shouldRefsOf(shoulds), "verify:m"), shoulds.length + 1, 1, 10);
     const md = renderEvidenceFromStatements({ ...common, round: 1, verify: "ran", writeUp: "w", baseComparison: undefined, artifactPrefix: "", review: undefined } as EvidenceFromRowsInput, [...shoulds, ...verify]);
@@ -146,7 +146,7 @@ describe("the evidence page rendered from statement rows (run 37 fixture)", () =
   it("shows a frame factory dropped as Not observed with its reason", () => {
     const shoulds = stored(shouldRows({ acceptanceCriteria: [], definitionOfDone: [] }), 1, 1, null);
     const refs = shouldRefsOf(shoulds);
-    const raw: VerifyReport = { writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [], checks: [], walkthrough: [{ scenario: "A", spec: "spec", steps: [{ step: "open", frame: "gone.png", caption: "the page" }] }], decisions: [] };
+    const raw: VerifyReport = { writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [], checks: [], walkthrough: [{ scenario: "A", spec: "spec", steps: [{ step: "open", frame: "gone.png", caption: "the page" }] }], stepVerdicts: [], decisions: [] };
     const checked = [{ scenario: "A", spec: "spec", steps: [{ notObserved: "the page (frame \"gone.png\" dropped: the file does not exist)" }] }];
     const verify = stored(verifyRows(raw, refs, "verify:m"), shoulds.length + 1, 1, 10);
     const factory = stored(factoryRows({ report: raw, verify: "ran", review: undefined, results: [], walkthrough: checked, baseComparison: undefined }, refs), shoulds.length + verify.length + 1, 1, 12);
@@ -201,5 +201,28 @@ describe("the evidence page with a replaced should and a replaced problem", () =
     const md = renderEvidenceFromStatements(input(3), [...rows, next]);
     expect(md).toContain("A reworded version of the problem");
     expect(md).not.toContain(old.title);
+  });
+});
+
+describe("the walkthrough of a run whose plan has step shoulds", () => {
+  it("has one row per plan step in plan order, a step verify did not answer as not reported", () => {
+    const plan = { scenarios: [{ name: "A", spec: "sa", steps: ["one", "two"] }, { name: "B", spec: "sb", steps: ["three"] }] };
+    const steps = stored(planStepShouldRows(plan, 4), 1, 1, null);
+    const taskShoulds = stored(shouldRows({ acceptanceCriteria: [], definitionOfDone: [] }), steps.length + 1, 1, null);
+    const [s1, , s3] = planStepShoulds(steps);
+    const raw: VerifyReport = {
+      ...report,
+      criteria: [],
+      checks: [],
+      walkthrough: [],
+      decisions: [],
+      stepVerdicts: [{ should: s3!.ref, frame: "f/three.png", caption: "three" }, { should: s1!.ref, frame: "f/one.png", caption: "one" }],
+    };
+    const verify = stored(verifyRows(raw, shouldRefsOf([...steps, ...taskShoulds]), "verify:m", planStepShoulds(steps)), steps.length + taskShoulds.length + 1, 1, 10);
+    const { walkthrough } = pageFromStatements([...steps, ...taskShoulds, ...verify], 1, { verify: "ran", baseComparison: undefined, writeUp: "w", artifactPrefix: "" });
+    expect(walkthrough.map((s) => [s.scenario, s.steps.map((st) => st.step)])).toEqual([["A", ["one", "two"]], ["B", ["three"]]]);
+    expect(walkthrough[0]!.steps[0]).toMatchObject({ frame: "f/one.png" });
+    expect(walkthrough[0]!.steps[1]).toMatchObject({ notObserved: expect.stringContaining("no verdict") });
+    expect(walkthrough[1]!.steps[0]).toMatchObject({ frame: "f/three.png" });
   });
 });
