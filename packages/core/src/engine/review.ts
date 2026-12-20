@@ -29,6 +29,7 @@ export const reviewProblemSchema = z.object({
   comments: z.string().describe("Only when it adds something, including where you disagree with the verify report or the evidence shows verify was wrong; otherwise empty"),
   proposedFix: z.string().min(1).describe("What would resolve it"),
   checkAfterMerge: z.string().optional().describe("Only when the requirement can be checked only after the change is merged: what to check, and when or where it becomes checkable. Leave out otherwise"),
+  replaces: z.array(z.string().min(1)).optional().describe("Ids of listed earlier problems of yours that this one stands in for: a new severity or wording, or a split or merge. Empty for a new problem"),
 });
 export type ReviewProblem = z.infer<typeof reviewProblemSchema>;
 
@@ -38,13 +39,14 @@ export const reviewDecisionSchema = z.object({
   severity: severitySchema,
   requirement: z.string().min(1).describe(`The requirement it belongs to, as an id and short name, or "${NOT_ASKED_FOR}"`),
   context: z.string().describe("One line of context"),
+  replaces: z.array(z.string().min(1)).optional().describe("Ids of listed earlier choices of yours that this one stands in for. Empty for a new choice"),
 });
 export type ReviewDecision = z.infer<typeof reviewDecisionSchema>;
 
 /** A verdict on one open problem or choice that an earlier round raised and the prompt listed. */
 export const threadVerdictSchema = z.object({
   id: z.string().min(1).describe("The id of a listed problem or choice, such as s12"),
-  status: z.enum(REVIEW_THREAD_STATUSES).describe("confirmed: the problem is fixed, or the choice stands; partly addressed; not addressed"),
+  status: z.enum(REVIEW_THREAD_STATUSES).describe("confirmed: the problem is fixed, or the choice stands; partly addressed; not addressed; withdrawn: you take back your own listed problem or choice"),
   note: z.string().describe("What the diff now shows about it, briefly"),
 });
 export type ThreadVerdict = z.infer<typeof threadVerdictSchema>;
@@ -78,8 +80,8 @@ export const REVIEW_JOBS_INSTRUCTION = [
 
 export const REVIEW_REPORT_INSTRUCTION = [
   "Finish with the structured result:",
-  `- \`problems\`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (${PROBLEM_GROUPS.join("; ")}), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it. Add \`checkAfterMerge\` (what to check, and when or where) only for a requirement that can be checked only after merge.`,
-  `- \`decisions\`: the choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for (use "${NOT_ASKED_FOR}" as the requirement then). Each has a severity, a requirement and one line of context. Leave out plain bugs, which are problems, and unchanged behavior.`,
+  `- \`problems\`: one entry per problem, most serious first, each with a title (a sentence with a subject saying what is wrong), a severity (red blocks the merge or changes what was built, yellow should be settled, green is minor), a group (${PROBLEM_GROUPS.join("; ")}), the requirements it touches (each as an id and short name, or an empty list when none), expected, actual, comments and a proposed fix. You cannot make the fix; propose it. Add \`checkAfterMerge\` (what to check, and when or where) only for a requirement that can be checked only after merge. To change the severity or wording of a problem the prompt listed, write a new problem whose \`replaces\` lists the old id; to split one, write several problems that each list the old id; to merge, write one problem that lists all the old ids. Leave \`replaces\` empty for a new problem.`,
+  `- \`decisions\`: the choices the agent made that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for (use "${NOT_ASKED_FOR}" as the requirement then). Each has a severity, a requirement and one line of context. Leave out plain bugs, which are problems, and unchanged behavior. To change a listed choice of yours, write a new one whose \`replaces\` lists the old id.`,
   "- `review`: markdown with a heading for each of the five jobs above. It repeats only this round's new problems from the problems list in full, and never a problem or choice the prompt listed from an earlier round. State each disagreement with the verify report.",
   "- `blocking`: true when anything in the review blocks merging: an unmet criterion, a broken rule, a bug, an unrequested change that must come out; false otherwise.",
   "- `summary`: one to three sentences for the task notes.",
@@ -104,7 +106,7 @@ export interface ReviewPromptInput {
 }
 
 export const THREADS_REVIEW_INSTRUCTION = [
-  "Give one entry in `threadVerdicts` for each problem or choice listed above, by its id: confirmed (a problem is fixed, or a choice stands), partly addressed or not addressed, with a short note on what the diff shows. Do not restate a listed problem in `problems` or in `review`. Use an id only from the list above. `blocking` stays true while a listed problem is not addressed or only partly addressed. The operator's statements are context only, with no id: give them no `threadVerdicts` entry. They are what the operator asked for; do not report a change they asked for as unrequested.",
+  "Give one entry in `threadVerdicts` for each problem or choice listed above, by its id: confirmed (a problem is fixed, or a choice stands), partly addressed or not addressed, with a short note on what the diff shows. Do not restate a listed problem in `problems` or in `review`, except to change it: to change the severity or wording of a listed problem, write a new problem in `problems` whose `replaces` lists the old id; to split one, write several that each replace the old id; to merge, write one that replaces all the old ids. Give no `threadVerdicts` entry for an id you replace. You can replace only problems and choices you wrote yourself, and you can take back one of your own listed problems or choices with `withdrawn`. A verdict never replaces the problem it answers. Use an id only from the list above. `blocking` stays true while a listed problem is not addressed or only partly addressed. The operator's statements are context only, with no id: give them no `threadVerdicts` entry. They are what the operator asked for; do not report a change they asked for as unrequested.",
 ].join("\n");
 
 /** The verify results as prompt text. */

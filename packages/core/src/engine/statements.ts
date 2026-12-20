@@ -8,6 +8,7 @@ import {
   STATEMENT_AUTHOR,
   STATEMENT_KIND,
   NO_LONGER_PRODUCED_NOTE,
+  REPLACE_REFUSED,
   STATEMENT_NEXT,
   THREAD_STATUS,
   VERDICT_STATUS,
@@ -17,6 +18,7 @@ import {
 } from "./constants.js";
 import { deriveProblems, requirementKeys, type PageInput, type PageProblem, type PageResult } from "./evidence-page.js";
 import type { ProblemGroup, ReviewReport, ThreadVerdict } from "./review.js";
+import { replacementIndex, type ReplacementIndex } from "./replacements.js";
 import { problemIdentity } from "./threads.js";
 import { taskItems, type ItemKind } from "./task-items.js";
 import type { VerifyReport } from "./verify-report.js";
@@ -103,12 +105,13 @@ export interface ShouldRefs {
   named(requirement: string): string | undefined;
 }
 
-/** Reads the shoulds written for a run into a lookup. */
-export function shouldRefsOf(shoulds: readonly Pick<Statement, "ref" | "data" | "kind">[]): ShouldRefs {
+/** Reads the shoulds written for a run into a lookup; a should the `index` shows as replaced or withdrawn is left out, so a later row about "AC 3" points at the live one. */
+export function shouldRefsOf(shoulds: readonly Pick<Statement, "ref" | "data" | "kind">[], index?: ReplacementIndex): ShouldRefs {
   const byItem = new Map<string, string>();
   const byKey = new Map<string, string>();
   for (const s of shoulds) {
     if (s.kind !== STATEMENT_KIND.should) continue;
+    if (index && (index.replacedBy.has(s.ref) || index.withdrawn.has(s.ref))) continue;
     const data = s.data as ShouldData | null;
     if (data && "source" in data) byItem.set(`${ITEM_LABEL[data.source]} ${data.number}`, s.ref);
     else if (data && "key" in data) byKey.set(data.key, s.ref);
@@ -298,6 +301,7 @@ export function reviewRows(review: Pick<ReviewReport, "problems" | "decisions">,
       about,
       next: nextFor(p.group, p.checkAfterMerge),
       severity: p.severity,
+      ...(p.replaces?.length ? { replaces: [...p.replaces] } : {}),
       data: {
         group: p.group,
         requirements: [...p.requirements],
@@ -318,6 +322,7 @@ export function reviewRows(review: Pick<ReviewReport, "problems" | "decisions">,
       body: join([d.context, labelled("Requirement", unmatched.join("; "))]),
       about,
       severity: d.severity,
+      ...(d.replaces?.length ? { replaces: [...d.replaces] } : {}),
       data: { requirement: d.requirement, context: d.context } satisfies ChoiceData,
       author,
     });
@@ -410,11 +415,91 @@ export function factoryRows(input: PageInput, refs: ShouldRefs): NewStatement[] 
   return [...problems, ...input.results.map((r) => judgedRow(r, refs)), ...droppedFrameRows(input)];
 }
 
+/** A statement the engine refuses to store, and why. */
+export interface RefusedStatement {
+  row: NewStatement;
+  reason: string;
+}
+
+const REPLACEABLE_KINDS: readonly string[] = [STATEMENT_KIND.should, STATEMENT_KIND.problem, STATEMENT_KIND.choice];
+const isOperator = (author: string): boolean => statementRole(author) === STATEMENT_AUTHOR.operator;
+
+/** The reason a row's `replaces` is not allowed (run-statements.md, Changing a statement), or undefined when it is. `listed` limits the refs to those the step was shown. */
+function replaceRefusal(row: NewStatement, byRefMap: ReadonlyMap<string, Statement>, listed: ReadonlySet<string> | undefined): string | undefined {
+  if (!REPLACEABLE_KINDS.includes(row.kind)) return REPLACE_REFUSED.wrongKind;
+  for (const ref of row.replaces ?? []) {
+    const old = byRefMap.get(ref);
+    if (!old) return REPLACE_REFUSED.unknownRef(ref);
+    if (listed && !listed.has(ref)) return REPLACE_REFUSED.unlistedRef(ref);
+    if (old.kind !== row.kind) return REPLACE_REFUSED.mixedKind(ref);
+    if ((row.replyTo ?? []).includes(ref)) return REPLACE_REFUSED.replyTarget(ref);
+    if (isOperator(row.author)) continue;
+    if (old.kind === STATEMENT_KIND.should) return REPLACE_REFUSED.shouldNotOperator(ref);
+    if (statementRole(old.author) !== statementRole(row.author)) return REPLACE_REFUSED.otherRole(ref);
+  }
+  return undefined;
+}
+
+/**
+ * Checks the `replaces` of new rows against the run's statements: the kind must be a should, problem or choice,
+ * every ref must exist, be of the row's kind and (when `listed` is given) have been listed for the step, a reply
+ * never replaces what it answers, a should is replaced only by the operator, and a problem or choice only by
+ * its author's role or the operator. A refused row is dropped whole and the others are kept.
+ */
+export function checkStatementRows(rows: readonly NewStatement[], existing: readonly Statement[], opts: { listed?: ReadonlySet<string> } = {}): { rows: NewStatement[]; refused: RefusedStatement[] } {
+  const byRefMap = new Map(existing.map((s) => [s.ref, s]));
+  const kept: NewStatement[] = [];
+  const refused: RefusedStatement[] = [];
+  for (const row of rows) {
+    const reason = row.replaces && row.replaces.length > 0 ? replaceRefusal(row, byRefMap, opts.listed) : undefined;
+    if (reason === undefined) kept.push(row);
+    else refused.push({ row, reason });
+  }
+  return { rows: kept, refused };
+}
+
+/**
+ * Checks the withdrawn verdicts among new rows: each must reply to a should, problem or choice of the run (and a
+ * listed one, when `listed` is given), written by the verdict's author role or the operator; a should can be
+ * withdrawn only by the operator. Other rows pass through.
+ */
+export function checkWithdrawals(rows: readonly NewStatement[], existing: readonly Statement[], listed?: ReadonlySet<string>): { rows: NewStatement[]; refused: RefusedStatement[] } {
+  const byRefMap = new Map(existing.map((s) => [s.ref, s]));
+  const kept: NewStatement[] = [];
+  const refused: RefusedStatement[] = [];
+  for (const row of rows) {
+    if (row.kind !== STATEMENT_KIND.verdict || row.status !== THREAD_STATUS.withdrawn) {
+      kept.push(row);
+      continue;
+    }
+    const targets = row.replyTo ?? [];
+    let reason: string | undefined = targets.length === 0 ? REPLACE_REFUSED.withdrawNoTarget : undefined;
+    for (const ref of targets) {
+      const target = byRefMap.get(ref);
+      if (!target) reason = REPLACE_REFUSED.unknownRef(ref);
+      else if (listed && !listed.has(ref)) reason = REPLACE_REFUSED.unlistedRef(ref);
+      else if (!REPLACEABLE_KINDS.includes(target.kind)) reason = REPLACE_REFUSED.withdrawKind(ref);
+      else if (!isOperator(row.author) && target.kind === STATEMENT_KIND.should) reason = REPLACE_REFUSED.withdrawShould(ref);
+      else if (!isOperator(row.author) && statementRole(target.author) !== statementRole(row.author)) reason = REPLACE_REFUSED.withdrawNotAuthor(ref);
+      if (reason !== undefined) break;
+    }
+    if (reason === undefined) kept.push(row);
+    else refused.push({ row, reason });
+  }
+  return { rows: kept, refused };
+}
+
 /**
  * The verdict rows for a review's answers to the problems and choices its prompt listed, and the ids it named
- * that factory did not give out. A verdict on an unlisted id is left out and the others are kept.
+ * that factory did not give out. A verdict on an unlisted id is left out and the others are kept. A withdrawn
+ * verdict is checked against `existing` (the run's statements): the review can withdraw only its own.
  */
-export function reviewVerdictRows(verdicts: readonly ThreadVerdict[], givenIds: ReadonlySet<string>, author: string): { rows: NewStatement[]; rejected: string[] } {
+export function reviewVerdictRows(
+  verdicts: readonly ThreadVerdict[],
+  givenIds: ReadonlySet<string>,
+  author: string,
+  existing: readonly Statement[] = [],
+): { rows: NewStatement[]; rejected: string[]; refused: RefusedStatement[] } {
   const rows: NewStatement[] = [];
   const rejected: string[] = [];
   for (const v of verdicts) {
@@ -424,7 +509,8 @@ export function reviewVerdictRows(verdicts: readonly ThreadVerdict[], givenIds: 
     }
     rows.push({ kind: STATEMENT_KIND.verdict, title: replyTitle(v.id, v.status), body: v.note, replyTo: [v.id], status: v.status, author });
   }
-  return { rows, rejected };
+  const checked = checkWithdrawals(rows, existing, givenIds);
+  return { rows: checked.rows, rejected, refused: checked.refused };
 }
 
 /**

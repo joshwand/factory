@@ -1,4 +1,5 @@
 import type { Statement } from "../store/store.js";
+import { isClosedByChange, replacementIndex, resolveAbout } from "./replacements.js";
 import {
   CLOSING_THREAD_STATUSES,
   STATEMENT_AUTHOR,
@@ -31,7 +32,9 @@ const refNumber = (s: Pick<Statement, "ref">): number => Number(s.ref.slice(1));
  * The problems and choices still open (run-statements.md, Threads): raised in a round below `raisedBefore`,
  * whose latest verdict is not a closing one. A verdict counts when it replies to the statement, carries a
  * thread status and was written in a round up to `throughRound`; the latest in ref order wins, so a later
- * "not addressed" reopens a thread a "confirmed" closed.
+ * "not addressed" reopens a thread a "confirmed" closed. A thread a statement written in a round up to `throughRound`
+ * replaced or a verdict withdrew is closed for good, and each row's `about` points at what replaced a replaced
+ * statement.
  */
 export function openThreads(statements: readonly Statement[], limits: ThreadLimits = {}): Statement[] {
   const raisedBefore = limits.raisedBefore ?? Number.POSITIVE_INFINITY;
@@ -41,9 +44,11 @@ export function openThreads(statements: readonly Statement[], limits: ThreadLimi
     .filter((s) => s.kind === STATEMENT_KIND.verdict && s.round <= throughRound && s.status !== null && THREAD_STATUSES.includes(s.status))
     .sort((a, b) => refNumber(a) - refNumber(b))
     .forEach((v) => v.replyTo.forEach((ref) => latest.set(ref, v.status!)));
+  const index = replacementIndex(statements, throughRound);
   return statements
     .filter((s) => (s.kind === STATEMENT_KIND.problem || s.kind === STATEMENT_KIND.choice) && s.round < raisedBefore)
-    .filter((s) => !CLOSING_THREAD_STATUSES.includes(latest.get(s.ref) ?? ""))
+    .filter((s) => !CLOSING_THREAD_STATUSES.includes(latest.get(s.ref) ?? "") && !isClosedByChange(s.ref, index, throughRound))
+    .map((s) => (s.about.length > 0 ? { ...s, about: resolveAbout(s.about, index) } : s))
     .sort((a, b) => refNumber(a) - refNumber(b));
 }
 

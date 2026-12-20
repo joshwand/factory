@@ -112,3 +112,51 @@ describe("problemIdentity", () => {
     expect(problemIdentity({ title: "T", data: { check: "lint" } })).not.toBe(problemIdentity({ title: "T", data: { source: "ac", number: 1 } }));
   });
 });
+
+describe("openThreads with replacements and withdrawals", () => {
+  it("closes a replaced problem and lists its replacement", () => {
+    const old = problem();
+    const next = problem({ round: 2, replaces: [old.ref], severity: "yellow" });
+    expect(openThreads([old, next], { raisedBefore: 3, throughRound: 3 }).map((s) => s.ref)).toEqual([next.ref]);
+  });
+
+  it("does not count a replacement written after throughRound", () => {
+    const old = problem();
+    const next = problem({ round: 3, replaces: [old.ref] });
+    expect(openThreads([old, next], { raisedBefore: 4, throughRound: 2 }).map((s) => s.ref)).toEqual([old.ref, next.ref]);
+  });
+
+  it("closes a replaced choice", () => {
+    const old = choice({ author: "review:m" });
+    const next = choice({ author: "review:m", round: 2, replaces: [old.ref] });
+    expect(openThreads([old, next], { raisedBefore: 3, throughRound: 3 }).map((s) => s.ref)).toEqual([next.ref]);
+  });
+
+  it("keeps both problems of a split open and drops the one they replace", () => {
+    const old = problem();
+    const a = problem({ round: 2, replaces: [old.ref] });
+    const b = problem({ round: 2, replaces: [old.ref] });
+    expect(openThreads([old, a, b], { raisedBefore: 3, throughRound: 3 }).map((s) => s.ref)).toEqual([a.ref, b.ref]);
+  });
+
+  it("keeps only the merged problem open", () => {
+    const a = problem();
+    const b = problem();
+    const merged = problem({ round: 2, replaces: [a.ref, b.ref] });
+    expect(openThreads([a, b, merged], { raisedBefore: 3, throughRound: 3 }).map((s) => s.ref)).toEqual([merged.ref]);
+  });
+
+  it("keeps a withdrawn problem closed after a later not addressed", () => {
+    const p = problem();
+    expect(openThreads([p, verdict(p.ref, "withdrawn", 2), verdict(p.ref, "not addressed", 3)], { raisedBefore: 4, throughRound: 4 })).toEqual([]);
+  });
+
+  it("points a row's about at what replaced the statement it names", () => {
+    const should1 = row({ kind: "should", author: "factory" });
+    const should2 = row({ kind: "should", author: "operator", round: 2, replaces: [should1.ref] });
+    const should3 = row({ kind: "should", author: "operator", round: 3, replaces: [should2.ref] });
+    const p = problem({ about: [{ type: "statement", ref: should1.ref }] });
+    const [open] = openThreads([should1, should2, should3, p], { raisedBefore: 4, throughRound: 4 });
+    expect(open!.about).toEqual([{ type: "statement", ref: should3.ref }]);
+  });
+});

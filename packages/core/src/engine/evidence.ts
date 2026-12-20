@@ -45,6 +45,7 @@ import type { NumberedItem } from "./task-items.js";
 import { checkDiffHunk, hunkLabel } from "./diff-hunks.js";
 import {
   buildCoverage,
+  type ShouldChange,
   buildProblems,
   checkAfterMergeLines,
   computeScorecard,
@@ -455,6 +456,8 @@ export interface EvidenceMarkdownInput {
   /** Problems and choices raised in earlier rounds that are still open; each shows once, with the round it was raised in. */
   carriedProblems?: readonly PageProblem[];
   carriedDecisions?: readonly PageDecision[];
+  /** The shoulds this round shows as replaced or withdrawn. */
+  shouldChanges?: readonly ShouldChange[];
   capturedFiles: readonly string[];
   /** How the verify rerun's failing tests compare with the base commit; shown as its own section. */
   baseComparison?: BaseComparison;
@@ -626,7 +629,7 @@ function narrativeLines(input: EvidenceMarkdownInput, prefix: string): string[] 
   ];
 }
 
-type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison">;
+type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison" | "shouldChanges">;
 
 function pageInputOf(input: PageInputSource): PageInput {
   return {
@@ -636,6 +639,7 @@ function pageInputOf(input: PageInputSource): PageInput {
     results: input.results,
     walkthrough: input.walkthrough ?? [],
     baseComparison: input.baseComparison,
+    ...(input.shouldChanges ? { shouldChanges: input.shouldChanges } : {}),
   };
 }
 

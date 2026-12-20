@@ -5769,7 +5769,7 @@ describe("open problems and choices in later rounds", () => {
   const logged: string[] = [];
 
   /** A runner whose reviews are chosen by call number from the refs of the problem and choice round 1 raised. */
-  function scenario(verdictsByCall: Record<number, (problem: string, choice: string) => unknown[]>) {
+  function scenario(verdictsByCall: Record<number, (problem: string, choice: string) => unknown[]>, extraByCall: Record<number, (problem: string, choice: string) => Record<string, unknown>> = {}) {
     let call = 0;
     const raised = { problem: "", choice: "" };
     const review = () => {
@@ -5778,7 +5778,7 @@ describe("open problems and choices in later rounds", () => {
       const rows = store.listStatements(run!.id);
       raised.problem = rows.find((r) => r.kind === "problem" && r.author.startsWith("review"))!.ref;
       raised.choice = rows.find((r) => r.kind === "choice" && r.author.startsWith("review"))!.ref;
-      return okResult({ sessionId: "sess-review", output: { ok: true, value: reviewValue({ threadVerdicts: verdictsByCall[call]?.(raised.problem, raised.choice) ?? [] }) } });
+      return okResult({ sessionId: "sess-review", output: { ok: true, value: reviewValue({ threadVerdicts: verdictsByCall[call]?.(raised.problem, raised.choice) ?? [], ...(extraByCall[call]?.(raised.problem, raised.choice) ?? {}) }) } });
     };
     let run: ReturnType<typeof queue> | undefined;
     return {
@@ -5790,6 +5790,40 @@ describe("open problems and choices in later rounds", () => {
     };
   }
   const rowsOf = (runId: number, round?: number) => store.listStatements(runId, round === undefined ? {} : { round });
+
+  it("stores a review's replacement, drops one refused replacement with a logged reason, and lists only the replacement in the next round's prompt", async () => {
+    const REWORDED = "The reader drops two cases";
+    const sc = scenario(
+      {},
+      {
+        2: (p) => ({
+          problems: [
+            { ...reviewProblem, title: REWORDED, severity: "yellow", replaces: [p] },
+            { ...reviewProblem, title: "A replacement of an unlisted statement", replaces: ["s1"] },
+            { ...reviewProblem, title: "A plain new problem" },
+          ],
+        }),
+      },
+    );
+    const { run, runner, eng } = sc.start("TASK-RP1");
+    await eng.processNext();
+    const original = rowsOf(run.id).find((r) => r.kind === "problem" && r.author.startsWith("review"))!;
+    await eng.sendBack(run.id, "Look again.", "web");
+    await eng.processNext();
+
+    const round2 = rowsOf(run.id, 2).filter((r) => r.kind === "problem" && r.author.startsWith("review"));
+    expect(round2.map((r) => r.title)).toEqual([REWORDED, "A plain new problem"]);
+    expect(round2[0]!.replaces).toEqual([original.ref]);
+    expect(logged.join("\n")).toMatch(/review: statement 'A replacement of an unlisted statement' not stored: s1 was not listed for this step/);
+    expect(logged.join("\n")).not.toMatch(new RegExp(`gave no verdict for [^\\n]*${original.ref}\\b`));
+
+    await eng.sendBack(run.id, "Once more.", "web");
+    await eng.processNext();
+    const prompt = runner.reviewInputs[2]!.prompt;
+    expect(prompt).toContain(REWORDED);
+    expect(prompt).toContain("A plain new problem");
+    expect(prompt).not.toContain(`\`${original.ref}\``);
+  });
 
   it("gives the fix, verify and review prompts of round 2 the open problem, the choice and the operator's comment, then closes them by verdict", async () => {
     const sc = scenario({

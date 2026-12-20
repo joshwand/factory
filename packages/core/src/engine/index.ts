@@ -20,3 +20,4 @@ export * from "./check-log.js";
 export * from "./base-tests.js";
 export * from "./run-labels.js";
 export * from "./run-status.js";
+export * from "./replacements.js";

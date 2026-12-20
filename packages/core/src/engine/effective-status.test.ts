@@ -103,3 +103,39 @@ describe("effectiveStatuses with thread verdicts", () => {
     expect(effectiveStatuses(rows, 2)[0]).toMatchObject({ status: "not reported" });
   });
 });
+
+describe("effectiveStatuses with replacement and withdrawal (the next-round rule)", () => {
+  const old = should("s1", 1, "old");
+  const next = row({ kind: "should", author: "operator", ref: "s2", title: "new", round: 2, replaces: ["s1"], data: { source: "ac", number: 1 } });
+
+  it("in the round of the change shows the old should as replaced and the new one as not yet judged, whatever verify said", () => {
+    const rows = [old, verdict("verify:m", ["s1"], "pass", 1), next, verdict("verify:m", ["s2"], "pass", 2, "v2")];
+    expect(effectiveStatuses(rows, 2)).toEqual([
+      { should: "s1", status: "replaced", verdict: undefined, replacedBy: ["s2"] },
+      { should: "s2", status: "not yet judged", verdict: undefined },
+    ]);
+  });
+
+  it("in the next round leaves the old should out and judges the new one", () => {
+    const rows = [old, next, verdict("verify:m", ["s2"], "pass", 3, "v3")];
+    expect(effectiveStatuses(rows, 3)).toEqual([{ should: "s2", status: "pass", verdict: "v3" }]);
+  });
+
+  it("before the change still shows the old should as judged", () => {
+    const rows = [old, verdict("verify:m", ["s1"], "pass", 1, "v1"), next];
+    expect(effectiveStatuses(rows, 1)).toEqual([{ should: "s1", status: "pass", verdict: "v1" }]);
+  });
+
+  it("shows a withdrawn should as withdrawn in the round of the withdrawal and leaves it out after", () => {
+    const rows = [old, verdict("verify:m", ["s1"], "pass", 2), verdict("operator", ["s1"], "withdrawn", 2)];
+    expect(effectiveStatuses(rows, 2)).toEqual([{ should: "s1", status: "withdrawn", verdict: undefined }]);
+    expect(effectiveStatuses(rows, 3)).toEqual([]);
+  });
+
+  it("does not let Approve tick a replaced, not yet judged or withdrawn should, but ticks the new one a round later", () => {
+    const task = { acceptanceCriteria: [{ index: 1, text: "new", checked: false }, { index: 3, text: "other", checked: false }], definitionOfDone: [] };
+    const rows = [old, verdict("verify:m", ["s1"], "pass", 1), next, verdict("verify:m", ["s2"], "pass", 2), should("s3", 3, "other"), verdict("verify:m", ["s3"], "pass", 2), verdict("operator", ["s3"], "withdrawn", 2)];
+    expect(passedItemNumbersFromStatements(rows, task, 2)).toEqual({ ac: [], dod: [] });
+    expect(passedItemNumbersFromStatements([...rows, verdict("verify:m", ["s2"], "pass", 3)], task, 3)).toEqual({ ac: [1], dod: [] });
+  });
+});

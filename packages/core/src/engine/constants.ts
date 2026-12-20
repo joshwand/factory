@@ -848,19 +848,21 @@ export const statementAuthor = (role: string, model: string | null): string => (
 export const STATEMENT_NEXT = { fix: "fix", verify: "verify", operator: "operator", later: "later" } as const;
 export const STATEMENT_KIND = { should: "should", verdict: "verdict", problem: "problem", choice: "choice", note: "note" } as const;
 /** The status a verdict on a test rerun or the drive-guidance check carries. */
-export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported", qualifiedPass: "qualified pass" } as const;
+export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported", qualifiedPass: "qualified pass", replaced: "replaced", withdrawn: "withdrawn", notYetJudged: "not yet judged" } as const;
 /** What a verdict on a problem or choice says (run-statements.md, Threads). */
 export const THREAD_STATUS = {
   confirmed: "confirmed",
   partlyAddressed: "partly addressed",
   notAddressed: "not addressed",
   approvedWhileOpen: "approved while open",
+  /** The author, or the operator, takes the statement back; final, unlike `confirmed`. */
+  withdrawn: "withdrawn",
 } as const;
 export type ThreadStatus = (typeof THREAD_STATUS)[keyof typeof THREAD_STATUS];
 /** The statuses a reviewer may give a listed problem or choice. */
-export const REVIEW_THREAD_STATUSES = [THREAD_STATUS.confirmed, THREAD_STATUS.partlyAddressed, THREAD_STATUS.notAddressed] as const;
+export const REVIEW_THREAD_STATUSES = [THREAD_STATUS.confirmed, THREAD_STATUS.partlyAddressed, THREAD_STATUS.notAddressed, THREAD_STATUS.withdrawn] as const;
 /** The statuses that close a thread; the latest verdict on it decides. */
-export const CLOSING_THREAD_STATUSES: readonly string[] = [THREAD_STATUS.confirmed, THREAD_STATUS.approvedWhileOpen];
+export const CLOSING_THREAD_STATUSES: readonly string[] = [THREAD_STATUS.confirmed, THREAD_STATUS.approvedWhileOpen, THREAD_STATUS.withdrawn];
 /** The most characters of one statement's body a prompt shows. */
 export const THREAD_BODY_MAX_CHARS = 1500;
 /** The title of the note that stores an operator's send-back comment, and the source it names in `data`. */
@@ -870,6 +872,21 @@ export const OPERATOR_SEND_BACK_SOURCE = "send-back";
 export const APPROVED_OPEN_TITLE = "Approved with this still open";
 /** The body of factory's confirmed verdict on a problem its checks no longer produce. */
 export const NO_LONGER_PRODUCED_NOTE = "This round's checks no longer produce this problem.";
+/** Why factory refuses a statement that names `replaces` or a withdrawal (run-statements.md, Changing a statement). */
+export const REPLACE_REFUSED = {
+  wrongKind: "only a should, problem or choice can replace statements, and only of its own kind",
+  unknownRef: (ref: string): string => `${ref} is not a statement of this run`,
+  unlistedRef: (ref: string): string => `${ref} was not listed for this step`,
+  mixedKind: (ref: string): string => `${ref} is not of the same kind`,
+  replyTarget: (ref: string): string => `${ref} is the statement this one answers, and a reply never replaces what it answers`,
+  itself: "a statement cannot replace itself",
+  shouldNotOperator: (ref: string): string => `${ref} is a should, which only the operator can replace`,
+  otherRole: (ref: string): string => `${ref} was written by another role, so only its author or the operator can replace it`,
+  withdrawNotAuthor: (ref: string): string => `${ref} was written by another role, so only its author or the operator can withdraw it`,
+  withdrawShould: (ref: string): string => `${ref} is a should, which only the operator can withdraw`,
+  withdrawNoTarget: "a withdrawal must reply to the statement it withdraws",
+  withdrawKind: (ref: string): string => `${ref} is not a should, problem or choice, so it cannot be withdrawn`,
+} as const;
 /** The title of a verdict on a thread. */
 export const replyTitle = (ref: string, status: string): string => `Reply to ${ref}: ${status}`;
 

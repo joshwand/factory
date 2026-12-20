@@ -1,6 +1,6 @@
 # Run statements
 
-Status: agreed with the user on 2026-12-13; build steps 1 and 2 are built (TASK-122.1, TASK-122.2 and TASK-122.3, see Build decisions); the rest is not built. The work is TASK-122 and its
+Status: agreed with the user on 2026-12-13; build steps 1 and 2 and subtask 6.1 are built (TASK-122.1, TASK-122.2, TASK-122.3 and TASK-122.7, see Build decisions); the rest is not built. The work is TASK-122 and its
 subtasks, in the build order below. When built, it replaces the report formats in `factory-design.md` section 8.3 and feeds the page in
 `evidence-presentation.md`. The page layout of decision-3 stays, with one change: the Problems
 groups "Wrong or missing" and "Incomplete" become one group (see Scorecard).
@@ -379,7 +379,7 @@ Each step leaves the system working and can be verified with a live run.
 5. **The plan step returns scenarios and methods as a list**, and scenario steps become shoulds.
 6. **Changing statements and writing requirement changes to the task.** Its subtasks, each
    closing one gap in the table under "Operator changes to requirements and the task file":
-   1. Statements should support `replaces` and withdrawal, with the author check.
+   1. Statements should support `replaces` and withdrawal, with the author check. (Built, TASK-122.7.)
    2. Factory should edit a task's own Definition of Done items as it edits acceptance criteria.
       Project-level defaults are out of scope.
    3. Factory should keep each should's task item number current after every task write.
@@ -421,6 +421,21 @@ Decisions made while building the table, where the design left a gap.
 - **Page.** Open earlier problems and choices are appended to the round's own after the merge of review and factory problems, sorted by group and severity, count in the scorecard and Agent decisions, and show "(raised in round N)" after the id. A problem the reviewer raises again in a later round is the reviewer's own row and shows separately; the page does not match by wording.
 - **Approve.** Approve writes one operator verdict `approved while open` per open thread, in the transaction of the `approve` decision. A merge refusal that returns the run to awaiting-human keeps those threads closed.
 - **Rejected alternatives.** Matching problems by wording (fragile, and the design avoids it). Listing only problems (leaves choices open forever). Rejecting no ids (an agent could close a thread factory never listed).
+
+## Build decisions (build step 6.1, TASK-122.7)
+
+The rules in "Changing a statement" are built in core only. There is no operator input yet (subtasks 6.5 and later), so the operator's path is a pure check over rows that tests exercise with operator-authored rows.
+
+- **Who may carry `replaces`.** Only a should, problem or choice row. A verdict or note with `replaces` is refused, and a row that names one of its own `replyTo` refs in `replaces` is refused, so a reply never replaces what it answers. Every ref must exist in the run, be of the row's kind and, for the review, be one factory listed for it. A should is replaced only by the operator. A problem or choice is replaced by the operator or by a row whose author role (`statementRole`, so `review:modelA` and `review:modelB` match) is the old row's role. `checkStatementRows` in `engine/statements.ts` does this.
+- **A refused row is dropped whole.** The step's other statements are stored and the engine logs "run N review: statement 'title' not stored: reason".
+- **Replacing an already replaced statement is allowed.** A split needs several new statements to replace the same old one. Rejected: refusing it, which would make a split impossible.
+- **Withdrawal.** A verdict with status `withdrawn` replies to the statement it withdraws. The author's role or the operator may withdraw a problem or choice, and only the operator a should (`checkWithdrawals`). The review may give `withdrawn` in `threadVerdicts` for its own listed problem or choice. A withdrawn thread stays closed whatever verdict follows. Rejected: letting `confirmed` and `withdrawn` both be latest-wins, because a withdrawal is the author taking the statement back, and a later "not addressed" from another step should not undo it.
+- **Reading the chain.** `engine/replacements.ts` is pure and reads the rows, which are never edited: `replacementIndex`, `latestRefs` (forward, several for a split), `earliestRefs` (backward, several for a merge), `resolveAbout`, `isClosedByChange` and `statementHistory`. `openThreads` drops a problem or choice that a replacement written up to the round names, and returns each row's `about` resolved to the live statements. `shouldRefsOf` leaves out a replaced or withdrawn should, so a row written about "AC 3" points at the live one.
+- **Next-round rule.** `effectiveStatuses` leaves a replaced or withdrawn should out from the round after the change. In the round of the change the old should reads `replaced` (with the refs that replaced it) or `withdrawn`, and a should written in that round with `replaces` reads `not yet judged`, whatever verify said. A later round judges it as usual. `passedItemNumbersFromStatements` is unchanged, because none of these statuses is `pass`. The page adds a coverage row for a replaced or withdrawn should that has no result row of its own (`shouldChanges` on the page input).
+- **Review output.** Only the review agent returns `replaces`, as an optional list on a problem and on a decision, so a stored report without it still parses. Verify's report is unchanged. `threadVerdicts` has no `replaces` field.
+- **Data for the statements inspector (TASK-122.16).** `statementHistory` returns, for each should, problem and choice, its own ref, the refs standing in for it now, the refs it replaced, the original refs at the start of its chain, the kind of change, the round the change was written in and the round it takes effect (the change round for a problem or choice, the next round for a should). Given a `throughRound` it shows what a prompt of that round saw. It is exported from core; the inspector only has to render it.
+- **Open point.** For an operator send-back, the new round's statements and verify's verdicts share a round, so "counts from the next round" means the round after the one the statement was written in. If the operator's change is to take effect for the verify run of the same round, the writer has to run before verify and the rule has to change to the same round.
+- **Left out.** The evidence step derives factory's problems from the verify report, not from rows, so a verify `fail` on a should that is `not yet judged` still derives a problem in its round.
 
 ## Open points
 

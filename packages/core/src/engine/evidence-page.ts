@@ -89,6 +89,16 @@ export interface PageInput {
   results: readonly PageResult[];
   walkthrough: readonly PageScenario[];
   baseComparison: BaseComparison | undefined;
+  /** The shoulds the round shows as replaced or withdrawn, because the round is the one the change was written in. */
+  shouldChanges?: readonly ShouldChange[];
+}
+
+/** A should shown as replaced or withdrawn in the round of the change. */
+export interface ShouldChange {
+  id: string;
+  label: string;
+  status: string;
+  replacedBy: readonly string[];
 }
 
 const KIND_LABEL = { ac: "AC", dod: "DoD" } as const;
@@ -501,7 +511,18 @@ export interface CoverageRow {
 /** One row per stored result: the status as a dot and words, the method, the quoted proof and what the problems say about it. */
 export function buildCoverage(input: PageInput, problems: readonly PageProblem[]): CoverageRow[] {
   const testRunCommand = input.report?.testRun?.command;
-  return input.results.map((r) => {
+  const changed = (input.shouldChanges ?? []).filter((c) => !input.results.some((r) => r.id === c.id)).map(
+    (c): CoverageRow => ({
+      id: c.id,
+      requirement: c.label,
+      dot: DECISION_DOT.green,
+      status: c.status,
+      method: "none",
+      proof: "-",
+      review: c.replacedBy.length > 0 ? `Replaced by ${c.replacedBy.join(", ")}` : "-",
+    }),
+  );
+  const rows = input.results.map((r) => {
     const entry = entryFor(input.report, r);
     const isTestRun = r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
     const a = input.verify === VERIFY_STATUS.ran ? assess(r, entry, isTestRun && input.baseComparison !== undefined) : ({ word: "not reported", severity: "yellow" } as Assessment);
@@ -519,6 +540,7 @@ export function buildCoverage(input: PageInput, problems: readonly PageProblem[]
       review: touching.length > 0 ? touching.map((p) => p.title).join("; ") : "-",
     };
   });
+  return [...rows, ...changed];
 }
 
 /** The change's size from `git diff --stat`'s last line, or undefined when it has none. */

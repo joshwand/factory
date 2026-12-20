@@ -3,7 +3,8 @@ import type { NewStatement, Statement } from "../store/store.js";
 import { FACTORY_SHOULD } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
 import { run37BaseComparison, run37Report, run37Results, run37Review, run37Walkthrough } from "./__fixtures__/run-37/run-37.js";
-import { factoryRows, nextFor, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
+import { checkStatementRows, checkWithdrawals, factoryRows, nextFor, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows } from "./statements.js";
+import { replacementIndex } from "./replacements.js";
 import type { ReviewReport } from "./review.js";
 import type { VerifyReport } from "./verify-report.js";
 
@@ -256,5 +257,135 @@ describe("reconcileOwnProblems", () => {
     const { rows, closing } = reconcileOwnProblems([review], [verdictRow, fresh("AC 3 is not met", ["AC 3"], "verify:m")], "factory");
     expect(rows).toHaveLength(2);
     expect(closing).toEqual([]);
+  });
+});
+
+describe("checkStatementRows and checkWithdrawals", () => {
+  const old = (ref: string, kind: string, author: string): Statement => ({ ref, kind, author, replaces: [], replyTo: [] }) as unknown as Statement;
+  const existing = [
+    old("s1", "should", "factory"),
+    old("s2", "problem", "review:modelA"),
+    old("s3", "problem", "verify:m"),
+    old("s4", "choice", "review:modelA"),
+    old("s5", "problem", "factory"),
+    old("s6", "verdict", "verify:m"),
+  ];
+  const row = (kind: string, author: string, replaces: string[], over: Partial<NewStatement> = {}): NewStatement => ({ kind, title: `${kind} by ${author}`, author, replaces, ...over }) as NewStatement;
+  const check = (r: NewStatement, listed?: string[]) => checkStatementRows([r], existing, listed ? { listed: new Set(listed) } : {});
+
+  it("keeps rows with no replaces untouched", () => {
+    const r = row("problem", "review:m", []);
+    expect(checkStatementRows([r], existing)).toEqual({ rows: [r], refused: [] });
+  });
+
+  it.each([
+    ["a problem by the same role, whichever model", row("problem", "review:modelB", ["s2"])],
+    ["a choice by the same role", row("choice", "review:modelB", ["s4"])],
+    ["a problem by another role, when the operator replaces it", row("problem", "operator", ["s3"])],
+    ["a should, when the operator replaces it", row("should", "operator", ["s1"])],
+    ["a choice by another role, when the operator replaces it", row("choice", "operator", ["s4"])],
+  ])("accepts %s", (_name, r) => {
+    expect(check(r).refused).toEqual([]);
+    expect(check(r).rows).toEqual([r]);
+  });
+
+  it.each([
+    ["a problem written by verify, replaced by review", row("problem", "review:m", ["s3"]), "another role"],
+    ["a problem written by factory, replaced by review", row("problem", "review:m", ["s5"]), "another role"],
+    ["a should, replaced by review", row("should", "review:m", ["s1"]), "only the operator"],
+    ["a should, replaced by factory", row("should", "factory", ["s1"]), "only the operator"],
+    ["a problem replaced by a choice", row("choice", "review:m", ["s2"]), "not of the same kind"],
+    ["a mix of kinds", row("problem", "review:m", ["s2", "s4"]), "not of the same kind"],
+    ["an unknown ref", row("problem", "review:m", ["s99"]), "s99 is not a statement of this run"],
+    ["a verdict carrying replaces", row("verdict", "review:m", ["s2"]), "only a should, problem or choice"],
+    ["a note carrying replaces", row("note", "operator", ["s2"]), "only a should, problem or choice"],
+  ])("refuses %s", (_name, r, reason) => {
+    const result = check(r);
+    expect(result.rows).toEqual([]);
+    expect(result.refused[0]!.reason).toContain(reason);
+  });
+
+  it("refuses a ref the step was not shown, when the caller lists them", () => {
+    expect(check(row("problem", "review:m", ["s2"]), ["s4"]).refused[0]!.reason).toContain("was not listed");
+    expect(check(row("problem", "review:m", ["s2"]), ["s2"]).refused).toEqual([]);
+  });
+
+  it("refuses a statement that names what it replies to, or itself, in replaces", () => {
+    const reply = row("problem", "review:m", ["s2"], { replyTo: ["s2"] });
+    expect(check(reply).refused[0]!.reason).toContain("a reply never replaces what it answers");
+  });
+
+  it("drops only the refused row and keeps the others, for a split and a merge as well", () => {
+    const split = [row("problem", "review:m", ["s2"], { title: "a" }), row("problem", "review:m", ["s2"], { title: "b" })];
+    const merge = row("problem", "review:m", ["s2", "s2"], { title: "m" });
+    const bad = row("problem", "review:m", ["s3"], { title: "bad" });
+    const plain = row("problem", "review:m", [], { title: "plain" });
+    const result = checkStatementRows([...split, merge, bad, plain], existing);
+    expect(result.rows.map((r) => r.title)).toEqual(["a", "b", "m", "plain"]);
+    expect(result.refused.map((r) => r.row.title)).toEqual(["bad"]);
+  });
+
+  const withdraw = (author: string, target: string): NewStatement => ({ kind: "verdict", title: "w", author, status: "withdrawn", replyTo: [target] }) as NewStatement;
+  it("accepts a withdrawal by the author's role, and by the operator on any statement including a should", () => {
+    for (const w of [withdraw("review:other", "s2"), withdraw("operator", "s3"), withdraw("operator", "s1"), withdraw("operator", "s4")]) {
+      expect(checkWithdrawals([w], existing).rows).toEqual([w]);
+    }
+  });
+
+  it("refuses a withdrawal by another role, of a should by a non-operator, of an unknown or unlisted ref and one with no target", () => {
+    expect(checkWithdrawals([withdraw("review:m", "s3")], existing).refused[0]!.reason).toContain("only its author or the operator");
+    expect(checkWithdrawals([withdraw("factory", "s1")], existing).refused[0]!.reason).toContain("only the operator");
+    expect(checkWithdrawals([withdraw("review:m", "s99")], existing).refused[0]!.reason).toContain("not a statement");
+    expect(checkWithdrawals([withdraw("review:m", "s2")], existing, new Set(["s4"])).refused[0]!.reason).toContain("not listed");
+    expect(checkWithdrawals([{ ...withdraw("review:m", "s2"), replyTo: [] }], existing).refused[0]!.reason).toContain("must reply");
+    expect(checkWithdrawals([withdraw("review:m", "s6")], existing).refused[0]!.reason).toContain("cannot be withdrawn");
+  });
+
+  it("leaves other verdicts alone", () => {
+    const v = { kind: "verdict", title: "v", author: "review:m", status: "confirmed", replyTo: ["s3"] } as NewStatement;
+    expect(checkWithdrawals([v], existing).rows).toEqual([v]);
+  });
+});
+
+describe("reviewVerdictRows with withdrawals, reviewRows with replaces and shouldRefsOf with replacements", () => {
+  const existing = [
+    { ref: "s20", kind: "problem", author: "review:m" },
+    { ref: "s21", kind: "problem", author: "verify:m" },
+  ] as unknown as Statement[];
+
+  it("accepts a withdrawal of the review's own problem and refuses one on a verify problem, keeping the other verdicts", () => {
+    const { rows, refused } = reviewVerdictRows(
+      [
+        { id: "s20", status: "withdrawn", note: "mine, mistaken" },
+        { id: "s21", status: "withdrawn", note: "not mine" },
+        { id: "s21", status: "not addressed", note: "still there" },
+      ],
+      new Set(["s20", "s21"]),
+      "review:m",
+      existing,
+    );
+    expect(rows.map((r) => `${r.replyTo![0]}:${r.status}`)).toEqual(["s20:withdrawn", "s21:not addressed"]);
+    expect(refused).toHaveLength(1);
+    expect(refused[0]!.reason).toContain("s21");
+  });
+
+  it("copies replaces from a review problem and decision onto the row, and leaves it off when the report has none", () => {
+    const base = run37Review.problems[0]!;
+    const rows = reviewRows(
+      { problems: [{ ...base, replaces: ["s20"] }, base], decisions: [{ ...run37Review.decisions[0]!, replaces: ["s21", "s22"] }, run37Review.decisions[1]!] },
+      refs,
+      "review:m",
+    );
+    expect(rows.map((r) => r.replaces)).toEqual([["s20"], undefined, ["s21", "s22"], undefined]);
+  });
+
+  it("leaves a replaced or withdrawn should out of the lookup, so a row about AC 1 points at the live one", () => {
+    const s = (ref: string, number: number, replaces: string[] = []): Statement => ({ ref, kind: "should", round: 1, replaces, replyTo: [], status: null, data: { source: "ac", number } }) as unknown as Statement;
+    const all = [s("s1", 1), s("s2", 1, ["s1"]), s("s3", 2)];
+    const verdict = { ref: "s4", kind: "verdict", round: 2, replaces: [], replyTo: ["s3"], status: "withdrawn" } as unknown as Statement;
+    const lookup = shouldRefsOf(all, replacementIndex([...all, verdict]));
+    expect(lookup.item("ac", 1)).toBe("s2");
+    expect(lookup.item("ac", 2)).toBeUndefined();
+    expect(shouldRefsOf(all).item("ac", 1)).toBe("s2");
   });
 });

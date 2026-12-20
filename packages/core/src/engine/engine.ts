@@ -171,7 +171,8 @@ import {
 } from "./constants.js";
 import type { PageInput } from "./evidence-page.js";
 import { renderEvidenceFromStatements } from "./evidence-from-rows.js";
-import { factoryRows, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
+import { checkStatementRows, factoryRows, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, type ShouldRefs } from "./statements.js";
+import { replacementIndex } from "./replacements.js";
 import { openThreads, operatorStatements, type ThreadAudience, type ThreadsContext } from "./threads.js";
 import {
   buildEvidenceResults,
@@ -1704,7 +1705,8 @@ export class RunEngine {
   }
 
   private shouldRefs(runId: number): ShouldRefs {
-    return shouldRefsOf(this.options.store.listStatements(runId, { kind: STATEMENT_KIND.should }));
+    const statements = this.options.store.listStatements(runId);
+    return shouldRefsOf(statements.filter((s) => s.kind === STATEMENT_KIND.should), replacementIndex(statements));
   }
 
   /** Writes the rows of a verify step that is ending done, from the report saved on it. An unreadable report writes none. */
@@ -1732,12 +1734,16 @@ export class RunEngine {
     }
     const author = statementAuthor(STATEMENT_AUTHOR.review, finished.model);
     const given = new Set(this.threadsFor(runId, finished.round, "review").threads.map((t) => t.ref));
-    const answered = new Set(parsed.data.threadVerdicts.map((v) => v.id));
+    const statements = store.listStatements(runId);
+    const replaced = new Set([...parsed.data.problems, ...parsed.data.decisions].flatMap((r) => r.replaces ?? []));
+    const answered = new Set([...parsed.data.threadVerdicts.map((v) => v.id), ...replaced]);
     const unanswered = [...given].filter((ref) => !answered.has(ref));
     if (unanswered.length > 0) this.options.log?.(`the review of run ${runId} gave no verdict for ${unanswered.join(", ")}, which factory listed for it, so they stay open`);
-    const { rows: verdicts, rejected } = reviewVerdictRows(parsed.data.threadVerdicts, given, author);
+    const { rows: verdicts, rejected, refused: refusedVerdicts } = reviewVerdictRows(parsed.data.threadVerdicts, given, author, statements);
     for (const id of rejected) this.options.log?.(`the review of run ${runId} answered ${id}, which factory did not list for it, so that verdict was not stored`);
-    store.addStatements(runId, step.id, finished.round, [...reviewRows(parsed.data, this.shouldRefs(runId), author), ...verdicts]);
+    const { rows: changed, refused } = checkStatementRows(reviewRows(parsed.data, this.shouldRefs(runId), author), statements, { listed: given });
+    for (const r of [...refused, ...refusedVerdicts]) this.options.log?.(`run ${runId} review: statement '${r.row.title}' not stored: ${r.reason}`);
+    store.addStatements(runId, step.id, finished.round, [...changed, ...verdicts]);
   }
 
   /**

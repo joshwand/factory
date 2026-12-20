@@ -22,6 +22,7 @@ import {
   type PageDecision,
   type PageInput,
   type PageProblem,
+  type ShouldChange,
   type PageResult,
 } from "./evidence-page.js";
 import type { ProblemGroup, ReviewReport } from "./review.js";
@@ -65,6 +66,12 @@ export interface RowsPage {
 type Entry = VerifyReport["criteria"][number];
 type Dated<T> = T & { id: string };
 
+/** How the page names a should: its task item ("AC 3"), or its title for one factory or the operator wrote. */
+function shouldLabel(s: Statement): string {
+  const d = s.data as { source?: "ac" | "dod"; number?: number } | null;
+  return d?.source !== undefined && d.number !== undefined ? `${d.source === "ac" ? "AC" : "DoD"} ${d.number}` : s.title;
+}
+
 const dataOf = (s: Statement): Record<string, unknown> => (s.data ?? {}) as Record<string, unknown>;
 const has = (s: Statement, key: string): boolean => key in dataOf(s);
 const asData = <T>(s: Statement): T => dataOf(s) as T;
@@ -83,7 +90,11 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
   const verify = rows.filter((s) => statementRole(s.author) === STATEMENT_AUTHOR.verify);
   const factory = rows.filter((s) => statementRole(s.author) === STATEMENT_AUTHOR.factory);
   const review = rows.filter((s) => statementRole(s.author) === STATEMENT_AUTHOR.review);
-  const effective = new Map(effectiveStatuses(statements, round).map((e) => [e.should, e.status]));
+  const statuses = effectiveStatuses(statements, round);
+  const effective = new Map(statuses.map((e) => [e.should, e.status]));
+  const shouldChanges: ShouldChange[] = statuses
+    .filter((e) => e.status === VERDICT_STATUS.replaced || e.status === VERDICT_STATUS.withdrawn)
+    .map((e) => ({ id: e.should, label: shouldLabel(shoulds.find((s) => s.ref === e.should)!), status: e.status, replacedBy: e.replacedBy ?? [] }));
 
   const judged = byRole(factory, STATEMENT_KIND.verdict, STATEMENT_AUTHOR.factory).filter((s) => has(s, "artifacts"));
   const results: PageResult[] = judged.map((v) => {
@@ -236,6 +247,7 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
     results,
     walkthrough,
     baseComparison: extras.baseComparison,
+    ...(shouldChanges.length > 0 ? { shouldChanges } : {}),
   };
   const carried = openThreads(statements, { raisedBefore: round, throughRound: round });
   const carriedProblems = carried.filter((s) => s.kind === STATEMENT_KIND.problem).map(carriedProblem);
@@ -298,5 +310,6 @@ export function renderEvidenceFromStatements(input: EvidenceFromRowsInput, state
     derivedProblems: derived,
     carriedProblems,
     carriedDecisions,
+    ...(page.shouldChanges ? { shouldChanges: page.shouldChanges } : {}),
   });
 }

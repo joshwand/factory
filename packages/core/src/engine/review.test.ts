@@ -180,3 +180,41 @@ describe("review prompt with open threads", () => {
     expect(reviewReportSchema.safeParse({ ...report, threadVerdicts: [{ id: "s7", status: "approved while open", note: "" }] }).success).toBe(false);
   });
 });
+
+describe("replacing and withdrawing in the review's report and prompt", () => {
+  const base = { review: "r", blocking: false, summary: "s" };
+  const threads = { threads: [{ id: 1, runId: 1, ref: "s7", kind: "problem", title: "AC 3 is not met", body: "", about: [], replyTo: [], replaces: [], next: "fix", status: null, severity: "red", proof: [], data: null, author: "review:m", stepId: 1, ordinal: 1, round: 1, at: 0 } as unknown as Statement], operator: [] };
+
+  it("accepts replaces on a problem and a decision, and withdrawn as a thread status", () => {
+    const parsed = reviewReportSchema.parse({
+      ...base,
+      problems: [{ ...problem, replaces: ["s7"] }],
+      decisions: [{ ...decision, replaces: ["s8"] }],
+      threadVerdicts: [{ id: "s9", status: "withdrawn", note: "mine, and wrong" }],
+    });
+    expect(parsed.problems[0]!.replaces).toEqual(["s7"]);
+    expect(parsed.decisions[0]!.replaces).toEqual(["s8"]);
+    expect(parsed.threadVerdicts[0]!.status).toBe("withdrawn");
+  });
+
+  it("still reads a stored report with no replaces", () => {
+    expect(reviewReportSchema.safeParse({ ...base, problems: [problem], decisions: [decision] }).success).toBe(true);
+  });
+
+  it("has no replaces field on a thread verdict, so a reply cannot replace what it answers", () => {
+    const parsed = reviewReportSchema.parse({ ...base, threadVerdicts: [{ id: "s7", status: "confirmed", note: "n", replaces: ["s7"] }] });
+    expect(parsed.threadVerdicts[0]).not.toHaveProperty("replaces");
+  });
+
+  it("tells the reviewer to replace to change, split or merge a problem, and that only its own can be replaced", () => {
+    const prompt = buildReviewPrompt({ task, baseSha: BASE_SHA, diff: "d", verifyReport, threads });
+    expect(prompt).toContain("change the severity or wording of a listed problem, write a new problem in `problems` whose `replaces` lists the old id");
+    expect(prompt).toContain("to split one, write several that each replace the old id");
+    expect(prompt).toContain("to merge, write one that replaces all the old ids");
+    expect(prompt).toContain("Give no `threadVerdicts` entry for an id you replace");
+    expect(prompt).toContain("only problems and choices you wrote yourself");
+    expect(prompt).toContain("`withdrawn`");
+    expect(prompt).toContain("Use an id only from the list above");
+    expect(prompt).toContain("`blocking` stays true while a listed problem is not addressed");
+  });
+});

@@ -160,3 +160,46 @@ describe("the evidence page rendered from statement rows (run 37 fixture)", () =
     expect(md).toContain("[round-2/a.log](round-2/a.log)");
   });
 });
+
+describe("the evidence page with a replaced should and a replaced problem", () => {
+  const input = (round: number): EvidenceFromRowsInput =>
+    ({ ...common, round, verify: "ran", writeUp: report.writeUp, baseComparison: run37BaseComparison, artifactPrefix: "", review: { blocking: true, markdown: run37Review.review, fixRounds: 0 } }) as EvidenceFromRowsInput;
+  const firstAc = (rows: Statement[]): Statement => rows.find((r) => r.kind === "should" && (r.data as { number?: number; source?: string }).source === "ac" && (r.data as { number?: number }).number === 1)!;
+  const NEW_SHOULD = "AC 1 as the operator now words it";
+
+  /** Round 2 rows plus an operator should that replaces AC 1. */
+  const withReplacedShould = (): Statement[] => {
+    const all = fixtureRows(2);
+    const old = firstAc(all);
+    const rows = all.filter((r) => r.kind !== "verdict" || !r.replyTo.includes(old.ref));
+    const next = { ...old, id: 900, ref: "s900", title: NEW_SHOULD, author: "operator", replaces: [old.ref], round: 2, stepId: null, data: { source: "ac", number: 1 } } as Statement;
+    // Verify and factory judge the live should in the round of the change, so their verdicts reply to the new one.
+    const clones = all.filter((r) => r.kind === "verdict" && r.replyTo.includes(old.ref)).map((r, i) => ({ ...r, id: 901 + i, ref: `s${901 + i}`, replyTo: [next.ref] }) as Statement);
+    return [...rows, next, ...clones];
+  };
+
+  it("in the round of the change shows the old should as replaced and the new one as not yet judged", () => {
+    const md = renderEvidenceFromStatements(input(2), withReplacedShould());
+    expect(md).toMatch(/\| AC 1[^|]*`s1` \| [^|]*replaced \|/);
+    expect(md).toContain("Replaced by s900");
+    expect(md).toMatch(/not yet judged/);
+  });
+
+  it("a round later shows no replaced row and judges the new should", () => {
+    const rows = withReplacedShould();
+    const later = rows.filter((r) => r.kind === "verdict" && r.replyTo.includes("s900")).map((r, i) => ({ ...r, id: 990 + i, ref: `s${990 + i}`, round: 3 }) as Statement);
+    const md = renderEvidenceFromStatements(input(3), [...rows, ...later]);
+    expect(md).not.toContain("Replaced by");
+    expect(md).not.toContain("not yet judged");
+    expect(md).toContain("AC 1");
+  });
+
+  it("carries only the newest version of a replaced review problem", () => {
+    const rows = fixtureRows(1);
+    const old = rows.find((r) => r.kind === "problem" && r.author === "review:m")!;
+    const next = { ...old, id: 950, ref: "s950", title: "A reworded version of the problem", replaces: [old.ref], round: 2, stepId: 11 } as Statement;
+    const md = renderEvidenceFromStatements(input(3), [...rows, next]);
+    expect(md).toContain("A reworded version of the problem");
+    expect(md).not.toContain(old.title);
+  });
+});
