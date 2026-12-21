@@ -30,6 +30,15 @@ export interface ThreadsContext {
 const THREAD_STATUSES: readonly string[] = Object.values(THREAD_STATUS);
 const refNumber = (s: Pick<Statement, "ref">): number => Number(s.ref.slice(1));
 
+export function latestThreadVerdicts(statements: readonly Statement[], throughRound: number) {
+  const latest = new Map<string, Statement>();
+  statements
+    .filter((s) => s.kind === STATEMENT_KIND.verdict && s.round <= throughRound && s.status !== null && THREAD_STATUSES.includes(s.status))
+    .sort((a, b) => refNumber(a) - refNumber(b))
+    .forEach((v) => v.replyTo.forEach((ref) => latest.set(ref, v)));
+  return latest;
+}
+
 /**
  * The problems and choices still open (run-statements.md, Threads): raised in a round below `raisedBefore`,
  * whose latest verdict is not a closing one. A verdict counts when it replies to the statement, carries a
@@ -41,15 +50,11 @@ const refNumber = (s: Pick<Statement, "ref">): number => Number(s.ref.slice(1));
 export function openThreads(statements: readonly Statement[], limits: ThreadLimits = {}): Statement[] {
   const raisedBefore = limits.raisedBefore ?? Number.POSITIVE_INFINITY;
   const throughRound = limits.throughRound ?? Number.POSITIVE_INFINITY;
-  const latest = new Map<string, string>();
-  statements
-    .filter((s) => s.kind === STATEMENT_KIND.verdict && s.round <= throughRound && s.status !== null && THREAD_STATUSES.includes(s.status))
-    .sort((a, b) => refNumber(a) - refNumber(b))
-    .forEach((v) => v.replyTo.forEach((ref) => latest.set(ref, v.status!)));
+  const latest = latestThreadVerdicts(statements, throughRound);
   const index = replacementIndex(statements, throughRound);
   return statements
     .filter((s) => (s.kind === STATEMENT_KIND.problem || s.kind === STATEMENT_KIND.choice) && s.round < raisedBefore)
-    .filter((s) => !CLOSING_THREAD_STATUSES.includes(latest.get(s.ref) ?? "") && !isClosedByChange(s.ref, index, throughRound))
+    .filter((s) => !CLOSING_THREAD_STATUSES.includes(latest.get(s.ref)?.status ?? "") && !isClosedByChange(s.ref, index, throughRound))
     .map((s) => (s.about.length > 0 ? { ...s, about: resolveAbout(s.about, index) } : s))
     .sort((a, b) => refNumber(a) - refNumber(b));
 }

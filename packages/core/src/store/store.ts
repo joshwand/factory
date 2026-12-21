@@ -1029,6 +1029,11 @@ export class Store {
     ).map(toStatement);
   }
 
+  /** Inspector only. Keep superseded attempts visible without using them in Evidence. */
+  storedStatements(runId: number): Statement[] {
+    return this.all("SELECT * FROM statements WHERE run_id = ? ORDER BY id", runId).map(toStatement);
+  }
+
   /** Whether factory has already written the run's task shoulds; the shoulds of a plan's steps do not count. */
   hasShoulds(runId: number): boolean {
     return (

@@ -1,4 +1,5 @@
 import {
+  inspectStatements,
   ABORT_ERROR_CODE,
   RESUME_ERROR_CODE,
   ResumeError,
@@ -570,6 +571,13 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       })),
     };
   };
+
+  router.get(`${API_PREFIX}/runs/:id/statements`, ({ params }) => {
+    const id = validRunId(params.id!);
+    const run = store.getRun(id);
+    if (!run) throw notFound("run", String(id));
+    return inspectStatements(store.listStatements(id), id, run.round, store.storedStatements(id));
+  });
 
   router.get(`${API_PREFIX}/runs/:id`, ({ params }) => runDetail(validRunId(params.id!)));
 

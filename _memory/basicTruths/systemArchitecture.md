@@ -916,3 +916,5 @@ output of a `base-tests` step row and a "Test failures compared with base" secti
 evidence.md. The run continues when every failure already fails on base; otherwise
 `startVerifyFixRound` (TASK-85) starts a fix round with the new failures, or blocks naming them when no automatic round remains. Check results whose only cited logs are empty fail with
 "not reported" (`judge` in `evidence.ts`).
+
+The read-only GET /api/runs/:id/statements route returns all stored rows with the current state derived from Evidence-eligible attempts. The task page links by run and statement. The inspector does not reconstruct historical prompts.

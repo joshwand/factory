@@ -1,3 +1,4 @@
+import { inspectStatements } from "./inspector.js";
 import { describe, expect, it } from "vitest";
 import type { Statement } from "../store/store.js";
 import { THREAD_BODY_MAX_CHARS } from "./constants.js";
@@ -210,5 +211,23 @@ describe("fix agent replies in a prompt", () => {
     expect(text).not.toContain(`\`${a.ref}\``);
     expect(text).toContain(`## Also open\n- \`${b.ref}\``);
     expect(text).not.toContain("## Open problems to fix");
+  });
+});
+
+describe("statement inspector", () => {
+  it("links closure and reopening, isolating old attempts and other runs", () => {
+    const p = problem();
+    const closed = verdict(p.ref, "confirmed", 2);
+    const reopened = verdict(p.ref, "not addressed", 3);
+    const other = { ...verdict(p.ref, "confirmed", 3), runId: 2 };
+    const excluded = verdict(p.ref, "confirmed", 3);
+    const rows = [p, closed, reopened, other];
+    expect(inspectStatements(rows, 1, 2)[0]).toMatchObject({ state: "closed", verdict: closed.ref });
+    const shown = inspectStatements(rows, 1, 3, [...rows, excluded]);
+    expect(shown).toHaveLength(4);
+    expect(shown[0]).toMatchObject({ state: "open", verdict: reopened.ref, related: [closed.ref, reopened.ref, excluded.ref] });
+    expect(shown[1]?.related).toEqual([p.ref]);
+    expect(shown[3]?.state).toContain("Excluded");
+    expect(inspectStatements(rows, 42, 1)).toEqual([]);
   });
 });

@@ -493,3 +493,7 @@ The rules in "Changing a statement" are built in core only. There is no operator
    statements` command, which is more work to build (user, 2026-12-13). Factory does not track
    the reads itself. They can be counted later from the session transcripts, and the question is
    listed in `reflection-ideas.md`.
+
+## Read-only inspector preview
+
+TASK-122.16 uses the selected run and its short statement ID together. Show every stored record, including excluded attempts, and derive the current state only from the rows Evidence uses. The history, effective requirement verdict and latest thread verdict reuse the core rules. TASK-133 owns future dispatch-time capture and search. Current state cannot tell us what a past attempt received.

@@ -39,7 +39,7 @@ export function FactoryChip() {
 }
 
 export function runRoute(base: TaskRoute, runId: number | undefined): TaskRoute {
-  const { run: _run, artifact: _artifact, ...rest } = base;
+  const { run: _run, artifact: _artifact, statement: _statement, ...rest } = base;
   return runId === undefined ? rest : { ...rest, run: runId };
 }
 

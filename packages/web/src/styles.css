@@ -1168,3 +1168,15 @@ table.runs {
   font-size: 0.85em;
   font-weight: 600;
 }
+
+.inspector header { display:flex; align-items:center; justify-content:space-between; }
+.statement-columns { display:grid; grid-template-columns:minmax(14rem, 34%) minmax(0, 1fr); gap:1.5rem; overflow-wrap:anywhere; }
+.statement-columns nav { max-height:60vh; overflow:auto; }
+.statement-columns nav a { display:block; padding:.7rem; text-decoration:none; }
+.statement-columns nav small { display:block; margin-top:.3rem; color:inherit; }
+.statement-columns .selected { background:#deedff; color:#153456; border-left:3px solid #1762aa; }
+.statement-columns article { min-width:0; }
+.statement-columns li, .statement-columns details, .statement-columns output { display:block; margin:.7rem 0; }
+.statement-columns pre { white-space:pre-wrap; }
+.evidence-markdown a:focus { outline:3px solid #1762aa; }
+@media(max-width:700px){ .statement-columns { grid-template-columns:1fr; } .statement-columns nav { max-height:13rem; } }

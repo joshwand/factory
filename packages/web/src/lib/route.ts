@@ -4,7 +4,7 @@ import { DEFAULT_SORT, type SortMode, parseSort, sortQuery } from "./kanban.js";
 export type Route =
   | { page: "board"; project?: string; sort?: SortMode }
   | { page: "runs"; project?: string }
-  | { page: "task"; project: string; taskId: string; run?: number; artifact?: string }
+  | { page: "task"; project: string; taskId: string; run?: number; artifact?: string; statement?: string }
   | { page: "not-found"; path: string };
 
 const PROJECT_PARAM = "project";
@@ -37,12 +37,14 @@ export function parseRoute(pathname: string, search: string): Route {
       const params = new URLSearchParams(search);
       const runParam = params.get(RUN_PARAM);
       const runId = runParam !== null && RUN_ID_PATTERN.test(runParam) ? Number(runParam) : undefined;
+      const statement = params.get("statement");
       const artifact = params.get(ARTIFACT_PARAM) || undefined;
       return {
         page: "task",
         project: slug,
         taskId,
         ...(runId === undefined ? {} : { run: runId }),
+        ...(runId && statement && /^(all|s[1-9]\d*)$/.test(statement) ? { statement } : {}),
         ...(artifact === undefined ? {} : { artifact }),
       };
     }
@@ -64,6 +66,7 @@ export function routePath(route: Route): string {
       const base = `${PROJECT_PREFIX}${encodeURIComponent(route.project)}/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
       const params = new URLSearchParams();
       if (route.run !== undefined) params.set(RUN_PARAM, String(route.run));
+      if (route.statement && route.run) params.set("statement", route.statement);
       if (route.artifact !== undefined) params.set(ARTIFACT_PARAM, route.artifact);
       const query = params.toString();
       return query === "" ? base : `${base}?${query}`;

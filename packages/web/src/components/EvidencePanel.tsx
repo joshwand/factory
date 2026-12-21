@@ -1,3 +1,4 @@
+import { routePath, type Route } from "../lib/route.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_PREFIX, ApiError, evidenceFileUrl, getJson, getText } from "../lib/api.js";
 import { PathLink, handleAppLinkClick } from "../lib/useRoute.js";
@@ -35,6 +36,7 @@ export function EvidenceEmpty({ rootRejected }: { rootRejected: boolean }) {
 type State = { kind: "loading" } | { kind: "error"; message: string } | ({ kind: "ready"; refreshError?: string } & Loaded);
 
 export interface EvidencePanelProps {
+  taskRoute?: Extract<Route, { page: "task" }>;
   runId: number;
   /** Builds the in-app viewer URL for a text artifact path (relative to the evidence root). */
   artifactHref: (path: string) => string;
@@ -47,7 +49,7 @@ function errorMessage(error: unknown): string {
 }
 
 /** Shows a run's evidence.md rendered as HTML, followed by every evidence file. */
-export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidencePanelProps) {
+export function EvidencePanel({ taskRoute, runId, artifactHref, reloadKey = "" }: EvidencePanelProps) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const shownRun = useRef<number | undefined>(undefined);
 
@@ -74,6 +76,21 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
     [state, runId, artifactHref],
   );
 
+  const evidence = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!taskRoute || !evidence.current) return;
+    const linked = new Set<string>();
+    for (const code of evidence.current.querySelectorAll("code")) {
+      const ref = code.textContent ?? "";
+      if (!/^s[1-9]\d*$/.test(ref) || code.closest("a,pre")) continue;
+      const a = document.createElement("a");
+      a.href = routePath({ ...taskRoute, run: runId, statement: ref });
+      if (!linked.has(ref)) a.id = `evidence-${runId}-${ref}`;
+      linked.add(ref);
+      code.replaceWith(a);
+      a.append(code);
+    }
+  });
   if (state.kind === "loading") return <p className="evidence-status">Loading evidence...</p>;
   if (state.kind === "error") return <p className="evidence-error" role="alert">Could not load evidence: {state.message}</p>;
   const refreshNotice = state.refreshError !== undefined ? <p className="error">Could not refresh: {state.refreshError}</p> : null;
@@ -84,7 +101,7 @@ export function EvidencePanel({ runId, artifactHref, reloadKey = "" }: EvidenceP
     <section className="evidence-panel" aria-label="Evidence">
       {refreshNotice}
       {rejectedNotice}
-      {html !== null && <div className="evidence-markdown" onClick={handleAppLinkClick} dangerouslySetInnerHTML={{ __html: html }} />}
+      {html !== null && <div ref={evidence} className="evidence-markdown" onClick={handleAppLinkClick} dangerouslySetInnerHTML={{ __html: html }} />}
       <details className="evidence-files-details" open={html === null}>
         <summary>Evidence files ({state.files.length})</summary>
         <ul className="evidence-files">

@@ -82,3 +82,5 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   notes in `knowledgeBase/`, session handoffs in `currentState/`.
 
 Root scripts: `pnpm build`, `pnpm test`, `pnpm typecheck` (each runs `pnpm -r`).
+
+The Statements inspector joins packages/core/src/engine/inspector.ts (current state), the run-scoped route in packages/daemon/src/http/api-routes.ts and packages/web/src/components/StatementInspector.tsx. The synthetic scratch fixture lives in demo/inspector/seed.mjs.
