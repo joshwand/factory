@@ -519,17 +519,23 @@ describe("human decisions through the HTTP API on a scratch repo", () => {
 
     it("fails within seconds, naming the run, its state and the reason, when the run blocks", async () => {
       const runner = new ScriptedRunner();
-      runner.implement = failingImplement;
+      // Measure dead-end detection from the injected failure. Claim, backlog writes
+      // and worktree sync before Implement cannot be observed as a blocked run.
+      let failedAt: number | undefined;
+      runner.implement = async () => {
+        failedAt = Date.now();
+        return failingImplement();
+      };
       const { daemon, runId } = await start(runner);
       try {
         await post(daemon, `/api/runs/${runId}/approve-plan`);
-        const startedAt = Date.now();
         const error = await waitFor(stateIs(daemon, runId, "awaiting-human")).then(
           () => undefined,
           (e: Error) => e,
         );
         expect(error).toBeDefined();
-        expect(Date.now() - startedAt).toBeLessThan(FAST_FAIL_MS);
+        expect(failedAt).toBeDefined();
+        expect(Date.now() - failedAt!).toBeLessThan(FAST_FAIL_MS);
         expect(error!.message).toContain(`run ${runId}`);
         expect(error!.message).toContain("blocked");
         expect(error!.message).toContain(IMPLEMENT_ERROR);
