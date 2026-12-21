@@ -87,7 +87,7 @@ Checked against: `packages/daemon/src/cli.ts`, `instance.ts` (`stopInstance`, `D
 
 Symptom: a CLI command fails with one of these messages:
 
-- `factoryd is not running (no factoryd.json); start it with `factory start``
+- ``factoryd is not running (no factoryd.json); start it with `factory start` ``
 - `factoryd.json names pid <pid>, which is not a running factoryd`
 - `factoryd.json has no port or token; factoryd is still starting (retry shortly)`
 - `could not reach factoryd on port <port>: ...`
@@ -128,10 +128,10 @@ Checked against: `packages/web/src/lib/warnings.ts`, `packages/daemon/src/projec
 Symptom: the board shows a red banner like
 
 ```
-Main checkout is on feature-x, not base branch "main"; no new runs start and backlog writes are held until it is back on base.
+Main checkout is on branch "feature-x", not base branch "main"; no new runs start and backlog writes are held until it is back on base.
 ```
 
-New tasks you move to the ready status do not start. A task in that state shows `Main checkout is on feature-x, not base branch "main"; no new runs start until it is back on base.` as its hold. If a run is approved while the checkout is off base, the merge is refused with `The main checkout is not on the base branch` (detail: `the main checkout is on <branch>, not <base>`).
+New tasks you move to the ready status do not start. A task in that state shows `Main checkout is on branch "feature-x", not base branch "main"; no new runs start until it is back on base.` as its hold. A detached checkout reads `Main checkout is on a detached HEAD, not base branch ...` instead. If a run is approved while the checkout is off base, the merge is refused with `The main checkout is not on the base branch` (detail: `the main checkout is on <branch>, not <base>`).
 
 Cause: the project's main checkout, the folder you added with `factory projects add`, has a different branch checked out (or a detached HEAD) than `baseBranch` in `factory.yml` (default `main`). factory writes task updates and merges into that checkout, so it refuses to touch it while it is on another branch.
 
@@ -192,7 +192,7 @@ Checked against: `packages/web/src/components/BlockedActions.tsx`, `packages/dae
 
 Symptom: a run is blocked right after a step started, and the `Blocked because` text is whatever the Claude Code CLI said about its login or the account. Its wording depends on the Claude Code release and on what is wrong (logged out, expired login, a usage limit), so this page does not list the messages. factory has no login-specific check: when a session ends in an error, factory blocks the run with the session's own error text. If the session produced no result at all, the reason is `query ended without a result message`, followed by the last of the CLI's error output.
 
-Cause: the session ran as factoryd, not as you. Each session starts the `claude` CLI with an environment built from factoryd's own, passing only `PATH`, `HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG`, `TERM` and the `ASDF_*` settings, and never `ANTHROPIC_API_KEY`. So a session uses the login stored under the `HOME` of the user that runs factoryd. It fails when that user never ran `claude` to log in, when the login has expired, or when factoryd was started with a different `HOME` or user than the shell where you use `claude`.
+Cause: the session ran as factoryd, not as you. Each session starts the `claude` CLI with an environment built from factoryd's own, passing only `PATH`, `HOME`, `USER`, `SHELL`, `TMPDIR`, `LANG`, `TERM` and the `ASDF_*` settings, plus any names listed in `worktree.envAllow` in `factory.yml`, and never `ANTHROPIC_API_KEY` (it is dropped even if listed). So a session uses the login stored under the `HOME` of the user that runs factoryd. It fails when that user never ran `claude` to log in, when the login has expired, or when factoryd was started with a different `HOME` or user than the shell where you use `claude`.
 
 A related case: if a step's session runs on some other credential than the subscription login, factoryd logs `step session did not use the subscription login {"authSource": "..."}` at WARN level, and the task page shows `Not the subscription login (credential source: <source>)` next to the step. That is a billing warning, not a block.
 
@@ -202,4 +202,4 @@ Fix:
 2. If you changed the environment factoryd starts with (a different `HOME`, or a `PATH` that now finds `claude`), run `factory restart --now` from a shell with the right environment, because factoryd keeps the environment it started with. A new login needs no restart: factory does not copy credentials, and each step starts a new CLI process that reads the login at that time.
 3. Press Retry, or run `factory resume <task-id>`, on the blocked run.
 
-Checked against: `packages/core/src/engine/engine.ts` (`failureReason`, `credentialWatcher`, `ENGINE_LOG`), `packages/core/src/runner/sdk-runner.ts` (the error text of a failed session), `runner/env.ts` (`BASE_ENV_ALLOW`, `ENV_DENY`), `packages/web/src/components/TaskParts.tsx` (`authWarning`), `packages/daemon/src/detach.ts` (`detachedEnv`).
+Checked against: `packages/core/src/engine/engine.ts` (`failureReason`, `credentialWatcher`, `ENGINE_LOG`, and the `extraEnvAllow: ctx.config.worktree.envAllow` argument of each session call), `packages/core/src/runner/sdk-runner.ts` (the error text of a failed session), `runner/env.ts` (`BASE_ENV_ALLOW`, `ENV_DENY`), `packages/web/src/components/TaskParts.tsx` (`authWarning`), `packages/daemon/src/detach.ts` (`detachedEnv`).
