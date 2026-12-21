@@ -286,6 +286,28 @@ describe("runs and steps", () => {
     expect(store.getRunCostUsd(run.id)).toBe(2);
   });
 
+  it("attributes only new session spend across rounds, missing results and lower snapshots", () => {
+    const { run } = seedRun();
+    const add = (sessionId: string | null, costUsd: number | null, round = 1) => {
+      store.updateRun(run.id, { round });
+      const step = store.createStep({ runId: run.id, role: "fix", state: "done" });
+      store.recordSessionMetrics(step.id, { sessionId, costUsd });
+      return step.id;
+    };
+    add("a", 3);
+    add("b", 1);
+    add("a", null);
+    add("a", 0);
+    add("a", 3);
+    add(null, 2);
+    add(null, 4);
+    const last = add("a", 5, 2);
+    expect(store.listSteps(run.id).map(s => s.costUsd)).toEqual([3, 1, null, 0, 0, 2, 4, 2]);
+    expect(store.getStep(last)?.costUsd).toBe(2);
+    expect(store.listSteps(run.id, 2).map(s => s.costUsd)).toEqual([2]);
+    expect(store.getRunCostUsd(run.id)).toBe(12);
+  });
+
   it("rejects an unknown patch field", () => {
     const { run } = seedRun();
     expect(() => store.updateRun(run.id, { bogus: 1 } as never)).toThrow(/unknown runs field/);

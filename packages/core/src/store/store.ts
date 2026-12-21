@@ -362,6 +362,16 @@ function toResume(r: Row): Resume {
   };
 }
 
+// SDK results can include all prior calls in a resumed session. Keep raw
+// snapshots on disk and attribute only increases above the prior maximum.
+// Missing session IDs never match in SQL. A zeroed result cannot refund spend.
+const STEP_COST = `MAX(0, steps.cost_usd - COALESCE((
+  SELECT MAX(prior.cost_usd) FROM steps AS prior
+  WHERE prior.run_id = steps.run_id AND prior.session_id = steps.session_id
+    AND prior.ordinal < steps.ordinal
+), 0))`;
+const STEP_SELECT = `SELECT *, ${STEP_COST} AS step_cost_usd FROM steps`;
+
 function toStep(r: Row): Step {
   const sources = r.setting_sources as string | null;
   return {
@@ -384,7 +394,7 @@ function toStep(r: Row): Step {
     outputTokens: r.output_tokens as number | null,
     cacheReadTokens: r.cache_read_tokens as number | null,
     cacheCreateTokens: r.cache_create_tokens as number | null,
-    costUsd: r.cost_usd as number | null,
+    costUsd: r.step_cost_usd as number | null,
     exitSubtype: r.exit_subtype as string | null,
     error: r.error as string | null,
     authSource: r.auth_source as string | null,
@@ -774,7 +784,7 @@ export class Store {
   }
 
   getStep(id: number): Step | undefined {
-    const r = this.get("SELECT * FROM steps WHERE id = ?", id);
+    const r = this.get(`${STEP_SELECT} WHERE id = ?`, id);
     return r && toStep(r);
   }
 
@@ -789,18 +799,18 @@ export class Store {
 
   /** A run's steps in order; with `round`, only that round's. */
   listSteps(runId: number, round?: number): Step[] {
-    if (round === undefined) return this.all("SELECT * FROM steps WHERE run_id = ? ORDER BY ordinal", runId).map(toStep);
-    return this.all("SELECT * FROM steps WHERE run_id = ? AND round = ? ORDER BY ordinal", runId, round).map(toStep);
+    if (round === undefined) return this.all(`${STEP_SELECT} WHERE run_id = ? ORDER BY ordinal`, runId).map(toStep);
+    return this.all(`${STEP_SELECT} WHERE run_id = ? AND round = ? ORDER BY ordinal`, runId, round).map(toStep);
   }
 
   /** Steps that were running when the process stopped, for restart recovery. */
   listStepsInState(state: string): Step[] {
-    return this.all("SELECT * FROM steps WHERE state = ? ORDER BY id", state).map(toStep);
+    return this.all(`${STEP_SELECT} WHERE state = ? ORDER BY id`, state).map(toStep);
   }
 
   /** Sum of recorded step cost for a run, for budget checks. */
   getRunCostUsd(runId: number): number {
-    return this.get("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM steps WHERE run_id = ?", runId)!.c as number;
+    return this.get(`SELECT COALESCE(SUM(${STEP_COST}), 0) AS c FROM steps WHERE run_id = ?`, runId)!.c as number;
   }
 
   /** Saves a step's structured report (any JSON value) on its row. */
