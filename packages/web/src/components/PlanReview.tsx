@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, type ResumeBody, type RunAction, type SendBackBody } from "../lib/api.js";
 import { renderPlanHtml } from "../lib/planMarkdown.js";
 import { APPROVE_PLAN_NOT_AWAITING_CODE, canApprovePlan } from "../lib/runs.js";
-import type { CriteriaChanges, PlanDetail, RejectedCriterion, RunResponse } from "../lib/types.js";
+import type { CriteriaChanges, PlanDetail, PlanExpectedMethod, PlanScenario, RejectedCriterion, RunResponse } from "../lib/types.js";
 import { CANCEL_LABEL } from "./ApproveActions.js";
 import { ABORT_LABEL, WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
 import { PLAN_SENT_BACK_MESSAGE, SendBackBox, postWithBody, reviewActionErrorMessage } from "./ReviewActions.js";
@@ -11,6 +11,8 @@ export const PLAN_HEADING = "Spec Review";
 export const IMPLEMENTATION_PLAN_HEADING = "Implementation plan";
 export const VERIFICATION_PLAN_HEADING = "Verification plan";
 export const EXISTING_PLAN_HEADING = "The task's existing plan";
+export const SCENARIOS_HEADING = "Scenarios";
+export const EXPECTED_METHODS_HEADING = "Expected methods";
 export const CRITERIA_CHANGES_HEADING = "Acceptance criteria changes";
 export const NO_CRITERIA_CHANGES_MESSAGE = "The plan proposes no changes to the acceptance criteria.";
 export const CRITERIA_CHANGES_NOTE = "Applied to the task when you approve this plan.";
@@ -196,6 +198,52 @@ function PlanText(props: { markdown: string }) {
   return <div className="plan-text plan-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+const METHOD_ITEM_LABEL = { ac: "AC", dod: "DoD" } as const;
+
+/** The scenarios of a verification plan: each one's name, one-line spec and numbered steps. Renders nothing for a plan that has none (one stored before the lists existed). */
+function ScenariosView(props: { scenarios: PlanScenario[] | undefined; level: 4 | 5 }) {
+  const { scenarios } = props;
+  if (!scenarios || scenarios.length === 0) return null;
+  const Heading = `h${props.level}` as "h4" | "h5";
+  return (
+    <>
+      <Heading>{SCENARIOS_HEADING}</Heading>
+      <ol className="plan-scenarios">
+        {scenarios.map((sc) => (
+          <li key={sc.name}>
+            <strong>{sc.name}</strong>
+            <span className="muted"> {sc.spec}</span>
+            <ol className="plan-scenario-steps">
+              {sc.steps.map((step, index) => (
+                <li key={`${index}:${step}`}>{step}</li>
+              ))}
+            </ol>
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+/** The method the plan expects for each acceptance criterion and definition of done item. Renders nothing for a plan that has none. */
+function ExpectedMethodsView(props: { methods: PlanExpectedMethod[] | undefined; level: 4 | 5 }) {
+  const { methods } = props;
+  if (!methods || methods.length === 0) return null;
+  const Heading = `h${props.level}` as "h4" | "h5";
+  return (
+    <>
+      <Heading>{EXPECTED_METHODS_HEADING}</Heading>
+      <ul className="plan-methods">
+        {methods.map((m, index) => (
+          <li key={`${index}:${m.kind}:${m.number}`}>
+            {METHOD_ITEM_LABEL[m.kind]} {m.number} <span className="chip chip-run">{m.method}</span>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 /**
  * The plan a run waits to have approved: implementation plan, verification plan, the agent's verdict on the
  * task's existing plan with its reason, and the context list with paths missing from the worktree flagged.
@@ -252,6 +300,8 @@ export function PlanView(props: { plan: PlanDetail }) {
         <PlanText markdown={plan.implementationPlan} />
         <h4>{VERIFICATION_PLAN_HEADING}</h4>
         <PlanText markdown={plan.verificationPlan} />
+        <ScenariosView scenarios={plan.scenarios} level={4} />
+        <ExpectedMethodsView methods={plan.expectedMethods} level={4} />
         <h4>{CONTEXT_HEADING}</h4>
         {plan.context.length === 0 ? (
           <p className="muted">
@@ -299,6 +349,8 @@ export function PlanView(props: { plan: PlanDetail }) {
               <PlanText markdown={v.implementationPlan} />
               <h5>{VERIFICATION_PLAN_HEADING}</h5>
               <PlanText markdown={v.verificationPlan} />
+              <ScenariosView scenarios={v.scenarios} level={5} />
+              <ExpectedMethodsView methods={v.expectedMethods} level={5} />
               <h5>{CRITERIA_CHANGES_HEADING}</h5>
               <CriteriaChangesView changes={v.criteriaChanges} rejected={v.criteriaRejected} />
             </details>

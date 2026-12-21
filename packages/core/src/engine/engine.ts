@@ -37,7 +37,7 @@ import {
   type SessionRunInput,
   type SessionRunner,
 } from "../runner/types.js";
-import type { NewEvidenceResult, Project, Resume, Run, Step, Store } from "../store/index.js";
+import type { NewEvidenceResult, NewStatement, Project, Resume, Run, Statement, Step, Store } from "../store/index.js";
 import { TERMINAL_RUN_STATES } from "../store/store.js";
 import {
   BLOCK_NO_IMPLEMENT_SESSION,
@@ -168,12 +168,29 @@ import {
   type ReplyErrorCode,
   type RoundErrorCode,
   type VerifyStatus,
+  STATEMENT_AUTHOR,
+  STATEMENT_KIND,
+  STATEMENT_NEXT,
+  statementRole,
+  APPROVED_OPEN_TITLE,
+  VERDICT_STATUS,
+  OPERATOR_SEND_BACK_SOURCE,
+  OPERATOR_SEND_BACK_TITLE,
+  THREAD_STATUS,
+  statementAuthor,
 } from "./constants.js";
+import type { PageInput } from "./evidence-page.js";
+import { renderEvidenceFromStatements } from "./evidence-from-rows.js";
+import { checkStatementRows, factoryFixNoteRow, factoryRows, fixVerdictRows, planStepShouldRows, planStepShoulds, reconcileOwnProblems, reviewRows, reviewVerdictRows, shouldRefsOf, shouldRows, verifyRows, walkthroughFromStepVerdicts, type ShouldRefs } from "./statements.js";
+import { effectiveStatuses } from "./effective-status.js";
+import { replacementIndex } from "./replacements.js";
+import { latestFixReplies, openFixProblems, openRedProblems, openThreads, operatorStatements, type ThreadAudience, type ThreadsContext } from "./threads.js";
 import {
   buildEvidenceResults,
   checkWalkthrough,
   checkArtifact,
   captureFactoryFiles,
+  readCapturedFiles,
   formatEvidenceNotes,
   renderEvidenceMarkdown,
   checkAfterMergeLinesOf,
@@ -183,6 +200,7 @@ import {
 } from "./evidence.js";
 import {
   buildFixPrompt,
+  fixInputParts,
   fixSummarySchema,
   formatFixNotes,
   formatMissingFixNotes,
@@ -195,10 +213,11 @@ import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
 import type { SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
-import { buildPlanPrompt, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, type PlanOutput, type PlanRevision, type PlanStepOutput } from "./plan.js";
+import { buildPlanPrompt, checkExpectedMethods, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, verificationPlanMarkdown, type PlanOutput, type PlanRevision, type PlanStepOutput, type VerificationMethod } from "./plan.js";
 import {
   buildFinalSummary,
   passedItemNumbers,
+  passedItemNumbersFromStatements,
   runMergeTests,
   type MergeRefusal,
   type MergeStepOutput,
@@ -216,7 +235,7 @@ import {
   implementSummarySchema,
   type ImplementSummary,
 } from "./prompt.js";
-import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, type ReviewReport } from "./review.js";
+import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, storedReviewReportSchema, type ReviewReport, type StoredReviewReport } from "./review.js";
 import { numberItems, taskItems } from "./task-items.js";
 import { checkDriveGuidance } from "./drive-guidance.js";
 import { storedVerifyReportSchema, verifyReportSchema, type AgentVerifyReport, type VerifyReport } from "./verify-report.js";
@@ -735,7 +754,8 @@ export class RunEngine {
     }
     const output = syncOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.sync, STEP_STATE.done, run.round));
     if (output.success && output.data.status === "conflict") {
-      this.startRound(runId, STEP_ROLE.fix, { text: conflictFixText(this.targetOf(run, ctx), output.data.files, this.targetOf(run, ctx) !== ctx.config.baseBranch), source: FIX_SOURCE.conflict });
+      const text = conflictFixText(this.targetOf(run, ctx), output.data.files, this.targetOf(run, ctx) !== ctx.config.baseBranch);
+      this.startRound(runId, STEP_ROLE.fix, { source: FIX_SOURCE.conflict, own: [factoryFixNoteRow(FIX_SOURCE.conflict, text)] });
     }
   }
 
@@ -878,32 +898,60 @@ export class RunEngine {
     }
     const logPath = path.join(evidenceOutputDir(this.options.factoryHome, runId, run.round), testRun.transcript);
     const logTail = testRun.excerpt?.trim() ? undefined : await readLogTail(logPath);
-    this.startRound(runId, STEP_ROLE.fix, {
-      text: verifyFailureFixText({ command: testRun.command, exitCode: testRun.exitCode, failingTests: newlyFailing, excerpt: testRun.excerpt, logTail, logPath }),
-      source: FIX_SOURCE.verify,
-    });
+    const text = verifyFailureFixText({ command: testRun.command, exitCode: testRun.exitCode, failingTests: newlyFailing, excerpt: testRun.excerpt, logTail, logPath });
+    this.startRound(runId, STEP_ROLE.fix, { source: FIX_SOURCE.verify, own: [factoryFixNoteRow(FIX_SOURCE.verify, text)] });
   }
 
   /** The review saved on the newest finished review step of the run's round, when it is there and valid. */
-  private roundReview(runId: number, round: number): ReviewReport | undefined {
-    const parsed = reviewReportSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.review, STEP_STATE.done, round));
+  private roundReview(runId: number, round: number): StoredReviewReport | undefined {
+    const parsed = storedReviewReportSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.review, STEP_STATE.done, round));
     return parsed.success ? parsed.data : undefined;
   }
 
   /**
-   * After a review: when it blocks, the round has no evidence step yet and the project allows more
-   * automatic rounds than the run has used, starts a fix round with the review as the text to act on.
-   * Recomputed from stored state each time, so a restart between the review and the round start repeats
-   * the decision without repeating a round.
+   * The statements the review's own judgement rests on: every statement except the problems that factory and
+   * verify write themselves, which are left out: they are reconciled by the evidence step after the review, so one from an earlier
+   * round may be stale when the review ends and must not start a round or word the notes.
+   */
+  private reviewStatements(runId: number): Statement[] {
+    const ownRoles: readonly string[] = [STATEMENT_AUTHOR.factory, STATEMENT_AUTHOR.verify];
+    return this.options.store.listStatements(runId).filter((s) => !(s.kind === STATEMENT_KIND.problem && ownRoles.includes(statementRole(s.author))));
+  }
+
+  /**
+   * Whether the review blocks merging: an open red problem the review raised exists, whoever it is
+   * addressed to. The operator's approval closes a thread, so a run sent back after a refused merge does not
+   * count it; the merge message passes `ignoreApproval` so that it still says the review blocked. A review
+   * stored before `next` existed carries its own `blocking` flag, which is used instead.
+   */
+  private reviewBlocks(runId: number, round: number, report: StoredReviewReport, options: { ignoreApproval?: boolean } = {}): boolean {
+    if (report.blocking !== undefined) return report.blocking;
+    const rows = this.reviewStatements(runId).filter((s) => !options.ignoreApproval || s.status !== THREAD_STATUS.approvedWhileOpen);
+    return openRedProblems(rows, round).length > 0;
+  }
+
+  /**
+   * After a review: when an open red problem is addressed to fix, the round has no evidence step yet and the
+   * project allows more automatic rounds than the run has used, starts a fix round with the open problems
+   * addressed to fix as its input. A red problem addressed to the operator, to verify or for later starts
+   * nothing. A review stored before `next` existed starts a round from its `blocking` flag, with the review
+   * text as the comment. Recomputed from stored state each time, so a restart between the review and the
+   * round start repeats the decision without repeating a round.
    */
   private startAutomaticFixRound(runId: number, ctx: EngineProject): void {
     const { store } = this.options;
     const run = store.getRun(runId)!;
     if (store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.evidence)) return;
     const review = this.roundReview(runId, run.round);
-    if (!review?.blocking) return;
+    if (!review) return;
     if (this.automaticFixRounds(run) >= ctx.config.review.maxFixRounds) return;
-    this.startRound(runId, STEP_ROLE.fix, { text: review.review, source: FIX_SOURCE.review });
+    if (review.blocking !== undefined) {
+      if (review.blocking) this.startRound(runId, STEP_ROLE.fix, { source: FIX_SOURCE.review, comment: review.review });
+      return;
+    }
+    const statements = this.reviewStatements(runId);
+    if (!openRedProblems(statements, run.round).some((p) => p.next === STATEMENT_NEXT.fix)) return;
+    this.startRound(runId, STEP_ROLE.fix, { source: FIX_SOURCE.review, statementIds: openFixProblems(statements, run.round).map((p) => p.ref) });
   }
 
   /**
@@ -911,18 +959,18 @@ export class RunEngine {
    * goes up by one, the run takes that role's state and the engine is kicked, so the new round runs that
    * step and every step after it. Earlier rounds' steps and evidence are kept. The run must not be
    * queued, blocked, finished, waiting on a question, or have a step running. Used by the fix loop and
-   * by send-back and merge-time reruns. A round that starts from `fix` needs the text the fix step acts
-   * on and its source (`fix`); the step resumes the implement session with it. Returns the new round
-   * number. Throws RoundError.
+   * by send-back and merge-time reruns. A round that starts from `fix` needs its source (`fix`) and at least
+   * one statement (by ref), statement of its own (`own`, written at the new round) or comment; the step
+   * resumes the implement session with them. Returns the new round number. Throws RoundError.
    */
-  startRound(runId: number, from: string, fix?: FixInput): number {
+  startRound(runId: number, from: string, fix?: StartFixRound): number {
     const { store } = this.options;
     if (this.stopping) throw new RoundError(ROUND_ERROR_CODE.stopping, "the engine is shutting down");
     if (!ROUND_START_ROLES.includes(from)) {
       throw new RoundError(ROUND_ERROR_CODE.badRole, `a round cannot start from ${from}; use one of: ${ROUND_START_ROLES.join(", ")}`);
     }
-    if (from === STEP_ROLE.fix && (!fix || fix.text.trim().length === 0)) {
-      throw new RoundError(ROUND_ERROR_CODE.missingFixInput, "a fix round needs the text the fix step acts on and its source");
+    if (from === STEP_ROLE.fix && (!fix || ((fix.statementIds?.length ?? 0) === 0 && (fix.own?.length ?? 0) === 0 && (fix.comment ?? "").trim().length === 0))) {
+      throw new RoundError(ROUND_ERROR_CODE.missingFixInput, "a fix round needs at least one statement or a comment for the fix step to act on, and its source");
     }
     const run = store.getRun(runId);
     if (!run) throw new RoundError(ROUND_ERROR_CODE.notFound, `run ${runId} does not exist`);
@@ -939,11 +987,17 @@ export class RunEngine {
       }
       const next = run.round + 1;
       store.updateRun(runId, { round: next });
+      let input: FixInput | undefined;
+      if (from === STEP_ROLE.fix && fix) {
+        const ownRefs = fix.own && fix.own.length > 0 ? store.addStatements(runId, null, next, fix.own).map((s) => s.ref) : [];
+        const comment = fix.comment?.trim();
+        input = { source: fix.source, statements: [...(fix.statementIds ?? []), ...ownRefs], ...(comment ? { comment } : {}) };
+      }
       store.appendEvent({
         projectId: run.projectId,
         taskId: run.taskId,
         kind: ENGINE_EVENT.roundStarted,
-        payload: { runId, round: next, from, ...(from === STEP_ROLE.fix ? { fix } : {}) },
+        payload: { runId, round: next, from, ...(input ? { fix: input } : {}) },
       });
       this.setRunState(runId, RUN_STATE_FOR_ROLE[from]!);
       return next;
@@ -969,6 +1023,7 @@ export class RunEngine {
     runState: string,
     fn: (step: Step) => Promise<T>,
     endState: (result: T) => string = () => STEP_STATE.done,
+    record?: (result: T, step: Step) => void,
   ): Promise<T> {
     const { store } = this.options;
     if (this.abort?.signal.aborted) throw new EngineAborted();
@@ -988,7 +1043,12 @@ export class RunEngine {
     logStep("info", ENGINE_LOG.stepStarted);
     try {
       const result = await fn(step);
-      store.updateStep(step.id, { state: endState(result), endedAt: Date.now() });
+      const state = endState(result);
+      // The statement rows of a finished step commit with its done state, so a step is never done without them.
+      store.transaction(() => {
+        store.updateStep(step.id, { state, endedAt: Date.now() });
+        if (state === STEP_STATE.done) record?.(result, step);
+      });
       logStep("info", ENGINE_LOG.stepEnded);
       return result;
     } catch (err) {
@@ -1118,12 +1178,21 @@ export class RunEngine {
             this.options.log?.(`plan of run ${runId} proposed a change to criterion ${r.number} that was left out: ${r.reason}`);
           }
           const { criteriaChanges: _proposed, ...rest } = output.value;
+          // The plan numbers criteria as they will be after its changes: the kept and amended ones, then the added ones.
+          const acCount = s.task.acceptanceCriteria.length - criteria.remove.length + criteria.add.length;
+          const methods = checkExpectedMethods(rest.expectedMethods ?? [], { ac: acCount, dod: s.task.definitionOfDone.length });
+          for (const d of methods.dropped) {
+            this.options.log?.(`plan of run ${runId} named a method for ${d.method.kind} ${d.method.number} that was left out: ${d.reason}`);
+          }
+          if (methods.missing.length > 0) this.options.log?.(`plan of run ${runId} named no expected method for ${methods.missing.join(", ")}`);
           const planSteps = new Set(store.listSteps(runId).filter(s => s.role === STEP_ROLE.plan).map(s => s.id));
           const planAnswers = store.listQuestions(runId).flatMap(q =>
             planSteps.has(q.stepId) && q.reply !== null ? [{ question: q.question, reply: q.reply }] : []);
           const stored: PlanStepOutput = {
             ...(planAnswers.length ? { planAnswers } : {}),
             ...rest,
+            scenarios: rest.scenarios ?? [],
+            expectedMethods: methods.kept,
             context: valid,
             rejectedContext: rejected,
             missingContext,
@@ -1191,7 +1260,7 @@ export class RunEngine {
     const plan = planStepOutputSchema.safeParse(store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
     if (!plan.success) return;
     const run = store.getRun(runId)!;
-    await ctx.backlog.mergePlan(run.taskId, runId, approvedPlanText(plan.data.implementationPlan, plan.data.verificationPlan));
+    await ctx.backlog.mergePlan(run.taskId, runId, approvedPlanText(plan.data.implementationPlan, verificationPlanMarkdown(plan.data)));
   }
 
   /**
@@ -1268,10 +1337,17 @@ export class RunEngine {
     });
   }
 
-  /** The latest approved plan of the run, as the plan step stored it. */
+  /** The latest approved plan of the run, as the plan step stored it, with `verificationPlan` holding the text with its scenarios and methods rendered in. */
   private approvedPlan(runId: number): PlanStepOutput | undefined {
     const parsed = planStepOutputSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.plan, STEP_STATE.done));
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? { ...parsed.data, verificationPlan: verificationPlanMarkdown(parsed.data) } : undefined;
+  }
+
+  /** The method the approved plan expected for each numbered item, keyed "AC 3" or "DoD 1"; undefined when the plan names none. */
+  private plannedMethods(runId: number): Record<string, VerificationMethod> | undefined {
+    const methods = this.approvedPlan(runId)?.expectedMethods ?? [];
+    if (methods.length === 0) return undefined;
+    return Object.fromEntries(methods.map((m) => [`${m.kind === "ac" ? "AC" : "DoD"} ${m.number}`, m.method]));
   }
 
   /**
@@ -1320,12 +1396,13 @@ export class RunEngine {
         store.updateStep(step.id, { model });
         const worktreePath = run.worktreePath!;
         const extraMcpServers = await this.stepMcpServers(ctx, STEP_ROLE.implement);
+        const listed = this.listedStatements(runId, fix);
         const result = await this.runAgentStep(step, {
           taskId: run.taskId,
           role: STEP_ROLE.fix,
           title: s.task.title,
           prompt: s.composePrompt((resumeNote) =>
-            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, evidenceDir: s.evidenceDir, resumeNote, featureMerge }),
+            buildFixPrompt({ taskId: run.taskId, title: s.task.title, round: run.round, fix, listed, evidenceDir: s.evidenceDir, resumeNote, featureMerge, threads: this.threadsFor(runId, run.round) }),
           ),
           cwd: worktreePath,
           model,
@@ -1343,7 +1420,33 @@ export class RunEngine {
         }
         return result;
       },
+      record: (_result, step) => this.recordFixStatements(runId, step),
     });
+  }
+
+  /** The statements a fix round's input lists, in its order; a ref with no statement in the run is left out. */
+  private listedStatements(runId: number, fix: FixInput): Statement[] {
+    const byRef = new Map(this.options.store.listStatements(runId).map((s) => [s.ref, s]));
+    return fixInputParts(fix).statements.flatMap((ref) => byRef.get(ref) ?? []);
+  }
+
+  /** Writes the verdict rows of a fix step that is ending done: one per listed statement the agent answered. */
+  private recordFixStatements(runId: number, step: Step): void {
+    const { store } = this.options;
+    const finished = store.getStep(step.id)!;
+    const parsed = fixSummarySchema.safeParse(store.getStepOutput(step.id));
+    if (!parsed.success) return;
+    const run = store.getRun(runId)!;
+    const fix = this.currentRoundStart(run)?.fix;
+    const given = new Set(fix ? fixInputParts(fix).statements : []);
+    if (given.size === 0) return;
+    const answered = new Set(parsed.data.verdicts.map((v) => v.id));
+    const unanswered = [...given].filter((ref) => !answered.has(ref));
+    if (unanswered.length > 0) this.options.log?.(`the fix agent of run ${runId} gave no verdict for ${unanswered.join(", ")}, which factory listed for it, so they stay open`);
+    const { rows, unlisted, noReason } = fixVerdictRows(parsed.data.verdicts, given, statementAuthor(STATEMENT_AUTHOR.fix, finished.model));
+    for (const id of unlisted) this.options.log?.(`the fix agent of run ${runId} answered ${id}, which factory did not list for it, so that verdict was not stored`);
+    for (const id of noReason) this.options.log?.(`the fix agent of run ${runId} declined ${id} without a reason, so that verdict was not stored`);
+    store.addStatements(runId, step.id, finished.round, rows);
   }
 
   /** The session of the newest finished implement or fix step other than the given one: the session a fix resumes. */
@@ -1486,6 +1589,7 @@ export class RunEngine {
       spec.runState,
       (step) => spec.session(step, { task, evidenceDir, composePrompt, resumeSessionId, limits }),
       (result) => (result.kind === "asked" ? STEP_STATE.asked : STEP_STATE.done),
+      spec.record && ((result, step) => spec.record!(result, step)),
     );
 
     if (outcome.kind === "asked") {
@@ -1522,9 +1626,11 @@ export class RunEngine {
    */
   private async verify(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
+    await this.writeShoulds(runId, ctx);
     return this.runAskableStep<AgentVerifyReport>(runId, ctx, {
       role: STEP_ROLE.verify,
       runState: RUN_STATE.verify,
+      record: (_result, step) => this.recordVerifyStatements(runId, step),
       session: async (step, s) => {
         const run = store.getRun(runId)!;
         const { config } = ctx;
@@ -1562,6 +1668,7 @@ export class RunEngine {
                 baseSha: run.baseSha!,
                 diff,
                 verificationPlan: this.approvedPlan(runId)?.verificationPlan,
+                stepShoulds: planStepShoulds(this.options.store.listStatements(runId, { kind: STATEMENT_KIND.should })),
                 appUrl,
                 devServerStarted: devServer !== undefined,
                 testRun: testRun && { command: testRun.command, exitCode: testRun.exitCode, log: testRun.log },
@@ -1569,6 +1676,7 @@ export class RunEngine {
                 liveCheckUsd: config.verify.liveCheckUsd,
                 resumeNote,
                 featureMerge,
+                threads: this.threadsFor(runId, run.round),
                 submissionsUsed: submitted.used,
               }),
             [devServer && appUrl ? devServerRestartedNote(appUrl) : undefined, submitted.used > 0 ? submissionsUsedNote(submitted.used) : undefined]
@@ -1801,7 +1909,7 @@ export class RunEngine {
       wallClockMs: minutesToMs(resume?.minutes ?? budgets.perStepMinutes),
     };
 
-    await this.step(runId, STEP_ROLE.review, RUN_STATE.review, async (step) => {
+    const finished = await this.step(runId, STEP_ROLE.review, RUN_STATE.review, async (step) => {
       store.updateStep(step.id, { model: models.review });
       const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
       const before = await this.verifyBaseline(run, worktreePath);
@@ -1821,7 +1929,7 @@ export class RunEngine {
           verificationPlan: this.approvedPlan(runId)?.verificationPlan,
           verifyReport,
           featureMerge: await this.featureContext(run, task, ctx),
-          previousReview: this.previousReview(runId, run.round),
+          threads: this.threadsFor(runId, run.round, "review"),
           resumeNote: resumedFromBlock ? this.blockedResumeNoteFor(failedBefore) : previous.length > 0 ? INTERRUPTED_NOTE : undefined,
         }),
         ...(resumedFromBlock && failedBefore.sessionId ? { resumeSessionId: failedBefore.sessionId } : {}),
@@ -1843,23 +1951,100 @@ export class RunEngine {
       const output = result.output;
       if (output?.ok !== true) throw new BlockRun(REVIEW_BLOCK.noReview(output && !output.ok ? output.message : undefined));
       store.saveStepOutput(step.id, output.value);
-      try {
-        await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(formatReviewNotes(runId, models.review, output.value), result));
-      } catch (err) {
-        this.options.log?.(`could not append the review summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
-      }
-    });
+      return { report: output.value, result };
+    }, undefined, (_result, step) => this.recordReviewStatements(runId, step));
+    // The notes say whether the review blocks merging, which depends on the rows the step wrote when it ended.
+    try {
+      const blocking = this.reviewBlocks(runId, round, finished.report);
+      await ctx.backlog.appendNotes(run.taskId, withSessionEndNote(formatReviewNotes(runId, models.review, finished.report, blocking), finished.result));
+    } catch (err) {
+      this.options.log?.(`could not append the review summary to ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
   }
 
-  /** The review of the nearest earlier round that has one, so the reviewer can say whether its blocking findings were addressed. */
-  private previousReview(runId: number, round: number): { round: number; markdown: string } | undefined {
-    const earlier = this.options.store
-      .listSteps(runId)
-      .filter((st) => st.role === STEP_ROLE.review && st.state === STEP_STATE.done && st.round < round)
-      .at(-1);
-    if (!earlier) return undefined;
-    const parsed = reviewReportSchema.safeParse(this.options.store.latestStepOutput(runId, STEP_ROLE.review, STEP_STATE.done, earlier.round));
-    return parsed.success ? { round: earlier.round, markdown: parsed.data.review } : undefined;
+  /**
+   * Writes the run's shoulds before its first verify attempt: one per acceptance criterion and definition of
+   * done item of the task, and one per check factory makes itself. A run that already has them, or whose
+   * round already has a finished verify step (it began before statements existed), gets none.
+   */
+  private async writeShoulds(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    if (store.hasShoulds(runId)) return;
+    if (store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.verify && s.state === STEP_STATE.done)) return;
+    const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
+    store.addStatements(runId, null, run.round, shouldRows(task));
+  }
+
+  /** The refs of the shoulds the round shows as replaced, withdrawn or not yet judged: nothing judges them in that round. */
+  private unjudgedShoulds(runId: number, round: number): Set<string> {
+    const unjudged: readonly string[] = [VERDICT_STATUS.replaced, VERDICT_STATUS.withdrawn, VERDICT_STATUS.notYetJudged];
+    return new Set(effectiveStatuses(this.options.store.listStatements(runId), round).filter((e) => unjudged.includes(e.status)).map((e) => e.should));
+  }
+
+  private shouldRefs(runId: number): ShouldRefs {
+    const statements = this.options.store.listStatements(runId);
+    return shouldRefsOf(statements.filter((s) => s.kind === STATEMENT_KIND.should), replacementIndex(statements));
+  }
+
+  /** Writes the rows of a verify step that is ending done, from the report saved on it. An unreadable report writes none. */
+  private recordVerifyStatements(runId: number, step: Step): void {
+    const { store } = this.options;
+    const finished = store.getStep(step.id)!;
+    const parsed = storedVerifyReportSchema.safeParse(store.getStepOutput(step.id));
+    if (!parsed.success) {
+      this.options.log?.(`the verify report of run ${runId} is not valid, so no statements were written for it: ${parsed.error.message}`);
+      return;
+    }
+    const open = openThreads(store.listStatements(runId), { raisedBefore: finished.round, throughRound: finished.round });
+    const { rows, closing } = reconcileOwnProblems(open, verifyRows(
+        parsed.data as VerifyReport,
+        this.shouldRefs(runId),
+        statementAuthor(STATEMENT_AUTHOR.verify, finished.model),
+        planStepShoulds(store.listStatements(runId, { kind: STATEMENT_KIND.should })),
+        (m) => this.options.log?.(`run ${runId}: ${m}`),
+      ), STATEMENT_AUTHOR.verify);
+    store.addStatements(runId, step.id, finished.round, [...rows, ...closing]);
+  }
+
+  /** Writes the rows of a review step that is ending done, from the review saved on it. */
+  private recordReviewStatements(runId: number, step: Step): void {
+    const { store } = this.options;
+    const finished = store.getStep(step.id)!;
+    const parsed = storedReviewReportSchema.safeParse(store.getStepOutput(step.id));
+    if (!parsed.success) {
+      this.options.log?.(`the review of run ${runId} is not valid, so no statements were written for it: ${parsed.error.message}`);
+      return;
+    }
+    const author = statementAuthor(STATEMENT_AUTHOR.review, finished.model);
+    const given = new Set(this.threadsFor(runId, finished.round, "review").threads.map((t) => t.ref));
+    const statements = store.listStatements(runId);
+    const { rows: verdicts, rejected, refused: refusedVerdicts } = reviewVerdictRows(parsed.data.threadVerdicts, given, author, statements);
+    for (const id of rejected) this.options.log?.(`the review of run ${runId} answered ${id}, which factory did not list for it, so that verdict was not stored`);
+    const { rows: changed, refused } = checkStatementRows(reviewRows(parsed.data, this.shouldRefs(runId), author), statements, { listed: given });
+    for (const r of [...refused, ...refusedVerdicts]) this.options.log?.(`run ${runId} review: statement '${r.row.title}' not stored: ${r.reason}`);
+    // A listed thread is answered by a stored verdict or by a stored row that replaces it; a refused one leaves it open.
+    const answered = new Set([...verdicts.flatMap((v) => v.replyTo ?? []), ...changed.flatMap((r) => r.replaces ?? [])]);
+    const unanswered = [...given].filter((ref) => !answered.has(ref));
+    if (unanswered.length > 0) this.options.log?.(`the review of run ${runId} gave no verdict for ${unanswered.join(", ")}, which factory listed for it, so they stay open`);
+    store.addStatements(runId, step.id, finished.round, [...changed, ...verdicts]);
+  }
+
+  /**
+   * The open problems and choices raised before the round, and the operator's statements, for the prompts of a
+   * later round. Empty for a run with no statement rows and for round 1.
+   */
+  private threadsFor(runId: number, round: number, audience: ThreadAudience = "all"): ThreadsContext {
+    const statements = this.options.store.listStatements(runId);
+    if (!statements.some((s) => s.kind === STATEMENT_KIND.should)) return { threads: [], operator: [] };
+    const open = openThreads(statements, { raisedBefore: round, throughRound: round });
+    const ownRoles: readonly string[] = [STATEMENT_AUTHOR.factory, STATEMENT_AUTHOR.verify];
+    const threads =
+      audience === "review"
+        ? // Factory and verify write their own problems again each round and close them themselves, so the reviewer is not asked about them.
+          open.filter((t) => t.kind !== STATEMENT_KIND.problem || !ownRoles.includes(statementRole(t.author)))
+        : open;
+    return { threads, operator: operatorStatements(statements), fixReplies: latestFixReplies(statements) };
   }
 
   /** Starts the project's dev server for the verify session; a failure to start blocks the run, an engine stop interrupts the step. */
@@ -2495,7 +2680,14 @@ export class RunEngine {
         }
         store.addDecision({ runId, kind: SEND_BACK_DECISION_KIND, comment: sendBackDecisionComment(text) });
         try {
-          round = this.startRound(runId, STEP_ROLE.fix, { text, source: FIX_SOURCE.human });
+          round = this.startRound(runId, STEP_ROLE.fix, {
+            source: FIX_SOURCE.human,
+            statementIds: openFixProblems(this.reviewStatements(runId), run.round).map((p) => p.ref),
+            comment: text,
+          });
+          store.addStatements(runId, null, round, [
+            { kind: STATEMENT_KIND.note, title: OPERATOR_SEND_BACK_TITLE(round), body: text, author: STATEMENT_AUTHOR.operator, next: null, data: { source: OPERATOR_SEND_BACK_SOURCE } },
+          ]);
         } catch (err) {
           if (err instanceof RoundError) throw new SendBackError(SEND_BACK_ERROR_CODE.notSendable, err.message);
           throw err;
@@ -2555,7 +2747,7 @@ export class RunEngine {
       specSummary: plan.data.specSummary,
       planAnswers: plan.data.planAnswers,
       implementationPlan: plan.data.implementationPlan,
-      verificationPlan: plan.data.verificationPlan,
+      verificationPlan: verificationPlanMarkdown(plan.data),
       criteriaChanges: plan.data.criteriaChanges,
     };
   }
@@ -2579,6 +2771,18 @@ export class RunEngine {
         throw new ApproveError(APPROVE_ERROR_CODE.openQuestion, `run ${runId} is waiting for a reply to an agent question`);
       }
       store.addDecision({ runId, kind: "approve", comment: approveDecisionComment(actor) });
+      store.addStatements(
+        runId,
+        null,
+        run.round,
+        openThreads(store.listStatements(runId)).map((t) => ({
+          kind: STATEMENT_KIND.verdict,
+          title: APPROVED_OPEN_TITLE,
+          replyTo: [t.ref],
+          status: THREAD_STATUS.approvedWhileOpen,
+          author: STATEMENT_AUTHOR.operator,
+        })),
+      );
       this.setRunState(runId, RUN_STATE.merging);
       store.appendEvent({
         projectId: run.projectId,
@@ -2606,6 +2810,7 @@ export class RunEngine {
         throw new ApprovePlanError(APPROVE_PLAN_ERROR_CODE.notAwaitingPlan, `run ${runId} is ${run.state}, not ${RUN_STATE.awaitingPlan}`);
       }
       store.addDecision({ runId, kind: APPROVE_PLAN_DECISION_KIND, comment: approvePlanDecisionComment(actor) });
+      this.writePlanStepShoulds(run);
       this.setRunState(runId, RUN_STATE.claimed);
       store.appendEvent({
         projectId: run.projectId,
@@ -2624,6 +2829,19 @@ export class RunEngine {
       this.options.log?.(`could not comment the plan approval on ${run.taskId} for run ${runId}: ${describe(err)}`);
     }
     this.kick();
+  }
+
+  /**
+   * Writes one should per scenario step of the run's latest done plan step, once per plan step. A plan stored without
+   * scenarios (made before they were returned as a list) gets none.
+   */
+  private writePlanStepShoulds(run: Run): void {
+    const { store } = this.options;
+    const planStep = store.listSteps(run.id).filter((s) => s.role === STEP_ROLE.plan && s.state === STEP_STATE.done).at(-1);
+    if (!planStep || store.hasPlanStepShoulds(run.id, planStep.id)) return;
+    const plan = planStepOutputSchema.safeParse(store.getStepOutput(planStep.id));
+    if (!plan.success || plan.data.scenarios.length === 0) return;
+    store.addStatements(run.id, null, run.round, planStepShouldRows(plan.data, planStep.id));
   }
 
   /** Every event of this kind written for the run, newest first (the order the store lists them in). */
@@ -2939,9 +3157,11 @@ export class RunEngine {
           problems.push(`${what}: ${describe(err)}`);
         }
       };
-      await attempt("checking items", () =>
-        ctx.backlog.checkItems(run.taskId, passedItemNumbers(store.listEvidenceResults(run.id), task)),
-      );
+      // A run with statement rows is ticked from the effective status of each should; an older run from its stored results.
+      const passed = store.hasShoulds(run.id)
+        ? passedItemNumbersFromStatements(store.listStatements(run.id), task, run.round)
+        : passedItemNumbers(store.listEvidenceResults(run.id), task);
+      await attempt("checking items", () => ctx.backlog.checkItems(run.taskId, passed));
       await attempt("final summary", () =>
         ctx.backlog.setFinalSummary(
           run.taskId,
@@ -3060,7 +3280,7 @@ export class RunEngine {
   /** The review of the run's final round, when it has one. */
   private finalReview(run: Run): { blocking: boolean; summary: string } | undefined {
     const review = this.roundReview(run.id, run.round);
-    return review && { blocking: review.blocking, summary: review.summary };
+    return review && { blocking: this.reviewBlocks(run.id, run.round, review, { ignoreApproval: true }), summary: review.summary };
   }
 
   /**
@@ -3132,12 +3352,18 @@ export class RunEngine {
   private async runEvidence(runId: number, ctx: EngineProject): Promise<void> {
     const { store } = this.options;
     const run = store.getRun(runId)!;
+    const fromRows = store.hasShoulds(runId);
     if (store.listSteps(runId, run.round).some((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done)) {
+      // The step's rows committed but the page may not have been written: write it when the round's file is missing.
+      if (fromRows) {
+        const root = await trustedEvidenceFolder(this.options.factoryHome, runId, run.round);
+        if (!(await pathExists(path.join(root, EVIDENCE_FILE)))) await this.writeEvidenceFromRows(runId, ctx);
+      }
       this.setRunState(runId, RUN_STATE.awaitingHuman);
       return;
     }
     const project = store.getProject(run.projectId)!;
-    await this.step(runId, STEP_ROLE.evidence, RUN_STATE.evidence, async (step) => {
+    await this.step<PageInput>(runId, STEP_ROLE.evidence, RUN_STATE.evidence, async (step) => {
       const root = await trustedEvidenceFolder(this.options.factoryHome, runId, run.round);
       const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
       const captured = await captureFactoryFiles({
@@ -3151,11 +3377,12 @@ export class RunEngine {
       const prefix = evidencePrefix(run.round);
       const results = await buildEvidenceResults(root, taskItems(task), report, prefix, { worktreePath: run.worktreePath!, baseSha: run.baseSha! });
       const walkthrough = await checkWalkthrough(root, report);
-      store.replaceEvidenceResults(runId, results);
+      const plannedMethods = this.plannedMethods(runId);
+      if (!fromRows) store.replaceEvidenceResults(runId, results);
       const fixRounds = this.automaticFixRounds(run);
       const finalReview = this.roundReview(runId, run.round);
       const review: ReviewStanding | undefined =
-        finalReview && { blocking: finalReview.blocking, markdown: finalReview.review, problems: finalReview.problems, decisions: finalReview.decisions, fixRounds };
+        finalReview && { blocking: this.reviewBlocks(runId, run.round, finalReview), markdown: finalReview.review, problems: finalReview.problems, decisions: finalReview.decisions, fixRounds };
       const markdownInput = {
         task,
         runId,
@@ -3171,22 +3398,28 @@ export class RunEngine {
         capturedFiles: captured.files,
         review,
         baseComparison: this.latestBaseComparison(runId, run.round),
+        ...(plannedMethods ? { plannedMethods } : {}),
       };
-      // The round's own evidence.md sits in the round's folder, so its links are relative to that folder.
-      await writeEvidenceFile(
-        root,
-        renderEvidenceMarkdown({
-          ...markdownInput,
-          results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
-        }),
-      );
+      // The round's own evidence.md sits in the round's folder, so its links are relative to that folder. A run with
+      // statement rows has its page written after this step's rows commit.
+      if (!fromRows) {
+        await writeEvidenceFile(
+          root,
+          renderEvidenceMarkdown({
+            ...markdownInput,
+            results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
+          }),
+        );
+      }
       store.appendEvent({
         projectId: run.projectId,
         taskId: run.taskId,
         kind: ENGINE_EVENT.checkAfterMerge,
         payload: { runId, round: run.round, lines: checkAfterMergeLinesOf({ ...markdownInput, results }) },
       });
-      if (run.round !== FIRST_ROUND) await this.writeBundleEvidence(runId, run, markdownInput, results, prefix);
+      if (!fromRows && run.round !== FIRST_ROUND) {
+        await this.writeBundleEvidence(runId, run, (earlierRounds) => renderEvidenceMarkdown({ ...markdownInput, results, linkPrefix: prefix, earlierRounds }));
+      }
       if (!this.evidenceNotesWritten(run)) {
         try {
           await ctx.backlog.appendNotes(
@@ -3212,8 +3445,65 @@ export class RunEngine {
         }
       }
       await ctx.backlog.setStatus(run.taskId, ctx.config.statusMap.review);
+      return {
+        report,
+        verify,
+        review: finalReview,
+        results: results.map((r) => ({ ...r, artifacts: r.artifacts.map((a) => a.slice(prefix.length)) })),
+        walkthrough,
+        baseComparison: markdownInput.baseComparison,
+        ...(plannedMethods ? { plannedMethods } : {}),
+      };
+    }, undefined, (input, step) => {
+      const open = openThreads(store.listStatements(runId), { raisedBefore: run.round, throughRound: run.round });
+      const { rows, closing } = reconcileOwnProblems(open, factoryRows(input, this.shouldRefs(runId), this.unjudgedShoulds(runId, run.round)), STATEMENT_AUTHOR.factory);
+      store.addStatements(runId, step.id, run.round, [...rows, ...closing]);
     });
+    if (fromRows) await this.writeEvidenceFromRows(runId, ctx);
     this.setRunState(runId, RUN_STATE.awaitingHuman);
+  }
+
+  /**
+   * Writes the round's evidence.md from the run's statement rows: the round's own file in its folder and, for a
+   * later round, the bundle file in the evidence folder. Everything the page shows besides the rows is read
+   * again from the evidence folder and the store, so this can run after the step or after a restart. The bundle
+   * is written first, so a round's own file exists only when both were written.
+   */
+  private async writeEvidenceFromRows(runId: number, ctx: EngineProject): Promise<void> {
+    const { store } = this.options;
+    const run = store.getRun(runId)!;
+    const project = store.getProject(run.projectId)!;
+    const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
+    const root = await trustedEvidenceFolder(this.options.factoryHome, runId, run.round);
+    const captured = await readCapturedFiles(root);
+    const evidenceStep = store.listSteps(runId, run.round).filter((s) => s.role === STEP_ROLE.evidence && s.state === STEP_STATE.done).at(-1);
+    const { report, status: verify } = this.latestVerifyReport(runId, run.round);
+    const finalReview = this.roundReview(runId, run.round);
+    const statements = store.listStatements(runId);
+    const input = {
+      task,
+      runId,
+      projectSlug: project.slug,
+      diffStat: captured.diffStat,
+      branch: run.branch,
+      baseSha: run.baseSha,
+      gitLog: captured.gitLog,
+      steps: store.listSteps(runId).filter((s) => s.id !== evidenceStep?.id),
+      capturedFiles: captured.files,
+      round: run.round,
+      verify,
+      writeUp: report?.writeUp ?? "",
+      baseComparison: this.latestBaseComparison(runId, run.round),
+      review: finalReview && { blocking: this.reviewBlocks(runId, run.round, finalReview), markdown: finalReview.review, fixRounds: this.automaticFixRounds(run) },
+      plannedMethods: this.plannedMethods(runId),
+    };
+    if (run.round !== FIRST_ROUND) {
+      const prefix = evidencePrefix(run.round);
+      await this.writeBundleEvidence(runId, run, (earlierRounds) =>
+        renderEvidenceFromStatements({ ...input, artifactPrefix: prefix, linkPrefix: prefix, earlierRounds }, statements),
+      );
+    }
+    await writeEvidenceFile(root, renderEvidenceFromStatements({ ...input, artifactPrefix: "" }, statements));
   }
 
   /**
@@ -3224,9 +3514,7 @@ export class RunEngine {
   private async writeBundleEvidence(
     runId: number,
     run: Run,
-    input: Omit<Parameters<typeof renderEvidenceMarkdown>[0], "results" | "linkPrefix" | "earlierRounds">,
-    results: readonly NewEvidenceResult[],
-    prefix: string,
+    render: (earlierRounds: { round: number; link: string }[]) => string,
   ): Promise<void> {
     const { store } = this.options;
     const bundleRoot = await trustedEvidenceFolder(this.options.factoryHome, runId);
@@ -3245,7 +3533,7 @@ export class RunEngine {
       const folder = roundFolderName(round);
       earlierRounds.push({ round, link: (await pathExists(path.join(bundleRoot, folder, EVIDENCE_FILE))) ? `${folder}/${EVIDENCE_FILE}` : `${folder}/` });
     }
-    await writeEvidenceFile(bundleRoot, renderEvidenceMarkdown({ ...input, results, linkPrefix: prefix, earlierRounds }));
+    await writeEvidenceFile(bundleRoot, render(earlierRounds));
   }
 
   /** Whether an earlier attempt of the evidence step already appended this round's summary to the task notes. */
@@ -3260,7 +3548,12 @@ export class RunEngine {
     const stored = this.options.store.latestStepOutput(runId, STEP_ROLE.verify, STEP_STATE.done, round);
     if (stored === undefined) return { report: undefined, status: VERIFY_STATUS.missing };
     const parsed = storedVerifyReportSchema.safeParse(stored);
-    if (parsed.success) return { report: parsed.data, status: VERIFY_STATUS.ran };
+    if (parsed.success) {
+      const stepShoulds = planStepShoulds(this.options.store.listStatements(runId, { kind: STATEMENT_KIND.should }));
+      // A run whose plan has step shoulds is answered by id: the page's walkthrough is rebuilt from those verdicts in plan order.
+      const report = stepShoulds.length > 0 ? { ...parsed.data, walkthrough: walkthroughFromStepVerdicts(parsed.data, stepShoulds) } : parsed.data;
+      return { report, status: VERIFY_STATUS.ran };
+    }
     this.options.log?.(`the verify report of run ${runId} is not valid and was ignored: ${parsed.error.message}`);
     return { report: undefined, status: VERIFY_STATUS.invalid };
   }
@@ -3324,6 +3617,8 @@ interface AskableStepSpec<T> {
   runState: string;
   /** Runs the session inside the step row's callback. */
   session: (step: Step, input: AskableSession) => Promise<AgentStepOutcome<T>>;
+  /** Called inside the transaction that marks the step done, to write what the step's output produced. */
+  record?: (result: AgentStepOutcome<T>, step: Step) => void;
 }
 
 /** What runAskableStep works out before the session starts. */
@@ -3355,6 +3650,16 @@ export class ReplyError extends Error {
 }
 
 /** Thrown by RunEngine.startRound when a round cannot start. */
+/** What a round that starts from the fix step is given: statements by ref, statements factory writes with the round, and the sender's comment. */
+export interface StartFixRound {
+  source: FixSource;
+  /** Refs of statements already in the run, such as the open problems addressed to fix. */
+  statementIds?: readonly string[];
+  /** Statements written at the new round with no step, and listed after `statementIds`. */
+  own?: readonly NewStatement[];
+  comment?: string;
+}
+
 export class RoundError extends Error {
   constructor(
     readonly code: RoundErrorCode,

@@ -115,6 +115,47 @@ describe("PlanView", () => {
     expect(links.find((a) => a.textContent === "ok")!.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
+  const scenarios = [
+    { name: "Empty list", spec: "the page shows the empty message", steps: ["open the page", "see the message"] },
+    { name: "Full list", spec: "every item shows", steps: ["add two items"] },
+  ];
+  const expectedMethods = [
+    { kind: "ac" as const, number: 1, method: "observed" as const },
+    { kind: "dod" as const, number: 2, method: "read" as const },
+  ];
+
+  it("shows each scenario with its spec and numbered steps, and the expected method of each item", () => {
+    mount(<PlanView plan={{ ...plan, scenarios, expectedMethods }} />);
+    const headings = [...container.querySelectorAll("h4")].map((h) => h.textContent);
+    expect(headings).toContain("Scenarios");
+    expect(headings).toContain("Expected methods");
+    const items = [...container.querySelectorAll(".plan-scenarios > li")];
+    expect(items.map((li) => li.querySelector("strong")!.textContent)).toEqual(["Empty list", "Full list"]);
+    expect(items[0]!.textContent).toContain("the page shows the empty message");
+    expect([...items[0]!.querySelectorAll("ol > li")].map((li) => li.textContent)).toEqual(["open the page", "see the message"]);
+    expect([...container.querySelectorAll(".plan-methods li")].map((li) => li.textContent)).toEqual(["AC 1 observed", "DoD 2 read"]);
+  });
+
+  it("shows no Scenarios or Expected methods block for a plan stored without the lists", () => {
+    mount(<PlanView plan={plan} />);
+    expect(container.textContent).not.toContain("Expected methods");
+    expect(container.querySelector(".plan-scenarios, .plan-methods")).toBeNull();
+    expect(container.textContent).toContain("I will run the tests");
+    mount(<PlanView plan={{ ...plan, scenarios: [], expectedMethods: [] }} />);
+    expect(container.querySelector(".plan-scenarios, .plan-methods")).toBeNull();
+  });
+
+  it("shows the lists of an earlier version", () => {
+    const versions = [
+      { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "old", verificationPlan: "old v", scenarios, expectedMethods },
+      { version: 2, stepId: 9, madeAt: 2, comment: "more", implementationPlan: "new", verificationPlan: "new v" },
+    ];
+    mount(<PlanView plan={{ ...plan, version: 2, versions }} />);
+    expect(container.querySelectorAll(".plan-earlier .plan-scenarios > li")).toHaveLength(2);
+    expect(container.querySelector(".plan-earlier .plan-methods")!.textContent).toContain("AC 1 observed");
+    expect(container.querySelector(".plan-view > .plan-scenarios")).toBeNull();
+  });
+
   it("renders earlier versions as markdown", () => {
     const versions = [
       { version: 1, stepId: 3, madeAt: 1, comment: null, implementationPlan: "- **bold old**", verificationPlan: "old v" },

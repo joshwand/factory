@@ -3,6 +3,7 @@ import type { TaskDetail } from "../backlog/schemas.js";
 import { MAX_VERIFY_SUBMISSIONS, RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, SUBMIT_REPORT_TOOL, TEST_RUN_LOG_FILE, submissionsUsedNote, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
+import { threadsBlock, type ThreadsContext } from "./threads.js";
 
 /** Structured final output requested from the implement session. */
 export const implementSummarySchema = z.object({
@@ -157,9 +158,35 @@ export const VERIFY_JOBS_INSTRUCTION = [
 export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If that guidance does not tell you how to drive the real app, set \`driveGuidance.found\` to false and say what is missing in \`driveGuidance.source\`: factory then blocks the run so the repo can add it.`;
 
 /** Tells the verify agent how to report each requirement, the walkthrough and its decisions. */
+/** The walkthrough part of the report instruction for a run whose plan has no listed steps. */
+export const WALKTHROUGH_INSTRUCTION =
+  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.";
+
+/** Heading of the plan steps with their ids in the verify prompt. */
+export const VERIFY_STEPS_HEADING = "## Plan steps to answer";
+
+/** The report instruction for the plan steps listed with ids: one `stepVerdicts` entry per id, and no `walkthrough`. */
+export const STEP_VERDICTS_INSTRUCTION =
+  "In `stepVerdicts`, give exactly one entry for each plan step id listed above: `should` (the id), then a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out, and leave `walkthrough` empty.";
+
+/** The plan steps as prompt lines, grouped by scenario in plan order, each with its id. */
+export function stepShouldLines(steps: NonNullable<VerifyPromptInput["stepShoulds"]>): string[] {
+  const lines: string[] = [VERIFY_STEPS_HEADING];
+  let current: string | undefined;
+  for (const st of steps) {
+    if (st.scenario !== current) {
+      current = st.scenario;
+      lines.push(`### ${st.scenario}`, st.spec);
+    }
+    lines.push(`- ${st.ref}: step ${st.step}: ${st.text}`);
+  }
+  lines.push("");
+  return lines;
+}
+
 export const VERIFY_REPORT_INSTRUCTION = [
   "For each requirement report a status (pass, fail, not met, not reported, not applicable, flaky, reason wrong, or qualified pass with its qualifier), the method that showed it (observed in the real app, test, read, or none), a proof excerpt quoted in the report (the test name and assertion, the diff lines, the log lines; \"71 passed\" alone shows only that tests ran) and a note.",
-  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.",
+  WALKTHROUGH_INSTRUCTION,
   "In `decisions`, list the choices visible in the diff that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for. Leave out plain bugs and unchanged behavior.",
 ].join("\n");
 
@@ -243,13 +270,21 @@ export interface VerifyPromptInput {
   liveCheckUsd: number;
   /** The verification plan the operator approved at the plan step. */
   verificationPlan?: string;
+  /** The scenario steps of the approved plan with the ids of their shoulds; when there are some, verify answers each by id. */
+  stepShoulds?: readonly { ref: string; scenario: string; spec: string; step: number; text: string }[];
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
   /** Submissions the step already used in earlier sessions; the prompt says how many remain. */
   submissionsUsed?: number;
   /** Set for a feature merge run: the subtasks the combined diff came from. */
   featureMerge?: FeatureMergeContext;
+  /** The run's open problems and choices from earlier rounds and the operator's statements; absent or empty in round 1. */
+  threads?: ThreadsContext;
 }
+
+/** What verify is told about the listed threads: it reads them and does not write them out again. */
+export const THREADS_VERIFY_INSTRUCTION =
+  "The problems and choices above were raised in earlier rounds and are still open; the reviewer answers them, not you. Take them into account when you check the change, and do not restate any of them in your report. The operator's statements are what the operator asked for.";
 
 /** The diff as the prompt carries it: at most VERIFY_DIFF_MAX_CHARS, with a note when it was cut. */
 export function capDiff(diff: string, baseSha: string): string {
@@ -276,6 +311,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
   if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
   lines.push("## Verification plan", input.verificationPlan?.trim() || NO_VERIFICATION_PLAN_NOTE, "");
   if (input.featureMerge) lines.push("## Feature merge", ...featureMergeLines(task.id, input.featureMerge), "There is no implementer verification plan for this run: work out the checks from the criteria and the combined diff.", "");
+  lines.push(...threadsBlock(input.threads, THREADS_VERIFY_INSTRUCTION));
   lines.push(`## Diff against the base commit ${input.baseSha}`, input.diff.trim() ? capDiff(input.diff, input.baseSha) : "(no changes)", "");
   if (input.appUrl) {
     lines.push(
@@ -287,7 +323,10 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     );
   }
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
-  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "", VERIFY_SUBMIT_INSTRUCTION, "");
+  const steps = input.stepShoulds ?? [];
+  if (steps.length > 0) lines.push(...stepShouldLines(steps));
+  else lines.push("No plan step ids were supplied. Return an empty stepVerdicts array.", "");
+  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", steps.length > 0 ? VERIFY_REPORT_INSTRUCTION.replace(WALKTHROUGH_INSTRUCTION, STEP_VERDICTS_INSTRUCTION) : VERIFY_REPORT_INSTRUCTION, "", VERIFY_SUBMIT_INSTRUCTION, "");
   lines.push(liveCheckSpendInstruction(input.liveCheckUsd, "verify"), "");
   if (input.testRun) lines.push(verifyTestInstruction(input.testRun), "");
   lines.push(

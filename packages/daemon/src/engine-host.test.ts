@@ -187,8 +187,22 @@ afterEach(async () => {
   await removeDir(projectDir);
 });
 
-const LOCK_RETRIES = 10;
-const LOCK_RETRY_DELAY_MS = 300;
+/** How often the by-hand status edit is tried when the backlog CLI says another process holds the task, and the wait between tries. */
+const EDIT_ATTEMPTS = 8;
+const EDIT_RETRY_MS = 250;
+
+/** Runs `backlog task edit TASK-1 -s <status>`, trying again when the CLI reports that another process is modifying the task (the daemon writes to the same task file). */
+async function editTaskStatusWithRetry(env: NodeJS.ProcessEnv, status: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", status], { cwd: projectDir, env });
+      return;
+    } catch (err) {
+      if (attempt >= EDIT_ATTEMPTS || !String((err as { stderr?: string }).stderr ?? err).includes("being modified by another process")) throw err;
+      await new Promise((r) => setTimeout(r, EDIT_RETRY_MS));
+    }
+  }
+}
 
 describe("factoryd run engine", () => {
   it("processes a run queued by the watcher to awaiting-human", async () => {
@@ -303,16 +317,7 @@ describe("factoryd run engine", () => {
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
       const runId = daemon.store.listRuns({})[0]!.id;
       const env = { ...process.env, BACKLOG_CWD: projectDir, ASDF_NODEJS_VERSION: NODE_VERSION };
-      // The engine writes to the same task file while it parks the run, so the CLI can report a lock collision; retry as the adapter does.
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", "In Progress"], { cwd: projectDir, env });
-          break;
-        } catch (err) {
-          if (attempt >= LOCK_RETRIES || !String(err).includes("is being modified by another process")) throw err;
-          await new Promise((r) => setTimeout(r, LOCK_RETRY_DELAY_MS));
-        }
-      }
+      await editTaskStatusWithRetry(env, "In Progress");
       await waitFor(() => daemon.store.getRun(runId)!.state === "awaiting-human");
       expect(daemon.store.listDecisions(runId)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by backlog" }]);
       expect(daemon.store.listSteps(runId).map((s) => s.role)).toEqual(
@@ -357,7 +362,7 @@ class ScriptedRunner implements SessionRunner {
       return {
         ...okResult,
         sessionId: "sess-fix",
-        output: { ok: true, value: { changed: "fixed", verified: "checked", left: "", evidence: "none" } },
+        output: { ok: true, value: { changed: "fixed", verified: "checked", left: "", evidence: "none", verdicts: [] } },
       } as SessionResult<T>;
     }
     this.inputs.push(input as SessionRunInput);
@@ -514,17 +519,23 @@ describe("human decisions through the HTTP API on a scratch repo", () => {
 
     it("fails within seconds, naming the run, its state and the reason, when the run blocks", async () => {
       const runner = new ScriptedRunner();
-      runner.implement = failingImplement;
+      // Measure dead-end detection from the injected failure. Claim, backlog writes
+      // and worktree sync before Implement cannot be observed as a blocked run.
+      let failedAt: number | undefined;
+      runner.implement = async () => {
+        failedAt = Date.now();
+        return failingImplement();
+      };
       const { daemon, runId } = await start(runner);
       try {
         await post(daemon, `/api/runs/${runId}/approve-plan`);
-        const startedAt = Date.now();
         const error = await waitFor(stateIs(daemon, runId, "awaiting-human")).then(
           () => undefined,
           (e: Error) => e,
         );
         expect(error).toBeDefined();
-        expect(Date.now() - startedAt).toBeLessThan(FAST_FAIL_MS);
+        expect(failedAt).toBeDefined();
+        expect(Date.now() - failedAt!).toBeLessThan(FAST_FAIL_MS);
         expect(error!.message).toContain(`run ${runId}`);
         expect(error!.message).toContain("blocked");
         expect(error!.message).toContain(IMPLEMENT_ERROR);

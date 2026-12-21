@@ -335,6 +335,42 @@ describe("merge step: a clean merge (TASK-64 AC2 and AC6)", () => {
     expect(backlog.definitionOfDone.map((i) => i.checked)).toEqual([true, false]);
   });
 
+  describe("a run with statement rows", () => {
+    /** Replaces the stored results with shoulds and verify verdicts: AC 1 pass, AC 2 qualified pass, DoD 1 pass, DoD 2 pass that factory rejected. */
+    const withRows = async (): Promise<Run> => {
+      const run = await awaitingRun();
+      store.replaceEvidenceResults(run.id, []);
+      const should = (title: string, source: "ac" | "dod", number: number) => ({ kind: "should" as const, title, data: { source, number }, author: "factory" });
+      const [ac1, ac2, dod1, dod2] = store.addStatements(run.id, null, 1, [
+        should("It works", "ac", 1),
+        should("It scales", "ac", 2),
+        should("Docs updated", "dod", 1),
+        should("Changelog written", "dod", 2),
+      ]);
+      const verdict = (replyTo: string, status: string, author = "verify:m") => ({ kind: "verdict" as const, title: status, replyTo: [replyTo], status, author });
+      const verify = store.createStep({ runId: run.id, role: STEP_ROLE.verify, state: STEP_STATE.done, startedAt: Date.now() });
+      store.addStatements(run.id, verify.id, 1, [verdict(ac1!.ref, "pass"), verdict(ac2!.ref, "qualified pass"), verdict(dod1!.ref, "pass"), verdict(dod2!.ref, "pass")]);
+      const evidence = store.createStep({ runId: run.id, role: STEP_ROLE.evidence, state: STEP_STATE.done, startedAt: Date.now() });
+      store.addStatements(run.id, evidence.id, 1, [verdict(dod2!.ref, "fail", "factory")]);
+      return run;
+    };
+
+    it("ticks a plain pass only: not a qualified pass and not a pass factory rejected", async () => {
+      const run = await withRows();
+      await approveAndWait(run);
+      expect(backlog.acceptanceCriteria.map((i) => i.checked)).toEqual([true, false]);
+      expect(backlog.definitionOfDone.map((i) => i.checked)).toEqual([true, false]);
+      expect(backlog.status).toBe(TEST_STATUSES.done);
+    });
+
+    it("does not tick an item whose text changed after verify", async () => {
+      const run = await withRows();
+      backlog.acceptanceCriteria[0]!.text = "It works differently now";
+      await approveAndWait(run);
+      expect(backlog.acceptanceCriteria.map((i) => i.checked)).toEqual([false, false]);
+    });
+  });
+
   it("ticks nothing when the evidence has no stored results", async () => {
     const run = await awaitingRun();
     store.replaceEvidenceResults(run.id, []);

@@ -1,3 +1,4 @@
+import { StatementInspector } from "./StatementInspector.js";
 import { ApproveAction, MergeStatus } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
 import { ReviewActions } from "./ReviewActions.js";
@@ -221,6 +222,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
       <section className="task-section">
         <h3>Run</h3>
         {shown === undefined ? <p className="muted">{NO_RUNS_MESSAGE}</p> : <RunFacts run={runData.kind === "ready" ? runData.data.run : shown} now={now} steps={runData.kind === "ready" ? runData.data.steps : undefined} />}
+        {shown && <Link to={{ ...base, run: shown.id, statement: "all" }}>Statements</Link>}
         {shownRun !== undefined ? <BlockedActions runId={shownRun.id} state={shownRun.state} reason={shownRun.outcome} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <ResumeNotice resumes={runData.kind === "ready" ? runData.data.resumes : undefined} state={shownRun.state} /> : null}
         {shownRun !== undefined ? <ApproveAction runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
@@ -231,6 +233,8 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
       </section>
+      {shown && route.run === shown.id && route.statement &&
+        <StatementInspector key={shown.id} route={{ ...base, run: shown.id }} selected={route.statement} reloadKey={contentKey} />}
       {shownRun?.state === AWAITING_PLAN_STATE && runData.kind === "ready" && runData.data.run.id === shown?.id && runData.data.plan ? (
         <section className="task-section">
           <h3>{PLAN_HEADING}</h3>
@@ -247,7 +251,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           <section className="task-section">
             <h3>{route.artifact === undefined ? "Evidence" : "Artifact"}</h3>
             {route.artifact === undefined ? (
-              <EvidencePanel runId={shown.id} artifactHref={artifactHref} reloadKey={contentKey} />
+              <EvidencePanel taskRoute={{ ...base, run: shown.id }} runId={shown.id} artifactHref={artifactHref} reloadKey={contentKey} />
             ) : artifactPath === null ? (
               <p className="error">{NOT_AN_EVIDENCE_FILE_MESSAGE}</p>
             ) : (

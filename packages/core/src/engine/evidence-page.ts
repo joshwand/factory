@@ -5,6 +5,7 @@ import {
   EMPTY_LOG_NOTE,
   FAILURE_STATUS,
   MAIN_FLOW_SCENARIO_INDEX,
+  NEXT_NOBODY,
   NO_PROOF_NOTE,
   PAGE_DOT_SEPARATOR,
   PROOF_QUOTE_MAX_CHARS,
@@ -14,13 +15,18 @@ import {
   SCORECARD_DECISIONS_CELL,
   SCORECARD_NO_DECISIONS_TEXT,
   SCORECARD_TITLE_MAX_CHARS,
+  STATEMENT_NEXT,
   VERIFY_STATUS,
   CLAIMS_MET,
+  METHOD_STRENGTH,
   type DecisionSeverity,
   type ScorecardCell,
   type VerifyStatus,
 } from "./constants.js";
-import { NOT_ASKED_FOR, PROBLEM_GROUPS, type ProblemGroup, type ReviewReport } from "./review.js";
+import { NOT_ASKED_FOR, PROBLEM_GROUPS, type ProblemGroup, type ReviewDecision, type StoredReviewProblem } from "./review.js";
+import type { StatementNext } from "../store/store.js";
+import type { ProofRejected } from "./constants.js";
+import type { VerificationMethod } from "./plan.js";
 import type { VerifyReport } from "./verify-report.js";
 
 /** One item on the page's Problems list. The page never says which step raised it. */
@@ -37,7 +43,18 @@ export interface PageProblem {
   scorecardCell: ScorecardCell;
   /** What to check after merge, and when or where, when the requirement cannot be checked before. */
   afterMerge?: string;
+  /** The statement ids this problem stands for, more than one when problems were folded together; empty or absent for a page built from reports. */
+  ids?: string[];
+  /** The statement ids this problem replaces, when it is the newer version of an earlier problem. */
+  replaces?: string[];
+  /** The round the problem was raised in, set on a problem carried over from an earlier round that is still open. */
+  raisedInRound?: number;
+  /** Who has to act on it, when the source says; the page lists the ones for the operator first. */
+  next?: StatementNext | null;
 }
+
+/** A report entry that may carry the id of the statement it was read from. */
+type WithId<T> = T & { id?: string };
 
 /** A choice the agent made, from either report. */
 export interface PageDecision {
@@ -45,6 +62,12 @@ export interface PageDecision {
   text: string;
   requirement: string;
   context: string;
+  /** The statement ids of the choice, more than one when the same choice came from both steps; empty or absent for a page built from reports. */
+  ids?: string[];
+  /** The statement ids this choice replaces. */
+  replaces?: string[];
+  /** The round the choice was raised in, set on a choice carried over from an earlier round that is still open. */
+  raisedInRound?: number;
 }
 
 /** The stored result of one requirement or check, as the page reads it. */
@@ -56,6 +79,12 @@ export interface PageResult {
   result: "pass" | "fail";
   artifacts: string[];
   note: string;
+  /** The statement id the page shows for this requirement: its should, or for a check the verdict. */
+  id?: string;
+  /** Why factory rejected a claimed pass, when it did. */
+  proofRejected?: ProofRejected | null;
+  /** The diff hunks factory accepted as proof. */
+  hunksAccepted?: string[];
 }
 
 /** A walkthrough scenario after factory checked its frames. */
@@ -67,10 +96,22 @@ export interface PageScenario {
 export interface PageInput {
   report: VerifyReport | undefined;
   verify: VerifyStatus;
-  review: Pick<ReviewReport, "problems" | "decisions"> | undefined;
+  review: { problems: readonly WithId<StoredReviewProblem>[]; decisions: readonly WithId<ReviewDecision>[] } | undefined;
   results: readonly PageResult[];
   walkthrough: readonly PageScenario[];
   baseComparison: BaseComparison | undefined;
+  /** The method the approved plan expected for each numbered item, keyed "AC 3" or "DoD 1"; absent when the plan named none. */
+  plannedMethods?: Readonly<Record<string, VerificationMethod>>;
+  /** The shoulds the round shows as replaced or withdrawn, because the round is the one the change was written in. */
+  shouldChanges?: readonly ShouldChange[];
+}
+
+/** A should shown as replaced or withdrawn in the round of the change. */
+export interface ShouldChange {
+  id: string;
+  label: string;
+  status: string;
+  replacedBy: readonly string[];
 }
 
 const KIND_LABEL = { ac: "AC", dod: "DoD" } as const;
@@ -113,9 +154,9 @@ export function requirementKeys(text: string): string[] {
 /** The first key of a requirement, for a text that names one. */
 export const requirementKey = (text: string): string => requirementKeys(text)[0] ?? "";
 
-const resultId = (r: PageResult): string => (r.kind === "check" ? `check "${r.name}"` : `${KIND_LABEL[r.kind]} ${r.number}`);
+export const resultId = (r: PageResult): string => (r.kind === "check" ? `check "${r.name}"` : `${KIND_LABEL[r.kind]} ${r.number}`);
 /** The requirement as the page names it: id and short name. */
-const resultLabel = (r: PageResult): string => (r.kind === "check" ? (r.name ?? "check") : `${resultId(r)}: ${clip(r.text, REQUIREMENT_NAME_MAX_CHARS)}`);
+export const resultLabel = (r: PageResult): string => (r.kind === "check" ? (r.name ?? "check") : `${resultId(r)}: ${clip(r.text, REQUIREMENT_NAME_MAX_CHARS)}`);
 const resultKey = (r: PageResult): string => (r.kind === "check" ? requirementKey(r.name ?? "") : `${KIND_LABEL[r.kind]} ${r.number}`);
 
 type Entry = Omit<VerifyReport["criteria"][number], "kind" | "number">;
@@ -125,6 +166,9 @@ function entryFor(report: VerifyReport | undefined, r: PageResult): Entry | unde
   return r.kind === "check" ? report.checks.find((c) => c.name === r.name) : report.criteria.find((c) => c.kind === r.kind && c.number === r.number);
 }
 
+/** The method the plan expected for a numbered item; a check has none. */
+const plannedFor = (input: PageInput, r: PageResult): VerificationMethod | undefined => (r.kind === "check" ? undefined : input.plannedMethods?.[resultKey(r)]);
+
 /** How one reported result reads on the page: its status words, severity and the problem it raises, if any. */
 interface Assessment {
   word: string;
@@ -132,7 +176,7 @@ interface Assessment {
   problem?: { group: ProblemGroup; severity: DecisionSeverity; title: string; actual: string; fix: string };
 }
 
-function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolean): Assessment {
+function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolean, planned?: VerificationMethod): Assessment {
   const id = resultId(r);
   const detail = entry?.note.trim() || r.note;
   if (!entry) {
@@ -165,10 +209,13 @@ function assess(r: PageResult, entry: Entry | undefined, explainedByBase: boolea
     return weak(`pass, ${limit}`, `Passed, limited: ${limit}.`, "Show it without the limit.");
   }
   if (entry.method === "none") return weak("pass, not shown", "Reported as pass without a method that shows it.", "Show it by a test, by reading the diff or in the real app.");
+  if (planned !== undefined && METHOD_STRENGTH[entry.method] < METHOD_STRENGTH[planned]) {
+    return weak(`pass, ${entry.method} (plan: ${planned})`, `Passed by ${entry.method}; the plan expected ${planned}.`, `Show it by ${planned}, or record why ${entry.method} is enough.`);
+  }
   return { word: "pass", severity: "green" };
 }
 
-const cellFor = (group: ProblemGroup, requirements: readonly string[]): ScorecardCell => {
+export const cellFor = (group: ProblemGroup, requirements: readonly string[]): ScorecardCell => {
   if (requirements.some((r) => requirementKeys(r).some((k) => k.startsWith("DoD")) || STANDING_RULE_PATTERN.test(r))) return "Compliance";
   if (group === "wrong or missing") return "Correctness";
   return group === "incomplete" ? "Completeness" : "Verification";
@@ -187,10 +234,13 @@ const joinNew = (base: string, extra: string): string => {
  * Folds `from` into `into`: the worse severity, the more serious group, the requirements of both (one per
  * requirement), `from`'s facts added to what `into` already says and `from`'s fix used only when `into` has none.
  */
-function mergeProblem(into: PageProblem, from: PageProblem): PageProblem {
+export function mergeProblem(into: PageProblem, from: PageProblem): PageProblem {
   const known = new Set(into.requirements.flatMap(requirementKeys));
   const requirements = [...into.requirements, ...from.requirements.filter((r) => !requirementKeys(r).every((k) => known.has(k)) && requirementKeys(r).every((k) => known.add(k)))];
   const afterMerge = joinNew(into.afterMerge ?? "", from.afterMerge ?? "");
+  const ids = [...new Set([...(into.ids ?? []), ...(from.ids ?? [])])];
+  const replaces = [...new Set([...(into.replaces ?? []), ...(from.replaces ?? [])])];
+  const next = into.next === STATEMENT_NEXT.operator || from.next === STATEMENT_NEXT.operator ? STATEMENT_NEXT.operator : into.next !== undefined ? into.next : from.next;
   return {
     severity: worse(into.severity, from.severity),
     group: moreSeriousGroup(into.group, from.group),
@@ -202,6 +252,9 @@ function mergeProblem(into: PageProblem, from: PageProblem): PageProblem {
     proposedFix: into.proposedFix.trim() || from.proposedFix.trim(),
     scorecardCell: into.scorecardCell,
     ...(afterMerge ? { afterMerge } : {}),
+    ...(ids.length > 0 ? { ids } : {}),
+    ...(replaces.length > 0 ? { replaces } : {}),
+    ...(next !== undefined ? { next } : {}),
   };
 }
 
@@ -221,6 +274,23 @@ function scenarioProblem(s: PageScenario, index: number): PageProblem | undefine
     comments: [],
     proposedFix: "Check the scenario by hand, or give the repo a way to drive the app.",
     scorecardCell: "Verification",
+  };
+}
+
+/** The problem for a requirement that can only be checked after merge: yellow, in the group of gaps in the checking. */
+export function afterMergeProblem(r: PageResult, afterMerge: string): PageProblem {
+  const label = resultLabel(r);
+  return {
+    severity: "yellow",
+    group: "unobserved or weakly checked",
+    title: `${resultId(r)} can only be checked after merge`,
+    requirements: [label],
+    expected: "",
+    actual: afterMerge,
+    comments: [],
+    proposedFix: "Check it after merge, as the Check after merge list says.",
+    scorecardCell: cellFor("unobserved or weakly checked", [label]),
+    afterMerge,
   };
 }
 
@@ -276,12 +346,56 @@ const failedPage = (verify: VerifyStatus): PageProblem => ({
 });
 
 /**
+ * The problems factory derives itself from the verify results, the walkthrough and the base comparison:
+ * weak or failed statuses, rejected proof, unobserved scenarios, new and not-compared test failures. They are
+ * not merged with the review's problems.
+ */
+export function deriveProblems(input: PageInput): PageProblem[] {
+  const derived: PageProblem[] = [];
+  const ran = input.verify === VERIFY_STATUS.ran;
+  const testRunCommand = input.report?.testRun?.command;
+  const isTestRunResult = (r: PageResult): boolean => r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
+  const testRunLabel = input.results.find(isTestRunResult)?.name ?? `${TEST_RERUN_LABEL}: ${testRunCommand ?? input.baseComparison?.command ?? ""}`.trim();
+  if (!ran) derived.push(failedPage(input.verify));
+  for (const r of ran ? input.results : []) {
+    const entry = entryFor(input.report, r);
+    const assessment = assess(r, entry, isTestRunResult(r) && input.baseComparison !== undefined, plannedFor(input, r));
+    const label = resultLabel(r);
+    const afterMerge = entry?.checkAfterMerge?.trim();
+    let problem: PageProblem | undefined;
+    if (assessment.problem) {
+      const p = assessment.problem;
+      problem = { severity: p.severity, group: p.group, title: p.title, requirements: [label], expected: "", actual: p.actual, comments: [], proposedFix: p.fix, scorecardCell: cellFor(p.group, [label]) };
+    }
+    if (afterMerge) {
+      const later = afterMergeProblem(r, afterMerge);
+      problem = problem ? mergeProblem(problem, later) : later;
+    }
+    if (problem) derived.push(problem);
+  }
+  input.walkthrough.forEach((s, i) => {
+    const p = scenarioProblem(s, i);
+    if (p) derived.push({ ...p, scorecardCell: cellFor(p.group, p.requirements) });
+  });
+  derived.push(...baseProblems(input.baseComparison, testRunLabel));
+  return derived;
+}
+
+/**
  * The page's problems, merged from the review's problems and what the verify results, walkthrough and base
  * comparison show, most serious first. A verify-derived problem folds into the review problem that names
  * the same requirement, so each issue appears once, in its most serious group. Where verify reported a pass
  * and a review problem finds a bug or a gap on the same requirement, the problem's comments say so.
  */
 export function buildProblems(input: PageInput): PageProblem[] {
+  return mergeProblems(input, deriveProblems(input));
+}
+
+/**
+ * The page's problems from the review's problems and a list of problems factory derived, which a page built
+ * from statement rows reads from factory's own rows instead of deriving them again. Otherwise as `buildProblems`.
+ */
+export function mergeProblems(input: PageInput, derived: readonly PageProblem[]): PageProblem[] {
   const review: PageProblem[] = (input.review?.problems ?? []).map((p) => {
     const later = p.checkAfterMerge?.trim() !== undefined && p.checkAfterMerge.trim() !== "";
     return {
@@ -296,46 +410,12 @@ export function buildProblems(input: PageInput): PageProblem[] {
     proposedFix: p.proposedFix.trim(),
     scorecardCell: cellFor(p.group, p.requirements),
     ...(later ? { afterMerge: p.checkAfterMerge!.trim() } : {}),
+    ...(p.id ? { ids: [p.id] } : {}),
+    ...(p.replaces?.length ? { replaces: [...p.replaces] } : {}),
+    ...(p.next !== undefined ? { next: later ? STATEMENT_NEXT.later : p.next === NEXT_NOBODY ? null : p.next } : {}),
     };
   });
-  const derived: PageProblem[] = [];
   const ran = input.verify === VERIFY_STATUS.ran;
-  const testRunCommand = input.report?.testRun?.command;
-  const isTestRunResult = (r: PageResult): boolean => r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
-  const testRunLabel = input.results.find(isTestRunResult)?.name ?? `${TEST_RERUN_LABEL}: ${testRunCommand ?? input.baseComparison?.command ?? ""}`.trim();
-  if (!ran) derived.push(failedPage(input.verify));
-  for (const r of ran ? input.results : []) {
-    const entry = entryFor(input.report, r);
-    const assessment = assess(r, entry, isTestRunResult(r) && input.baseComparison !== undefined);
-    const label = resultLabel(r);
-    const afterMerge = entry?.checkAfterMerge?.trim();
-    let problem: PageProblem | undefined;
-    if (assessment.problem) {
-      const p = assessment.problem;
-      problem = { severity: p.severity, group: p.group, title: p.title, requirements: [label], expected: "", actual: p.actual, comments: [], proposedFix: p.fix, scorecardCell: cellFor(p.group, [label]) };
-    }
-    if (afterMerge) {
-      const later: PageProblem = {
-        severity: "yellow",
-        group: "unobserved or weakly checked",
-        title: `${resultId(r)} can only be checked after merge`,
-        requirements: [label],
-        expected: "",
-        actual: afterMerge,
-        comments: [],
-        proposedFix: "Check it after merge, as the Check after merge list says.",
-        scorecardCell: cellFor("unobserved or weakly checked", [label]),
-        afterMerge,
-      };
-      problem = problem ? mergeProblem(problem, later) : later;
-    }
-    if (problem) derived.push(problem);
-  }
-  input.walkthrough.forEach((s, i) => {
-    const p = scenarioProblem(s, i);
-    if (p) derived.push({ ...p, scorecardCell: cellFor(p.group, p.requirements) });
-  });
-  derived.push(...baseProblems(input.baseComparison, testRunLabel));
 
   const merged = [...review];
   const reviewCount = review.length;
@@ -365,20 +445,40 @@ export function buildProblems(input: PageInput): PageProblem[] {
     .map(({ p }) => p);
 }
 
+/** The problems of the round followed by the open ones carried over from earlier rounds, in the page's group and severity order. */
+export function withCarriedProblems(problems: readonly PageProblem[], carried: readonly PageProblem[]): PageProblem[] {
+  return [...problems, ...carried]
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => PROBLEM_GROUPS.indexOf(a.p.group) - PROBLEM_GROUPS.indexOf(b.p.group) || severityRank(a.p.severity) - severityRank(b.p.severity) || a.i - b.i)
+    .map(({ p }) => p);
+}
+
+/** The decisions of the round followed by the open choices carried over from earlier rounds, most serious first. */
+export function withCarriedDecisions(decisions: readonly PageDecision[], carried: readonly PageDecision[]): PageDecision[] {
+  return [...decisions, ...carried].map((d, i) => ({ d, i })).sort((a, b) => severityRank(a.d.severity) - severityRank(b.d.severity) || a.i - b.i).map(({ d }) => d);
+}
+
 const NOT_ASKED_NORMALIZED = normalize(NOT_ASKED_FOR);
 
 /** The decisions of both reports as one list, most serious first; a decision with the same text in both appears once. */
-export function mergeDecisions(report: VerifyReport | undefined, review: Pick<ReviewReport, "decisions"> | undefined): PageDecision[] {
+export function mergeDecisions(
+  report: { decisions: readonly WithId<VerifyReport["decisions"][number]>[] } | undefined,
+  review: { decisions: readonly WithId<ReviewDecision>[] } | undefined,
+): PageDecision[] {
   const byText = new Map<string, PageDecision>();
   const add = (d: PageDecision): void => {
     const key = normalize(d.text);
     const had = byText.get(key);
-    byText.set(key, had ? { severity: worse(had.severity, d.severity), text: had.text, requirement: had.requirement || d.requirement, context: had.context || d.context } : d);
+    const ids = [...new Set([...(had?.ids ?? []), ...(d.ids ?? [])])];
+    const idsPart = ids.length > 0 ? { ids } : {};
+    const replaces = [...new Set([...(had?.replaces ?? []), ...(d.replaces ?? [])])];
+    const replacesPart = replaces.length > 0 ? { replaces } : {};
+    byText.set(key, had ? { severity: worse(had.severity, d.severity), text: had.text, requirement: had.requirement || d.requirement, context: had.context || d.context, ...idsPart, ...replacesPart } : d);
   };
   for (const d of review?.decisions ?? []) {
-    add({ severity: d.severity, text: d.text.trim(), requirement: normalize(d.requirement) === NOT_ASKED_NORMALIZED ? "" : d.requirement.trim(), context: d.context.trim() });
+    add({ severity: d.severity, text: d.text.trim(), requirement: normalize(d.requirement) === NOT_ASKED_NORMALIZED ? "" : d.requirement.trim(), context: d.context.trim(), ...(d.id ? { ids: [d.id] } : {}), ...(d.replaces?.length ? { replaces: [...d.replaces] } : {}) });
   }
-  for (const d of report?.decisions ?? []) add({ severity: d.severity, text: d.text.trim(), requirement: d.requirement?.trim() ?? "", context: "" });
+  for (const d of report?.decisions ?? []) add({ severity: d.severity, text: d.text.trim(), requirement: d.requirement?.trim() ?? "", context: "", ...(d.id ? { ids: [d.id] } : {}) });
   return [...byText.values()].map((d, i) => ({ d, i })).sort((a, b) => severityRank(a.d.severity) - severityRank(b.d.severity) || a.i - b.i).map(({ d }) => d);
 }
 
@@ -425,6 +525,8 @@ export function checkAfterMergeLines(problems: readonly PageProblem[]): { requir
 
 /** One row of the Coverage table. */
 export interface CoverageRow {
+  /** The statement id of the requirement; empty for a page built from reports. */
+  id: string;
   requirement: string;
   dot: string;
   status: string;
@@ -436,15 +538,27 @@ export interface CoverageRow {
 /** One row per stored result: the status as a dot and words, the method, the quoted proof and what the problems say about it. */
 export function buildCoverage(input: PageInput, problems: readonly PageProblem[]): CoverageRow[] {
   const testRunCommand = input.report?.testRun?.command;
-  return input.results.map((r) => {
+  const changed = (input.shouldChanges ?? []).filter((c) => !input.results.some((r) => r.id === c.id)).map(
+    (c): CoverageRow => ({
+      id: c.id,
+      requirement: c.label,
+      dot: DECISION_DOT.green,
+      status: c.status,
+      method: "none",
+      proof: "-",
+      review: c.replacedBy.length > 0 ? `Replaced by ${c.replacedBy.join(", ")}` : "-",
+    }),
+  );
+  const rows = input.results.map((r) => {
     const entry = entryFor(input.report, r);
     const isTestRun = r.kind === "check" && testRunCommand !== undefined && (r.name ?? "").includes(testRunCommand);
-    const a = input.verify === VERIFY_STATUS.ran ? assess(r, entry, isTestRun && input.baseComparison !== undefined) : ({ word: "not reported", severity: "yellow" } as Assessment);
+    const a = input.verify === VERIFY_STATUS.ran ? assess(r, entry, isTestRun && input.baseComparison !== undefined, plannedFor(input, r)) : ({ word: "not reported", severity: "yellow" } as Assessment);
     const key = resultKey(r);
     const touching = problems.filter((p) => problemKeys(p).includes(key));
     const severity = touching.reduce((acc, p) => worse(acc, p.severity), a.severity);
     const proof = entry?.proof.trim() ? `"${quoteProof(entry.proof)}"` : r.artifacts.join(", ") || "-";
     return {
+      id: r.id ?? "",
       requirement: resultLabel(r),
       dot: DECISION_DOT[severity],
       status: a.word,
@@ -453,6 +567,7 @@ export function buildCoverage(input: PageInput, problems: readonly PageProblem[]
       review: touching.length > 0 ? touching.map((p) => p.title).join("; ") : "-",
     };
   });
+  return [...rows, ...changed];
 }
 
 /** The change's size from `git diff --stat`'s last line, or undefined when it has none. */

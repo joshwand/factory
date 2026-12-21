@@ -7,6 +7,7 @@ import { storedVerifyReportSchema, verifyReportSchema } from "./verify-report.js
 
 const entry = { status: "pass", method: "test", proof: "it('works') expect(x).toBe(1)", artifacts: ["tests/out.log"], note: "ran" };
 const valid = {
+  stepVerdicts: [],
   writeUp: "# Verified",
   driveGuidance: { found: true, source: "CLAUDE.md" },
   criteria: [{ kind: "ac", number: 1, ...entry }],
@@ -21,6 +22,8 @@ const withStep = (step: Record<string, unknown>) => ({ ...valid, walkthrough: [{
 describe("verifyReportSchema", () => {
   it("parses a valid report", () => {
     expect(verifyReportSchema.parse(valid)).toEqual(valid);
+    const { stepVerdicts, ...legacy } = valid;
+    expect(storedVerifyReportSchema.parse(legacy).stepVerdicts).toEqual(stepVerdicts);
   });
 
   it.each(REQUIREMENT_STATUSES)("accepts status %s", (status) => {

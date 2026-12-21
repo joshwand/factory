@@ -117,6 +117,7 @@ function reportSchemaFor<P extends z.ZodType<string>, T extends z.ZodType>(pathS
       .describe("When you did not capture this step, including a step you checked only by reading code or docs: what the frame needed to show"),
     frame: z.never().optional().describe("Leave out when `notObserved` is set"),
   });
+  const should = z.string().min(1).describe("The id of the plan step this answers, as listed in the prompt");
   const step = z.union([observedStep, unobservedStep], {
     error: (issue) => (issue.code === "invalid_union" && onlyStepFieldsFailed(issue.errors) ? STEP_MESSAGE : undefined),
   });
@@ -164,6 +165,13 @@ function reportSchemaFor<P extends z.ZodType<string>, T extends z.ZodType>(pathS
         }),
       )
       .describe("One section per scenario of the approved verification plan, with a frame for each step or Not observed"),
+    stepVerdicts: z
+      .array(z.union([
+        observedStep.omit({ step: true }).extend({ should }),
+        unobservedStep.omit({ step: true }).extend({ should }),
+      ], { error: STEP_MESSAGE }))
+      .default([])
+      .describe("When the prompt lists plan steps with ids: one verdict per id, a frame and caption or `notObserved`. Leave `walkthrough` empty then"),
     decisions: z
       .array(
         z.object({

@@ -19,6 +19,10 @@ nodejs 25.2.1). Upstream: github.com/MrLesk/Backlog.md.
   `--remove-ac <n>` removes by 1-based index (repeatable; several in one call all refer to the numbers before the
   edit), `--acceptance-criteria <text>` (repeatable) replaces the whole list and keeps the check of any item whose trimmed text
   is unchanged, `--clear-ac` removes all. The replace flag cannot be combined with `--ac`, `--remove-ac`, `--check-ac` or `--uncheck-ac`.
+  Definition of Done (probed on 1.57.4): `--dod <text>` adds (repeatable), `--remove-dod <n>` removes by 1-based number (several
+  in one call refer to the numbers before the edit; combinable with `--dod` in one call; other items keep their checks). There is
+  no replace-all flag and no `--clear-dod`, so an item cannot be reworded in place. `task create` copies the config's
+  `definition_of_done` list into the new task's own file.
 - `BACKLOG_CWD` (or `--cwd` for mcp) selects the project directory.
 - No hook, event or webhook system exists; change detection means diffing
   snapshots.

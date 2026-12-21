@@ -64,6 +64,7 @@ export const run37Report: VerifyReport = {
     { name: "Typecheck", ...entry("pass", "test", "`typecheck.log` empty") },
   ],
   walkthrough: [],
+  stepVerdicts: [],
   decisions: [
     { severity: "yellow", text: "Only the supervisors get the setting, not the jobs they run", requirement: "AC 3: supervisors inherit the setting" },
     { severity: "green", text: "An empty-string `NODE_USE_SYSTEM_CA` is kept as-is", requirement: "AC 2: host value passes through unchanged" },
@@ -80,10 +81,10 @@ const reviewProblem = (
   actual: string,
   comments: string,
   proposedFix: string,
-): ReviewReport["problems"][number] => ({ severity, group, title, requirements, expected, actual, comments, proposedFix });
+): ReviewReport["problems"][number] => ({ severity, group, next: group === "unobserved or weakly checked" ? "verify" : "fix", title, requirements, expected, actual, comments, proposedFix });
 
 export const run37Review: ReviewReport = {
-  blocking: true,
+  threadVerdicts: [],
   summary: "Memory was not updated and one log case is missed.",
   review: "Run 37 review (hand-built from the mockup).",
   problems: [

@@ -287,6 +287,10 @@ export interface PlanDetail {
   planAnswers?: { question: string; reply: string }[];
   implementationPlan: string;
   verificationPlan: string;
+  /** The scenarios of the verification plan. Absent or empty for a plan made before they were returned as a list, whose markdown holds them. */
+  scenarios?: PlanScenario[];
+  /** The method the plan expects for each acceptance criterion and definition of done item; absent or empty for an older plan. */
+  expectedMethods?: PlanExpectedMethod[];
   context: { path: string; why: string }[];
   contextEmptyReason?: string;
   /** The agent's verdict on the task's existing implementation plan. */
@@ -323,6 +327,20 @@ export interface RejectedCriterion {
   reason: string;
 }
 
+/** One user scenario of a verification plan. */
+export interface PlanScenario {
+  name: string;
+  spec: string;
+  steps: string[];
+}
+
+/** The method a plan expects to check one acceptance criterion or definition of done item. */
+export interface PlanExpectedMethod {
+  kind: "ac" | "dod";
+  number: number;
+  method: "observed" | "test" | "read";
+}
+
 /** One version of a run's plan. */
 export interface PlanVersion {
   specSummary?: string;
@@ -333,6 +351,8 @@ export interface PlanVersion {
   comment: string | null;
   implementationPlan: string;
   verificationPlan: string;
+  scenarios?: PlanScenario[];
+  expectedMethods?: PlanExpectedMethod[];
   criteriaChanges?: CriteriaChanges;
   criteriaRejected?: RejectedCriterion[];
 }

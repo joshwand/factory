@@ -13,6 +13,7 @@ import {
   devServerRestartedNote,
   type VerifyPromptInput,
 } from "./prompt.js";
+import type { ThreadsContext } from "./threads.js";
 import { storedVerifyReportSchema, verifyReportSchema } from "./verify-report.js";
 
 const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -217,5 +218,23 @@ describe("implement turn-saving instructions", () => {
     expect(buildVerifyPrompt(input())).not.toContain(USE_SUBAGENTS_INSTRUCTION);
     expect(USE_SUBAGENTS_INSTRUCTION).toContain("subagents");
     expect(USE_SUBAGENTS_INSTRUCTION).toContain("planning, editing and committing");
+  });
+});
+
+describe("buildVerifyPrompt with open threads", () => {
+  const threads = {
+    threads: [{ ref: "s7", kind: "problem", title: "AC 3 is not met", body: "Expected: x", round: 1, severity: "red", next: "fix" }],
+    operator: [{ ref: "s9", kind: "note", title: "", body: "Rename the helper.", round: 2, severity: null, next: null }],
+  } as unknown as ThreadsContext;
+
+  it("lists them by id and tells verify not to restate them", () => {
+    const prompt = buildVerifyPrompt(input({ threads }));
+    expect(prompt).toContain("`s7` (problem, round 1, red, next: fix) AC 3 is not met");
+    expect(prompt).toContain("Rename the helper.");
+    expect(prompt).toContain("do not restate any of them");
+  });
+
+  it("is unchanged when nothing is open", () => {
+    expect(buildVerifyPrompt(input({ threads: { threads: [], operator: [] } }))).toBe(buildVerifyPrompt(input()));
   });
 });

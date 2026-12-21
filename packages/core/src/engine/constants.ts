@@ -159,6 +159,14 @@ export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.fix, STEP_ROLE.ve
 export const FIX_SOURCE = { review: "review", verify: "verify", human: "human", conflict: "conflict" } as const;
 export type FixSource = (typeof FIX_SOURCE)[keyof typeof FIX_SOURCE];
 
+/** The title of the statement factory writes when it starts a fix round from a failing test rerun or a merge conflict. */
+export const FIX_NOTE_TITLE: Readonly<Record<FixSource, string>> = {
+  review: "Open problems from the review",
+  verify: "The test command fails on this change",
+  human: "Operator send-back",
+  conflict: "The merge with the base branch has conflicts",
+};
+
 /** Error codes of RunEngine.startRound. */
 export const ROUND_ERROR_CODE = {
   notFound: "not-found",
@@ -597,6 +605,10 @@ export const STORED_AS_PASS: readonly RequirementStatus[] = ["pass", "qualified 
 /** How a result was shown (evidence-presentation.md, Coverage). */
 export const PROOF_METHODS = ["observed", "test", "read", "none"] as const;
 export type ProofMethod = (typeof PROOF_METHODS)[number];
+/** How strongly each method shows user-visible behavior; a pass by a method weaker than the plan's is weak. */
+export const METHOD_STRENGTH: Readonly<Record<ProofMethod, number>> = { observed: 3, test: 2, read: 1, none: 0 };
+/** What the walkthrough says for a plan step that verify gave no verdict for. */
+export const NOT_REPORTED_STEP_TEXT = "verify gave no verdict for this step";
 /** Severity of an agent decision, on the design's three-level scale. */
 export const DECISION_SEVERITIES = ["red", "yellow", "green"] as const;
 export type DecisionSeverity = (typeof DECISION_SEVERITIES)[number];
@@ -625,6 +637,8 @@ export const PROBLEM_GROUP_HEADINGS = {
   incomplete: "Incomplete",
   "unobserved or weakly checked": "Unobserved or weakly checked",
 } as const;
+/** The heading of the Problems group for open problems addressed to the operator, listed before the others. */
+export const OPERATOR_PROBLEMS_HEADING = "Waiting for the operator";
 export const PROBLEMS_INTRO = "Proposed fixes have not been made. Adopt them in a send-back, or leave them.";
 export const NO_REQUIREMENT_TEXT = "no requirement";
 export const DECISIONS_INTRO = "These are in the change as built. Overrule any you disagree with.";
@@ -667,7 +681,7 @@ export const ROUND_ONE_EVIDENCE_FILE = "round-1-evidence.md";
 export const REVIEW_STANDING = {
   blocksAfterRounds: (rounds: number): string =>
     `The review still blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
-  blocksNoRounds: "The review blocks merging; automatic fix rounds are turned off (review.maxFixRounds is 0).",
+  blocksNoRounds: "The review blocks merging and no automatic fix round was started: automatic fix rounds are turned off (review.maxFixRounds is 0), or no open red problem is addressed to fix.",
   clean: (rounds: number): string =>
     rounds === 0 ? "The review found nothing that blocks merging." : `The review found nothing that blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
 } as const;
@@ -905,3 +919,81 @@ export const LIVE_ABORT_RUN_STATES: readonly string[] = [
 /** Prompt text of a plan revision: the human's comment on the plan's latest version. */
 export const planRevisionNote = (version: number, comment: string): string =>
   `The operator read version ${version} of your plan and sent it back with this comment:\n\n${comment}\n\nMake a new version of the plan that answers the comment, and return the full plan again, not only the changes.`;
+
+/** Statement rows (run-statements.md): the author names, the statuses factory writes itself and the factory shoulds. */
+export const STATEMENT_AUTHOR = { factory: "factory", verify: "verify", review: "review", fix: "fix", operator: "operator" } as const;
+/** An author name for a step's model, such as `verify:claude-opus`. */
+export const statementAuthor = (role: string, model: string | null): string => (model ? `${role}${STATEMENT_AUTHOR_SEPARATOR}${model}` : role);
+
+export const STATEMENT_NEXT = { fix: "fix", verify: "verify", operator: "operator", later: "later" } as const;
+/** Who a review says acts next on a problem: a statement `next` value, or `nobody` (stored as no `next`). */
+export const NEXT_NOBODY = "nobody";
+export const REVIEW_NEXT_VALUES = [STATEMENT_NEXT.fix, STATEMENT_NEXT.verify, STATEMENT_NEXT.operator, STATEMENT_NEXT.later, NEXT_NOBODY] as const;
+export type ReviewNext = (typeof REVIEW_NEXT_VALUES)[number];
+export const STATEMENT_KIND = { should: "should", verdict: "verdict", problem: "problem", choice: "choice", note: "note" } as const;
+/** The status a verdict on a test rerun or the drive-guidance check carries. */
+export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported", qualifiedPass: "qualified pass", replaced: "replaced", withdrawn: "withdrawn", notYetJudged: "not yet judged" } as const;
+/** What a verdict on a problem or choice says (run-statements.md, Threads). */
+export const THREAD_STATUS = {
+  confirmed: "confirmed",
+  partlyAddressed: "partly addressed",
+  notAddressed: "not addressed",
+  approvedWhileOpen: "approved while open",
+  /** The fix agent's claim that it dealt with a statement; it does not close the thread. */
+  addressed: "addressed",
+  /** The fix agent's refusal to act on a statement, with a reason. */
+  declined: "declined",
+  /** The author, or the operator, takes the statement back; final, unlike `confirmed`. */
+  withdrawn: "withdrawn",
+} as const;
+export type ThreadStatus = (typeof THREAD_STATUS)[keyof typeof THREAD_STATUS];
+/** The statuses a reviewer may give a listed problem or choice. */
+export const REVIEW_THREAD_STATUSES = [THREAD_STATUS.confirmed, THREAD_STATUS.partlyAddressed, THREAD_STATUS.notAddressed, THREAD_STATUS.withdrawn] as const;
+/** The statuses the fix agent may give a statement its round listed. */
+export const FIX_THREAD_STATUSES = [THREAD_STATUS.addressed, THREAD_STATUS.declined] as const;
+/** The statuses that close a thread; the latest verdict on it decides. */
+export const CLOSING_THREAD_STATUSES: readonly string[] = [THREAD_STATUS.confirmed, THREAD_STATUS.approvedWhileOpen, THREAD_STATUS.withdrawn];
+/** The most characters of one statement's body a prompt shows. */
+export const THREAD_BODY_MAX_CHARS = 1500;
+/** The title of the note that stores an operator's send-back comment, and the source it names in `data`. */
+export const OPERATOR_SEND_BACK_TITLE = (round: number): string => `Operator send-back, round ${round}`;
+export const OPERATOR_SEND_BACK_SOURCE = "send-back";
+/** The title of the verdict Approve writes on a thread still open. */
+export const APPROVED_OPEN_TITLE = "Approved with this still open";
+/** The body of factory's confirmed verdict on a problem its checks no longer produce. */
+export const NO_LONGER_PRODUCED_NOTE = "This round's checks no longer produce this problem.";
+/** Why factory refuses a statement that names `replaces` or a withdrawal (run-statements.md, Changing a statement). */
+export const REPLACE_REFUSED = {
+  wrongKind: "only a should, problem or choice can replace statements, and only of its own kind",
+  unknownRef: (ref: string): string => `${ref} is not a statement of this run`,
+  unlistedRef: (ref: string): string => `${ref} was not listed for this step`,
+  mixedKind: (ref: string): string => `${ref} is not of the same kind`,
+  replyTarget: (ref: string): string => `${ref} is the statement this one answers, and a reply never replaces what it answers`,
+  itself: "a statement cannot replace itself",
+  shouldNotOperator: (ref: string): string => `${ref} is a should, which only the operator can replace`,
+  otherRole: (ref: string): string => `${ref} was written by another role, so only its author or the operator can replace it`,
+  withdrawNotAuthor: (ref: string): string => `${ref} was written by another role, so only its author or the operator can withdraw it`,
+  withdrawShould: (ref: string): string => `${ref} is a should, which only the operator can withdraw`,
+  withdrawNoTarget: "a withdrawal must reply to the statement it withdraws",
+  withdrawKind: (ref: string): string => `${ref} is not a should, problem or choice, so it cannot be withdrawn`,
+} as const;
+/** The title of a verdict on a thread. */
+export const replyTitle = (ref: string, status: string): string => `Reply to ${ref}: ${status}`;
+
+/** Why factory's judge did not accept a claimed pass (stored on its verdict's `data`). */
+export const PROOF_REJECTED = { noProof: "no proof", emptyLog: "empty log" } as const;
+export type ProofRejected = (typeof PROOF_REJECTED)[keyof typeof PROOF_REJECTED];
+/** The separator between a statement author's role and its model, as in `verify:claude-opus`. */
+export const STATEMENT_AUTHOR_SEPARATOR = ":";
+/** The role part of a statement author such as `verify:claude-opus`. */
+export const statementRole = (author: string): string => author.split(STATEMENT_AUTHOR_SEPARATOR)[0]!;
+/** The proof method written for a walkthrough frame, a test transcript and a rejected proof. */
+export const PROOF_METHOD = { observed: "observed", test: "test", read: "read" } as const;
+
+/** Keys of the shoulds factory writes for its own checks, with the sentence each states. */
+export const FACTORY_SHOULD = {
+  mergesCleanly: { key: "merges-cleanly", text: "The change merges cleanly with the target branch" },
+  testsPass: { key: "tests-pass", text: "The test command passes" },
+  driveGuidance: { key: "drive-guidance", text: "The repo documents how to drive the app" },
+  standingRules: { key: "standing-rules", text: "The change follows the repo's standing rules (CLAUDE.md, AGENTS.md)" },
+} as const;

@@ -326,7 +326,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   changes nothing that changed meanwhile and finishes the commit. A failed write of the criteria or of the plan text, and a criteria write held because the main checkout is off its base
   branch, blocks the run at claim (the operator asked for this in review), since implement, verify and review need both; resuming the run writes them again. A held edit whose
   task cannot be read is dropped on replay, as for the plan text. A criterion is matched by number and text, so with two
-  criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step.
+  criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step; the adapter can edit them since TASK-122.8 (`editDefinitionOfDone`, remove and add only, see run-statements.md).
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
@@ -339,7 +339,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   (`from`). A restart makes no second merge commit (the branch already has the tip) and does not
   repeat a finished sync; an attempt that died after the merge repairs `baseSha` and reruns setup.
   A conflict leaves the markers in the worktree and starts a fix round with the fix source `conflict`
-  (`startRound(runId, "fix", {text, source: "conflict"})`); the text lists the conflicted files and
+  (`startRound(runId, "fix", {source: "conflict", own: [<factory note>]})`, TASK-122.4); the note's text lists the conflicted files and
   tells the agent to resolve them and commit the merge. The round then runs fix, sync, verify, review
   and evidence. Conflict rounds do not count against `review.maxFixRounds` (only sources `review`
   and `verify` count) and run even when it is 0. The sync after such a fix blocks the run, with the files in the
@@ -382,29 +382,31 @@ implements. Runs claimed before the plan step existed continue without a plan or
   the task, the verification plan, the verify output and the project's
   CLAUDE.md/AGENTS.md. It returns a markdown review, calling out changes the
   task did not ask for (section 8.2), and one flag saying whether anything in it
-  blocks merging; the flag is all the fix loop needs (decision 2026-11-28). The
+  blocks merging; the flag was all the fix loop needed (decision 2026-11-28), until TASK-122.4 replaced it with `next` on each problem and an open-red-problem rule (`run-statements.md`, build step 3). The
   reviewer
   cannot edit files: its session is restricted with the SDK `tools` option to
   read-only tools and the diff is passed in the prompt.
   Implemented in TASK-12 (2026-12-02): the tools are Read, Grep and Glob, the session has no
   MCP servers (so no `ask_operator`; the review cannot stop to ask), and factory compares the
   worktree before and after like verify and blocks the run on a change. The result is
-  `{review, blocking, summary}`: the extra short `summary` goes to the task notes with the flag
+  `{review, blocking, summary}` (now `{problems, decisions, threadVerdicts, review, summary}`, with `blocking` computed): the extra short `summary` goes to the task notes with the flag
   and the full markdown stays on the step row for the run page. Config that sets
   `models.review` equal to `models.implement` (trimmed, case-insensitive; aliases such as
   `opus` against a full model id are not resolved) is rejected at load, and the engine checks
-  again before the session. The fix step (TASK-13) acts on `blocking`; a reviewer in a later round also
-  gets the previous round's review and says whether each earlier blocking finding was addressed.
+  again before the session. The fix step (TASK-13) acts on the open problems addressed to fix; a reviewer in a later round gets the run's open
+  problems and choices by id and answers each with a verdict by id (build step 2 of `run-statements.md`);
+  the previous round's review markdown is no longer passed on.
 - **fix**: resumes the implement session (`resume: <session-id>`; the latest fix session in
-  later rounds) with the full review markdown, or the human's send-back comment. Implemented
+  later rounds) with a list of statements (the open problems addressed to fix, each in full) and the sender's comment, plus the rest of the run's open problems
+  and choices by id and the operator's statements (build steps 2 and 3 of `run-statements.md`). Implemented
   in TASK-13 (2026-12-03). It runs on the implement model (`models.fix` was removed; an old
   config that still has it loads and the key is ignored), has the `fix` run state and step role,
   can ask the operator like implement does (the reply resumes the fix session), is interrupted and
   resumed within `MAX_STEP_ATTEMPTS`, and counts against `perRunUsd` and the per-step limits; a
   spent budget blocks the run before the fix with the usual reason. The step takes the text it
-  acts on and its source (`review`, `verify`, `human` or `conflict`) as inputs, stored in the round-start event
-  (`RunEngine.startRound(runId, "fix", {text, source})`), so the human send-back (`RunEngine.sendBack`, TASK-31, source `human`) feeds
-  it a comment without changing the step. After a blocking review the engine starts a fix round
+  acts on and its source (`review`, `verify`, `human` or `conflict`) as inputs: statement refs and a comment, stored in the round-start event
+  (`RunEngine.startRound(runId, "fix", {source, statementIds?, own?, comment?})`; events stored earlier keep `{text, source}` and still read), so the human send-back (`RunEngine.sendBack`, TASK-31, source `human`) feeds
+  it a comment without changing the step. After a review with an open red problem addressed to fix (`next: fix`) the engine starts a fix round
   while the run's automatic rounds (round starts with source `review` or `verify`, counted from the stored
   events so a restart does not reset the count) are fewer than `review.maxFixRounds`; `0` means no
   fix step. Human send-backs are not capped and do not use up automatic rounds. A failing verify test rerun
@@ -415,7 +417,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   starts no round. The task notes head the round "Fix round N (failed verify)" and the
   run page shows the fix step as "fix (failed verify)". A round that
   starts from fix runs fix, sync, verify, review and evidence; the fix agent is told to address each
-  blocking finding, commit, and give a summary that factory appends to the task notes as "Fix
+  listed statement, commit, give one verdict per statement (addressed, or declined with a reason) and a summary that factory appends to the task notes as "Fix
   round N". When rounds run out the run still goes to evidence: evidence.md and the task notes say
   the review still blocks after N automatic fix rounds and carry the final review (a "turned off"
   line when `maxFixRounds` is 0). A fix round can also start from a sync conflict (source `conflict`, TASK-30; see sync).
@@ -761,16 +763,21 @@ plan to hold a `### Scenarios` list (user flows including error and empty cases,
 its steps) and a `### Expected methods` list naming observed, test or read for every
 acceptance criterion and DoD item. The plan stays one markdown field, so the operator
 sees and approves it as before and verify and the evidence step read it from the stored
-plan output. Factory does not parse the sections yet: the verify step capturing one frame
-per scenario step and the coverage colors reading the methods
-(`evidence-presentation.md`) are later tasks.
+plan output. Built (TASK-122.6): the plan step also returns the scenarios and the expected
+methods as lists (`scenarios`: name, one-line spec and steps; `expectedMethods`: kind, number
+and method), and the `verificationPlan` markdown no longer repeats them. Factory renders them
+back under `### Scenarios` and `### Expected methods` (`verificationPlanMarkdown` in
+`engine/plan.ts`) wherever it hands the plan text on, and the plan page shows them. A plan
+stored before this change has no lists and keeps its markdown. Plan approval writes one should
+per scenario step, verify answers each by id and the evidence page reads the methods; see
+`run-statements.md`, build step 5.
 
 Built (TASK-82.4): the review step's output schema (`reviewReportSchema` in `engine/review.ts`)
 adds `problems` (title, severity, group, requirements, expected, actual, comments, proposed
 fix) and `decisions` (sentence, severity, requirement or "not asked for", context). The review
 prompt no longer asks for a verdict per criterion and asks the reviewer to state any
 disagreement with the verify report in that problem's comments. `review` (markdown),
-`blocking` and `summary` stay, since the fix loop and notes read them; both new arrays
+`blocking` and `summary` stayed then, since the fix loop and notes read them (TASK-122.4 removed `blocking`: it is computed from open red problems, and each problem has `next`); both new arrays
 default to empty so reports stored earlier still parse. Merging verify and review output
 into the page is TASK-82.5, below.
 
@@ -786,9 +793,10 @@ on the same requirement, the problem's Comments say so without naming an agent. 
 requirement that can only be checked after merge is flagged by the optional
 `checkAfterMerge` field (verify entry or review problem) and becomes a 🟡 problem under
 Unobserved or weakly checked (also when review gave it another severity) and one Check
-after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Not yet built: comparing the method with the one the approved
-plan names (factory does not parse the plan's `### Expected methods`; Coverage marks only
-a pass by method none or a qualified pass as weak), and one Coverage row for the plan's
+after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Built (TASK-122.6): comparing the method with the one the approved
+plan names (`expectedMethods`; Coverage marks a pass by a weaker method, by `METHOD_STRENGTH`
+observed over test over read, as weak, in addition to a pass by method none or a qualified
+pass). Not yet built: one Coverage row for the plan's
 edge cases (each reported check has its own row). The web app's view of the page is
 TASK-82.6.
 
