@@ -208,6 +208,7 @@ Later changes add pages under `docs/` and list each one here.
 
 <!-- docs-index:start -->
 - [How a task moves through factory](docs/workflow.md): one run from trigger to merge, operator questions, subtask feature branches, limits, and what factory will not do.
+- [The factory command line](docs/cli.md): every `factory` command and option with its usage, what it does, exit codes, which commands need a running factoryd, and examples.
 <!-- docs-index:end -->
 
 ## Development
