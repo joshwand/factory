@@ -1,0 +1,2 @@
+# Recorded evidence logs are fixture data, not build output.
+!*.log
