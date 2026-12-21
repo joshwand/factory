@@ -973,3 +973,9 @@ output of a `base-tests` step row and a "Test failures compared with base" secti
 evidence.md. The run continues when every failure already fails on base; otherwise
 `startVerifyFixRound` (TASK-85) starts a fix round with the new failures, or blocks naming them when no automatic round remains. Check results whose only cited logs are empty fail with
 "not reported" (`judge` in `evidence.ts`).
+
+## Spec Review preview and cost accounting
+
+Plan traces entry points before proposing scope. A planning question parks the run until replied to. Each new plan stores an operator summary and the answered planning questions as of that version. Send-back carries those answers forward. Implement receives the approved summary and planning history. Saved plans without summaries still open with their technical contents expanded. Review receives the current round's evidence directory.
+
+Step cost on disk is the SDK snapshot. Store reads attribute only increases over previous snapshots in the same run and session. Budget checks and displayed step costs use those increases. Unidentified steps count independently.

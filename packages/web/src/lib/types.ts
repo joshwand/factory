@@ -283,6 +283,8 @@ export type MergeOutput =
 
 /** The plan the plan step made, as GET /api/runs/:id returns it. */
 export interface PlanDetail {
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   implementationPlan: string;
   verificationPlan: string;
   context: { path: string; why: string }[];
@@ -323,6 +325,8 @@ export interface RejectedCriterion {
 
 /** One version of a run's plan. */
 export interface PlanVersion {
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   version: number;
   stepId: number;
   madeAt: number | null;

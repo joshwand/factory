@@ -1118,7 +1118,11 @@ export class RunEngine {
             this.options.log?.(`plan of run ${runId} proposed a change to criterion ${r.number} that was left out: ${r.reason}`);
           }
           const { criteriaChanges: _proposed, ...rest } = output.value;
+          const planSteps = new Set(store.listSteps(runId).filter(s => s.role === STEP_ROLE.plan).map(s => s.id));
+          const planAnswers = store.listQuestions(runId).flatMap(q =>
+            planSteps.has(q.stepId) && q.reply !== null ? [{ question: q.question, reply: q.reply }] : []);
           const stored: PlanStepOutput = {
+            ...(planAnswers.length ? { planAnswers } : {}),
             ...rest,
             context: valid,
             rejectedContext: rejected,
@@ -1811,6 +1815,7 @@ export class RunEngine {
         title: task.title,
         prompt: buildReviewPrompt({
           task,
+          evidenceDir: evidenceOutputDir(this.options.factoryHome, runId, run.round),
           baseSha: run.baseSha!,
           diff,
           verificationPlan: this.approvedPlan(runId)?.verificationPlan,
@@ -2547,6 +2552,8 @@ export class RunEngine {
     return {
       version: event.version - 1,
       comment: event.comment,
+      specSummary: plan.data.specSummary,
+      planAnswers: plan.data.planAnswers,
       implementationPlan: plan.data.implementationPlan,
       verificationPlan: plan.data.verificationPlan,
       criteriaChanges: plan.data.criteriaChanges,

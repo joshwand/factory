@@ -665,6 +665,11 @@ implements. Runs claimed before the plan step existed continue without a plan or
   `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
   (the top-level `usage` can be all zeros, as on a budget stop). With CLI
   authentication the cost is an API-equivalent estimate (`costBasis: "list"`).
+- Store the raw SDK cost on each step. For display and run budgets count only
+  increases over earlier snapshots of the same session in this run. A lower
+  result cannot refund spend. Missing session IDs count separately. A genuine
+  reset within a session can understate spend until it passes the previous peak.
+  SDK maxBudgetUsd applies to the current call, so pass remaining dollars unchanged.
 - The SDK spawns its bundled native `claude` binary as a direct child; it exits about
   a second after the result message, and its `~/.claude/sessions/<pid>.json` entry
   is removed with it. The pid in that file is the child pid factory records.
@@ -1080,3 +1085,9 @@ pnpm workspace, TypeScript, vitest.
    user's approval per project.
 8. Runner protocol for a provider-agnostic runner: ACP, AHP or vsagent's daemon
    JSON-RPC (section 7).
+
+### Spec Review preview (TASK-131)
+
+Keep the existing manual approval gate and the blocking planning question. Investigate all user-facing paths before proposing behavior. A shared code path alone does not grant permission to change a second workflow. New plans require a concise specSummary. Factory snapshots actual answered planning questions at each version and supplies them to revisions and implementation. The implementation and verification text remains the technical handoff. Old plans open expanded. TASK-128 owns authoritative decision links and supersession in Statements. Avoid a temporary second decision store.
+
+Review receives the path of the current evidence directory alongside Verify results so it can check cited artifacts outside the worktree.
