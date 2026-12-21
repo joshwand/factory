@@ -212,6 +212,7 @@ Pages under `docs/`:
 - [Configuration reference](docs/configuration.md): every field of the global `config.yml` and each project's `factory.yml`, `FACTORY_HOME`, the Backlog.md status mapping and a complete example of each file.
 - [How a task moves through factory](docs/workflow.md): one run from trigger to merge, operator questions, subtask feature branches, limits, and what factory will not do.
 - [The factory command line](docs/cli.md): every `factory` command and option with its usage, what it does, exit codes, which commands need a running factoryd, and examples.
+- [Refreshing the docs screenshots](docs/screenshots.md): one command regenerates `docs/images/` from recorded runs (contributors).
 - [Troubleshooting](docs/troubleshooting.md): where logs, `factoryd.json`, the database and evidence live; stopping, starting and restarting factoryd; a stale factoryd, an unwatched project, a main checkout off base, a blocked run and a Claude Code login failure.
 <!-- docs-index:end -->
 

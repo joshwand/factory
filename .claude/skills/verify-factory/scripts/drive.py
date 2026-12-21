@@ -4,6 +4,8 @@
 usage:
   drive.py journeys                          list the built-in journeys
   drive.py journey NAME                      run one: board, task-page, runs, signin-persistence, agent-question, agent-question-cli, blocked-run, plan-to-review
+  drive.py journey docs-screenshots --out DIR --fixture DIR
+                                             after screenshots.sh loaded the fixture: writes the named docs PNGs into DIR (see screenshots.sh)
   drive.py snap PATH NAME [--focus SEL ...]  sign in, open PATH (for example /p/vf-demo/t/TASK-5), save NAME.png, NAME.aria.txt, NAME.html;
                                              each --focus (a Playwright selector, repeatable) crops the PNG to the union of those
                                              elements plus padding and also saves NAME-full.png; without --focus the PNG is the full page
@@ -56,6 +58,7 @@ AGENT_TIMEOUT_S = 240                       # how long an agent journey waits fo
 SHOT_PAD_PX = 16                            # margin around the focused area in a cropped screenshot
 FULL_SUFFIX = "-full"                       # the whole-page companion saved next to a cropped screenshot
 ERROR_BANNER = ".error-banner"              # packages/web error banner (role alert)
+DOCS_CONTEXT_OPTIONS = {"device_scale_factor": 1, "reduced_motion": "reduce"}   # the same pixels on every run
 STATE_KEYS = ("RUN_ID", "ROOT", "FACTORY_HOME", "PROJECT", "PORT", "PID", "EVIDENCE_DIR")
 
 
@@ -235,6 +238,29 @@ class Page:
         if not allow_error_banner:
             self.run.check(f"no error banner on {stem}", banners == 0,
                            self.page.locator(ERROR_BANNER).first.inner_text() if banners else "")
+
+    def docs_shot(self, name, focus=None, pad=SHOT_PAD_PX):
+        """Saves <run.docs_dir>/<name>.png: the full page, or the union of the focus locators plus pad. No evidence files,
+        so the docs image set holds nothing but the named PNGs. Fails on an error banner or a console or page error."""
+        self.settle()
+        png = os.path.join(self.run.docs_dir, name + ".png")
+        if focus is None:
+            self.page.screenshot(path=png, full_page=True)
+        else:
+            self.page.screenshot(path=png, full_page=True, clip=self.crop_box(focus, pad))
+        banners = self.page.locator(ERROR_BANNER).count()
+        # A request aborted by navigation (the open event stream) is not a problem; an HTTP error status is.
+        http_errors = [r for r in self.bad_requests if r.rsplit(" ", 1)[-1].isdigit()]
+        problems = self.console_errors + self.page_errors + http_errors
+        self.console_errors, self.page_errors, self.bad_requests = [], [], []
+        self.run.say(f"docs image {png}: error banners {banners}, problems {problems}")
+        self.run.check(f"no error banner or page error on {name}", banners == 0 and not problems, "; ".join(problems))
+
+    def settle(self):
+        """Waits until the page has finished loading data and fonts, without a fixed sleep."""
+        self.page.wait_for_load_state("load")
+        self.page.wait_for_function("() => !/Loading/.test(document.querySelector('main').innerText)")   # "Loading steps...", "Loading decisions..."
+        self.page.evaluate("() => document.fonts.ready")
 
     def texts(self, selector):
         return [t.strip() for t in self.page.locator(selector).all_inner_texts()]
@@ -540,6 +566,74 @@ def journey_plan_to_review(run, page):
     json_dump(run, "plan-to-review-run.json", body)
 
 
+DOCS_CLOCK_LEAD_MS = 60_000               # the browser clock reads this long after the recording's last timestamp
+DOCS_IMAGES = ("board", "plan-review", "operator-question", "evidence-page", "runs", "blocked-run")
+
+
+def docs_runs(run):
+    """The fixture's runs by role, found from their state and data: awaiting-plan, blocked, the open question, the evidence run."""
+    _, body = run.api("/api/runs")
+    runs = body["runs"] if isinstance(body, dict) else body
+    found = {}
+    for r in runs:
+        if r["state"] == "awaiting-plan":
+            found["plan"] = r
+        elif r["state"] == "blocked":
+            found["blocked"] = r
+        elif r["state"] == "awaiting-human" and r.get("openQuestion"):
+            found["question"] = r
+        elif r["state"] == "awaiting-human":
+            found["evidence"] = r
+    missing = [k for k in ("plan", "question", "evidence", "blocked") if k not in found]
+    run.check("the loaded fixture has a run for each docs page", not missing, f"missing {missing}; runs: {[(r['id'], r['state']) for r in runs]}")
+    return found
+
+
+def journey_docs_screenshots(run, page):
+    """Photographs the six pages of the web app guide from the loaded fixture. Run it through screenshots.sh, which loads the
+    fixture first. Spends nothing: it opens pages and never presses an action button."""
+    from datetime import datetime, timezone
+    rows = json.load(open(os.path.join(run.fixture_dir, "rows.json")))
+    clock = datetime.fromtimestamp((rows["referenceTime"] + DOCS_CLOCK_LEAD_MS) / 1000, tz=timezone.utc)
+    page.page.context.clock.set_fixed_time(clock)
+    # The daemon must not have started any run of its own: the runs it reports are exactly the recorded ones, at the recorded cost.
+    recorded = {r["id"]: r for r in rows["tables"]["runs"]}
+    recorded_cost = round(sum(s["cost_usd"] or 0 for s in rows["tables"]["steps"]), 4)
+    _, body = run.api("/api/runs")
+    live = body["runs"] if isinstance(body, dict) else body
+    run.check("the daemon holds exactly the recorded runs, in their recorded states",
+              {r["id"]: r["state"] for r in live} == {i: r["state"] for i, r in recorded.items()}, str([(r["id"], r["state"]) for r in live]))
+    run.check("no agent ran during the replay: cost equals the recording", round(sum(r["costUsd"] for r in live), 4) == recorded_cost,
+              f"{sum(r['costUsd'] for r in live)} vs {recorded_cost}")
+    runs = docs_runs(run)
+    page.sign_in()
+    task = lambda key: f"{run.base}/p/{run.slug}/t/{runs[key]['taskId']}"
+    page.page.goto(f"{run.base}/")
+    page.page.locator("section.column").first.wait_for()
+    page.page.get_by_label("Needs you").wait_for()
+    page.docs_shot("board")
+    page.page.goto(task("plan"))
+    actions = page.page.get_by_role("group", name="Plan actions")
+    actions.wait_for()
+    page.docs_shot("plan-review")
+    page.page.goto(task("question"))
+    page.page.get_by_label("Your reply").wait_for()
+    page.docs_shot("operator-question")
+    page.page.goto(task("evidence"))
+    evidence = page.page.get_by_role("region", name="Evidence")
+    evidence.wait_for()
+    page.docs_shot("evidence-page", focus=evidence)
+    page.page.goto(f"{run.base}/runs")
+    page.page.locator("table.runs tbody tr").first.wait_for()
+    page.docs_shot("runs")
+    page.page.goto(task("blocked"))
+    group = page.page.get_by_role("group", name="Blocked run actions")
+    group.wait_for()
+    run.check("the blocked run offers Abort and Retry",
+              group.get_by_role("button", name="Abort").count() == 1 and group.get_by_role("button", name="Retry").count() == 1)
+    page.docs_shot("blocked-run")
+
+
 JOURNEYS = {
     "board": journey_board,
     "task-page": journey_task_page,
@@ -550,16 +644,17 @@ JOURNEYS = {
     "agent-question-cli": journey_agent_question_cli,
     "blocked-run": journey_blocked_run,
     "plan-to-review": journey_plan_to_review,
+    "docs-screenshots": journey_docs_screenshots,
 }
 
 
-def with_browser(run, name, fn):
+def with_browser(run, name, fn, context_options=None):
     from playwright.sync_api import sync_playwright  # imported late so --help works without it
     run.log_path = run.path(f"{name}.log")
     open(run.log_path, "w").close()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)   # its own browser process
-        context = browser.new_context(viewport=VIEWPORT)
+        context = browser.new_context(viewport=VIEWPORT, **(context_options or {}))
         try:
             fn(Page(run, name, context))
         finally:
@@ -573,6 +668,8 @@ def main():
     sub.add_parser("journeys")
     j = sub.add_parser("journey")
     j.add_argument("name", choices=sorted(JOURNEYS))
+    j.add_argument("--out", metavar="DIR", help="docs-screenshots: folder the named PNGs are written to")
+    j.add_argument("--fixture", metavar="DIR", help="docs-screenshots: the fixture folder that was loaded (for its reference time)")
     sn = sub.add_parser("snap")
     sn.add_argument("path")
     sn.add_argument("name")
@@ -616,8 +713,15 @@ def main():
             run.say(f"SNAP FAILED: {err}")
             sys.exit(1)
         return
+    options = None
+    if args.name == "docs-screenshots":
+        if not args.out or not args.fixture:
+            sys.exit("drive: docs-screenshots needs --out DIR and --fixture DIR")
+        run.docs_dir, run.fixture_dir = os.path.abspath(args.out), os.path.abspath(args.fixture)
+        os.makedirs(run.docs_dir, exist_ok=True)
+        options = DOCS_CONTEXT_OPTIONS
     try:
-        with_browser(run, args.name, lambda page: JOURNEYS[args.name](run, page))
+        with_browser(run, args.name, lambda page: JOURNEYS[args.name](run, page), options)
     except AssertionError as err:
         run.say(f"JOURNEY FAILED: {err}")
         sys.exit(1)

@@ -1,0 +1,4 @@
+$ ls -la hello.txt
+-rw-r--r--@ 1 josh  wheel  5 Dec 18 21:15 hello.txt
+
+[exit code: 0] [duration: 13 ms]
