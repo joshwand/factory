@@ -260,7 +260,8 @@ notes say the review still blocks and quote it.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
-  `projects` (paths), `webPort` (4747), `concurrencyLimit` (3), `models`, `budgets`.
+  `projects` (paths), `webPort` (4747), `concurrencyLimit` (3), `restartOnNewBuild` (true), `models`, `budgets`.
+  The hand-written reference for every field is `docs/configuration.md`.
   A project is loaded from its main checkout: `factory.yml` at the root plus the
   Backlog.md config (its `auto_commit` is read into `LoadedProject.autoCommit`)
   found at `backlog.config.yml`, `backlog/config.yml` or
