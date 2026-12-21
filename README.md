@@ -109,7 +109,7 @@ git add -A && git commit -m "add backlog, factory.yml and CLAUDE.md"
 - `review`: a run is waiting for you.
 - `done`: finished.
 
-`models.review` must differ from `models.implement`. Other settings have defaults; see the Documentation section.
+`models.review` must differ from `models.implement`. Other settings have defaults; see the [configuration reference](docs/configuration.md).
 
 The verify step needs to know how to check the work in your repository. factory blocks the run at verify when the project has none of: a non-empty `CLAUDE.md` or `AGENTS.md`, a skill under `.claude/skills/<name>/SKILL.md`, or `verify.app.instructions` in `factory.yml`. The `CLAUDE.md` above is that guidance for the demo.
 
@@ -207,6 +207,7 @@ In each project, factory's own settings are in `factory.yml` at the project root
 Pages under `docs/`:
 
 <!-- docs-index:start -->
+- [Configuration reference](docs/configuration.md): every field of the global `config.yml` and each project's `factory.yml`, `FACTORY_HOME`, the Backlog.md status mapping and a complete example of each file.
 - [How a task moves through factory](docs/workflow.md): one run from trigger to merge, operator questions, subtask feature branches, limits, and what factory will not do.
 - [Refreshing the docs screenshots](docs/screenshots.md): one command regenerates `docs/images/` from recorded runs (contributors).
 <!-- docs-index:end -->

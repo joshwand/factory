@@ -74,7 +74,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   needs a `CLAUDE.md` or other verify guidance and a Haiku implement model such as `claude-haiku-4-5`,
   not the `haiku` alias), where state lives, a command list and development commands. Its
   Documentation section is an index of pages under `docs/`, between the `docs-index` comment markers.
-- `docs/`: documentation pages: `workflow.md` (the user guide to one run, operator questions, subtask feature branches, limits and guards; each section ends with a Source line naming the code it describes) and `screenshots.md` (how to refresh the images); `docs/images/` holds the generated PNGs (board,
+- `docs/`: documentation pages: `workflow.md` (the user guide to one run, operator questions, subtask feature branches, limits and guards; each section ends with a Source line naming the code it describes), `configuration.md` (the hand-written configuration reference; `packages/core/src/config/docs.test.ts` checks that its two examples pass the schemas and that every schema field path appears in it) and `screenshots.md` (how to refresh the images); `docs/images/` holds the generated PNGs (board,
   plan-review, operator-question, evidence-page, runs, blocked-run; never edit by hand).
 - `spikes/`: throwaway experiments outside the workspace, each with its own
   package.json.

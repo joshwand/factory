@@ -123,7 +123,8 @@ baseBranch: main
 models: { implement: sonnet, review: opus }   # verify: model for the verify step, default the implement model
 # plan: model for the plan step (built, TASK-71.1), default the implement model
 # a fix step runs on the implement model (models.fix was removed, TASK-13)
-runners: { review: codex }       # default claude; see section 7
+runners: { review: codex }       # planned, not in the schema yet (ignored if set); default claude; see section 7
+# the built fields and defaults are documented in docs/configuration.md (TASK-98.3)
 budgets: { perRunUsd: 10, perStepTurns: 80, perStepMinutes: 45 }
 review: { maxFixRounds: 2 }
 worktree:
