@@ -204,9 +204,10 @@ In each project, factory's own settings are in `factory.yml` at the project root
 
 ## Documentation
 
-There are no pages under `docs/` yet. Later changes add them there and list each one here.
+Later changes add pages under `docs/` and list each one here.
 
 <!-- docs-index:start -->
+- [How a task moves through factory](docs/workflow.md): one run from trigger to merge, operator questions, subtask feature branches, limits, and what factory will not do.
 <!-- docs-index:end -->
 
 ## Development
