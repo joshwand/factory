@@ -4429,12 +4429,12 @@ describe("fix loop", () => {
       const note = store.listStatements(run.id).find((r) => r.kind === "note" && r.author === "factory")!;
       expect(start!.fix).toEqual({ source: "verify", statements: [note.ref] });
       expect(note).toMatchObject({ next: "fix", round: 2, stepId: null, data: { source: "verify" } });
-      expect(note.body).toContain("Test command: pnpm -r test");
+      expect(note.body).toContain(`Test command: ${TESTS.verify.tests}`);
       expect(note.body).toContain("suite > adds");
       const prompt = runner.fixInputs[0]!.prompt;
       expect(prompt).toContain("## Failing test rerun to fix\n### Statements to address");
       expect(prompt).toContain(`#### \`${note.ref}\` (note, round 2, next: fix)`);
-      expect(prompt).toContain("Test command: pnpm -r test");
+      expect(prompt).toContain(`Test command: ${TESTS.verify.tests}`);
       // A note is not an open problem, so it is not carried into later rounds.
       expect(openThreads(store.listStatements(run.id)).filter((t) => t.kind === "note")).toEqual([]);
     });
