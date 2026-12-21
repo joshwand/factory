@@ -8,18 +8,12 @@ Source of truth: the usage text and the command switch in `packages/daemon/src/c
 
 `factory` is the command installed by the `@factory/daemon` package. From a checkout, run it as `node packages/daemon/dist/cli.js <command>` after `pnpm build`. The examples below write `factory` for either form.
 
-Every command reads the `FACTORY_HOME` environment variable, which names the folder holding `config.yml`, `state.db`, `factoryd.json` and the logs. It defaults to `~/.factory`. If you leave it unset, the command talks to your real factoryd. To try a command safely, point `FACTORY_HOME` at a scratch folder first:
-
-```
-export FACTORY_HOME=/tmp/factory-scratch
-```
-
-A fresh scratch folder gets a `config.yml` with `webPort: 4747`, the port of your real factoryd. Before you start a daemon in a scratch folder, change `webPort` in its `config.yml` to a free port.
+Every command reads the `FACTORY_HOME` environment variable, which names the folder holding `config.yml`, `state.db`, `factoryd.json` and the logs. It defaults to `~/.factory`.
 
 ### Exit codes
 
 - 0: the command did what you asked. `factory help` and `factory` with no command also exit 0.
-- 1: the command failed. It prints one message on stderr. This covers a missing or unreachable factoryd, a refused request, a bad option or option value, a wrong argument count for `reply`, `approve` and `resume`, and an invalid duration.
+- 1: the command failed. It prints one message on stderr. This covers a missing or unreachable factoryd, a refused request, an unknown option or a bad option value on `start`, `restart`, `open`, `approve`, `resume` and `worktrees prune`, a wrong argument count for `reply`, `approve` and `resume`, and an invalid duration.
 - 2: the command name is unknown, or `projects` or `worktrees` got a missing or unknown subcommand (or `projects add` and `projects remove` got no path). The usage text is printed on stderr.
 
 The usage text goes to stderr in every case, including the exit 0 of `factory help`.
@@ -89,7 +83,7 @@ factory stop
 
 Sends SIGTERM to the running factoryd named in `factoryd.json` and waits up to 15 seconds for it to exit. Runs in flight are interrupted and resume on the next start. It exits 1 when no factoryd is running, when `factoryd.json` names a pid that is not a factoryd (nothing is signalled), or when the daemon is still running after the wait.
 
-It takes no options.
+It takes no options and does not check its arguments: `factory stop --bogus` ignores the extra argument and stops the daemon.
 
 ```
 $ factory stop
@@ -164,7 +158,7 @@ factory reply <run-id> <text...>
 
 Answers a question an agent asked in a run that is waiting for you. `<run-id>` is the run's numeric id (shown in the web app and in `approve` and `resume` output). The remaining words are joined with single spaces into the reply. If the only word after the run id is a lone `-`, the reply text is read from standard input instead, which suits multi-line answers. On success it prints one line and the run resumes. The command exits 1, with the message factoryd returns, when factoryd is not running, the run does not exist, or the run is not waiting for a reply.
 
-It takes no options.
+It does not parse options: every word after the run id, including one that starts with `--`, is part of the reply text (`factory reply 7 --help` replies with `--help`).
 
 ```
 $ factory reply 7 use the existing config loader
@@ -311,7 +305,7 @@ Edits the `projects` list in `FACTORY_HOME/config.yml`. These work without a run
 - `list` prints one path per line (nothing if there are none).
 - `remove <path>` removes the path, or says it is not listed.
 
-All three exit 0 in those cases. `add` and `remove` with no path print the usage text and exit 2, as does an unknown subcommand.
+All three exit 0 in those cases. `add` and `remove` with no path print the usage text and exit 2, as does an unknown subcommand. Extra arguments after the path are ignored, and `list` ignores any arguments.
 
 ```
 $ factory projects add /tmp/t984/proj
@@ -383,7 +377,7 @@ factory help
 factory
 ```
 
-Prints the usage text on stderr and exits 0. Any unknown command prints the same text and exits 2. A known command with an unknown option exits 1 with a one-line error:
+Prints the usage text on stderr and exits 0. Any unknown command prints the same text and exits 2. `start`, `restart`, `open`, `approve`, `resume` and `worktrees prune` reject an unknown option with exit 1 and a one-line error. `stop`, `reply` and `projects` do not check options (see their sections):
 
 ```
 $ factory restart --bogus
