@@ -1,10 +1,10 @@
 # TASK-132: Customer demo should show a planning question prevented by Spec Review
 
-Manual verification · Factory · task-budget-spec · `b9a90c4..543e629` · 17 files changed, 140 insertions(+) · pending review, unmerged
+Manual verification · Factory · task-budget-spec · `b9a90c4..543e629` · 17 files changed, 140 insertions(+) · approved and merged on main in 0f3fab2
 
 | Correctness | Completeness | Verification | Compliance | Agent decisions |
 | --- | --- | --- | --- | --- |
-| 🟡 Run blocked | 🟡 Partial | 🔴 Suite failed | 🟡 Review pending | 🟡 1 judgment call |
+| 🟡 Run blocked | 🟡 Partial | 🔴 Suite failed | 🟡 Independent review pending | 🟡 1 judgment call |
 
 Replay the planning decision offline, then try both Archive actions in Dispatch. Cancel keeps three requests, Confirm leaves two, and archiving two selected requests immediately leaves one.
 
@@ -62,7 +62,7 @@ Replay the planning decision offline, then try both Archive actions in Dispatch.
 
 ## Factory facts
 
-task-budget-spec · `b9a90c4..543e629` · 17 files changed, 140 insertions(+) · pending review, unmerged
+task-budget-spec · `b9a90c4..543e629` · 17 files changed, 140 insertions(+) · approved and merged on main in 0f3fab2
 
 Combined candidate `9fc8ab5` includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.
 

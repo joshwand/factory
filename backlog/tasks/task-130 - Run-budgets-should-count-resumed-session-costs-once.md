@@ -1,11 +1,11 @@
 ---
 id: TASK-130
 title: Run budgets should count resumed session costs once
-status: Pending Review
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-21T02:08:52Z'
-updated_date: '2026-12-21T05:06:06Z'
+updated_date: '2026-12-21T06:06:33Z'
 labels: []
 dependencies: []
 ordinal: 139000
@@ -41,7 +41,7 @@ Test repeated and decreasing totals, missing IDs, SDK limits and historical tota
 <!-- SECTION:NOTES:BEGIN -->
 ### How to review
 
-task-budget-spec · `28a8417..79fe470` · 3 files changed, 49 insertions(+), 6 deletions(-) · pending review, unmerged
+task-budget-spec · `28a8417..79fe470` · 3 files changed, 49 insertions(+), 6 deletions(-) · approved and merged on main in 0f3fab2
 
 `git diff 28a8417..79fe470` · `open _memory/knowledgeBase/evidence/review.html` · [Open this report](../../_memory/knowledgeBase/evidence/TASK-130/evidence.md) · [Open cost comparison](../../_memory/knowledgeBase/evidence/TASK-130/costs.txt)
 
@@ -91,3 +91,9 @@ No independent code review yet.
 
 3 files changed, 49 insertions(+), 6 deletions(-). Store computes increments from each session peak on read. Raw snapshots stay intact. No migration. The installed agent library applies its budget to the current call. [Files by area](../../_memory/knowledgeBase/evidence/TASK-130/diff.txt)
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Resumed session charges now count once. Josh approved the reviewed scope. Merged in 0f3fab2. Build, type checking, offline replay and 155 focused tests passed on main. The original evidence records the remaining verification gaps. No clean full-suite rerun or independent code review.
+<!-- SECTION:FINAL_SUMMARY:END -->

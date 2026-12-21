@@ -1,11 +1,11 @@
 ---
 id: TASK-132
 title: Customer demo should show a planning question prevented by Spec Review
-status: Pending Review
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-21T02:10:58Z'
-updated_date: '2026-12-21T05:06:05Z'
+updated_date: '2026-12-21T06:06:33Z'
 labels: []
 dependencies: []
 ordinal: 141000
@@ -40,7 +40,7 @@ Prepare isolated sample and repeatable states. Exercise both paths and review sc
 <!-- SECTION:NOTES:BEGIN -->
 ### How to review
 
-task-budget-spec · `b9a90c4..543e629` · 17 files changed, 140 insertions(+) · pending review, unmerged
+task-budget-spec · `b9a90c4..543e629` · 17 files changed, 140 insertions(+) · approved and merged on main in 0f3fab2
 
 `git diff b9a90c4..543e629` · `open _memory/knowledgeBase/evidence/review.html` · [Open this report](../../_memory/knowledgeBase/evidence/TASK-132/evidence.md) · [Open offline replay](../../_memory/knowledgeBase/evidence/TASK-132/replay.html)
 
@@ -103,3 +103,9 @@ No independent code review yet.
 
 17 files changed, 140 insertions(+). The demo adds a seed, saved screens, a local sample app and a navigation test. No production behavior changed in this commit. [Files by area](../../_memory/knowledgeBase/evidence/TASK-132/diff.txt)
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The offline Dispatch rehearsal shows the planning decision and both archive paths. Josh approved the reviewed scope. Merged in 0f3fab2. Build, type checking, offline replay and 155 focused tests passed on main. The original evidence records the remaining verification gaps. No clean full-suite rerun or independent code review.
+<!-- SECTION:FINAL_SUMMARY:END -->

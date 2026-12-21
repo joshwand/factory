@@ -1,11 +1,11 @@
 ---
 id: TASK-131
 title: Spec Review should surface code-discovered questions before implementation
-status: Pending Review
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-21T02:10:45Z'
-updated_date: '2026-12-21T05:06:05Z'
+updated_date: '2026-12-21T06:06:33Z'
 labels: []
 dependencies: []
 ordinal: 140000
@@ -42,7 +42,7 @@ Test prompt, saved plans, revisions, question gate and web view. Rehearse the tw
 <!-- SECTION:NOTES:BEGIN -->
 ### How to review
 
-task-budget-spec · `79fe470..b9a90c4` · 15 files changed, 163 insertions(+), 74 deletions(-) · pending review, unmerged
+task-budget-spec · `79fe470..b9a90c4` · 15 files changed, 163 insertions(+), 74 deletions(-) · approved and merged on main in 0f3fab2
 
 `git diff 79fe470..b9a90c4` · `open _memory/knowledgeBase/evidence/review.html` · [Open this report](../../_memory/knowledgeBase/evidence/TASK-131/evidence.md) · [Open captioned sequence](../../_memory/knowledgeBase/evidence/TASK-131/sequence.gif)
 
@@ -101,3 +101,9 @@ No independent code review yet.
 
 15 files changed, 163 insertions(+), 74 deletions(-). New plans require a behavior summary. The engine carries answers into revisions, the web view keeps older plans readable and Review receives the evidence directory. A fixture was corrected for type checking. [Files by area](../../_memory/knowledgeBase/evidence/TASK-131/diff.txt)
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Spec Review records code-discovered questions and answers before implementation. Josh approved the reviewed scope. Merged in 0f3fab2. Build, type checking, offline replay and 155 focused tests passed on main. The original evidence records the remaining verification gaps. No clean full-suite rerun or independent code review.
+<!-- SECTION:FINAL_SUMMARY:END -->

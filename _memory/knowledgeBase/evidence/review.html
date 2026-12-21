@@ -2,7 +2,7 @@
 
 body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:18px}header a{padding:7px 10px;background:#fff;border:1px solid var(--border);border-radius:6px}article{display:none;scroll-margin-top:110px}article:target,body:not(:has(article:target)) article:first-of-type{display:block}article.evidence-markdown{padding:8px 24px 24px}h1{font-size:1.55rem;line-height:1.2}h2{margin-top:30px;font-size:1.25rem}h3{font-size:1rem}table{width:100%;font-size:14px}td{vertical-align:top}th{background:var(--info-bg)}.evidence-markdown .walkthrough-frame img{max-width:100%;height:auto}td:has(figure){width:81%}summary{cursor:pointer;color:var(--accent)}details{margin-top:20px}a{color:#24549c}article>p:first-of-type{color:#526070}article>table:first-of-type td{padding:10px}body:has(#t131:target) [href="#t131"],body:not(:has(:target)) [href="#t131"],body:has(#t132:target) [href="#t132"],body:has(#t122-16:target) [href="#t122-16"],body:has(#t130:target) [href="#t130"]{background:#254d86;color:white}
 </style><body><header><strong>Factory / Evidence</strong><a href="#t131">Spec Review</a><a href="#t122-16">Statements</a><a href="#t132">Customer demo</a><a href="#t130">Run costs</a></header><article class="evidence-markdown" id="t131"><h1>TASK-131: Spec Review should surface code-discovered questions before implementation</h1>
-<p>Manual verification · Factory · task-budget-spec · <code>79fe470..b9a90c4</code> · 15 files changed, 163 insertions(+), 74 deletions(-) · pending review, unmerged</p>
+<p>Manual verification · Factory · task-budget-spec · <code>79fe470..b9a90c4</code> · 15 files changed, 163 insertions(+), 74 deletions(-) · approved and merged on main in 0f3fab2</p>
 <table>
 <thead>
 <tr>
@@ -17,7 +17,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 <td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Scope preserved</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
 <td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
-<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Independent review pending</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
 </tr>
 </tbody></table>
@@ -135,7 +135,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 </tbody></table>
 <details>
 <summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
-<p>task-budget-spec · <code>79fe470..b9a90c4</code> · 15 files changed, 163 insertions(+), 74 deletions(-) · pending review, unmerged</p>
+<p>task-budget-spec · <code>79fe470..b9a90c4</code> · 15 files changed, 163 insertions(+), 74 deletions(-) · approved and merged on main in 0f3fab2</p>
 <p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
 <h2>Verify write-up</h2>
 <p>New plans require a behavior summary. The engine carries answers into revisions, the web view keeps older plans readable and Review receives the evidence directory. A fixture was corrected for type checking.</p>
@@ -148,7 +148,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 <p><a href="TASK-131/run.txt">Scratch decision, step costs and questions</a>. The review directory correction has prompt-test coverage only.</p>
 </details>
 <p><a href="TASK-131/evidence.md">Evidence source</a></p></article><article class="evidence-markdown" id="t122-16"><h1>TASK-122.16: Web app should trace Evidence to stored statements before merge</h1>
-<p>Manual verification · Factory · task-122-inspector · <code>f1a5bab..29bd267</code> · 17 files changed, 231 insertions(+), 11 deletions(-) · pending review, unmerged</p>
+<p>Manual verification · Factory · task-122-inspector · <code>f1a5bab..29bd267</code> · 17 files changed, 231 insertions(+), 11 deletions(-) · approved and merged on main in 99705ed</p>
 <table>
 <thead>
 <tr>
@@ -163,7 +163,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Limited fixture</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
 <td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
-<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Independent review pending</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
 </tr>
 </tbody></table>
@@ -319,7 +319,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 </tbody></table>
 <details>
 <summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
-<p>task-122-inspector · <code>f1a5bab..29bd267</code> · 17 files changed, 231 insertions(+), 11 deletions(-) · pending review, unmerged</p>
+<p>task-122-inspector · <code>f1a5bab..29bd267</code> · 17 files changed, 231 insertions(+), 11 deletions(-) · approved and merged on main in 99705ed</p>
 <p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
 <h2>Verify write-up</h2>
 <p>Core derives state from eligible attempts. The daemon returns all stored attempts for the selected run. The task page links to a run-specific inspector. Filters and historical prompts are deferred to TASK-133.</p>
@@ -332,7 +332,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 <p><a href="TASK-122.16/storage.txt">Stored rows</a> from synthetic TASK-5 runs 1 and 2. Detail captures use the integrated build. The offline snapshot cannot fetch other runs.</p>
 </details>
 <p><a href="TASK-122.16/evidence.md">Evidence source</a></p></article><article class="evidence-markdown" id="t132"><h1>TASK-132: Customer demo should show a planning question prevented by Spec Review</h1>
-<p>Manual verification · Factory · task-budget-spec · <code>b9a90c4..543e629</code> · 17 files changed, 140 insertions(+) · pending review, unmerged</p>
+<p>Manual verification · Factory · task-budget-spec · <code>b9a90c4..543e629</code> · 17 files changed, 140 insertions(+) · approved and merged on main in 0f3fab2</p>
 <table>
 <thead>
 <tr>
@@ -347,7 +347,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Run blocked</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
 <td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
-<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Independent review pending</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
 </tr>
 </tbody></table>
@@ -466,7 +466,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 </tbody></table>
 <details>
 <summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
-<p>task-budget-spec · <code>b9a90c4..543e629</code> · 17 files changed, 140 insertions(+) · pending review, unmerged</p>
+<p>task-budget-spec · <code>b9a90c4..543e629</code> · 17 files changed, 140 insertions(+) · approved and merged on main in 0f3fab2</p>
 <p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
 <h2>Verify write-up</h2>
 <p>The demo adds a seed, saved screens, a local sample app and a navigation test. No production behavior changed in this commit.</p>
@@ -479,7 +479,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 <p><a href="TASK-132/test-results.txt">Dispatch verification log</a> covers the sample app only. <a href="TASK-132/delivered.html">Try Dispatch</a> or read the <a href="TASK-132/README.md">rehearsal notes</a>.</p>
 </details>
 <p><a href="TASK-132/evidence.md">Evidence source</a></p></article><article class="evidence-markdown" id="t130"><h1>TASK-130: Run budgets should count resumed session costs once</h1>
-<p>Manual verification · Factory · task-budget-spec · <code>28a8417..79fe470</code> · 3 files changed, 49 insertions(+), 6 deletions(-) · pending review, unmerged</p>
+<p>Manual verification · Factory · task-budget-spec · <code>28a8417..79fe470</code> · 3 files changed, 49 insertions(+), 6 deletions(-) · approved and merged on main in 0f3fab2</p>
 <table>
 <thead>
 <tr>
@@ -494,7 +494,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 <td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Totals match</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
 <td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
-<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Independent review pending</td>
 <td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
 </tr>
 </tbody></table>
@@ -595,7 +595,7 @@ body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}he
 </tbody></table>
 <details>
 <summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
-<p>task-budget-spec · <code>28a8417..79fe470</code> · 3 files changed, 49 insertions(+), 6 deletions(-) · pending review, unmerged</p>
+<p>task-budget-spec · <code>28a8417..79fe470</code> · 3 files changed, 49 insertions(+), 6 deletions(-) · approved and merged on main in 0f3fab2</p>
 <p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
 <h2>Verify write-up</h2>
 <p>Store computes increments from each session peak on read. Raw snapshots stay intact. No migration. The installed agent library applies its budget to the current call.</p>

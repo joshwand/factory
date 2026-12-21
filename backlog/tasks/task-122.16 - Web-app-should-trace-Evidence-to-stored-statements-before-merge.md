@@ -1,11 +1,11 @@
 ---
 id: TASK-122.16
 title: Web app should trace Evidence to stored statements before merge
-status: Pending Review
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-19T07:18:54Z'
-updated_date: '2026-12-21T05:06:06Z'
+updated_date: '2026-12-21T06:06:34Z'
 labels:
   - web
   - evidence
@@ -57,7 +57,7 @@ Reuse core status and replacement rules. Test selected-run links and empty runs,
 <!-- SECTION:NOTES:BEGIN -->
 ### How to review
 
-task-122-inspector · `f1a5bab..29bd267` · 17 files changed, 231 insertions(+), 11 deletions(-) · pending review, unmerged
+task-122-inspector · `f1a5bab..29bd267` · 17 files changed, 231 insertions(+), 11 deletions(-) · approved and merged on main in 99705ed
 
 `git diff f1a5bab..29bd267` · `open _memory/knowledgeBase/evidence/review.html` · [Open this report](../../_memory/knowledgeBase/evidence/TASK-122.16/evidence.md) · [Open interactive inspector](../../_memory/knowledgeBase/evidence/TASK-122.16/inspect.html)
 
@@ -121,4 +121,14 @@ No independent code review yet.
 ### Diff summary
 
 17 files changed, 231 insertions(+), 11 deletions(-). Core derives state from eligible attempts. The daemon returns all stored attempts for the selected run. The task page links to a run-specific inspector. Filters and historical prompts are deferred to TASK-133. [Files by area](../../_memory/knowledgeBase/evidence/TASK-122.16/diff.txt)
+
+### Response to review
+
+Replaced the guided inspector example with a full task-page capture and offline snapshot. Guidance stays outside the application frame.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The task page now links to stored statements for the selected run. Josh approved the reviewed scope. Merged in 99705ed. Build, type checking, offline replay and 155 focused tests passed on main. The original evidence records the remaining verification gaps. No clean full-suite rerun or independent code review.
+<!-- SECTION:FINAL_SUMMARY:END -->

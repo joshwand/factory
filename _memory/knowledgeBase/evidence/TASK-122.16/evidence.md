@@ -1,10 +1,10 @@
 # TASK-122.16: Web app should trace Evidence to stored statements before merge
 
-Manual verification · Factory · task-122-inspector · `f1a5bab..29bd267` · 17 files changed, 231 insertions(+), 11 deletions(-) · pending review, unmerged
+Manual verification · Factory · task-122-inspector · `f1a5bab..29bd267` · 17 files changed, 231 insertions(+), 11 deletions(-) · approved and merged on main in 99705ed
 
 | Correctness | Completeness | Verification | Compliance | Agent decisions |
 | --- | --- | --- | --- | --- |
-| 🟡 Limited fixture | 🟡 Partial | 🔴 Suite failed | 🟡 Review pending | 🟡 1 judgment call |
+| 🟡 Limited fixture | 🟡 Partial | 🔴 Suite failed | 🟡 Independent review pending | 🟡 1 judgment call |
 
 Follow s1 from the original issue to its closure at s2 and reopening at s3. The inspector shows stored fields alongside the current interpretation. This example uses synthetic records.
 
@@ -67,7 +67,7 @@ Follow s1 from the original issue to its closure at s2 and reopening at s3. The 
 
 ## Factory facts
 
-task-122-inspector · `f1a5bab..29bd267` · 17 files changed, 231 insertions(+), 11 deletions(-) · pending review, unmerged
+task-122-inspector · `f1a5bab..29bd267` · 17 files changed, 231 insertions(+), 11 deletions(-) · approved and merged on main in 99705ed
 
 Combined candidate `9fc8ab5` includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.
 

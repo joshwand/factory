@@ -1,10 +1,10 @@
 # TASK-131: Spec Review should surface code-discovered questions before implementation
 
-Manual verification · Factory · task-budget-spec · `79fe470..b9a90c4` · 15 files changed, 163 insertions(+), 74 deletions(-) · pending review, unmerged
+Manual verification · Factory · task-budget-spec · `79fe470..b9a90c4` · 15 files changed, 163 insertions(+), 74 deletions(-) · approved and merged on main in 0f3fab2
 
 | Correctness | Completeness | Verification | Compliance | Agent decisions |
 | --- | --- | --- | --- | --- |
-| 🟢 Scope preserved | 🟡 Partial | 🔴 Suite failed | 🟡 Review pending | 🟡 1 judgment call |
+| 🟢 Scope preserved | 🟡 Partial | 🔴 Suite failed | 🟡 Independent review pending | 🟡 1 judgment call |
 
 The request mentions one Archive button. Plan found that Archive selected shares its code, asked once, and recorded the row-only answer before approval. Implement asked zero questions.
 
@@ -61,7 +61,7 @@ The request mentions one Archive button. Plan found that Archive selected shares
 
 ## Factory facts
 
-task-budget-spec · `79fe470..b9a90c4` · 15 files changed, 163 insertions(+), 74 deletions(-) · pending review, unmerged
+task-budget-spec · `79fe470..b9a90c4` · 15 files changed, 163 insertions(+), 74 deletions(-) · approved and merged on main in 0f3fab2
 
 Combined candidate `9fc8ab5` includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.
 

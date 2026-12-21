@@ -1,10 +1,10 @@
 # TASK-130: Run budgets should count resumed session costs once
 
-Manual verification · Factory · task-budget-spec · `28a8417..79fe470` · 3 files changed, 49 insertions(+), 6 deletions(-) · pending review, unmerged
+Manual verification · Factory · task-budget-spec · `28a8417..79fe470` · 3 files changed, 49 insertions(+), 6 deletions(-) · approved and merged on main in 0f3fab2
 
 | Correctness | Completeness | Verification | Compliance | Agent decisions |
 | --- | --- | --- | --- | --- |
-| 🟢 Totals match | 🟡 Partial | 🔴 Suite failed | 🟡 Review pending | 🟡 1 judgment call |
+| 🟢 Totals match | 🟡 Partial | 🔴 Suite failed | 🟡 Independent review pending | 🟡 1 judgment call |
 
 Resuming a session no longer counts earlier spend twice. TASK-122.4 run 1 drops from $49.55 to $18.00. TASK-122.7 run 1 drops from $20.10 to $10.01.
 
@@ -58,7 +58,7 @@ Resuming a session no longer counts earlier spend twice. TASK-122.4 run 1 drops 
 
 ## Factory facts
 
-task-budget-spec · `28a8417..79fe470` · 3 files changed, 49 insertions(+), 6 deletions(-) · pending review, unmerged
+task-budget-spec · `28a8417..79fe470` · 3 files changed, 49 insertions(+), 6 deletions(-) · approved and merged on main in 0f3fab2
 
 Combined candidate `9fc8ab5` includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.
 
