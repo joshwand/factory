@@ -1,0 +1,21 @@
+git diff --stat f1a5bab..29bd267
+_memory/basicTruths/repoStructure.md               |  2 +
+ _memory/basicTruths/systemArchitecture.md          |  2 +
+ _memory/knowledgeBase/designs/run-statements.md    |  4 ++
+ demo/inspector/seed.mjs                            | 25 ++++++++
+ packages/core/src/engine/index.ts                  |  1 +
+ packages/core/src/engine/inspector.ts              | 33 +++++++++++
+ packages/core/src/engine/threads.test.ts           | 19 +++++++
+ packages/core/src/engine/threads.ts                | 17 ++++--
+ packages/core/src/store/store.ts                   |  5 ++
+ packages/daemon/src/http/api-routes.ts             |  8 +++
+ packages/web/src/components/EvidencePanel.tsx      | 21 ++++++-
+ .../web/src/components/StatementInspector.test.tsx | 14 +++++
+ packages/web/src/components/StatementInspector.tsx | 66 ++++++++++++++++++++++
+ packages/web/src/components/TaskPage.tsx           |  6 +-
+ packages/web/src/components/TaskParts.tsx          |  2 +-
+ packages/web/src/lib/route.ts                      |  5 +-
+ packages/web/src/styles.css                        | 12 ++++
+ 17 files changed, 231 insertions(+), 11 deletions(-)
+
+systemArchitecture.md and repoStructure.md describe the inspector. / run-statements.md records the inspector rules within the existing factory-design.md model.

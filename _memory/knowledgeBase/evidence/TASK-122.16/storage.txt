@@ -1,0 +1,12 @@
+Synthetic TASK-5 • stored data from isolated Factory home
+Run | record count
+1 | 3
+2 | 0
+
+Run | ID | round | title | stored status | replies to
+1 | s1 | 1 | Bulk archive asks for confirmation | None | []
+1 | s2 | 2 | Bulk selection archives immediately | confirmed | ["s1"]
+1 | s3 | 3 | The dialog returned after a shared handler changed | not addressed | ["s1"]
+
+Interpretation (derived, not a stored status)
+s1 starts open. s2 confirms closure. s3 reports it not addressed and reopens s1.

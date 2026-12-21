@@ -1,0 +1,21 @@
+git diff --stat b9a90c4..543e629
+demo/spec-review/README.md                         |  14 +++++++++
+ demo/spec-review/delivered.html                    |  35 +++++++++++++++++++++
+ demo/spec-review/replay.html                       |  27 ++++++++++++++++
+ demo/spec-review/replay.test.mjs                   |  15 +++++++++
+ demo/spec-review/sample/CLAUDE.md                  |   1 +
+ demo/spec-review/sample/index.html                 |  35 +++++++++++++++++++++
+ demo/spec-review/screens/discovery.png             | Bin 0 -> 34892 bytes
+ .../screens/scenario1_step1_initial.png            | Bin 0 -> 30609 bytes
+ .../screens/scenario1_step2_after_cancel.png       | Bin 0 -> 30609 bytes
+ .../screens/scenario2_step1_initial.png            | Bin 0 -> 30609 bytes
+ .../screens/scenario2_step2_after_confirm.png      | Bin 0 -> 28292 bytes
+ .../screens/scenario3_step1_initial.png            | Bin 0 -> 30609 bytes
+ .../screens/scenario3_step2_checked.png            | Bin 0 -> 30743 bytes
+ .../screens/scenario3_step3_after_bulk.png         | Bin 0 -> 23080 bytes
+ demo/spec-review/screens/specification.png         | Bin 0 -> 102220 bytes
+ demo/spec-review/screens/task.png                  | Bin 0 -> 7844 bytes
+ demo/spec-review/seed.sh                           |  13 ++++++++
+ 17 files changed, 140 insertions(+)
+
+The standalone demo uses existing scratch infrastructure. No architecture or package layout change. / The demo illustrates the existing design without changing its contract.

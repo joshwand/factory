@@ -1,0 +1,59 @@
+DISPATCH APP - CONFIRMATION DIALOG VERIFICATION
+================================================
+
+Implementation: Added confirmation dialog to individual Archive button (line 27 of index.html)
+
+Change Made:
+  OLD: row.querySelector('button').onclick = () => archive([row]);
+  NEW: row.querySelector('button').onclick = () => { if (confirm('Archive this request?')) archive([row]); };
+
+Bulk Archive Handler (lines 30-33): UNCHANGED - remains immediate with no confirmation
+
+Test Results:
+=============
+
+TEST 1: Individual Archive with Cancellation
+   Setup: Page loaded with 3 initial requests
+   Action: Click Archive button on first request
+   Dialog: "Archive this request?" appeared
+   User Action: Cancel/Dismiss
+   Result: PASS - Request remained in queue
+   Articles remaining: 3 (all original requests still visible)
+   Evidence: 01-initial-state.png, 02-after-cancel.png
+
+TEST 2: Individual Archive with Confirmation
+   Setup: Page with 3 requests (after Test 1)
+   Action: Click Archive button on first request
+   Dialog: "Archive this request?" appeared
+   User Action: Confirm/Accept
+   Result: PASS - Request removed and count updated
+   Articles remaining: 2 (one archived)
+   Output message: "Archived 1 request." ✓
+   Evidence: 03-after-confirm.png
+
+TEST 3: Bulk Archive Remains Immediate
+   Setup: Reloaded page with 3 requests
+   Setup: Selected 2 checkboxes
+   Action: Click "Archive selected" button
+   Dialog: NO dialog shown ✓
+   Result: PASS - Both requests archived immediately
+   Articles remaining: 1 (two archived)
+   Output message: "Archived 2 requests." ✓
+   Evidence: 04-bulk-selected.png, 05-after-bulk.png
+
+Acceptance Criteria Verification:
+=================================
+
+1. Cancelling leaves the request in the queue.
+   Status: VERIFIED ✓
+   Evidence: TEST 1 - After cancellation, all 3 requests remained visible
+
+2. Confirming removes the request and shows the archived count.
+   Status: VERIFIED ✓
+   Evidence: TEST 2 - After confirmation, request removed and "Archived 1 request." message displayed
+
+Definition of Done (Bulk Archive unaffected):
+   Status: VERIFIED ✓
+   Evidence: TEST 3 - Bulk Archive button still works without confirmation, 2 requests archived immediately with correct count
+
+CONCLUSION: All acceptance criteria and verification requirements met. Implementation complete and working correctly.

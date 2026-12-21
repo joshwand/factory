@@ -1,0 +1,26 @@
+Focused checks
+
+Combined candidate • pnpm -r test
+packages/web test:  Test Files  33 passed (33)
+packages/web test:       Tests  409 passed (409)
+packages/core test:  FAIL  src/engine/engine.test.ts > fix loop > a failing verify test rerun > stores the failing rerun as a factory note addressed to fix, lists it in the round input and gives it in full
+packages/core test:  Test Files  1 failed | 52 passed | 1 skipped (54)
+packages/core test:       Tests  1 failed | 1412 passed | 4 skipped (1417)
+packages/daemon test:  FAIL  src/engine-host.test.ts > factoryd run engine > writes run and step transitions to the daemon log
+packages/daemon test:  FAIL  src/engine-host.test.ts > human decisions through the HTTP API on a scratch repo > waitFor on a run that cannot reach the awaited state > fails within seconds, naming the run, its state and the reason, when the run blocks
+packages/daemon test:  Test Files  1 failed | 28 passed (29)
+packages/daemon test:       Tests  2 failed | 297 passed (299)
+
+Focused reruns only • core fixture command corrected, logging rerun unchanged, timer measured from injected failure
+Test Files  1 passed (1)
+Tests  2 passed | 373 skipped (375)
+Test Files  1 passed (1)
+Tests  5 passed | 8 skipped (13)
+
+Scope: 3 of 4 workspace projects
+packages/core typecheck$ tsc -p tsconfig.typecheck.json
+packages/web typecheck$ tsc -p tsconfig.json
+packages/web typecheck: Done
+packages/core typecheck: Done
+packages/daemon typecheck$ tsc -p tsconfig.typecheck.json
+packages/daemon typecheck: Done

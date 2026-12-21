@@ -1,0 +1,42 @@
+TASK-122.4 run 1
+Step  Role        Session   SDK snapshot   Step spend
+977   plan        1         0.828539       0.828539
+1038  implement   2         3.567054       3.567054
+1061  verify      3         0.574682       0.574682
+1117  verify      3         1.134385       0.559703
+1120  review      4         1.331079       1.331079
+1144  fix         2         6.536074       2.969021
+1147  verify      5         0.763131       0.763131
+1150  review      6         0.769229       0.769229
+1151  fix         2         6.867716       0.331641
+1166  verify      7         0.592453       0.592453
+1201  verify      7         0.835667       0.243213
+1214  verify      7         1.701523       0.865857
+1215  base-tests  8         0.101875       0.101875
+1217  verify      7         2.721324       1.019801
+1219  base-tests  9         0.155249       0.155249
+1227  verify      7         3.009730       0.288406
+1228  base-tests  10        0.090784       0.090784
+1229  fix         2         8.156178       1.288462
+1231  fix         2         8.692932       0.536754
+1233  verify      11        0.612952       0.612952
+1242  review      12        0.506223       0.506223
+Prior sum $49.55   Store total $18.00   Sum of step spend $18.00   Session peaks $18.00
+
+TASK-122.7 run 1
+Step  Role        Session   SDK snapshot   Step spend
+978   plan        1         0.662946       0.662946
+1168  plan        2         0.173117       0.173117
+1171  implement   3         1.828284       1.828284
+1180  verify      4         0.608031       0.608031
+1182  base-tests  5         0.131980       0.131980
+1183  fix         3         2.026388       0.198104
+1190  fix         3         2.440527       0.414139
+1203  verify      6         0.696471       0.696471
+1208  review      7         0.817277       0.817277
+1216  fix         3         3.791439       1.350912
+1225  verify      8         0.803841       0.803841
+1235  review      9         0.682783       0.682783
+1249  fix         3         5.231761       1.440322
+1252  verify      10        0.206510       0.206510
+Prior sum $20.10   Store total $10.01   Sum of step spend $10.01   Session peaks $10.01

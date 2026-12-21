@@ -1,0 +1,610 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Factory · Review evidence</title><style>:root{--sev-red:#d64545;--sev-yellow:#e0a100;--sev-green:#2f9e5a;--bg:#f6f7f9;--panel:#fff;--text:#1f2933;--muted:#6b7785;--border:#d9dee5;--control-border:#6b7785;--accent:#2f5fb3;--error-bg:#fde8e8;--error-border:#d64545;--error-text:#7a1f1f;--warn-bg:#fff3d6;--warn-border:#e0a100;--warn-text:#6b4a00;--info-bg:#eef1f5;--needs-bg:#fff0e0;--needs-border:#e8590c;--active-bg:#e0f5f5;--active-border:#0b7285;--active-text:#fff;--status-red:#c92a2a;--status-green:#1f7a43;--status-grey:#5b6672;--ok-bg:#e3f4e8;--ok-text:#1f5c33;--attention-bg:#fff3d6;--attention-border:#e8590c;--attention-title:#7a2e00;--info-callout-bg:#eaf1fb;--info-callout-border:#2f5fb3;--info-callout-title:#1d3f78;--callout-muted:#4a5663}*{box-sizing:border-box}body{background:var(--bg);color:var(--text);margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}a{color:var(--accent)}h1,h2{margin:0}h2{font-size:1.1rem}.muted{color:var(--muted);font-size:.9em}.topbar{background:var(--panel);border-bottom:1px solid var(--border);align-items:center;gap:1.5rem;padding:.75rem 1.5rem;display:flex}.topbar h1{font-size:1.25rem}.topbar nav{flex:1;gap:1rem;display:flex}main{max-width:1100px;margin:0 auto;padding:1.5rem}main.main-wide{max-width:none}main.main-task{max-width:calc(1100px + 13.5rem)}.error,.error-banner{color:var(--error-text)}.error-banner{background:var(--error-bg);border-bottom:2px solid var(--error-border);padding:.6rem 1.5rem;font-weight:600}.build-notice{background:var(--info-callout-bg);border-bottom:1px solid var(--info-callout-border);color:var(--info-callout-title);padding:.5rem 1.5rem}.chip{border:1px solid var(--border);background:var(--info-bg);white-space:nowrap;border-radius:999px;margin-left:.4rem;padding:.05rem .5rem;font-size:.8rem;display:inline-block}.chip-project{background:#e8eefb;border-color:#b9c9ea}.chip-run{background:#e1f0fb;border-color:#9cc8ea}.chip-active{background:var(--active-border);border-color:var(--active-border);color:var(--active-text);font-weight:600}.chip-factory{color:#3f2a73;background:#efe7fb;border-color:#c9b6ee}.chip-done{background:var(--ok-bg);color:var(--ok-text)}.chip-needs-you{background:var(--needs-border);border-color:var(--needs-border);color:#fff;font-weight:600}.needs-you{background:var(--needs-bg);border:2px solid var(--needs-border);border-radius:8px;margin-bottom:1.5rem;padding:.75rem 1rem}.needs-you ul{margin:.5rem 0 0;padding:0;list-style:none}.needs-you li{padding:.25rem 0}.project{background:var(--panel);border:1px solid var(--border);border-radius:8px;margin-bottom:1.5rem;padding:1rem}.project-warn{border-color:var(--warn-border)}.alerts{margin:.6rem 0;padding:0;list-style:none}.alert{border-left:5px solid;border-radius:4px;margin-bottom:.4rem;padding:.5rem .75rem}.alert-error{background:var(--error-bg);border-color:var(--error-border);color:var(--error-text);font-weight:600}.alert-warning{background:var(--warn-bg);border-color:var(--warn-border);color:var(--warn-text);font-weight:600}.step-auth-warning{border-left:4px solid var(--warn-border);background:var(--warn-bg);color:var(--warn-text);border-radius:3px;margin-top:.25rem;padding:.15rem .4rem;font-weight:600}.alert-info{background:var(--info-bg);border-color:var(--border);color:var(--muted)}.cards{grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:.75rem;margin:.75rem 0 0;padding:0;list-style:none;display:grid}.card{border:1px solid var(--border);background:var(--bg);border-radius:6px;padding:.7rem .85rem}.card-needs-you{background:var(--needs-bg);border:2px solid var(--needs-border)}.card-active{border-left:4px solid var(--active-border)}.card-head,.card-run{flex-wrap:wrap;align-items:center;gap:.4rem;display:flex}.card-head .chip,.card-run .chip{margin-left:0}.task-id{font-weight:700}.card-title{margin:.35rem 0}.hold{background:var(--warn-bg);color:var(--warn-text);border-radius:4px;margin-top:.4rem;padding:.3rem .5rem;font-size:.9rem}.filter select{padding:.2rem .4rem}table.runs{border-collapse:collapse;background:var(--panel);border:1px solid var(--border);width:100%}.runs th,.runs td{text-align:left;border-bottom:1px solid var(--border);padding:.5rem .75rem}.runs .num{text-align:right;font-variant-numeric:tabular-nums}.runs .chip{margin-left:0}.row-needs-you{background:var(--needs-bg);box-shadow:inset 4px 0 0 var(--needs-border)}.board-header{justify-content:flex-end;margin-bottom:.75rem;display:flex}.lane{align-items:flex-start;gap:.75rem;margin-top:.75rem;padding-bottom:.5rem;display:flex;overflow-x:auto}.column{background:var(--bg);border:1px solid var(--border);border-radius:6px;flex:1 0 220px;min-width:0;padding:.5rem}.column-other{border-style:dashed}.column h3{margin:0 0 .5rem;font-size:.95rem}.column .cards{flex-direction:column;gap:.5rem;margin:0;display:flex}.column .card{background:var(--panel)}.column .card-needs-you{background:var(--needs-bg)}.show-more{cursor:pointer;margin-top:.5rem;padding:.2rem .5rem}.chip-priority-high{color:#8a1f17;background:#fde2e1;border-color:#e5a29f}.chip-priority-medium{color:#6b5210;background:#fdf3d8;border-color:#e6cf8a}.evidence-status,.diff-status{color:var(--muted)}.evidence-error,.diff-error{background:var(--error-bg);border:1px solid var(--error-border);color:var(--error-text);border-radius:4px;padding:8px 12px}.evidence-markdown{background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:4px 16px;overflow-x:auto}.evidence-markdown table{border-collapse:collapse}.evidence-markdown th,.evidence-markdown td{border:1px solid var(--border);text-align:left;padding:4px 8px}.evidence-markdown img,.evidence-files img,.artifact-image{max-width:100%}.evidence-markdown pre,.artifact-text{background:var(--info-bg);border-radius:4px;padding:8px 12px;font-size:12px;overflow-x:auto}.evidence-files{padding:0;list-style:none}.evidence-file{margin:4px 0}.diff-file-list{padding:0;list-style:none}.diff-file{border:1px solid var(--border);background:var(--panel);border-radius:4px;margin:8px 0}.diff-file>summary{cursor:pointer;background:var(--info-bg);padding:6px 10px}.diff-status-tag{text-transform:uppercase;color:var(--muted);font-size:11px}.diff-count-add{color:var(--ok-text)}.diff-count-del{color:var(--error-text)}.diff-hunk{border-collapse:collapse;width:100%;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}.diff-line-hunk td{background:var(--info-bg);color:var(--muted);padding:2px 8px}.diff-no{text-align:right;width:1%;min-width:40px;color:var(--muted);-webkit-user-select:none;user-select:none;padding:0 6px}.diff-text{white-space:pre-wrap;word-break:break-all;padding:0 8px}.diff-line-add{background:var(--ok-bg)}.diff-line-del{background:var(--error-bg)}.diff-line-meta .diff-text{color:var(--muted);font-style:italic}.task-page{flex-direction:column;gap:1.25rem;display:flex}.breadcrumbs ol{color:var(--muted,#6b7280);flex-wrap:wrap;gap:.4rem;margin:0 0 .25rem;padding:0;font-size:.85rem;list-style:none;display:flex}.breadcrumbs li+li:before{content:"/";margin-right:.4rem}.task-header h2{margin:0 0 .25rem}.task-section h3{margin:0 0 .5rem}.task-facts{grid-template-columns:repeat(6,auto);justify-content:start;gap:.25rem 1rem;margin:0 0 .75rem;display:grid}.task-facts dt{color:var(--muted);font-size:.8rem}.task-facts dd{margin:0}.task-runs .run-current{background:var(--info-bg);font-weight:600}.task-description{white-space:pre-wrap}.checklist{margin:0;padding:0;list-style:none}.checklist li{padding:.15rem 0}.checklist-number{color:var(--muted);font-variant-numeric:tabular-nums}.step-timeline .session-id{font-size:.8rem}.copy-path{cursor:pointer;padding:0 .4rem;font-size:.75rem}.decision-list{margin:0;padding:0;list-style:none}.decision-list li{border-bottom:1px solid var(--border);padding:.3rem 0}.decision-comment{white-space:pre-wrap;margin:.25rem 0 0}.admonition{border:1px solid var(--border);color:var(--text);border-left-width:6px;border-radius:6px;padding:.75rem 1rem}.admonition .muted{color:var(--callout-muted)}.admonition-attention{background:var(--attention-bg);border-color:var(--attention-border)}.admonition-info{background:var(--info-callout-bg);border-color:var(--info-callout-border)}.admonition-title{margin:0 0 .4rem;font-size:1rem;font-weight:600}.admonition-attention .admonition-title{color:var(--attention-title)}.admonition-info .admonition-title{color:var(--info-callout-title)}.question-list{margin:0;padding:0;list-style:none}.question-list li{border-bottom:1px solid var(--border);padding:.4rem 0}.question-text,.question-reply{white-space:pre-wrap;margin:0 0 .25rem}.question-reply{border-left:2px solid var(--border);padding-left:.75rem}.question-waiting{margin:.25rem 0 0}.reply-command{font-size:.85rem}.reply-form{flex-direction:column;gap:.35rem;margin-top:.6rem;display:flex}.reply-form label{font-weight:600}.reply-text{width:100%;font:inherit;border:1px solid var(--control-border);resize:vertical;border-radius:4px;padding:.4rem .5rem}.reply-status{border-left:4px solid var(--ok-text);background:var(--ok-bg);color:var(--ok-text);border-radius:4px;margin:0 0 .5rem;padding:.4rem .75rem;font-weight:600}.reply-status:empty{background:0 0;border:0;margin:0;padding:0}.reply-status:focus-visible{outline:2px solid var(--ok-text);outline-offset:2px}.reply-status:focus:not(:focus-visible){outline:none}.reply-actions{align-items:center;gap:.75rem;display:flex}.reply-fallback{margin:.6rem 0 0;font-size:.9rem}.sev-dot{--sev-color:var(--muted);background:var(--sev-color);color:#0000;vertical-align:baseline;border-radius:50%;width:.7em;height:.7em;margin-right:.35em;font-size:1em;line-height:1;display:inline-block;overflow:hidden}.sev-dot-red,.problem-block[data-severity=red]{--sev-color:var(--sev-red)}.sev-dot-yellow,.problem-block[data-severity=yellow]{--sev-color:var(--sev-yellow)}.sev-dot-green,.problem-block[data-severity=green]{--sev-color:var(--sev-green)}.problem-block{--sev-color:var(--muted);background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--sev-color);border-radius:4px;margin:12px 0;padding:4px 12px}.problem-reply-slot:empty{display:none}.walkthrough-frame{margin:0}.walkthrough-frame img{cursor:zoom-in;border:1px solid var(--border);max-width:360px;display:block}.walkthrough-frame figcaption{color:var(--muted);margin-top:4px;font-size:.9em}.evidence-markdown .caption-merged{display:none}.evidence-markdown .frame-caption{color:var(--muted);margin-top:4px;font-size:.9em}.evidence-markdown .not-observed{color:var(--muted)}.evidence-files-details>summary{cursor:pointer;margin:12px 0 4px;font-weight:600}.evidence-markdown thead:not(:has(th:not(:empty))){display:none}.step-timeline td:nth-child(6),.step-timeline th:nth-child(6){white-space:nowrap}.diff-mode{color:var(--muted,inherit);font-size:.85em}.blocked-actions{background:#b3261e0f;border-left:3px solid #b3261e;margin:.5rem 0;padding:.5rem .75rem}.blocked-reason{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 .4rem}.blocked-actions .error{margin:.4rem 0 0}.resume-limits{margin-top:.4rem}.resume-limit{margin:.3rem 1rem 0 0;display:inline-block}.resume-limit input{width:6rem}.resume-notice,.approve-actions{margin:.5rem 0}.approve-prompt{margin:0 0 .4rem}.approve-actions .error{margin:.4rem 0 0}.merge-status{background:#5f63680f;border-left:3px solid #5f6368;margin:.5rem 0;padding:.5rem .75rem}.merge-status p{margin:0 0 .3rem}.merge-refused{background:#b3261e0f;border-left-color:#b3261e}.merge-done{background:#1e7b340f;border-left-color:#1e7b34}.merge-detail{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 .3rem}.plan-actions{margin:.5rem 0}.plan-text{overflow-wrap:anywhere;background:#7f7f7f14;border-radius:4px;margin:.25rem 0 .75rem;padding:.5rem .75rem;font-family:inherit;overflow-x:auto}.plan-markdown>:first-child{margin-top:0}.plan-markdown>:last-child{margin-bottom:0}.plan-markdown h1,.plan-markdown h2,.plan-markdown h3,.plan-markdown h4{margin:.75rem 0 .25rem;font-size:1rem}.plan-markdown p,.plan-markdown blockquote{margin:.4rem 0}.plan-markdown ul,.plan-markdown ol{margin:.25rem 0;padding-left:1.5rem}.plan-markdown ul ul,.plan-markdown ol ol,.plan-markdown ul ol,.plan-markdown ol ul{margin:0}.plan-markdown blockquote{border-left:3px solid var(--border);padding-left:.75rem}.plan-markdown table{border-collapse:collapse}.plan-markdown th,.plan-markdown td{border:1px solid var(--border);text-align:left;padding:4px 8px}.plan-markdown code{font-size:.9em}.plan-markdown pre{background:var(--info-bg);border-radius:4px;padding:8px 12px;font-size:12px;overflow-x:auto}.plan-context{padding-left:1.25rem}.chip-missing{color:#fff;background:#b3261e;border-color:#b3261e;margin-left:.4rem}.review-actions{margin:.5rem 0}.review-actions .error{margin:.4rem 0 0}.send-back-form{margin:.4rem 0;display:block}.send-back-form label{margin-bottom:.25rem;display:block}.needs-you-question{margin:.4rem 0 .4rem 1rem}.needs-you-question .question-text{white-space:pre-wrap;margin:.25rem 0}.task-layout{grid-template-columns:12rem minmax(0,1fr);gap:1.5rem;display:grid}.task-content{flex-direction:column;gap:1.25rem;min-width:0;display:flex}.task-toc{align-self:start;max-height:calc(100vh - 2rem);position:sticky;top:1rem;overflow:auto}.task-toc-label{font-variant:small-caps;letter-spacing:.05em;opacity:.7;margin:0 0 .5rem;font-size:.75rem}.task-toc ul{margin:0;padding:0;list-style:none}.task-toc a{opacity:.75;border-left:3px solid #0000;padding:.2rem 0 .2rem .6rem;text-decoration:none;display:block}.task-toc a.active{opacity:1;border-left-color:currentColor;font-weight:600}.task-section{scroll-margin-top:1rem}@media (width<=800px){.task-layout{grid-template-columns:minmax(0,1fr)}.task-toc{max-height:none;position:static}.task-toc ul{flex-wrap:wrap;gap:.25rem 1rem;display:flex}.task-toc a{border-left:none;padding:0}}.task-toc li.toc-sub a{padding-left:1.4rem;font-size:.9em}@media (width<=800px){.task-toc li.toc-sub a{padding-left:0}}.status-pill{color:#fff;white-space:nowrap;border-radius:999px;align-items:center;gap:.4em;padding:.15em .75em;font-weight:700;display:inline-flex}.status-detail{font-weight:500}.status-teal{background:var(--active-border)}.status-orange{background:var(--needs-border)}.status-red{background:var(--status-red)}.status-green{background:var(--status-green)}.status-grey{background:var(--status-grey)}.status-ring{box-sizing:border-box;border:2px solid;border-top-color:#0000;border-radius:50%;width:.9em;height:.9em;animation:1s linear infinite status-spin;display:inline-block}@keyframes status-spin{to{transform:rotate(360deg)}}@media (prefers-reduced-motion:reduce){.status-ring{animation-duration:3s}}.step-spinner-chip{background:var(--active-border);color:var(--active-text);border-radius:999px;align-items:center;gap:.35em;margin-left:.5em;padding:0 .55em;font-size:.85em;font-weight:600;display:inline-flex}.inspector header{justify-content:space-between;align-items:center;display:flex}.statement-columns{overflow-wrap:anywhere;grid-template-columns:minmax(14rem,34%) minmax(0,1fr);gap:1.5rem;display:grid}.statement-columns nav{max-height:60vh;overflow:auto}.statement-columns nav a{padding:.7rem;text-decoration:none;display:block}.statement-columns nav small{color:inherit;margin-top:.3rem;display:block}.statement-columns .selected{color:#153456;background:#deedff;border-left:3px solid #1762aa}.statement-columns article{min-width:0}.statement-columns li,.statement-columns details,.statement-columns output{margin:.7rem 0;display:block}.statement-columns pre{white-space:pre-wrap}.evidence-markdown a:focus{outline:3px solid #1762aa}@media (width<=700px){.statement-columns{grid-template-columns:1fr}.statement-columns nav{max-height:13rem}}
+
+body{max-width:1160px;margin:auto;padding:18px;line-height:1.5;font-size:16px}header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:18px}header a{padding:7px 10px;background:#fff;border:1px solid var(--border);border-radius:6px}article{display:none;scroll-margin-top:110px}article:target,body:not(:has(article:target)) article:first-of-type{display:block}article.evidence-markdown{padding:8px 24px 24px}h1{font-size:1.55rem;line-height:1.2}h2{margin-top:30px;font-size:1.25rem}h3{font-size:1rem}table{width:100%;font-size:14px}td{vertical-align:top}th{background:var(--info-bg)}.evidence-markdown .walkthrough-frame img{max-width:100%;height:auto}td:has(figure){width:81%}summary{cursor:pointer;color:var(--accent)}details{margin-top:20px}a{color:#24549c}article>p:first-of-type{color:#526070}article>table:first-of-type td{padding:10px}body:has(#t131:target) [href="#t131"],body:not(:has(:target)) [href="#t131"],body:has(#t132:target) [href="#t132"],body:has(#t122-16:target) [href="#t122-16"],body:has(#t130:target) [href="#t130"]{background:#254d86;color:white}
+</style><body><header><strong>Factory / Evidence</strong><a href="#t131">Spec Review</a><a href="#t122-16">Statements</a><a href="#t132">Customer demo</a><a href="#t130">Run costs</a></header><article class="evidence-markdown" id="t131"><h1>TASK-131: Spec Review should surface code-discovered questions before implementation</h1>
+<p>Manual verification · Factory · task-budget-spec · <code>79fe470..b9a90c4</code> · 15 files changed, 163 insertions(+), 74 deletions(-) · pending review, unmerged</p>
+<table>
+<thead>
+<tr>
+<th>Correctness</th>
+<th>Completeness</th>
+<th>Verification</th>
+<th>Compliance</th>
+<th>Agent decisions</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Scope preserved</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
+<td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
+</tr>
+</tbody></table>
+<p>The request mentions one Archive button. Plan found that Archive selected shares its code, asked once, and recorded the row-only answer before approval. Implement asked zero questions.</p>
+<p><a href="TASK-131/sequence.gif">Open captioned sequence</a> · <a href="TASK-131/tests.txt">Test output</a> · <a href="TASK-131/diff.txt">Diff summary</a></p>
+<h2>Problems</h2>
+<h3>Unobserved or weakly checked</h3>
+<div class="problem-block" data-severity="yellow"><p><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>The rehearsal did not test overriding a recommendation</strong> · AC 3</p><ul>
+<li>Expected: The operator chooses against an explicit recommendation.</li>
+<li>Actual: The model described a tradeoff without recommending A or B. The scripted reply chose A. The clear task used the earlier prompt.</li>
+<li>Proposed fix: Repeat both cases on the final prompt with an explicit recommendation and an opposing reply.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<div class="problem-block" data-severity="red"><p><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> <strong>The combined suite has no clean final run</strong> · DoD 3</p><ul>
+<li>Expected: All packages pass together.</li>
+<li>Actual: Three tests failed. All passed in <a href="TASK-131/tests.txt">focused reruns</a> after two test corrections.</li>
+<li>Comments: Independent review has not taken place.</li>
+<li>Proposed fix: Rerun the complete suite on the final candidate and investigate any recurrence before merging.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<h2>Decisions the agent made</h2>
+<ul>
+<li><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>Ask about shared behavior before widening scope. The first rehearsal silently included bulk archive.</strong> · AC 3</li>
+</ul>
+<h2>Walkthrough</h2>
+<h3>Move the shared-handler question into planning</h3>
+<p>The request mentions one Archive button. Plan found that Archive selected shares its code, asked once, and recorded the row-only answer before approval. Implement asked zero questions.</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Frame</th>
+<th class="caption-merged">Caption</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Hand off one change</td>
+<td><figure class="walkthrough-frame"><a href="TASK-131/task.png" rel="noopener noreferrer" target="_blank"><img alt="The original request describes cancellation on a single row." loading="lazy" src="TASK-131/task.png"/></a><figcaption>The original request describes cancellation on a single row.</figcaption></figure></td>
+<td class="caption-merged">The original request describes cancellation on a single row.</td>
+</tr>
+<tr>
+<td>Resolve scope in Plan</td>
+<td><figure class="walkthrough-frame"><a href="TASK-131/discovery.png" rel="noopener noreferrer" target="_blank"><img alt="The model identifies two paths and asks which should change." loading="lazy" src="TASK-131/discovery.png"/></a><figcaption>The model identifies two paths and asks which should change.</figcaption></figure></td>
+<td class="caption-merged">The model identifies two paths and asks which should change.</td>
+</tr>
+<tr>
+<td>Check the answer</td>
+<td><figure class="walkthrough-frame"><a href="TASK-131/specification.png" rel="noopener noreferrer" target="_blank"><img alt="The preview preserves immediate bulk archive and collapses the technical handoff." loading="lazy" src="TASK-131/specification.png"/></a><figcaption>The preview preserves immediate bulk archive and collapses the technical handoff.</figcaption></figure></td>
+<td class="caption-merged">The preview preserves immediate bulk archive and collapses the technical handoff.</td>
+</tr>
+<tr>
+<td>Follow approval into implementation</td>
+<td><a href="TASK-131/run.txt">run.txt</a><div class="frame-caption">One planning question, web approval, zero implementation questions. The later Fix step hit the budget.</div></td>
+<td class="caption-merged">One planning question, web approval, zero implementation questions. The later Fix step hit the budget.</td>
+</tr>
+</tbody></table>
+<h2>Coverage</h2>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Status</th>
+<th>Method</th>
+<th>Proof</th>
+<th>Review</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>AC 1</strong> Trace both paths and ask once about unresolved behavior before implementation, preserving answers through revision.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Scratch run and tests</td>
+<td>TASK-7 run 1 preserves A. Revision carryover was tested separately. <a href="TASK-131/run.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 2</strong> Show behavior first with technical detail collapsed and legacy plans readable.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Screen and tests</td>
+<td>The behavior appears above the technical details. Legacy rendering was checked in tests. <a href="TASK-131/specification.png">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 3</strong> Exercise a clear task and a two-path task with an answer contrary to the recommendation.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Rehearsal</td>
+<td>TASK-8 run 1 asked nothing on the earlier prompt. TASK-7 run 1 lacked a recommendation. <a href="TASK-131/run.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 1</strong> Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>systemArchitecture.md reflects the plan contract. No repository reorganization. <a href="TASK-131/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 2</strong> Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>factory-design.md records the preview contract in 79fe470. <a href="TASK-131/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 3</strong> The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Tests</td>
+<td>Web 409 passed. Core 1412 passed, 4 skipped, 1 failed. Daemon 297 passed, 2 failed. Three failures passed on focused reruns only. <a href="TASK-131/tests.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td>Independent review</td>
+<td>⚪ Not verified</td>
+<td>Manual</td>
+<td>No independent review of this change.</td>
+<td>Pending</td>
+</tr>
+</tbody></table>
+<details>
+<summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
+<p>task-budget-spec · <code>79fe470..b9a90c4</code> · 15 files changed, 163 insertions(+), 74 deletions(-) · pending review, unmerged</p>
+<p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
+<h2>Verify write-up</h2>
+<p>New plans require a behavior summary. The engine carries answers into revisions, the web view keeps older plans readable and Review receives the evidence directory. A fixture was corrected for type checking.</p>
+<p>systemArchitecture.md reflects the plan contract. No repository reorganization. factory-design.md records the preview contract in 79fe470.</p>
+<h2>Test rerun</h2>
+<p><a href="TASK-131/tests.txt">Focused and combined test excerpts</a></p>
+<h2>Review</h2>
+<p>No independent reviewer. The status judgments above are the implementer's assessment.</p>
+<h2>Captured by factory</h2>
+<p><a href="TASK-131/run.txt">Scratch decision, step costs and questions</a>. The review directory correction has prompt-test coverage only.</p>
+</details>
+<p><a href="TASK-131/evidence.md">Evidence source</a></p></article><article class="evidence-markdown" id="t122-16"><h1>TASK-122.16: Web app should trace Evidence to stored statements before merge</h1>
+<p>Manual verification · Factory · task-122-inspector · <code>f1a5bab..29bd267</code> · 17 files changed, 231 insertions(+), 11 deletions(-) · pending review, unmerged</p>
+<table>
+<thead>
+<tr>
+<th>Correctness</th>
+<th>Completeness</th>
+<th>Verification</th>
+<th>Compliance</th>
+<th>Agent decisions</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Limited fixture</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
+<td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
+</tr>
+</tbody></table>
+<p>Follow s1 from the original issue to its closure at s2 and reopening at s3. The inspector shows stored fields alongside the current interpretation. This example uses synthetic records.</p>
+<p><a href="TASK-122.16/inspect.html">Open interactive inspector</a> · <a href="TASK-122.16/tests.txt">Test output</a> · <a href="TASK-122.16/diff.txt">Diff summary</a></p>
+<h2>Problems</h2>
+<h3>Unobserved or weakly checked</h3>
+<div class="problem-block" data-severity="yellow"><p><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>The three-record example covers only one thread</strong> · AC 2–4, AC 7</p><ul>
+<li>Expected: Trace both directions from Evidence and inspect replacement, split, merge and withdrawal histories.</li>
+<li>Actual: The fixture shows closure and reopening. It does not demonstrate every relationship, reverse navigation or all task-page entry paths. The synthetic run has no Git diff.</li>
+<li>Proposed fix: Capture the missing paths on a populated multi-run task before approving Statements.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<div class="problem-block" data-severity="red"><p><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> <strong>The combined suite has no clean final run</strong> · DoD 3</p><ul>
+<li>Expected: All packages pass together.</li>
+<li>Actual: Three tests failed. All passed in <a href="TASK-122.16/tests.txt">focused reruns</a> after two test corrections.</li>
+<li>Comments: Independent review has not taken place.</li>
+<li>Proposed fix: Rerun the complete suite on the final candidate and investigate any recurrence before merging.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<h2>Decisions the agent made</h2>
+<ul>
+<li><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>Keep failed attempts visible while excluding ineligible records from derived state.</strong> · AC 2–4, AC 7</li>
+</ul>
+<h2>Walkthrough</h2>
+<h3>Compare the same issue across three rounds</h3>
+<p>Follow s1 from the original issue to its closure at s2 and reopening at s3. The inspector shows stored fields alongside the current interpretation. This example uses synthetic records.</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Frame</th>
+<th class="caption-merged">Caption</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Open Statements</td>
+<td><figure class="walkthrough-frame"><a href="TASK-122.16/inspector.png" rel="noopener noreferrer" target="_blank"><img alt="The selected run contains three stored statements." loading="lazy" src="TASK-122.16/inspector.png"/></a><figcaption>The selected run contains three stored statements.</figcaption></figure></td>
+<td class="caption-merged">The selected run contains three stored statements.</td>
+</tr>
+<tr>
+<td>Inspect s1</td>
+<td><figure class="walkthrough-frame"><a href="TASK-122.16/s1.png" rel="noopener noreferrer" target="_blank"><img alt="The issue reports an unwanted bulk confirmation." loading="lazy" src="TASK-122.16/s1.png"/></a><figcaption>The issue reports an unwanted bulk confirmation.</figcaption></figure></td>
+<td class="caption-merged">The issue reports an unwanted bulk confirmation.</td>
+</tr>
+<tr>
+<td>Read s2</td>
+<td><figure class="walkthrough-frame"><a href="TASK-122.16/s2.png" rel="noopener noreferrer" target="_blank"><img alt="The second round confirms the fix and refers to s1." loading="lazy" src="TASK-122.16/s2.png"/></a><figcaption>The second round confirms the fix and refers to s1.</figcaption></figure></td>
+<td class="caption-merged">The second round confirms the fix and refers to s1.</td>
+</tr>
+<tr>
+<td>Read s3</td>
+<td><figure class="walkthrough-frame"><a href="TASK-122.16/s3.png" rel="noopener noreferrer" target="_blank"><img alt="The third round reports the regression against s1." loading="lazy" src="TASK-122.16/s3.png"/></a><figcaption>The third round reports the regression against s1.</figcaption></figure></td>
+<td class="caption-merged">The third round reports the regression against s1.</td>
+</tr>
+<tr>
+<td>Compare storage</td>
+<td><a href="TASK-122.16/storage.txt">storage.txt</a><div class="frame-caption">Run 1 contains three records. Run 2 contains zero.</div></td>
+<td class="caption-merged">Run 1 contains three records. Run 2 contains zero.</td>
+</tr>
+<tr>
+<td>Check replacement and withdrawal</td>
+<td class="not-observed"><strong>Not observed</strong><div class="frame-caption">This fixture has no replacement or withdrawal.</div></td>
+<td class="caption-merged">This fixture has no replacement or withdrawal.</td>
+</tr>
+</tbody></table>
+<h2>Coverage</h2>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Status</th>
+<th>Method</th>
+<th>Proof</th>
+<th>Review</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>AC 1</strong> Browse all stored statements for the selected run, including closed records. Show stable IDs, titles, kinds, authors, steps, rounds and creation order. A run with no statements has an explicit empty state.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Screen and query</td>
+<td>Three records in creation order. Empty run confirmed in storage, no empty-screen capture. <a href="TASK-122.16/storage.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 2</strong> Inspect all stored fields, including body, author and model, time, relationships, severity, routing, verdict status, proof and kind-specific data. Separate raw values from derived state. Navigate replies and references in both directions.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Inspection</td>
+<td>Stored details and related statements are visible. Other record kinds remain unexercised. <a href="TASK-122.16/inspect.html">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 3</strong> Open a source statement from an Evidence item and locate the item from its statement. Trace effective verdicts to their source IDs using the same rules as Evidence.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Thread test</td>
+<td>Source identifiers are present. A complete Evidence round trip was not captured. <a href="TASK-122.16/s2.png">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 4</strong> The task page has a visible Statements link that opens the inspector in one click for the run currently shown, including when an earlier run is selected. It works before Evidence is available and requires no detour through the Runs page. Verify the link with a task that has multiple runs.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Component test</td>
+<td>Run selection is tested. The one-click path before Evidence lacks a recording. <a href="TASK-122.16/tests.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 5</strong> Direct links open the correct run and statement.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Component test</td>
+<td>“pins a statement to its run and drops the selection when switching runs” passed. <a href="TASK-122.16/tests.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 6</strong> Trace closure and reopening in a scratch run, compare against storage and test run isolation.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Scratch and tests</td>
+<td>Both verdicts refer to s1. The thread test checks closure, reopening and isolation from other attempts and runs. <a href="TASK-122.16/storage.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 7</strong> Connect stored state from delivered integrations including replacements, splits, merges and withdrawals. Defer all historical prompt checks.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Inspection</td>
+<td>The example follows replies only. Replacement, split, merge and withdrawal need separate examples. <a href="TASK-122.16/s3.png">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 1</strong> Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>systemArchitecture.md and repoStructure.md describe the inspector. <a href="TASK-122.16/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 2</strong> Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>run-statements.md records the inspector rules within the existing factory-design.md model. <a href="TASK-122.16/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 3</strong> The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Tests</td>
+<td>Web 409 passed. Core 1412 passed, 4 skipped, 1 failed. Daemon 297 passed, 2 failed. Three failures passed on focused reruns only. <a href="TASK-122.16/tests.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td>Independent review</td>
+<td>⚪ Not verified</td>
+<td>Manual</td>
+<td>No independent review of this change.</td>
+<td>Pending</td>
+</tr>
+</tbody></table>
+<details>
+<summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
+<p>task-122-inspector · <code>f1a5bab..29bd267</code> · 17 files changed, 231 insertions(+), 11 deletions(-) · pending review, unmerged</p>
+<p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
+<h2>Verify write-up</h2>
+<p>Core derives state from eligible attempts. The daemon returns all stored attempts for the selected run. The task page links to a run-specific inspector. Filters and historical prompts are deferred to TASK-133.</p>
+<p>systemArchitecture.md and repoStructure.md describe the inspector. run-statements.md records the inspector rules within the existing factory-design.md model.</p>
+<h2>Test rerun</h2>
+<p><a href="TASK-122.16/tests.txt">Focused and combined test excerpts</a></p>
+<h2>Review</h2>
+<p>No independent reviewer. The status judgments above are the implementer's assessment.</p>
+<h2>Captured by factory</h2>
+<p><a href="TASK-122.16/storage.txt">Stored rows</a> from synthetic TASK-5 runs 1 and 2. Detail captures use the integrated build. The offline snapshot cannot fetch other runs.</p>
+</details>
+<p><a href="TASK-122.16/evidence.md">Evidence source</a></p></article><article class="evidence-markdown" id="t132"><h1>TASK-132: Customer demo should show a planning question prevented by Spec Review</h1>
+<p>Manual verification · Factory · task-budget-spec · <code>b9a90c4..543e629</code> · 17 files changed, 140 insertions(+) · pending review, unmerged</p>
+<table>
+<thead>
+<tr>
+<th>Correctness</th>
+<th>Completeness</th>
+<th>Verification</th>
+<th>Compliance</th>
+<th>Agent decisions</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Run blocked</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
+<td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
+</tr>
+</tbody></table>
+<p>Replay the planning decision offline, then try both Archive actions in Dispatch. Cancel keeps three requests, Confirm leaves two, and archiving two selected requests immediately leaves one.</p>
+<p><a href="TASK-132/replay.html">Open offline replay</a> · <a href="TASK-132/tests.txt">Test output</a> · <a href="TASK-132/diff.txt">Diff summary</a></p>
+<h2>Problems</h2>
+<h3>Unobserved or weakly checked</h3>
+<div class="problem-block" data-severity="yellow"><p><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>The scratch run stopped during Fix</strong> · AC 1</p><ul>
+<li>Expected: Review can inspect the screenshots and finish within budget.</li>
+<li>Actual: Review looked in the checkout for the screenshots. Fix hit the $0.50 limit. The web approval is logged, but the click was not recorded.</li>
+<li>Proposed fix: Repeat Review with the corrected evidence path before claiming a successful run.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<div class="problem-block" data-severity="red"><p><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> <strong>The combined suite has no clean final run</strong> · DoD 3</p><ul>
+<li>Expected: All packages pass together.</li>
+<li>Actual: Three tests failed. All passed in <a href="TASK-132/tests.txt">focused reruns</a> after two test corrections.</li>
+<li>Comments: Independent review has not taken place.</li>
+<li>Proposed fix: Rerun the complete suite on the final candidate and investigate any recurrence before merging.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<h2>Decisions the agent made</h2>
+<ul>
+<li><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>Use saved states for a repeatable offline demo. The operator reply was scripted.</strong> · AC 1</li>
+</ul>
+<h2>Walkthrough</h2>
+<h3>Check both paths after approval</h3>
+<p>Replay the planning decision offline, then try both Archive actions in Dispatch. Cancel keeps three requests, Confirm leaves two, and archiving two selected requests immediately leaves one.</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Frame</th>
+<th class="caption-merged">Caption</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Review the scope</td>
+<td><figure class="walkthrough-frame"><a href="TASK-132/specification.png" rel="noopener noreferrer" target="_blank"><img alt="Open the replay above for the task and the question that preceded this answer." loading="lazy" src="TASK-132/specification.png"/></a><figcaption>Open the replay above for the task and the question that preceded this answer.</figcaption></figure></td>
+<td class="caption-merged">Open the replay above for the task and the question that preceded this answer.</td>
+</tr>
+<tr>
+<td>Check approval</td>
+<td><a href="TASK-132/run.txt">run.txt</a><div class="frame-caption">The database records approval by web before implementation.</div></td>
+<td class="caption-merged">The database records approval by web before implementation.</td>
+</tr>
+<tr>
+<td>Start</td>
+<td><figure class="walkthrough-frame"><a href="TASK-132/01-initial-state.png" rel="noopener noreferrer" target="_blank"><img alt="Three requests are available." loading="lazy" src="TASK-132/01-initial-state.png"/></a><figcaption>Three requests are available.</figcaption></figure></td>
+<td class="caption-merged">Three requests are available.</td>
+</tr>
+<tr>
+<td>Cancel</td>
+<td><figure class="walkthrough-frame"><a href="TASK-132/02-after-cancel.png" rel="noopener noreferrer" target="_blank"><img alt="All three remain." loading="lazy" src="TASK-132/02-after-cancel.png"/></a><figcaption>All three remain.</figcaption></figure></td>
+<td class="caption-merged">All three remain.</td>
+</tr>
+<tr>
+<td>Confirm</td>
+<td><figure class="walkthrough-frame"><a href="TASK-132/03-after-confirm.png" rel="noopener noreferrer" target="_blank"><img alt="One archived, two left." loading="lazy" src="TASK-132/03-after-confirm.png"/></a><figcaption>One archived, two left.</figcaption></figure></td>
+<td class="caption-merged">One archived, two left.</td>
+</tr>
+<tr>
+<td>Select two in a fresh queue</td>
+<td><figure class="walkthrough-frame"><a href="TASK-132/04-bulk-selected.png" rel="noopener noreferrer" target="_blank"><img alt="Two requests are checked." loading="lazy" src="TASK-132/04-bulk-selected.png"/></a><figcaption>Two requests are checked.</figcaption></figure></td>
+<td class="caption-merged">Two requests are checked.</td>
+</tr>
+<tr>
+<td>Archive selected</td>
+<td><figure class="walkthrough-frame"><a href="TASK-132/05-after-bulk.png" rel="noopener noreferrer" target="_blank"><img alt="One remains. The verification log records no second prompt." loading="lazy" src="TASK-132/05-after-bulk.png"/></a><figcaption>One remains. The verification log records no second prompt.</figcaption></figure></td>
+<td class="caption-merged">One remains. The verification log records no second prompt.</td>
+</tr>
+</tbody></table>
+<h2>Coverage</h2>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Status</th>
+<th>Method</th>
+<th>Proof</th>
+<th>Review</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>AC 1</strong> Rehearse handoff, discovery, approval and evidence without a live wait.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Offline rehearsal</td>
+<td>The replay covers handoff, discovery, approved scope and results. The run itself was blocked. <a href="TASK-132/replay.html">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 1</strong> Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>The standalone demo uses existing scratch infrastructure. No architecture or package layout change. <a href="TASK-132/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 2</strong> Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>The demo illustrates the existing design without changing its contract. <a href="TASK-132/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 3</strong> The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Tests</td>
+<td>Web 409 passed. Core 1412 passed, 4 skipped, 1 failed. Daemon 297 passed, 2 failed. Three failures passed on focused reruns only. <a href="TASK-132/tests.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td>Independent review</td>
+<td>⚪ Not verified</td>
+<td>Manual</td>
+<td>No independent review of this change.</td>
+<td>Pending</td>
+</tr>
+</tbody></table>
+<details>
+<summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
+<p>task-budget-spec · <code>b9a90c4..543e629</code> · 17 files changed, 140 insertions(+) · pending review, unmerged</p>
+<p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
+<h2>Verify write-up</h2>
+<p>The demo adds a seed, saved screens, a local sample app and a navigation test. No production behavior changed in this commit.</p>
+<p>The standalone demo uses existing scratch infrastructure. No architecture or package layout change. The demo illustrates the existing design without changing its contract.</p>
+<h2>Test rerun</h2>
+<p><a href="TASK-132/tests.txt">Focused and combined test excerpts</a></p>
+<h2>Review</h2>
+<p>No independent reviewer. The status judgments above are the implementer's assessment.</p>
+<h2>Captured by factory</h2>
+<p><a href="TASK-132/test-results.txt">Dispatch verification log</a> covers the sample app only. <a href="TASK-132/delivered.html">Try Dispatch</a> or read the <a href="TASK-132/README.md">rehearsal notes</a>.</p>
+</details>
+<p><a href="TASK-132/evidence.md">Evidence source</a></p></article><article class="evidence-markdown" id="t130"><h1>TASK-130: Run budgets should count resumed session costs once</h1>
+<p>Manual verification · Factory · task-budget-spec · <code>28a8417..79fe470</code> · 3 files changed, 49 insertions(+), 6 deletions(-) · pending review, unmerged</p>
+<table>
+<thead>
+<tr>
+<th>Correctness</th>
+<th>Completeness</th>
+<th>Verification</th>
+<th>Compliance</th>
+<th>Agent decisions</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Totals match</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partial</td>
+<td><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> Suite failed</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Review pending</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> 1 judgment call</td>
+</tr>
+</tbody></table>
+<p>Resuming a session no longer counts earlier spend twice. TASK-122.4 run 1 drops from $49.55 to $18.00. TASK-122.7 run 1 drops from $20.10 to $10.01.</p>
+<p><a href="TASK-130/costs.txt">Open cost comparison</a> · <a href="TASK-130/tests.txt">Test output</a> · <a href="TASK-130/diff.txt">Diff summary</a></p>
+<h2>Problems</h2>
+<h3>Unobserved or weakly checked</h3>
+<div class="problem-block" data-severity="yellow"><p><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>Live enforcement across a resume is unproven</strong> · AC 2</p><ul>
+<li>Expected: The displayed total and budget cutoff agree.</li>
+<li>Actual: Historical totals match the step sums. No live run crossed a budget boundary under this change.</li>
+<li>Proposed fix: Exercise a resumed session at a controlled limit.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<div class="problem-block" data-severity="red"><p><span aria-label="blocks the merge" class="sev-dot sev-dot-red" role="img">🔴</span> <strong>The combined suite has no clean final run</strong> · DoD 3</p><ul>
+<li>Expected: All packages pass together.</li>
+<li>Actual: Three tests failed. All passed in <a href="TASK-130/tests.txt">focused reruns</a> after two test corrections.</li>
+<li>Comments: Independent review has not taken place.</li>
+<li>Proposed fix: Rerun the complete suite on the final candidate and investigate any recurrence before merging.</li>
+</ul><div class="problem-reply-slot"></div></div>
+<h2>Decisions the agent made</h2>
+<ul>
+<li><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> <strong>Keep the highest reported cost when a snapshot decreases. A genuine reset under the same session identifier could undercount spend.</strong> · AC 2</li>
+</ul>
+<h2>Walkthrough</h2>
+<h3>Reconcile the historical charges</h3>
+<p>Resuming a session no longer counts earlier spend twice. TASK-122.4 run 1 drops from $49.55 to $18.00. TASK-122.7 run 1 drops from $20.10 to $10.01.</p>
+<table>
+<thead>
+<tr>
+<th>Step</th>
+<th>Frame</th>
+<th>Caption</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Compare historical runs</td>
+<td><a href="TASK-130/costs.txt">costs.txt</a></td>
+<td>Compare each snapshot with the amount charged for that step. Session numbers are anonymized.</td>
+</tr>
+<tr>
+<td>Check the live cutoff</td>
+<td class="not-observed"><strong>Not observed</strong></td>
+<td>No historical run was restarted.</td>
+</tr>
+</tbody></table>
+<h2>Coverage</h2>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Status</th>
+<th>Method</th>
+<th>Proof</th>
+<th>Review</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><strong>AC 1</strong> Count cumulative sessions once including historical runs and independent anonymous steps.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Read-only replay</td>
+<td>Store totals equal the independent sum of session peaks for both runs. The Store test also covers anonymous steps. <a href="TASK-130/costs.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>AC 2</strong> Budget enforcement and displayed costs agree across resumes, decreases and missing metrics.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Store tests</td>
+<td>“attributes only new session spend across rounds, missing results and lower snapshots” passed. Live cutoff remains unobserved. <a href="TASK-130/tests.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 1</strong> Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>The Store still owns cost accounting. No architecture or repository layout change was needed. <a href="TASK-130/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 2</strong> Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.</td>
+<td><span aria-label="minor or passed" class="sev-dot sev-dot-green" role="img">🟢</span> Shown</td>
+<td>Inspection</td>
+<td>factory-design.md records resumed cost accounting and the preview contract. <a href="TASK-130/diff.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td><strong>DoD 3</strong> The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.</td>
+<td><span aria-label="should be settled" class="sev-dot sev-dot-yellow" role="img">🟡</span> Partly shown</td>
+<td>Tests</td>
+<td>Web 409 passed. Core 1412 passed, 4 skipped, 1 failed. Daemon 297 passed, 2 failed. Three failures passed on focused reruns only. <a href="TASK-130/tests.txt">View</a></td>
+<td>Unreviewed</td>
+</tr>
+<tr>
+<td>Independent review</td>
+<td>⚪ Not verified</td>
+<td>Manual</td>
+<td>No independent review of this change.</td>
+<td>Pending</td>
+</tr>
+</tbody></table>
+<details>
+<summary>Verify and review narrative, costs and files</summary><h2>Factory facts</h2>
+<p>task-budget-spec · <code>28a8417..79fe470</code> · 3 files changed, 49 insertions(+), 6 deletions(-) · pending review, unmerged</p>
+<p>Combined candidate <code>9fc8ab5</code> includes both branches and test corrections. The diff above isolates this task. These are manually assembled records. Factory did not track the cost or duration of this development work.</p>
+<h2>Verify write-up</h2>
+<p>Store computes increments from each session peak on read. Raw snapshots stay intact. No migration. The installed agent library applies its budget to the current call.</p>
+<p>The Store still owns cost accounting. No architecture or repository layout change was needed. factory-design.md records resumed cost accounting and the preview contract.</p>
+<h2>Test rerun</h2>
+<p><a href="TASK-130/tests.txt">Focused and combined test excerpts</a></p>
+<h2>Review</h2>
+<p>No independent reviewer. The status judgments above are the implementer's assessment.</p>
+<h2>Captured by factory</h2>
+<p><a href="TASK-130/costs.txt">Read-only Store comparison</a> from two existing runs.</p>
+</details>
+<p><a href="TASK-130/evidence.md">Evidence source</a></p></article></body></html>
