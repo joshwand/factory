@@ -74,7 +74,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   needs a `CLAUDE.md` or other verify guidance and a Haiku implement model such as `claude-haiku-4-5`,
   not the `haiku` alias), where state lives, a command list and development commands. Its
   Documentation section is an index of pages under `docs/`, between the `docs-index` comment markers;
-  `docs/` holds `workflow.md` (the user guide to one run, operator questions, subtask feature branches, limits and guards; each section ends with a Source line naming the code it describes), and later subtasks add pages there and list them in that section.
+  `docs/` holds `troubleshooting.md` (where logs, `factoryd.json`, `state.db` and evidence live, stop, start and restart, and symptom, cause and fix for a stale factoryd, an unwatched project, a main checkout off base, a blocked run and a login failure; each case ends with a "Checked against" line naming source files) and `workflow.md` (the user guide to one run, operator questions, subtask feature branches, limits and guards; each section ends with a Source line naming the code it describes), and later subtasks add pages there and list them in that section.
 - `spikes/`: throwaway experiments outside the workspace, each with its own
   package.json.
 - `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,

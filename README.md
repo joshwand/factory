@@ -184,6 +184,8 @@ Under `FACTORY_HOME` (`~/.factory` unless set):
 - `runs/<run-id>/evidence/`: the evidence page (`evidence.md`) and the files it links to.
 - `worktrees/<project>/`: one git worktree per run, on a branch named `factory/<task-id>-r<n>`. The worktree and branch are removed after a merge.
 
+The [troubleshooting page](docs/troubleshooting.md) says what to look at when something goes wrong.
+
 In each project, factory's own settings are in `factory.yml` at the project root. The files it writes into the project are the merge commit, a commit that closes the task, and the task's Backlog.md file.
 
 ## Command reference
@@ -208,6 +210,7 @@ Later changes add pages under `docs/` and list each one here.
 
 <!-- docs-index:start -->
 - [How a task moves through factory](docs/workflow.md): one run from trigger to merge, operator questions, subtask feature branches, limits, and what factory will not do.
+- [Troubleshooting](docs/troubleshooting.md): where logs, `factoryd.json`, the database and evidence live; stopping, starting and restarting factoryd; a stale factoryd, an unwatched project, a main checkout off base, a blocked run and a Claude Code login failure.
 <!-- docs-index:end -->
 
 ## Development
