@@ -36,6 +36,8 @@ export const NO_APPROVED_PLAN_NOTE = "No approved plan is stored for this run: w
 
 /** The approved plan as the implement prompt carries it. */
 export interface ApprovedPlan {
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   implementationPlan: string;
   verificationPlan: string;
   context: ReadonlyArray<{ path: string; why: string }>;
@@ -54,6 +56,8 @@ export function approvedPlanLines(plan: ApprovedPlan): string[] {
   return [
     APPROVED_PLAN_HEADING,
     "",
+    ...(plan.specSummary ? ["### Approved specification", plan.specSummary, ""] : []),
+    ...(plan.planAnswers ?? []).map(a => "Planning history (later revisions take precedence): " + a.question + "\nOperator reply: " + a.reply),
     APPROVED_CONTEXT_HEADING,
     APPROVED_CONTEXT_INSTRUCTION,
     ...context,

@@ -89,6 +89,7 @@ function planResult(overrides: Record<string, unknown> = {}): SessionResult {
     output: {
       ok: true,
       value: {
+        specSummary: "No open decisions.",
         implementationPlan: "1. Do the thing",
         verificationPlan: "### AC1\nWill run the tests",
         context: [],
@@ -5373,6 +5374,9 @@ describe("plan step", () => {
       expect(runner.planInputs).toHaveLength(2);
       expect(runner.planInputs[1]!.resumeSessionId).toBe("sess-plan-ask");
       expect(runner.planInputs[1]!.prompt).toContain("sqlite");
+      expect(store.latestStepOutput(run.id, "plan", STEP_STATE.done)).toMatchObject({
+        planAnswers: [{ question: "Which database?", reply: "sqlite" }],
+      });
       const later = engine(new FakeRunner());
       await expect(later.reply(run.id, "more")).rejects.toThrow(/waiting for plan approval/);
       await expect(later.reply(run.id, "more")).rejects.toMatchObject({ code: "not-waiting" });

@@ -522,6 +522,8 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
           stepId: step.id,
           madeAt: step.endedAt,
           comment: revisionComments.get(version) ?? null,
+          specSummary: output.data.specSummary,
+          planAnswers: output.data.planAnswers,
           implementationPlan: output.data.implementationPlan,
           verificationPlan: output.data.verificationPlan,
           criteriaChanges: output.data.criteriaChanges,

@@ -153,3 +153,9 @@ describe("formatReviewNotes", () => {
     );
   });
 });
+
+it("directs the reviewer to the round evidence outside the checkout", () => {
+  const prompt = buildReviewPrompt({ task, baseSha: BASE_SHA, diff: "", verifyReport, evidenceDir: "/scratch/runs/1/evidence/round-2" });
+  expect(prompt).toContain("/scratch/runs/1/evidence/round-2");
+  expect(prompt).toContain("outside the worktree");
+});

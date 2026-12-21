@@ -85,6 +85,7 @@ export interface ReviewPromptInput {
   verificationPlan?: string;
   /** The saved verify report, when there is a valid one. */
   verifyReport?: VerifyReport;
+  evidenceDir?: string;
   /** The review of the round before, when this is a later round: the reviewer says whether each blocking finding was addressed. */
   previousReview?: { round: number; markdown: string };
   /** Added when an earlier attempt of the step was interrupted. */
@@ -136,6 +137,11 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
       : []),
     ...(input.featureMerge ? ["## Feature merge", ...featureMergeLines(task.id, input.featureMerge), ""] : []),
     "## Verify results",
+    ...(input.evidenceDir ? [
+      "Verify saves artifacts outside the worktree. Resolve cited relative paths under this round’s evidence directory:",
+      input.evidenceDir,
+      "Check there before reporting missing evidence. Distinguish a read failure from a missing file.",
+    ] : []),
     formatVerifyResults(input.verifyReport),
     "",
     `## Diff against the base commit ${input.baseSha}`,

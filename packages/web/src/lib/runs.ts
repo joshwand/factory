@@ -22,7 +22,7 @@ export const AWAITING_PLAN_STATE = "awaiting-plan";
 /** What the board card and the Needs you strip call a run that waits for the human, by run state; other states show as they are. */
 export const STATE_LABELS: Readonly<Record<string, string>> = {
   [AWAITING_HUMAN_STATE]: "Ready for review",
-  [AWAITING_PLAN_STATE]: "Plan to approve",
+  [AWAITING_PLAN_STATE]: "Spec Review",
 };
 /** What started a fix round, by fix source (packages/core/src/engine/constants.ts, FIX_SOURCE); a source not listed shows as it is. */
 export const FIX_SOURCE_LABELS: Readonly<Record<string, string>> = {
@@ -45,7 +45,7 @@ export const APPROVE_OPEN_QUESTION_CODE = "open-question";
 export const canApprove = (run: { state: string; openQuestion?: boolean }): boolean =>
   run.state === AWAITING_HUMAN_STATE && run.openQuestion !== true;
 
-/** True when Approve plan is offered: the run waits for its plan to be approved. */
+/** True when Approve specification is offered: the run waits for its plan to be approved. */
 export const canApprovePlan = (run: { state: string }): boolean => run.state === AWAITING_PLAN_STATE;
 
 export const needsHuman = (state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
