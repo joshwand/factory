@@ -3,15 +3,14 @@ id: TASK-122.15
 title: >-
   Each round should write the run's full statement list to a file that agents
   can read on demand
-status: Up Next
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-14T01:51:06Z'
-updated_date: '2026-12-21T07:21:39Z'
+updated_date: '2026-12-21T19:11:04Z'
 labels:
   - engine
   - evidence
-  - factory:claimed
 dependencies:
   - TASK-122.3
 documentation:
@@ -28,20 +27,20 @@ From round 2 the prompts list only the run's open problems and choices and the o
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each round, before its steps start, factory writes a file in the run's evidence folder holding every statement of the run so far, closed and replaced ones included, each with its id, kind, author, round, title, body, status and what it replies to or replaces
-- [ ] #2 The verify, review and fix prompts give the file's path, say what it holds, and tell the agent to read it only when the statements listed in the prompt are not enough
-- [ ] #3 The review and verify prompts tell the agent to answer a closed problem that a later change has undone with a not addressed verdict on its id, and not to raise it as a new problem
-- [ ] #4 Factory accepts a reference to any statement id of the same run, checked against the statements table and never against the file, and still rejects an id that is not in the run
+- [x] #1 Each round, before its steps start, factory writes a file in the run's evidence folder holding every statement of the run so far, closed and replaced ones included, each with its id, kind, author, round, title, body, status and what it replies to or replaces
+- [x] #2 The verify, review and fix prompts give the file's path, say what it holds, and tell the agent to read it only when the statements listed in the prompt are not enough
+- [x] #3 The review and verify prompts tell the agent to answer a closed problem that a later change has undone with a not addressed verdict on its id, and not to raise it as a new problem
+- [x] #4 Factory accepts a reference to any statement id of the same run, checked against the statements table and never against the file, and still rejects an id that is not in the run
 - [ ] #5 The file is plain markdown at an absolute path in the run's evidence folder, readable without any runner-specific tool, and the Claude runner's verify and review agents read it in the live run; the Codex runner has no code in this repo yet, so its read is checked by design only
 - [ ] #6 Tests cover the file's content after a problem closes and after one reopens, and a reopen by an id that was not listed in the prompt; a live run in a scratch factoryd shows a reviewer reopening a closed problem by id
 - [ ] #7 The task notes record, for the live run, which steps read the file, how many tool calls that took and roughly how many tokens, so the user can judge whether a targeted lookup is needed
-- [ ] #8 Statements inspector (TASK-122.16) — For one prompt attempt, distinguish inline statements from those available only through the referenced round file. Show the file reference and check an omitted closed thread by ID. File availability alone is no evidence of a read. If the inspector is pending, expose and test the underlying data here. TASK-122.16 then owns the UI check.
+- [x] #8 Statements inspector (TASK-122.16) — For one prompt attempt, distinguish inline statements from those available only through the referenced round file. Show the file reference and check an omitted closed thread by ID. File availability alone is no evidence of a read. If the inspector is pending, expose and test the underlying data here. TASK-122.16 then owns the UI check.
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
@@ -205,6 +204,122 @@ The task page Evidence region for a run with rows (ids, earlier open problems, "
 <!-- factory:end run 91 plan -->
 <!-- SECTION:PLAN:END -->
 
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Session 1bc871ec-4849-4a20-b123-ad98f2f8986f:
+Changed: From round 2, factory writes `statements.md` into the run's evidence folder at the start of the fix, verify and review steps.
+- The file lists every statement of the run with id, kind, author, round, title, status, severity, next, replies to, replaces, about, an open or closed line for problems and choices, and the full body. Closed and replaced statements are included. It is written through a temp file and a rename. Round 1 and runs with no should rows get no file and no new prompt text. A failed write is logged and the step goes on without the path in its prompt.
+- The verify, review and fix prompts give the path, say what it holds, and say to read it only when the listed statements are not enough. The review prompt tells the agent to answer a closed problem that a later change undid with `not addressed` on its id. The verify prompt tells the agent not to raise it as a new problem and to name its id in the report. The review schema description and the "use an id only from..." sentence were updated to match.
+- `recordReviewStatements` now checks verdict ids against every statement of the run, read from the table and never from the file. An id not in the run is logged and dropped, and the other verdicts are kept.
+- New migration 12 adds `steps.prompt_statements` (JSON `{file, inline}`). Each verify, review and fix step stores what its prompt offered, taken from the same context given to the prompt builder.
+- `promptStatementView` and `classifyStatementId` in `engine/statements-file.ts` tell inline from file-only statements and check an omitted closed thread by id from the table. The inspector UI and HTTP endpoint are left to TASK-122.16.
+- `statements.md` is a reserved evidence name, so verify cannot save or cite it.
+- Docs updated: `run-statements.md` (new build-decisions section, build step 2 and open point 4), `factory-design.md`, `systemArchitecture.md` and `repoStructure.md`.
+Verified: - `pnpm -r typecheck` exits 0.
+- The narrow test files pass: the new `statements-file.test.ts`, `statements`, `prompt`, `review`, `fix`, `evidence`, `threads` and the store tests.
+- `pnpm -r test` exits 0. Summary lines: core 51 files passed, 1 skipped, 1289 tests passed, 3 skipped. Daemon 27 files, 272 tests passed. Web 32 files, 401 tests passed.
+- Engine tests cover:
+  - no file and no record in round 1;
+  - the file and the prompt text in round 2;
+  - a closed problem listed in the round-3 file with its verdict and marked closed;
+  - a reopen by an id the prompt did not list, with the problem open again afterwards;
+  - the stored prompt record, with `classifyStatementId` giving `file only` and `not in run`;
+  - a verdict still accepted after the file is deleted, with `s9999` dropped and logged;
+  - an unwritable file path (logged, path omitted from the prompts, step completes);
+  - a run with no should rows (no file, null records);
+  - a verify report citing `statements.md` (refused as reserved).
+- I did not check Codex at all, since this repo has no Codex runner code.
+Left: - Live scratch factoryd run (verify-factory skill, 3 rounds on Haiku, `perRunUsd` raised to 1.5 in the scratch copy only): a reviewer reopening a closed problem by id, and `statements.md` opening in the web app with `?artifact=statements.md`. Not done, so criteria 5 and 6 (live part) are unverified.
+- Criterion 7: per-step read counts, tool calls and rough tokens for the task notes can only come from that live run's transcripts. None recorded yet.
+- The Codex runner's read is unverified by design.
+- TASK-122.16 owns the inspector UI and HTTP exposure of `prompt_statements`.
+- I did not run lint, because no lint script is defined in the repo.
+Evidence: - /Users/josh/.factory/runs/91/evidence/typecheck.log: `pnpm -r typecheck` output with its exit code (0).
+- /Users/josh/.factory/runs/91/evidence/core-narrow-tests.log: the narrow core test files for the touched areas, exit code 0.
+- /Users/josh/.factory/runs/91/evidence/full-test.log: the full `pnpm -r test` run across core, daemon and web, exit code 0.
+
+Review of run 91 by opus: blocks merging
+The statements file, prompt text, id check against the table and per-step prompt record are built and tested, but the live reviewer still raised a duplicate instead of reopening s41, so criterion 6 (live reopen by id) is not met. Widening the accepted ids also lets a review verdict, even 'confirmed', on a should or a verify verdict mark that should not met. Both are red and go to fix.
+
+Fix round 2 (review), session 1bc871ec-4849-4a20-b123-ad98f2f8986f:
+Changed: - Review verdicts are now stored only for problem and choice ids of the run (read from the table). An id of a should, verdict or note is logged and dropped, so a thread verdict can no longer flip a should to not met (s103).
+- The review prompt now says to look in the statements file for a closed problem or choice with the same substance before raising any problem, and to reopen it by id (problem and choice ids only). The `problems` schema description says the same (s104).
+- The `threadsFor` doc comment is back above `threadsFor`; `promptThreads` keeps its own (s105).
+- Docs updated for the narrower id rule.
+Verified: `pnpm -r typecheck` and `pnpm -r test` both pass (exit 0, saved log). A new engine test has the review answer a should id with `confirmed`: no verdict row is written, the drop is logged, and the should stays met. The existing tests for a reopen by an unlisted closed problem id and for a dropped `s9999` still pass.
+Left: I did not rerun the live scratch reopen (s104), because the instructions leave live runs to the verify step. Whether the stronger prompt makes a Haiku reviewer reopen by id is untested. The $2.62 spend (s106) is for the operator to accept.
+Evidence: /Users/josh/.factory/runs/91/evidence/round-2/typecheck-and-full-test.log: `pnpm -r typecheck && pnpm -r test` output with exit code 0.
+Verdicts:
+- s103: addressed, Only problem and choice ids are accepted; other ids are logged and dropped. New engine test covers a confirmed verdict on a should.
+- s104: addressed, Strengthened the review instruction and the problems schema description to check the file for a matching closed problem and reopen it by id. The live rerun is left to verify, so the effect on Haiku is unproven.
+- s105: addressed, Moved the original doc comment back above threadsFor.
+
+Fix round 3 (merge conflict), session 1bc871ec-4849-4a20-b123-ad98f2f8986f:
+Changed: Merged `feature/TASK-122` into the branch and resolved all six conflicts. The merge is committed (abaf104).
+- `statements.ts`: `reviewVerdictRows` now takes a set of answerable ids (the run's problems and choices, from the table), plus the merged branch's `existing` and `listed` parameters. Withdrawals and replacements still check against the ids the prompt listed. The round 2 rule that only problem and choice ids are accepted is kept.
+- `engine.ts`: `recordReviewStatements` uses the merged branch's replacement and withdrawal checks together with the answerable-id set. The imports from both sides are combined.
+- `review.ts`: the review instruction keeps the other branch's replace and withdraw text, with "from the list above or from the statements file" added.
+- `threads.ts`: `ThreadsContext` keeps both `statementsFile` and `viewerRole`.
+- `run-statements.md` and `repoStructure.md`: both sides kept, and the status line now names TASK-122.7 and TASK-122.15.
+Verified: `pnpm -r typecheck && pnpm -r test` exits 0 on the merged tree. A search for conflict markers finds none. This includes the new tests from both branches.
+Left: The live reopen run (s104) and the overspend (s106) are still open for the verify step and the operator.
+Evidence: /Users/josh/.factory/runs/91/evidence/round-3/typecheck-and-full-test.log: `pnpm -r typecheck && pnpm -r test` on the merged tree, exit code 0.
+Verdicts:
+- s113: addressed, All six conflicts resolved, both branches' changes kept, merge committed, and typecheck plus the full test run pass.
+
+Review of run 91 by opus: blocks merging
+The fixes for s103 (should ids now dropped) and s105 (threadsFor's doc comment restored) hold. The widened id check still lets a review `confirmed` close a red problem from verify or factory in the same round, which stops the automatic fix round, so that is a new red problem for fix. The live reopen for AC 6 still failed with Haiku, and the operator now has to decide whether to accept the test evidence or pay for another attempt.
+
+Fix round 4 (review), session 1bc871ec-4849-4a20-b123-ad98f2f8986f:
+Changed: - Narrowed which ids a review verdict can answer in `recordReviewStatements`. A listed thread takes any status. An unlisted id counts only if it is a problem or choice from an earlier round, and not a problem written by verify or factory. For those unlisted ids only `not addressed` or `partly addressed` is stored.
+- A `confirmed` on an unlisted closed id is logged and dropped. Same-round problems, verify's and factory's own problems, shoulds, verdicts and notes are also dropped. This keeps the open red problems that start the automatic fix round, and stops `reconcileOwnProblems` re-adding duplicates.
+- Added two engine tests (same-round and own-role problems dropped; `confirmed` on a closed unlisted problem dropped while `not addressed` is kept). Updated the accepted-ids paragraph in `run-statements.md`.
+Verified: `pnpm -r typecheck && pnpm -r test` run from the repo root exits 0 (saved log). The new engine tests pass. The earlier `typecheck-and-full-test.log` run exited 1 because it ran from `_memory` (wrong directory), and its log was not saved; I reran from the repo root.
+Left: s168 (no live closed-problem reopen shown) and s106 (overspend) are operator decisions: accept AC 6 on tests alone, fund another live run with a stronger review model, or split it out. I did not run a live check.
+Evidence: /Users/josh/.factory/runs/91/evidence/round-4/check-run.log: `pnpm -r typecheck && pnpm -r test` from the repo root, exit code 0.
+Verdicts:
+- s167: addressed, Unlisted ids are accepted only for closed problems and choices from earlier rounds, excluding verify's and factory's own problems, and only with not addressed or partly addressed. Everything else is logged and dropped. Two new engine tests cover it.
+
+Review of run 91 by opus: blocks merging
+The s167 fix is correct and tested: unlisted ids are accepted only for earlier-round closed threads, only with a reopening status, and never for verify's or factory's own problems. Two yellow gaps remain. The AC8 helper classifyStatementId has no time bound, so it reports rows written after the prompt as file-only. The AC7 read counts have no token estimate. The live reopen of a closed problem (s168) still needs the operator's decision.
+
+Evidence for run 91: 12 pass, 1 fail
+Failing: AC 6
+The review still blocks merging after 2 automatic fix rounds.
+Final review:
+## 1. Acceptance criteria gaps
+
+- **The AC8 helper (inspector data) misclassifies later rows (yellow, fix).** `classifyStatementId` has no time bound. Any unlisted id of the run returns "file only", including rows written after the prompt such as the step's own verdicts. `promptStatementView` has an optional `existedBefore` bound, but nothing passes it, and the record stores no write time. Factory rewrites the file at every step, so the file on disk cannot answer the question afterwards either. TASK-122.16 will build on these helpers.
+- **AC7 (read counts in the notes) has no token estimate (yellow, verify).** The report gives read counts and tool-call totals only. The plan said to estimate tokens as file characters divided by 4, times the reads. The user needs that number to decide whether a targeted lookup should replace the file.
+
+## 2. Project rules (CLAUDE.md, checked; no AGENTS.md was checked)
+
+DesignsAreTheRecord (design decisions go in the design document): followed. run-statements.md gains a TASK-122.15 build decisions section with rejected alternatives, and no Backlog decision record was added. The new file name is a constant (`STATEMENTS_FILE`), so the no-magic-values rule is met. I found no rule broken.
+
+## 3. Changes the task did not ask for
+
+All of the following belong to the task's scope and are harmless:
+
+- The reserved-name addition in `isReserved`.
+- The changed review schema descriptions.
+- The `steps.prompt_statements` column (migration 12).
+
+## 4. What the verification plan missed
+
+- No test covers an id created after the prompt in `classifyStatementId`.
+- No test or check covers a `not addressed` verdict on a replaced or withdrawn problem. Factory accepts it (it is in `reopenable`), but `openThreads` keeps it closed through `isClosedByChange`, so the verdict does nothing and no log line says so (green).
+
+## 5. Bugs and weak tests
+
+The s167 fix holds. Same-round rows and verify's and factory's own problems can no longer be closed by an unlisted verdict, and the new engine tests would catch a regression. Beyond that, I found only the replaced or withdrawn reopen gap above.
+
+## Disagreements with verify
+
+AC7 is marked "qualified pass", but the token half of the criterion is missing, so I would call it incomplete.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-122.15?run=91
+<!-- SECTION:NOTES:END -->
+
 ## Comments
 
 <!-- COMMENTS:BEGIN -->
@@ -277,4 +392,137 @@ acceptance criteria proposed to amend:
 - 5. Agents run through the Claude runner and through the Codex runner can both read the file -> The file is plain markdown at an absolute path in the run's evidence folder, readable without any runner-specific tool, and the Claude runner's verify and review agents read it in the live run; the Codex runner has no code in this repo yet, so its read is checked by design only
 
 ---
+
+author: factory
+created: 2026-12-21T07:21:40Z
+
+---
+
+executor: factory 810c667-dirty
+run: 91
+starting: implement
+
+---
+
+author: factory
+created: 2026-12-21T08:06:03Z
+
+---
+
+executor: factory
+run: 91
+blocked: verify
+reason: factory wall-clock limit reached
+
+---
+
+author: factory
+created: 2026-12-21T08:06:21Z
+
+---
+
+executor: factory
+run: 91
+resumed by: web
+from step: verify
+limits: 30 minutes
+
+---
+
+author: factory
+created: 2026-12-21T08:09:26Z
+
+---
+
+executor: factory
+run: 91
+question: Live scratch run so far (about $1.66 of the $2 allowance): a review problem s41 was raised in round 3 and closed (confirmed) in round 4, and reviewers in rounds 2, 3 and 4 read statements.md (2 reads each, none in the verify steps). The one thing missing is the reopen: a round 5 where the operator asks to undo the fix and the reviewer answers s41 with not addressed by id. That round costs about $0.45 on Haiku, taking the total to about $2.1, over the $2 cap. Options: (A) approve about $0.5 more spend so I run round 5; (B) do not run it, and I report acceptance criterion 6's live reopen as not achieved, with the unit and engine tests as the only proof of reopen. Which?
+
+---
+
+author: factory
+created: 2026-12-21T08:10:54Z
+
+---
+
+executor: factory
+run: 91
+reply: A
+
+---
+
+author: factory
+created: 2026-12-21T19:11:03Z
+
+---
+
+executor: factory
+run: 91
+merged: e164495e1c44a9dca08fce32ca202ead9c772855
+branch: feature/TASK-122
+merge-time tests: not run
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 91 (branch factory/TASK-122.15-r1) into feature/TASK-122 as commit e164495e1c44a9dca08fce32ca202ead9c772855.
+
+Round 1:
+Changed: From round 2, factory writes `statements.md` into the run's evidence folder at the start of the fix, verify and review steps.
+- The file lists every statement of the run with id, kind, author, round, title, status, severity, next, replies to, replaces, about, an open or closed line for problems and choices, and the full body. Closed and replaced statements are included. It is written through a temp file and a rename. Round 1 and runs with no should rows get no file and no new prompt text. A failed write is logged and the step goes on without the path in its prompt.
+- The verify, review and fix prompts give the path, say what it holds, and say to read it only when the listed statements are not enough. The review prompt tells the agent to answer a closed problem that a later change undid with `not addressed` on its id. The verify prompt tells the agent not to raise it as a new problem and to name its id in the report. The review schema description and the "use an id only from..." sentence were updated to match.
+- `recordReviewStatements` now checks verdict ids against every statement of the run, read from the table and never from the file. An id not in the run is logged and dropped, and the other verdicts are kept.
+- New migration 12 adds `steps.prompt_statements` (JSON `{file, inline}`). Each verify, review and fix step stores what its prompt offered, taken from the same context given to the prompt builder.
+- `promptStatementView` and `classifyStatementId` in `engine/statements-file.ts` tell inline from file-only statements and check an omitted closed thread by id from the table. The inspector UI and HTTP endpoint are left to TASK-122.16.
+- `statements.md` is a reserved evidence name, so verify cannot save or cite it.
+- Docs updated: `run-statements.md` (new build-decisions section, build step 2 and open point 4), `factory-design.md`, `systemArchitecture.md` and `repoStructure.md`.
+Verified: - `pnpm -r typecheck` exits 0.
+- The narrow test files pass: the new `statements-file.test.ts`, `statements`, `prompt`, `review`, `fix`, `evidence`, `threads` and the store tests.
+- `pnpm -r test` exits 0. Summary lines: core 51 files passed, 1 skipped, 1289 tests passed, 3 skipped. Daemon 27 files, 272 tests passed. Web 32 files, 401 tests passed.
+- Engine tests cover:
+  - no file and no record in round 1;
+  - the file and the prompt text in round 2;
+  - a closed problem listed in the round-3 file with its verdict and marked closed;
+  - a reopen by an id the prompt did not list, with the problem open again afterwards;
+  - the stored prompt record, with `classifyStatementId` giving `file only` and `not in run`;
+  - a verdict still accepted after the file is deleted, with `s9999` dropped and logged;
+  - an unwritable file path (logged, path omitted from the prompts, step completes);
+  - a run with no should rows (no file, null records);
+  - a verify report citing `statements.md` (refused as reserved).
+- I did not check Codex at all, since this repo has no Codex runner code.
+Left: - Live scratch factoryd run (verify-factory skill, 3 rounds on Haiku, `perRunUsd` raised to 1.5 in the scratch copy only): a reviewer reopening a closed problem by id, and `statements.md` opening in the web app with `?artifact=statements.md`. Not done, so criteria 5 and 6 (live part) are unverified.
+- Criterion 7: per-step read counts, tool calls and rough tokens for the task notes can only come from that live run's transcripts. None recorded yet.
+- The Codex runner's read is unverified by design.
+- TASK-122.16 owns the inspector UI and HTTP exposure of `prompt_statements`.
+- I did not run lint, because no lint script is defined in the repo.
+
+Round 2:
+Changed: - Review verdicts are now stored only for problem and choice ids of the run (read from the table). An id of a should, verdict or note is logged and dropped, so a thread verdict can no longer flip a should to not met (s103).
+- The review prompt now says to look in the statements file for a closed problem or choice with the same substance before raising any problem, and to reopen it by id (problem and choice ids only). The `problems` schema description says the same (s104).
+- The `threadsFor` doc comment is back above `threadsFor`; `promptThreads` keeps its own (s105).
+- Docs updated for the narrower id rule.
+Verified: `pnpm -r typecheck` and `pnpm -r test` both pass (exit 0, saved log). A new engine test has the review answer a should id with `confirmed`: no verdict row is written, the drop is logged, and the should stays met. The existing tests for a reopen by an unlisted closed problem id and for a dropped `s9999` still pass.
+Left: I did not rerun the live scratch reopen (s104), because the instructions leave live runs to the verify step. Whether the stronger prompt makes a Haiku reviewer reopen by id is untested. The $2.62 spend (s106) is for the operator to accept.
+
+Round 3:
+Changed: Merged `feature/TASK-122` into the branch and resolved all six conflicts. The merge is committed (abaf104).
+- `statements.ts`: `reviewVerdictRows` now takes a set of answerable ids (the run's problems and choices, from the table), plus the merged branch's `existing` and `listed` parameters. Withdrawals and replacements still check against the ids the prompt listed. The round 2 rule that only problem and choice ids are accepted is kept.
+- `engine.ts`: `recordReviewStatements` uses the merged branch's replacement and withdrawal checks together with the answerable-id set. The imports from both sides are combined.
+- `review.ts`: the review instruction keeps the other branch's replace and withdraw text, with "from the list above or from the statements file" added.
+- `threads.ts`: `ThreadsContext` keeps both `statementsFile` and `viewerRole`.
+- `run-statements.md` and `repoStructure.md`: both sides kept, and the status line now names TASK-122.7 and TASK-122.15.
+Verified: `pnpm -r typecheck && pnpm -r test` exits 0 on the merged tree. A search for conflict markers finds none. This includes the new tests from both branches.
+Left: The live reopen run (s104) and the overspend (s106) are still open for the verify step and the operator.
+
+Round 4:
+Changed: - Narrowed which ids a review verdict can answer in `recordReviewStatements`. A listed thread takes any status. An unlisted id counts only if it is a problem or choice from an earlier round, and not a problem written by verify or factory. For those unlisted ids only `not addressed` or `partly addressed` is stored.
+- A `confirmed` on an unlisted closed id is logged and dropped. Same-round problems, verify's and factory's own problems, shoulds, verdicts and notes are also dropped. This keeps the open red problems that start the automatic fix round, and stops `reconcileOwnProblems` re-adding duplicates.
+- Added two engine tests (same-round and own-role problems dropped; `confirmed` on a closed unlisted problem dropped while `not addressed` is kept). Updated the accepted-ids paragraph in `run-statements.md`.
+Verified: `pnpm -r typecheck && pnpm -r test` run from the repo root exits 0 (saved log). The new engine tests pass. The earlier `typecheck-and-full-test.log` run exited 1 because it ran from `_memory` (wrong directory), and its log was not saved; I reran from the repo root.
+Left: s168 (no live closed-problem reopen shown) and s106 (overspend) are operator decisions: accept AC 6 on tests alone, fund another live run with a stronger review model, or split it out. I did not run a live check.
+
+Review: blocked merging. The s167 fix is correct and tested: unlisted ids are accepted only for earlier-round closed threads, only with a reopening status, and never for verify's or factory's own problems. Two yellow gaps remain. The AC8 helper classifyStatementId has no time bound, so it reports rows written after the prompt as file-only. The AC7 read counts have no token estimate. The live reopen of a closed problem (s168) still needs the operator's decision.
+<!-- SECTION:FINAL_SUMMARY:END -->
