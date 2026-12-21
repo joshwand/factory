@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { EVENTS_PATH, fetchProjectTasks, fetchProjects, fetchRuns, withProject } from "./api.js";
+import { EVENTS_PATH, fetchFactorydStatus, fetchProjectTasks, fetchProjects, fetchRuns, withProject } from "./api.js";
 import { AWAITING_HUMAN_STATE } from "./runs.js";
 import { RequestSequence, openStream } from "./stream.js";
 import { type DataState, applyRunMessage, applyStepMessage, emptyState, stepChangesCost } from "./state.js";
-import type { EventMessage, ProjectInfo, RunMessage, RunSummary, StepMessage, TaskItem } from "./types.js";
+import type { BuildStatus, EventMessage, FactorydMessage, ProjectInfo, RunMessage, RunSummary, StepMessage, TaskItem } from "./types.js";
 
 type Action =
   | { type: "projects"; projects: ProjectInfo[] }
   | { type: "tasks"; slug: string; tasks: TaskItem[] }
   | { type: "runs"; runs: RunSummary[] }
+  | { type: "build"; build: BuildStatus | null }
   | { type: "replace"; update: (state: DataState) => DataState };
 
 function reduce(state: DataState, action: Action): DataState {
@@ -19,6 +20,8 @@ function reduce(state: DataState, action: Action): DataState {
       return { ...state, tasks: { ...state.tasks, [action.slug]: action.tasks } };
     case "runs":
       return { ...state, runs: action.runs };
+    case "build":
+      return { ...state, build: action.build };
     case "replace":
       return action.update(state);
   }
@@ -80,6 +83,17 @@ export function useFactoryData(project: string | undefined): FactoryData {
     if (isLatest()) dispatch({ type: "tasks", slug, tasks });
   }, []);
 
+  /** Loads the build status; it is a hint, so a failure (or a daemon without the route) leaves it unset and raises no banner. */
+  const loadBuild = useCallback(async (): Promise<void> => {
+    const isLatest = sequences.current.begin("build");
+    try {
+      const build = await fetchFactorydStatus();
+      if (isLatest()) dispatch({ type: "build", build: build ?? null });
+    } catch {
+      if (isLatest()) dispatch({ type: "build", build: null });
+    }
+  }, []);
+
   const loadTasks = useCallback((slug: string) => guard(() => fetchTasksLatest(slug)), [guard, fetchTasksLatest]);
   const loadRuns = useCallback(() => guard(fetchRunsLatest), [guard, fetchRunsLatest]);
   const loadProjects = useCallback(() => guard(async () => void (await fetchProjectsLatest())), [guard, fetchProjectsLatest]);
@@ -89,9 +103,9 @@ export function useFactoryData(project: string | undefined): FactoryData {
       guard(async () => {
         const all = await fetchProjectsLatest();
         const shown = project === undefined ? all : all.filter((p) => p.slug === project);
-        await Promise.all([fetchRunsLatest(), ...shown.map((p) => fetchTasksLatest(p.slug))]);
+        await Promise.all([loadBuild(), fetchRunsLatest(), ...shown.map((p) => fetchTasksLatest(p.slug))]);
       }),
-    [guard, project, fetchProjectsLatest, fetchRunsLatest, fetchTasksLatest],
+    [guard, project, loadBuild, fetchProjectsLatest, fetchRunsLatest, fetchTasksLatest],
   );
 
   useEffect(() => {
@@ -120,6 +134,7 @@ export function useFactoryData(project: string | undefined): FactoryData {
         else for (const slug of Object.keys(stateRef.current.tasks)) void loadTasks(slug);
       },
       project: () => void loadProjects(),
+      factoryd: (event) => dispatch({ type: "build", build: parse<FactorydMessage>(event).build }),
     };
     // The first load happens when the stream opens, so changes between load and subscription are not
     // missed; if the stream cannot open at all, the first error triggers a plain load instead.

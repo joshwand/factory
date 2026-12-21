@@ -119,26 +119,27 @@ export function pageFromStatements(statements: readonly Statement[], round: numb
   const rejected = new Set(judged.filter((v) => asData<JudgedVerdictData>(v).proofRejected !== null).flatMap((v) => v.replyTo));
 
   const verdicts = byRole(verify, STATEMENT_KIND.verdict, STATEMENT_AUTHOR.verify);
-  const entryOf = (v: Statement, extra: Record<string, unknown>): Omit<Entry, "kind" | "number" | "name"> => {
+  const entryOf = (v: Statement, extra: Record<string, unknown>, status = v.status as RequirementStatus) => {
     const proof = v.proof[0];
     const qualifier = extra.qualifier as string | undefined;
     return {
-      status: v.status as RequirementStatus,
+      ...(status === "qualified pass"
+        ? { status, qualifier: qualifier ?? "No qualifier stored" }
+        : { status }),
       method: extra.method as Entry["method"],
       proof: proof?.excerpt ?? "",
       artifacts: proof?.artifacts ?? [],
       note: v.body,
-      ...(qualifier ? { qualifier } : {}),
+
     };
   };
   const criteria: Entry[] = verdicts
     .filter((v) => has(v, "source"))
     .map((v) => {
       const d = asData<CriterionVerdictData>(v);
-      const entry = { kind: d.source, number: d.number, ...entryOf(v, { ...d }) };
       const now = v.replyTo.map((ref) => effective.get(ref)).find((status) => status !== undefined);
       const overridden = now !== undefined && now !== v.status && !v.replyTo.some((ref) => rejected.has(ref));
-      return overridden ? { ...entry, status: now as RequirementStatus } : entry;
+      return { kind: d.source, number: d.number, ...entryOf(v, { ...d }, overridden ? now as RequirementStatus : undefined) };
     });
   const checks: VerifyReport["checks"] = verdicts.filter((v) => has(v, "check")).map((v) => ({ name: asData<CheckVerdictData>(v).check, ...entryOf(v, { ...asData<CheckVerdictData>(v) }) }));
 

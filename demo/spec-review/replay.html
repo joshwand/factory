@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Factory · Dispatch walkthrough</title>
+<style>
+body{max-width:1080px;margin:4vh auto;padding:0 4vw;color:#153338;background:#fafbf8;font:18px/1.5 system-ui}header,nav{display:flex;align-items:center;justify-content:space-between;gap:1rem}header{padding-bottom:18px;border-bottom:1px solid #cedbd5}header strong{font-size:23px}small{color:#506c69}h1{font-size:clamp(28px,4vw,44px);line-height:1.1;letter-spacing:-.035em;margin:30px 0 10px}p{max-width:76ch}img{display:block;max-width:100%;max-height:49vh;margin:22px auto;border:1px solid #d2ddd8;border-radius:6px}button,a{font:inherit;color:#12594b}button{background:white;border:1px solid #a7bbb3;padding:8px 17px;border-radius:6px;cursor:pointer}button:disabled{opacity:.45}#next{background:#145d50;color:white}nav{margin-top:26px}section{display:none}section.active{display:block}summary{cursor:pointer}
+</style>
+<header><strong>factory</strong><small>DISPATCH &nbsp; / &nbsp; RECORDED WALKTHROUGH</small></header>
+<main>
+<section class="active"><h1>Give people a chance to cancel</h1><p>We handed Factory a request about a single button.</p><img src="screens/task.png" alt="Task asking for confirmation on individual rows"><img src="screens/scenario1_step1_initial.png" alt="Dispatch request queue with individual and bulk archive controls"></section>
+<section><h1>One request, two ways to archive</h1><p>Before editing code, Factory found that the row and bulk buttons share a handler. It stopped to ask which behavior should change.</p><img src="screens/discovery.png" alt="Factory asks whether to confirm just the row or both paths"><p>Changing the shared handler would have slowed down every bulk operation.</p></section>
+<section><h1>Keep bulk archive immediate</h1><p>The operator chose row-only confirmation. Factory carried the answer into the specification and waited for approval.</p><img src="screens/specification.png" alt="Spec Review with the recorded reply and proposed behavior"></section>
+<section><h1>Verify both paths</h1><p>Implementation finished without another question. Inspect the captured results or <a href="delivered.html" target="_blank">try the delivered app</a>.</p>
+<details open><summary>Cancel keeps all three requests</summary><img src="screens/scenario1_step2_after_cancel.png" alt="Three requests remain after cancellation"></details>
+<details><summary>Confirm archives one request</summary><img src="screens/scenario2_step2_after_confirm.png" alt="Two requests remain and the count reads one archived"></details>
+<details><summary>Bulk archive removes two immediately</summary><img src="screens/scenario3_step2_checked.png" alt="Two selected rows"><img src="screens/scenario3_step3_after_bulk.png" alt="One request remains"></details></section>
+</main>
+<nav><button id="prev">← Back</button><small id="progress" aria-live="polite"></small><button id="next">Next →</button></nav>
+<script>
+const pages=[...document.querySelectorAll('section')],back=document.querySelector('#prev'),next=document.querySelector('#next');
+let index=0;
+function show(n){index=Math.max(0,Math.min(n,pages.length-1));pages.forEach((page,i)=>page.classList.toggle('active',index===i));back.disabled=!index;next.textContent=index===3?'Restart':'Next →';document.querySelector('#progress').textContent=(index+1)+' / 4';scrollTo(0,0)}
+next.onclick=()=>show((index+1)%4);back.onclick=()=>show(index-1);
+onkeydown=e=>{if(e.key==='ArrowRight')next.click();if(e.key==='ArrowLeft')back.click();if(e.key==='Home')show(0)};show(0);
+</script>
+</html>

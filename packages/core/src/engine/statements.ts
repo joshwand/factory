@@ -219,7 +219,7 @@ export function walkthroughFromStepVerdicts(report: Pick<VerifyReport, "stepVerd
   for (const v of stepVerdictsInPlanOrder(report, stepShoulds, log)) {
     let section = walkthrough.find((w) => w.scenario === v.should.scenario);
     if (!section) walkthrough.push((section = { scenario: v.should.scenario, spec: v.should.spec, steps: [] }));
-    section.steps.push({ step: v.should.text, caption: v.caption, ...(v.frame !== undefined ? { frame: v.frame } : { notObserved: v.notObserved }) });
+    section.steps.push({ step: v.should.text, caption: v.caption, ...(v.frame !== undefined ? { frame: v.frame } : { notObserved: v.notObserved ?? NOT_REPORTED_STEP_TEXT }) });
   }
   return walkthrough;
 }

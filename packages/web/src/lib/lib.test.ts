@@ -391,7 +391,7 @@ describe("event stream reconnect", () => {
 
 describe("stateLabel", () => {
   it("names the two waiting states for the human and leaves other states as they are", () => {
-    expect(stateLabel("awaiting-plan")).toBe("Plan to approve");
+    expect(stateLabel("awaiting-plan")).toBe("Spec Review");
     expect(stateLabel("awaiting-human")).toBe("Ready for review");
     expect(stateLabel("blocked")).toBe("blocked");
     expect(stateLabel("implement")).toBe("implement");

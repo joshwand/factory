@@ -1,3 +1,4 @@
+import { submitVerifyOutput } from "./submit-test-helper.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,7 +32,10 @@ class GatedRunner implements SessionRunner {
 
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
     const other = BY_STEP[input.step];
-    if (other) return other as SessionResult<T>;
+    if (other) {
+      await submitVerifyOutput(input as SessionRunInput, other);
+      return other as SessionResult<T>;
+    }
     const runId = this.runIdOf(input.stepId);
     this.open.set(runId, input.signal);
     await new Promise<void>((resolve) => {

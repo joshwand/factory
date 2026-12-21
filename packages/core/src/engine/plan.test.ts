@@ -25,6 +25,7 @@ import {
 } from "./plan.js";
 
 const validPlan = {
+  specSummary: "No open decisions.",
   implementationPlan: "1. change it",
   verificationPlan: "### AC1\nwill test",
   scenarios: [
@@ -58,7 +59,7 @@ describe("planOutputSchema", () => {
     expect(planOutputSchema.safeParse({ ...validPlan, expectedMethods: [{ kind: "ac", number: 0, method: "test" }] }).success).toBe(false);
   });
 
-  it.each(["implementationPlan", "verificationPlan", "context", "existingPlan"])("rejects a plan without %s", (field) => {
+  it.each(["specSummary", "implementationPlan", "verificationPlan", "context", "existingPlan"])("rejects a plan without %s", (field) => {
     const { [field]: _removed, ...rest } = validPlan as Record<string, unknown>;
     expect(planOutputSchema.safeParse(rest).success).toBe(false);
   });
@@ -209,6 +210,17 @@ describe("buildPlanPrompt", () => {
     references: ["docs/x.md"],
     implementationPlan: null as string | null,
   };
+
+  it("asks about unstated behavior before implementation and carries prior answers on revision", () => {
+    const prompt = buildPlanPrompt(task as never, 2, undefined, {
+      version: 1, comment: "Add coverage", specSummary: "Only change the row action.",
+      planAnswers: [{ question: "Change bulk too?", reply: "Leave bulk alone." }],
+      implementationPlan: "i", verificationPlan: "v",
+    });
+    expect(prompt).toContain("MUST call ask_operator and stop");
+    expect(prompt).toContain("Operator reply: Leave bulk alone.");
+    expect(prompt).toContain("Only change the row action.");
+  });
 
   it("carries the task and asks for the verdict on the existing plan", () => {
     const prompt = buildPlanPrompt(task as never, 2);

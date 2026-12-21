@@ -4,6 +4,7 @@ import { TaskPage } from "./components/TaskPage.js";
 import { RunsView } from "./components/RunsView.js";
 import { useEffect, useState } from "react";
 import { DEFAULT_SORT, type SortMode } from "./lib/kanban.js";
+import type { BuildStatus } from "./lib/types.js";
 import { type Route, routeProject } from "./lib/route.js";
 import { APP_TITLE, pageTitle } from "./lib/pageTitle.js";
 import { Link, useRoute } from "./lib/useRoute.js";
@@ -28,6 +29,23 @@ function Page(props: { route: Route; data: ReturnType<typeof useFactoryData>; no
         </p>
       );
   }
+}
+
+/** Shown while a newer build waits and factoryd will restart itself when no step is running. */
+export const NEWER_BUILD_AUTO_MESSAGE = "A newer build is on disk. factoryd will restart when no step is running.";
+/** Shown while a newer build waits and the global config turned auto-restart off. */
+export const NEWER_BUILD_MANUAL_MESSAGE = "A newer build is on disk. Auto-restart is off; run `factory restart`.";
+
+/** The notice under the topbar while a newer build waits; nothing otherwise. */
+export function BuildNotice(props: { build: BuildStatus | null }) {
+  const { build } = props;
+  if (!build?.pending && !build?.error) return null;
+  return (
+    <div className="build-notice" role="status">
+      {build.pending ? (build.autoRestart ? NEWER_BUILD_AUTO_MESSAGE : NEWER_BUILD_MANUAL_MESSAGE) : null}
+      {build.error ? ` Automatic restart problem: ${build.error}` : null}
+    </div>
+  );
 }
 
 export function App() {
@@ -61,6 +79,7 @@ export function App() {
           {data.error}
         </div>
       ) : null}
+      <BuildNotice build={data.state.build} />
       <main className={route.page === "board" ? "main-wide" : route.page === "task" ? "main-task" : undefined}>
         <Page route={route} data={data} now={now} />
       </main>

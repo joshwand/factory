@@ -245,6 +245,37 @@ queued by task priority, ordinal and run id. Each run runs inside an `AsyncLocal
 `AbortController`; `stop()` aborts all of them. `processNext()` still processes one run ignoring limits (tests). Run
 summaries have `queuePosition`; the web app shows "queued (#N)".
 
+**Verify test run** (TASK-126): when `verify.tests` is set, `RunEngine.verify` runs the command itself (`RunEngine.factoryTestRun`,
+`engine/test-run.ts`) in the worktree after the dev server and the round's baseline snapshot and before the verify session. The run is a
+`test-run` step row (output: command, exit code, `log`, `logSha256`, `head`, `revisionKey`) with its log in the round's evidence folder as
+`test-run.log` (`test-run-<n>.log` for a later run of the round). A nonzero exit goes to verify; a timeout, launch failure, kill or unusable log
+blocks the run; an abort leaves the row interrupted. A done result is reused within the round while the command, the worktree revision and the log's
+sha256 are unchanged. Verify's prompt carries the result; `recordVerifyOutcome` stores `testRun` from factory's values plus the agent's `failures`
+and `excerpt`, blocks when the log's hash changed, and keeps the failure-listing, ANSI-stripped transcript check and base comparison.
+`storedVerifyReportSchema` still reads reports whose agent supplied the whole `testRun`.
+
+**Verify submission** (TASK-127): verify's report comes only from the `submit_report` tool on the `factory` MCP server (added by
+`createQuestionCollector` when `runAgentStep` is given a `submitReport` handler; the tool advertises the report's top-level fields with their
+JSON Schema and accepts any value, so every call reaches factory's validation). Verify's session has no `outputFormat`, so the final
+`structured_output`, a fenced json block and the SDK's early output are never read. `validateVerifySubmission` (`engine/verify-submission.ts`,
+side-effect free: it reads the test log, writes nothing) checks the report schema (Zod issues flattened to paths such as `walkthrough[2].steps[1]`,
+including the step frame rule and the qualified-pass qualifier) and, when `verify.tests` is set, the saved log (readable, non-empty, not a
+reserved file, sha256 equal to factory's) and the listed failing tests against the ANSI-stripped log. `recordVerifyOutcome` runs the same function
+again before it saves. A call answers JSON: `accepted`, `attempt` ("2 of 3"), `remaining`, `message` and, on a rejection, every error with
+`path`, `reason` and `guidance` (never advice to change a verdict, status or exit code). At most `MAX_VERIFY_SUBMISSIONS` (3) count per verify
+step, stored as `run.verifySubmission` events (run, round, step, attempt, outcome `accepted`/`rejected`/`exhausted`/`refused-safety`/`duplicate`,
+short reasons, never the report) counted from the round's events after the last resume (`attemptBoundary`), so restarts and questions keep the
+count and an operator resume resets it. Calls of one session run one at a time. A call is refused without using a submission (a worktree change
+writes a `refused-safety` event; an abort or stopping engine only logs) or without any write (after an acceptance or after the limit). An
+acceptance saves the agent's report on the verify step row and appends its event in one transaction after re-checking that none is accepted. A
+rejection writes only the event and one log line (`verify report submission`: run, step, attempt, outcome, reasons). After the session the worktree
+check, budget, limit and abort handling come first and discard an unpublished report; then an accepted report is rechecked and published
+(`recordVerifyOutcome`: `testRun`, drive guidance block, base comparison, which runs only after acceptance), and no accepted report blocks the run
+with the attempt count and the last rejection's paths and guidance (`VERIFY_BLOCK.submissionsRejected`, `submissionRejectedFinal`, `noSubmission`).
+A restart after an acceptance whose step was interrupted publishes the stored report without a new session. The runner takes
+`SessionRunInput.isSubmissionAccepted`: once true it starts the `STRUCTURED_OUTPUT_GRACE_MS` timer and ends a session that sends no result as a
+success with no `output` (`factory_ended_after_output`; a wall-clock limit after acceptance does the same).
+
 **Fix loop** (TASK-13, reworked in TASK-122.4): after a review that leaves an open red problem with `next: fix` (the review reports `next` per problem: fix, verify, operator, later or nobody; a red problem addressed to the operator or to verify starts no round), and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review` or `verify`, so a restart keeps the count; 0 means no fix step), the engine calls
@@ -253,7 +284,7 @@ source is `review` or `verify`, so a restart keeps the count; 0 means no fix ste
 the fix text from `verifyFailureFixText` in `engine/fix.ts`, stored as a factory `note` statement with `next: fix` and passed as the round's `own` row (a sync conflict does the same with source `conflict`): command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
 verify report's optional `testRun.excerpt`, or the saved log's tail, and the full log's path);
 when no automatic round remains the run blocks with "the tests still fail after N fix rounds". Other verify blocks
-(worktree changed, dev server, no drive guidance, bad report or transcript, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
+(worktree changed, dev server, no drive guidance, no accepted report after three submissions or a transcript problem, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
 run state `fix`, role `fix`, `engine/fix.ts`) resumes the latest implement or fix session on the
 implement model (`models.fix` no longer exists), can ask the operator, and its summary is appended
 to the task notes as "Fix round N (<source label>)". The round then runs verify, review and evidence. From round 2 the fix, verify and review prompts list the run's open problems and choices by id and the operator's statements (`engine/threads.ts`, `RunEngine.threadsFor`); the review answers each listed one by id in `threadVerdicts` and the earlier review's markdown is no longer pasted. The fix prompt lists the problems addressed to fix under "Open problems to fix" next to the round's own input. When rounds run out the run still goes to evidence, whose bundle and
@@ -328,8 +359,12 @@ notes say the review still blocks and quote it.
   `AbortController`, and `spawnClaudeCodeProcess` so the runner spawns the child
   itself and records its pid on the step (cleared at step end). Optional: `resume`,
   `tools`, PreToolUse `hooks`, and `outputFormat` with a draft-7 JSON schema from the
-  caller's zod schema (the CLI rejects zod's default 2020-12 schema); the result's
-  `structured_output` is validated, with a fenced json block as fallback. Every session
+  caller's zod schema (`outputJsonSchema` in `runner/structured-output.ts`; the CLI rejects
+  zod's default 2020-12 schema). The CLI checks each `StructuredOutput` call against that JSON
+  schema and returns the errors to the agent, which retries in the same session. Zod refinements
+  do not appear in the JSON schema, so a rule the agent must meet in-session is written as schema
+  structure (a union, a required field) and the refinement alone is checked only after the session ends; the result's
+  `structured_output` is validated, with a fenced json block as fallback (verify sets no `outputSchema`: its report comes from the `submit_report` tool, see Verify submission). Every session
   also gets `settings: {autoMemoryEnabled: false}`, and its prompt is a streaming
   input whose first user message is `/rename [factory] <task-id> <step>` (Claude Code
   answers it locally with its own result and writes a `custom-title` transcript
@@ -402,7 +437,30 @@ notes say the review still blocks and quote it.
   second instance; otherwise it starts detached and prints
   `restarted factoryd: <old version> (pid A) -> <new version> (pid B), port P`. Bad
   arguments (unknown flag, stray positional, invalid duration) fail with one line and
-  "run `factory help` for usage". Prune
+  "run `factory help` for usage". Self-reload (`build-watcher.ts`): `BuildWatcher` records the
+  newest mtime under `packages/{daemon,core,web}/dist` (ignoring `.tsbuildinfo`) at start and
+  polls every 30 s. A newer mtime logs `newer build on disk` once and marks the build pending; once
+  the mtime has stayed unchanged for 10 s (so a half-finished `pnpm -r build` does not trigger
+  it), global config `restartOnNewBuild` (default true, read live from config.yml) is true and
+  `isIdle(home)` (restart.ts, the same check `factory restart` waits on) says no step runs, it logs
+  `restarting onto newer build` and spawns a detached `cli.js restart --wait-timeout 30s`
+  (`spawnDetachedCli` in detach.ts, output to `logs/factoryd.out`), which stops this factoryd and
+  starts the new build through `runRestart`. Before spawning it runs `cli.js help` of the build on disk
+  (`checkBuildStarts`), which loads every module, so a build that does not load is never restarted
+  onto (factoryd would stop and nothing would come back up); the failure is logged as an error and
+  reported as `build.error` in `/api/factoryd` and in the web notice. One request at a time; a child
+  that exits non-zero clears the in-flight flag, logs a warning and sets `build.error`. After either
+  failure the next attempt waits 1 min, doubling to 30 min, and a newer build resets the wait. Only
+  the CLI `start` path starts the watcher (`watchBuild`), so test daemons never run it. A build
+  that loads but fails during startup is covered by a backup: when the watcher starts, factoryd
+  copies the dist folders and package.json files of its own build to `<home>/build-backup/`
+  (`build-backup.ts`, with links to the repository's dependencies and a `version.txt`; skipped by a
+  factoryd running from the backup). If `startDetached` fails after `runRestart` stopped the old
+  factoryd, the restart child starts that copy (`startPreviousBuild`), still exits non-zero with
+  the failure, and passes the reason in `FACTORY_FALLBACK_REASON`. The factoryd it starts reports it
+  as `build.error` and logs a warning; it watches the real repository's dist (`FACTORY_REPO_ROOT`),
+  so a later fixed build is picked up (its start check and restart child use the repository's `cli.js`, with the backup marker removed from their environment). The backup is made before the watcher takes its baseline and removed if dist changed while copying. A manual `factory restart` uses the same fallback. Detection is by dist mtime, not git sha: a merge
+  without a build changes HEAD but not the running code. Prune
   uses a terminal run's `updated_at` as its end time. `factory reply` (`reply.ts`)
   reads `factoryd.json`, checks that the pid is a live factoryd and that port and
   token are present, then POSTs to `/api/runs/<id>/reply` on 127.0.0.1 with the
@@ -440,6 +498,7 @@ notes say the review still blocks and quote it.
   `statuses` (Backlog config order) and `doneStatus` (factory.yml `statusMap.done`),
   from a registry `syncProjects` refills on every sync (empty and null when disabled). Routes, all GET
   except the reply, abort and retry routes (HEAD answered by the GET handler, errors as `{error:{code,message}}`):
+  `/api/factoryd` (`{version, build: {pending, detectedAt, autoRestart, restarting}}`),
   `/api/projects`, `/api/projects/:slug/tasks`, `/api/projects/:slug/tasks/:taskId`,
   `/api/runs?project=&state=`, `/api/runs/:id`, `/api/runs/:id/diff`,
   `/api/runs/:id/evidence`, `/api/runs/:id/evidence/<path>`, `/api/events`, and
@@ -520,7 +579,11 @@ notes say the review still blocks and quote it.
   `run` and `step` messages to local state (the step label comes only from the
   run's highest step id), refetches projects on `project` messages, a project's
   tasks on `event` messages, the runs list when a run is unknown or a step reports
-  cost, and everything on each open (the first load waits for the first open).
+  cost, and everything on each open (the first load waits for the first open). It loads
+  `/api/factoryd` on each open and applies `factoryd` stream messages (pushed when the build
+  watcher's status changes); while a newer build is pending, a `role="status"` notice
+  (`build-notice`) under the topbar says factoryd will restart when no step is running, or
+  that auto-restart is off and to run `factory restart`. A failed status load shows no banner.
   When the browser closes the stream for good (a 401, for example after the session
   secret was deleted and factoryd restarted) a banner says to run `factory open` and a new stream is tried
   after 2 s, doubling to 30 s. `RequestSequence` drops fetch responses older than
@@ -773,7 +836,7 @@ notes say the review still blocks and quote it.
   ask instruction, the three jobs, and the instruction to work out how to exercise the app from
   the repo's guidance, and to set `driveGuidance.found` false when it gives no documented way to drive the real app. The
   structured output is `verifyReportSchema`: write-up, `driveGuidance {found, source}`, criteria and checks (each with a
-  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a `qualifier`,
+  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a non-blank `qualifier`, the last written as a union on `status` so the SDK enforces it during the session,
   a method of observed, test, read or none, a quoted `proof`, `artifacts`, `diffHunks` {path, startLine, endLine} and a note),
   `walkthrough` (per scenario, steps each with exactly one of `frame` and `notObserved`; used when the plan has no step shoulds), `stepVerdicts` (one entry per plan step should id listed in the prompt, each with exactly one of `frame` and `notObserved`; the page's walkthrough is rebuilt from them in plan order, a step with no entry showing as not reported), `decisions` (severity red,
   yellow or green, text, optional requirement) and an optional `testRun
@@ -918,3 +981,9 @@ evidence.md. The run continues when every failure already fails on base; otherwi
 "not reported" (`judge` in `evidence.ts`).
 
 The read-only GET /api/runs/:id/statements route returns all stored rows with the current state derived from Evidence-eligible attempts. The task page links by run and statement. The inspector does not reconstruct historical prompts.
+
+## Spec Review preview and cost accounting
+
+Plan traces entry points before proposing scope. A planning question parks the run until replied to. Each new plan stores an operator summary and the answered planning questions as of that version. Send-back carries those answers forward. Implement receives the approved summary and planning history. Saved plans without summaries still open with their technical contents expanded. Review receives the current round's evidence directory.
+
+Step cost on disk is the SDK snapshot. Store reads attribute only increases over previous snapshots in the same run and session. Budget checks and displayed step costs use those increases. Unidentified steps count independently.

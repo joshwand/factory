@@ -7,7 +7,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Store } from "../store/index.js";
 import { REVIEW_TOOLS } from "../engine/constants.js";
-import { SdkSessionRunner } from "./sdk-runner.js";
+import { verifyReportSchema } from "../engine/verify-report.js";
+import { SdkSessionRunner, STRUCTURED_OUTPUT_TOOL_NAME } from "./sdk-runner.js";
 
 const LIVE_ENABLED = process.env.FACTORY_LIVE_TESTS === "1";
 const LIVE_TIMEOUT_MS = 180_000;
@@ -104,6 +105,49 @@ describe.skipIf(!LIVE_ENABLED)("live SDK session", () => {
       console.log("live read-only result", JSON.stringify(out), "attempts", JSON.stringify([...attempts]), "failed", JSON.stringify([...failedIds]));
       expect(existsSync(target)).toBe(false);
       for (const [id] of outside) expect(failedIds.has(id)).toBe(true);
+    },
+    LIVE_TIMEOUT_MS,
+  );
+
+  it(
+    "rejects a walkthrough step with neither frame nor notObserved, and a qualified pass with no qualifier, during the session",
+    async () => {
+      const badReport = {
+        writeUp: "# Verified",
+        driveGuidance: { found: true, source: "CLAUDE.md" },
+        criteria: [{ kind: "ac", number: 1, status: "qualified pass", method: "read", proof: "", artifacts: [], note: "read the docs" }],
+        checks: [],
+        walkthrough: [{ scenario: "Read the docs", spec: "The docs match the code", steps: [{ step: "Compare page with code", caption: "matched" }] }],
+        decisions: [],
+      };
+      const outputCalls: string[] = [];
+      const rejections: string[] = [];
+      const runner = new SdkSessionRunner({ store });
+      const out = await runner.run({
+        stepId,
+        taskId: "TASK-LIVE",
+        step: "verify",
+        title: "Live walkthrough step check",
+        prompt: `Return your structured output. Your first attempt must be exactly this JSON, unchanged: ${JSON.stringify(badReport)}\nIf it is rejected, fix only what the error names and submit again; keep the criterion a qualified pass. Do not use any other tools.`,
+        cwd: repo,
+        model: LIVE_MODEL,
+        tools: [],
+        limits: { maxTurns: 6, maxBudgetUsd: LIVE_BUDGET_USD, wallClockMs: 120_000 },
+        outputSchema: verifyReportSchema,
+        onMessage: (m) => {
+          if (m.type !== "assistant" && m.type !== "user") return;
+          const content = m.message.content;
+          if (!Array.isArray(content)) return;
+          for (const block of content as Array<{ type: string; name?: string; id?: string; tool_use_id?: string; is_error?: boolean; content?: unknown }>) {
+            if (block.type === "tool_use" && block.name === STRUCTURED_OUTPUT_TOOL_NAME && block.id) outputCalls.push(block.id);
+            if (block.type === "tool_result" && block.tool_use_id && outputCalls.includes(block.tool_use_id) && block.is_error) rejections.push(JSON.stringify(block.content));
+          }
+        },
+      });
+      console.log("live walkthrough result", JSON.stringify(out.output), "calls", outputCalls.length, "rejections", JSON.stringify(rejections));
+      expect(rejections.some((r) => r.includes("/walkthrough/0/steps/0"))).toBe(true);
+      expect(rejections.some((r) => r.includes("/criteria/0"))).toBe(true);
+      expect(out.output?.ok).toBe(true);
     },
     LIVE_TIMEOUT_MS,
   );

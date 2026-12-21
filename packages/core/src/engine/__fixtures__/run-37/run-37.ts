@@ -27,14 +27,12 @@ const acItems: readonly string[] = [
 
 type Status = VerifyReport["criteria"][number]["status"];
 type Method = VerifyReport["criteria"][number]["method"];
-const entry = (status: Status, method: Method, proof: string, extra: { qualifier?: string; note?: string } = {}) => ({
-  status,
-  method,
-  proof,
-  artifacts: [] as string[],
-  note: extra.note ?? "",
-  ...(extra.qualifier ? { qualifier: extra.qualifier } : {}),
-});
+const entry = (status: Status, method: Method, proof: string, extra: { qualifier?: string; note?: string } = {}) => {
+  const fields = { method, proof, artifacts: [] as string[], note: extra.note ?? "" };
+  if (status !== "qualified pass") return { ...fields, status };
+  if (!extra.qualifier) throw new Error("A qualified pass needs a qualifier");
+  return { ...fields, status, qualifier: extra.qualifier };
+};
 
 const criteria: VerifyReport["criteria"] = [
   { kind: "ac", number: 1, ...entry("qualified pass", "test", '`daemon-spawn-env.test.ts`: "turns on system certificates by default"', { qualifier: "not observed in the real app" }) },

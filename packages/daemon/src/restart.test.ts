@@ -81,6 +81,44 @@ function seedActiveRun(options: { betweenSteps?: boolean } = {}): { runId: numbe
 
 const startV2 = (h: string) => startFixture(h, "v2");
 
+describe("factory restart when the new build fails to start", () => {
+  const failingStart = async (): Promise<never> => {
+    throw new Error("factoryd exited before it was ready (exit code 1)\n--- last lines of factoryd.out ---\nboom");
+  };
+
+  it("stops the old factoryd, starts the previous build with the first line of the failure, and still fails the restart", async () => {
+    const old = await startFixture(home, "v1");
+    createStateDb();
+    const startFallback = vi.fn(async (h: string) => startFixture(h, "v1-previous"));
+    await expect(runRestart({ home, start: failingStart, startFallback, write })).rejects.toThrow(
+      /new build failed to start \(factoryd exited before it was ready \(exit code 1\)\); started the previous build instead: v1-previous/,
+    );
+    expect(startFallback).toHaveBeenCalledWith(home, "factoryd exited before it was ready (exit code 1)");
+    expect(isPidAlive(old.pid)).toBe(false);
+    const info = await readInstance(home);
+    expect(info?.version).toBe("v1-previous");
+    expect(await answers(info!.port!, info!.token!)).toBe(200);
+    expect(lines.some((l) => l.includes("starting the previous build"))).toBe(true);
+  });
+
+  it("reports both failures when the previous build cannot be started either", async () => {
+    await startFixture(home, "v1");
+    createStateDb();
+    const startFallback = async (): Promise<never> => {
+      throw new Error("no backup of the previous build");
+    };
+    await expect(runRestart({ home, start: failingStart, startFallback, write })).rejects.toThrow(
+      /previous build could not be started: no backup of the previous build/,
+    );
+  });
+
+  it("rethrows the start failure when no fallback applies", async () => {
+    await startFixture(home, "v1");
+    createStateDb();
+    await expect(runRestart({ home, start: failingStart, write })).rejects.toThrow(/exited before it was ready/);
+  });
+});
+
 describe("factory restart", () => {
   it("starts factoryd when there is no factoryd.json", async () => {
     const line = await runRestart({ home, start: startV2, write });
@@ -119,16 +157,22 @@ describe("factory restart", () => {
     const old = await startFixture(home, "v1");
     const { runId, finish } = seedActiveRun();
     let finishedAt = 0;
-    setTimeout(() => {
-      finishedAt = Date.now();
-      finish();
-    }, 300);
+    // The work ends a while after restart first reports waiting, so a slow start on a busy machine cannot finish it before the first check.
+    const waitingReported = setInterval(() => {
+      if (lines.length === 0) return;
+      clearInterval(waitingReported);
+      setTimeout(() => {
+        finishedAt = Date.now();
+        finish();
+      }, 300);
+    }, 10);
     const start = vi.fn(async (h: string) => {
       expect(finishedAt).toBeGreaterThan(0);
       expect(isPidAlive(old.pid)).toBe(false);
       return startV2(h);
     });
     const line = await runRestart({ home, start, write, pollMs: TEST_POLL_MS, progressIntervalMs: 100 });
+    clearInterval(waitingReported);
     expect(start).toHaveBeenCalledTimes(1);
     expect(lines[0]).toBe(
       `waiting for running work to finish before restarting (--now skips the wait): run ${runId} (TASK-1, implement)`,

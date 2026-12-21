@@ -6,6 +6,8 @@ export const MODEL_ROLES = ["implement", "review"] as const;
 export const DEFAULT_WEB_PORT = 4747;
 /** Runs in flight across all projects. */
 export const DEFAULT_CONCURRENCY_LIMIT = 3;
+/** Whether factoryd restarts itself onto a newer build on disk once no step is running. */
+export const DEFAULT_RESTART_ON_NEW_BUILD = true;
 /** Runs in flight in one project. */
 export const DEFAULT_PROJECT_CONCURRENCY_LIMIT = 1;
 export const DEFAULT_BASE_BRANCH = "main";
@@ -49,6 +51,7 @@ export const globalConfigSchema = z.object({
   projects: z.array(z.string().min(1)).default([]),
   webPort: z.number().int().min(1).max(65535).default(DEFAULT_WEB_PORT),
   concurrencyLimit: z.number().int().positive().default(DEFAULT_CONCURRENCY_LIMIT),
+  restartOnNewBuild: z.boolean().default(DEFAULT_RESTART_ON_NEW_BUILD),
   models: modelsSchema.prefault({}),
   budgets: budgetsSchema.prefault({}),
 });

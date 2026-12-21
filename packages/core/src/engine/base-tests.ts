@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { BASE_LOG_PREFIX, BASE_TESTS_NO_REPORT_NOTE, FAILURE_STATUS, RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, type FailureStatus } from "./constants.js";
 
@@ -56,9 +57,14 @@ export function classifyFailures(failures: readonly string[], report: BaseTestsR
 export const newFailures = (entries: readonly BaseComparisonEntry[]): string[] =>
   entries.filter((e) => e.status !== FAILURE_STATUS.alreadyFailing).map((e) => e.test);
 
-/** Names from `failures` that do not appear in the transcript text. */
-export const failuresMissingFrom = (failures: readonly string[], transcript: string): string[] =>
-  failures.filter((f) => !transcript.includes(f.trim()));
+/**
+ * Names from `failures` that do not appear in the transcript text. Terminal control sequences are removed
+ * from the transcript first, because test runners such as vitest color the parts of a test name separately.
+ */
+export const failuresMissingFrom = (failures: readonly string[], transcript: string): string[] => {
+  const plain = stripVTControlCharacters(transcript);
+  return failures.filter((f) => !plain.includes(f.trim()));
+};
 
 export interface BaseTestsPromptInput {
   /** The configured test command, as the verify step ran it. */

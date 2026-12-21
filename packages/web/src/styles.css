@@ -114,6 +114,13 @@ main.main-task {
   font-weight: 600;
 }
 
+.build-notice {
+  padding: 0.5rem 1.5rem;
+  background: var(--info-callout-bg);
+  border-bottom: 1px solid var(--info-callout-border);
+  color: var(--info-callout-title);
+}
+
 .chip {
   display: inline-block;
   padding: 0.05rem 0.5rem;

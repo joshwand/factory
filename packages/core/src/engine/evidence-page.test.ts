@@ -280,6 +280,23 @@ describe("buildProblems", () => {
     expect(problems[0]).toMatchObject({ severity: "red", group: "wrong or missing" });
   });
 
+  it("gives one test-command verdict, with no duplicate, when the agent's extra checks do not name the command factory ran", () => {
+    const command = "pnpm -r test";
+    const checks = [
+      { name: "lint", ...entry },
+      { name: "isolation script", ...entry },
+    ];
+    const input = pageInput({
+      report: reportOf({ checks, testRun: { command, exitCode: 1, transcript: "test-run.log", failures: ["a > b"] } }),
+      results: checks.map((c) => result({ kind: "check", number: null, name: c.name })),
+      baseComparison: { command, exitCode: 1, baseSha: "abc", summary: "s", entries: [{ test: "a > b", status: "new", note: "passes on base" }] },
+    });
+    const problems = buildProblems(input);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ severity: "red", requirements: [`Full test rerun: ${command}`] });
+    expect(buildCoverage(input, problems).map((row) => row.requirement)).toEqual(["lint", "isolation script"]);
+  });
+
   describe("disagreements", () => {
     const withReview = (review: ReviewReport["problems"]) =>
       buildProblems(pageInput({ report: reportOf({ criteria: [{ kind: "ac", number: 5, ...entry }] }), results: [result({ kind: "ac", number: 5 })], review: { decisions: [], problems: review } }));

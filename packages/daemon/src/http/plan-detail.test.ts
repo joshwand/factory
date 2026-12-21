@@ -141,3 +141,18 @@ describe("run detail plan field", () => {
     expect((await getRun()).plan.taskChanged).toBeNull();
   });
 });
+
+it("lists stored attempts by run but derives the open state from eligible steps only", async () => {
+  const other = store.createRun({ projectId: store.getRun(runId)!.projectId, taskId: "TASK-2", state: "done", factoryVersion: "t" });
+  store.addStatements(other.id, null, 1, [{ kind: "problem", title: "Other run", author: "factory" }]);
+  store.addStatements(runId, null, 1, [{ kind: "problem", title: "This run", author: "factory" }]);
+  const failed = store.createStep({runId, role:"review", state:"failed"});
+  store.addStatements(runId, failed.id, 1, [{kind:"verdict", title:"Failed attempt", author:"review:m", status:"confirmed", replyTo:["s1"]}]);
+  const origin = `http://127.0.0.1:${server!.port}`;
+  const response = await fetch(`${origin}/api/runs/${runId}/statements`, {headers:{authorization:`Bearer ${token}`,origin}});
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject([
+    { record: { ref: "s1", title: "This run" }, state: "open" },
+    { record: { ref: "s2", title: "Failed attempt" }, state: "Excluded from current Evidence" },
+  ]);
+});

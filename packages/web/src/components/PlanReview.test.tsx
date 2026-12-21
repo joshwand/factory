@@ -66,6 +66,16 @@ const click = async (b: HTMLButtonElement): Promise<void> => {
 };
 
 describe("PlanView", () => {
+  it("leads with the discovered question and answer and collapses the handoff", () => {
+    mount(<PlanView plan={{ ...plan, specSummary: "Preserve the draft on both paths.",
+      planAnswers: [{ question: "The CLI can cancel too. Discard drafts?", reply: "Keep both." }] }} />);
+    const details = container.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain("I will run the tests");
+    expect(container.textContent).toContain("Keep both.");
+    expect(container.textContent).toContain("Preserve the draft on both paths.");
+    expect(container.textContent).not.toContain("Acceptance criteria changes");
+  });
   it("shows both plans, the verdict with its reason and the context list with the missing path flagged", () => {
     mount(<PlanView plan={plan} />);
     const text = container.textContent!;
@@ -270,9 +280,9 @@ describe("PlanView", () => {
 });
 
 describe("PlanActions", () => {
-  it("offers Approve plan and Abort for a run awaiting plan approval, and nothing for other states", () => {
+  it("offers Approve specification and Abort for a run awaiting plan approval, and nothing for other states", () => {
     mount(<PlanActions runId={7} state="awaiting-plan" />);
-    expect(labels()).toEqual(["Approve plan", "Send back", "Abort"]);
+    expect(labels()).toEqual(["Approve specification", "Send back", "Abort"]);
     for (const state of ["awaiting-human", "blocked", "implement", "done"]) {
       act(() => root!.render(<PlanActions runId={7} state={state} />));
       expect(container.innerHTML).toBe("");
@@ -294,17 +304,17 @@ describe("PlanActions", () => {
     expect(container.querySelector("[role=status]")!.textContent).toBe("Sent back. The plan is being revised.");
   });
 
-  it("sends nothing on the first click; Confirm approve plan posts approve-plan and shows the outcome", async () => {
+  it("sends nothing on the first click; Confirm approve specification posts approve-plan and shows the outcome", async () => {
     const post = vi.fn<PostPlanAction>().mockResolvedValue(response);
     const onDone = vi.fn();
     mount(<PlanActions runId={7} state="awaiting-plan" post={post} onDone={onDone} />);
-    await click(button("Approve plan"));
+    await click(button("Approve specification"));
     expect(post).not.toHaveBeenCalled();
-    expect(labels()).toEqual(["Confirm approve plan", "Cancel", "Send back", "Abort"]);
+    expect(labels()).toEqual(["Confirm approve specification", "Cancel", "Send back", "Abort"]);
     await click(button("Cancel"));
-    expect(labels()).toEqual(["Approve plan", "Send back", "Abort"]);
-    await click(button("Approve plan"));
-    await click(button("Confirm approve plan"));
+    expect(labels()).toEqual(["Approve specification", "Send back", "Abort"]);
+    await click(button("Approve specification"));
+    await click(button("Confirm approve specification"));
     expect(post).toHaveBeenCalledExactlyOnceWith(7, "approve-plan");
     expect(onDone).toHaveBeenCalledWith("approve-plan", response);
     expect(container.querySelector("[role=status]")!.textContent).toBe(PLAN_APPROVED_MESSAGE);
@@ -326,7 +336,7 @@ describe("PlanActions", () => {
     mount(<PlanActions runId={7} state="awaiting-plan" post={post} />);
     await click(button("Abort"));
     expect(button(WORKING_LABEL).disabled).toBe(true);
-    expect(button("Approve plan").disabled).toBe(true);
+    expect(button("Approve specification").disabled).toBe(true);
     await act(async () => finish(response));
   });
 
@@ -343,8 +353,8 @@ describe("PlanActions", () => {
     mount(<PlanActions runId={7} state="awaiting-plan" post={post} />);
     if (action === "abort") await click(button("Abort"));
     else {
-      await click(button("Approve plan"));
-      await click(button("Confirm approve plan"));
+      await click(button("Approve specification"));
+      await click(button("Confirm approve specification"));
     }
     expect(container.querySelector("[role=alert]")!.textContent).toBe(message);
     expect(buttons().every((b) => !b.disabled)).toBe(true);
@@ -353,7 +363,7 @@ describe("PlanActions", () => {
 });
 
 describe("labels for runs that wait on the human", () => {
-  it("TaskCard says Plan to approve for awaiting-plan with no merge Approve, and Ready for review for awaiting-human", () => {
+  it("TaskCard says Spec Review for awaiting-plan with no merge Approve, and Ready for review for awaiting-human", () => {
     mount(<TaskCard projectSlug="alpha" task={task({ openRun: run({ state: "awaiting-plan" }) })} />);
     expect(container.querySelector(".status-orange .status-label")!.textContent).toBe("Plan ready for you");
     expect(labels()).toEqual([]);
@@ -369,7 +379,7 @@ describe("labels for runs that wait on the human", () => {
       { projectSlug: "alpha", task: task({ taskId: "A-3" }), run: run({ state: "blocked" }) },
     ];
     mount(<NeedsYou items={items} />);
-    expect([...container.querySelectorAll(".chip-needs-you")].map((c) => c.textContent)).toEqual(["Plan to approve", "Ready for review", "blocked"]);
+    expect([...container.querySelectorAll(".chip-needs-you")].map((c) => c.textContent)).toEqual(["Spec Review", "Ready for review", "blocked"]);
   });
 });
 
@@ -405,11 +415,11 @@ describe("TaskPage for a run awaiting plan approval", () => {
     await act(async () => root!.render(<TaskPage route={{ page: "task", project: "alpha", taskId: "TASK-1" }} state={emptyState} now={2_000_000} />));
   }
 
-  it("shows the plan, offers Approve plan and Abort, and never the merge Approve", async () => {
+  it("shows the plan, offers Approve specification and Abort, and never the merge Approve", async () => {
     await render();
     expect(container.textContent).toContain("I will run the tests");
     expect(container.textContent).toContain("it names no files");
-    expect(labels()).toContain("Approve plan");
+    expect(labels()).toContain("Approve specification");
     expect(labels()).toContain("Abort");
     expect(labels()).not.toContain("Approve");
     expect(labels()).not.toContain("Retry");
@@ -417,9 +427,9 @@ describe("TaskPage for a run awaiting plan approval", () => {
 
   it("approves the plan through the approve-plan route after Confirm", async () => {
     await render();
-    await click(button("Approve plan"));
+    await click(button("Approve specification"));
     expect(posts).toEqual([]);
-    await click(button("Confirm approve plan"));
+    await click(button("Confirm approve specification"));
     expect(posts).toEqual(["/api/runs/1/approve-plan"]);
     expect(container.textContent).toContain(PLAN_APPROVED_MESSAGE);
   });
@@ -436,6 +446,6 @@ describe("TaskPage for a run awaiting plan approval", () => {
     );
     expect(container.textContent).toContain("Which database?");
     expect(container.querySelector("textarea")).not.toBeNull();
-    expect(labels()).not.toContain("Approve plan");
+    expect(labels()).not.toContain("Approve specification");
   });
 });

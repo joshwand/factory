@@ -362,18 +362,18 @@ implements. Runs claimed before the plan step existed continue without a plan or
 - **verify**: an agent session that reads the task's requirements and the repo,
   then exercises the change to produce the evidence for it: that the task's
   requirements are met, that nothing else broke and the repo's working
-  agreements were followed. It reruns the test suite as a backstop hard check,
+  agreements were followed. Factory itself runs the project's test command (`verify.tests`) before the session starts, and the agent works from that result,
   works through the verification plan, and packages the result in the evidence
   format factory presents (section 8.3). It can ask the operator a question like
-  implement, and the reply resumes it. A failing test rerun (non-zero exit code, with a
-  valid transcript, listed failures and no other problem) that has a failure not shown to fail on the base commit (see below) starts a fix round with source `verify` instead of
+  implement, and the reply resumes it. A failing test run (non-zero exit code, with an
+  unchanged log, listed failures and no other problem) that has a failure not shown to fail on the base commit (see below) starts a fix round with source `verify` instead of
   blocking (TASK-85; user, 2026-12-10, replacing the 2026-12-01 decision that blocked the run
   on it): the review and evidence steps of that round do not run, and the round counts against
   `review.maxFixRounds` together with review rounds. When no automatic rounds remain, or the cap
   is 0, the run blocks with a reason saying the tests still fail after N fix rounds. The other
   verify blocks stay blocks and start no round: a changed worktree, a dev server that did not
-  start, no documented way to drive the app, no valid report, a missing `testRun`, a command that differs from `verify.tests`, and a
-  transcript that is missing, stale or not allowed (the evidence step does not run and the run
+  start, no documented way to drive the app, no valid report, a test command that times out, cannot start or leaves an unusable log, a factory test log that verify changed, and failing
+  tests that are not listed or not in the log (the evidence step does not run and the run
   shows the block reason, user, 2026-12-01). A failing rerun that also has one of those
   problems blocks with all the reasons. A bare claim that tests pass is never
   taken as verification; the implementer's saved test output and the verify
@@ -524,6 +524,21 @@ implements. Runs claimed before the plan step existed continue without a plan or
   while its state is in `RESUMABLE_RUN_STATES`; queued, awaiting-human and blocked runs do
   not count. The global `concurrencyLimit` (config.yml, default 3) caps runs in flight
   overall and the project's `concurrencyLimit` (factory.yml, default 1) caps each project.
+  The global `restartOnNewBuild` (config.yml, default true) lets factoryd restart itself, through
+  the `factory restart` path, once the built code on disk (dist mtime under daemon, core and web,
+  unchanged for a 10 s settle time) is newer than the code it runs and no step is running; the web
+  app shows a notice while that build waits. mtime was chosen over the git sha because a merge
+  without a build changes HEAD but not the running code.
+  Before it stops itself, the watcher runs the new build's `cli.js help` (a build that does not load is
+  never restarted onto), and failures back off from 1 to 30 minutes. A build that loads but fails during
+  startup is covered by a backup: factoryd copies its own dist folders to `<home>/build-backup/` at start
+  (dropped if dist changed while copying), and the restart starts that copy when the new build does not
+  start, still failing the restart and reporting the reason in `build.error`. A factoryd running from the
+  backup uses the repository's cli and dist for later restarts, so a fixed build is picked up. Rejected:
+  retrying the new build (a build that always fails leaves no factoryd); restoring dist from git (dist is
+  not committed); starting the new build before stopping the old one (both want the port and the
+  database); doing nothing and documenting the risk (leaves the operator with no factoryd and no web app
+  to see why).
   Within a project a merging run goes first, then a mid-flight run to resume, then queued runs by
   task priority and ordinal (from the watcher's task snapshot), then run id. After a start, every
   mid-flight run resumes in the first pass even above the limits; later, a run a reply, approval or
@@ -612,6 +627,36 @@ implements. Runs claimed before the plan step existed continue without a plan or
   exists.
 - Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
   Factory aborts the query when a limit is crossed and moves the run to `blocked`.
+- Verify's report comes only from the `submit_report` tool (TASK-127). Verify's session sets no
+  `outputFormat`, so the SDK's early output, the final `structured_output` and a fenced json block
+  in the result text have no path to a report; plan, review, implement, fix and base-tests keep the
+  structured-output contract. The tool is on the always-loaded `factory` MCP server beside
+  `ask_operator` and `save_check`, and advertises the report's top-level fields with their JSON Schema
+  but accepts any value for each: the SDK checks arguments before a handler runs and answers a bad
+  call with an error that has no field paths and is not counted, so factory does the checking itself
+  (`engine/verify-submission.ts`, the same function the engine runs again before it publishes). A
+  rejected call answers `accepted: false` with every error (path, reason, what to fix in the
+  report; never advice to change a verdict, status or exit code), and the session corrects and
+  resubmits in the same session, round and evidence folder. Three submissions in all per verify
+  step; the count is stored as `run.verifySubmission` events (outcome, attempt, a few short reasons,
+  never the report), so an interruption, restart or question cannot reset it, and an operator
+  resume starts a fresh count like the step attempt limit. Only an acceptance writes the report (on
+  the step row, in one transaction with its event, after checking that none was accepted yet);
+  calls run one at a time, and a call after acceptance or after the limit is refused without a
+  write. A worktree change, an abort or a stopping engine refuses a call without using a
+  submission, and the run blocks as before. A third rejection, a rejection that no resubmission
+  can fix (the test log is missing, empty, changed or not a transcript) or a session that ends
+  without an accepted report blocks the run with the attempt count and the last paths and
+  guidance. A truthful report of a failing check, failing tests or `driveGuidance.found: false` is
+  accepted; the engine then blocks or starts a fix round as before. After an acceptance the runner
+  ends a session that sends no final result after the same grace period, as a success with no
+  output (`SessionRunInput.isSubmissionAccepted`). A restart after an acceptance publishes the
+  stored report without a new session or a test rerun. Missing observations, dropped frames and
+  downgraded evidence stay in `evidence.ts` and never cause a rejection. Rejected alternatives:
+  keeping `StructuredOutput` and adding a second tool (two ways to produce a report, and the SDK's
+  early output could still bypass acceptance); counting in memory (a restart would reset the count
+  or publish twice); a fresh session per attempt (it loses the context and evidence that make the
+  correction cheap); rejecting unlisted failure names without a count (the agent could loop).
 - A session that has returned its structured output but sends no final result (the CLI
   waits for background shell tasks) is ended after a grace period (30 s): factory kills the
   session's process tree, keeps the output and records exit subtype
@@ -622,6 +667,11 @@ implements. Runs claimed before the plan step existed continue without a plan or
   `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
   (the top-level `usage` can be all zeros, as on a budget stop). With CLI
   authentication the cost is an API-equivalent estimate (`costBasis: "list"`).
+- Store the raw SDK cost on each step. For display and run budgets count only
+  increases over earlier snapshots of the same session in this run. A lower
+  result cannot refund spend. Missing session IDs count separately. A genuine
+  reset within a session can understate spend until it passes the previous peak.
+  SDK maxBudgetUsd applies to the current call, so pass remaining dollars unchanged.
 - The SDK spawns its bundled native `claude` binary as a direct child; it exits about
   a second after the result message, and its `~/.claude/sessions/<pid>.json` entry
   is removed with it. The pid in that file is the child pid factory records.
@@ -845,9 +895,10 @@ and not applicable are stored as pass; every other status as fail), with status,
 proof in the note, so no database migration was needed. The report also carries the
 walkthrough (per scenario, a frame per step or a Not observed text) and the agent's
 decisions; factory checks each frame file like an artifact, turns a bad one into Not observed
-and writes both into evidence.md. The rerun is reported in the report's `testRun` (command,
-exit code, the transcript's path in the evidence folder and, when the exit code is
-not 0, `failures`: each failing test as named in the transcript). Agents run checks
+and writes both into evidence.md. The test run is recorded in the report's `testRun` (command,
+exit code, the log's path in the evidence folder and, when the exit code is
+not 0, `failures`: each failing test as named in the log), but factory fills command, exit code and
+path itself from its own run (TASK-126): the agent returns only `failures` and `excerpt`. Agents run checks
 through the factory `save_check` tool, which writes the command first and the exit
 code last into the log, so an empty typecheck log still shows the check ran; a check
 whose only logs are empty is reported "not reported". When the rerun failed, factory
@@ -857,10 +908,26 @@ reads the repo's own files to learn how to run a subset of tests and reports whi
 fail, and factory records each failure as "already failing on base" or "new" (a test the
 agent did not report is "not checked on base" and blocks like a new one). New failures start a fix round with source `verify` (TASK-85, user, 2026-12-10) and block the run only when no automatic round remains; failures that
 already fail on base show in a "Test failures compared with base" section of evidence.md.
-When `verify.tests` is set, factory also blocks the run if `testRun` is missing, the
-failures are not listed or not in the transcript, or the transcript is not a real file
-in the evidence folder, regardless of anything else; factory running the command itself
-for the verify rerun may come later (user, 2026-12-01). The agent may write only to the run's evidence folder, never to the
+When `verify.tests` is set, factory runs that exact command itself (TASK-126, operator-approved plan, 2026-12-18):
+in `RunEngine.verify`, in the run's worktree, after the dev server is ready and the round's baseline snapshot is
+taken and before the session starts, with the project's environment allowlist (`worktree.envAllow`), the per-step
+minutes budget as its time limit and the engine's abort signal. The run is a `test-run` step row in the round; its full
+output goes in the round's evidence folder as `test-run.log` (`test-run-<n>.log` for a later run of the same round), in the
+`save_check` format (command first, exit code last). A nonzero exit is a result handed to verify, not a block. A timeout,
+a command that cannot start or is killed, a missing or empty log, or a log without its command line and exit footer blocks
+the run before any session starts and is never a pass; an engine stop leaves the row interrupted so the command runs
+again after a restart. Verify gets the command, exit code and log path in its prompt and reads the log; it does not rerun
+the command and may not change the log (the guard hook refuses file-tool writes to it, `save_check` refuses its name, and
+factory blocks the run if the log's sha256 differs after the session). `save_check` stays available for extra checks, which
+do not replace the factory run. A complete result is reused within a round (after a question and reply, a block and a
+resume) only when the command (trimmed), the worktree revision (HEAD and a hash of the worktree snapshot taken after the
+run) and the log's bytes are unchanged; a new round, a changed command or a new commit runs the command again under a new
+log name that leaves the earlier log in place. When the exit code is not 0, factory blocks the run if the failures are not
+listed or are not in the log (ANSI codes are stripped before the match), then compares them with the base commit as before.
+Rejected: TASK-103's requirement that the verify agent run the backstop and report command, exit code and transcript
+(run 90 blocked despite exit 0 because the agent combined PATH setup, `test-isolation.sh` and `pnpm -r test`; run 58 omitted
+`testRun` although it had the log), and re-running the setup commands before the factory run (a new round already has its
+own folder and rows, so stale evidence is never reused). The agent may write only to the run's evidence folder, never to the
 worktree: the guard hook limits its file tools to that folder, and because Bash
 cannot be limited by pattern, factory compares the worktree before and after the
 session (HEAD, and every changed or untracked file that git does not ignore) and
@@ -901,10 +968,10 @@ its test rerun), and the check output the implementer saved. The only structured
 acceptance criterion and DoD item, each linked to its artifacts, which the review
 page arranges evidence by and which factory uses to check them in the task on
 Approve. Git sha and cost come from the run and its steps (decision 2026-11-28).
-The verify session hands its report back as its structured output: the write-up,
-one result for each acceptance criterion and DoD item (numbered the way the task
-numbers them, with the artifacts that show it and a note), and any named checks it
-ran besides. Factory stores that report on the verify step. In the evidence folder
+The verify session hands its report in through the `submit_report` tool (TASK-127,
+below): the write-up, one result for each acceptance criterion and DoD item (numbered
+the way the task numbers them, with the artifacts that show it and a note), and any
+named checks it ran besides. Factory stores the accepted report on the verify step. In the evidence folder
 factory keeps two names for itself: `evidence.md` and the `factory/` folder (the
 git log, diffstat, uncommitted changes and setup logs it captures). The agent may
 save anything else there and cite it, but may not cite factory's own files. Once the
@@ -1026,3 +1093,9 @@ pnpm workspace, TypeScript, vitest.
    user's approval per project.
 8. Runner protocol for a provider-agnostic runner: ACP, AHP or vsagent's daemon
    JSON-RPC (section 7).
+
+### Spec Review preview (TASK-131)
+
+Keep the existing manual approval gate and the blocking planning question. Investigate all user-facing paths before proposing behavior. A shared code path alone does not grant permission to change a second workflow. New plans require a concise specSummary. Factory snapshots actual answered planning questions at each version and supplies them to revisions and implementation. The implementation and verification text remains the technical handoff. Old plans open expanded. TASK-128 owns authoritative decision links and supersession in Statements. Avoid a temporary second decision store.
+
+Review receives the path of the current evidence directory alongside Verify results so it can check cited artifacts outside the worktree.

@@ -68,12 +68,23 @@ const planResult: SessionResult = {
   },
 };
 
+/** Hands the verify result's report in through the submit_report tool of the factory MCP server, as a verify agent does. */
+async function submitVerifyReport(input: SessionRunInput): Promise<void> {
+  const server = input.mcpServers?.factory as unknown as {
+    instance: { _registeredTools: Record<string, { handler: (args: unknown, extra: unknown) => Promise<unknown> }> };
+  };
+  await server.instance._registeredTools.submit_report!.handler((verifyResult.output as { value: unknown }).value, {});
+}
+
 class FakeRunner implements SessionRunner {
   /** Inputs of implement sessions; verify and review sessions answer with canned results and are not recorded. */
   inputs: SessionRunInput[] = [];
   constructor(private readonly behavior: (input: SessionRunInput) => Promise<SessionResult> = async () => okResult) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "verify") {
+      await submitVerifyReport(input as SessionRunInput);
+      return verifyResult as SessionResult<T>;
+    }
     if (input.step === "review") return reviewResult as SessionResult<T>;
     if (input.step === "plan") return planResult as SessionResult<T>;
     this.inputs.push(input as SessionRunInput);
@@ -334,7 +345,10 @@ class ScriptedRunner implements SessionRunner {
     return result as SessionResult<T>;
   }
   private async session<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "verify") {
+      await submitVerifyReport(input as SessionRunInput);
+      return verifyResult as SessionResult<T>;
+    }
     if (input.step === "review") return reviewResult as SessionResult<T>;
     if (input.step === "plan") {
       this.planInputs.push(input as SessionRunInput);

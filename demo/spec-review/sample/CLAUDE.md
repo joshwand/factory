@@ -1,0 +1,1 @@
+Dispatch is a static web app. Open index.html directly with Python Playwright in headless Chromium. Reload to restore the sample queue. Verify changes through the UI, save screenshots of the results and attach them to the evidence. There is no build or test command.

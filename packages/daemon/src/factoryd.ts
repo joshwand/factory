@@ -4,6 +4,7 @@ import {
   ApprovePlanError,
   BACKLOG_ACTOR,
   DEFAULT_CONCURRENCY_LIMIT,
+  DEFAULT_RESTART_ON_NEW_BUILD,
   DEFAULT_WEB_PORT,
   type RunEngine,
   type RunLabelSync,
@@ -14,6 +15,8 @@ import {
   ensureFactoryHome,
   loadGlobalConfig,
 } from "@factory/core";
+import { BuildWatcher, type BuildWatcherOptions, defaultBuildRoots, newestMtime } from "./build-watcher.js";
+import { createBuildBackup, removeBuildBackup, runsFromBackup } from "./build-backup.js";
 import { createEngine } from "./engine-host.js";
 import { ConfigWatcher } from "./config-watcher.js";
 import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, startHttpServer } from "./http/index.js";
@@ -22,6 +25,7 @@ import { type Logger, createLogger, logFilePath } from "./logger.js";
 import { cleanupOrphans } from "./orphans.js";
 import { ProjectStatusRegistry, type ProjectWatchTarget, syncProjects } from "./projects-sync.js";
 import { DEFAULT_CLEANUP_TIMEOUT_MS, ShutdownRegistry, markRunningStepsInterrupted } from "./shutdown.js";
+import { isIdle } from "./restart.js";
 import { resolveVersion } from "./version.js";
 
 export const STATE_DB_FILENAME = "state.db";
@@ -39,6 +43,8 @@ export interface Factoryd {
   engine: RunEngine;
   /** JSON API on 127.0.0.1; started after the engine. */
   http: FactoryHttpServer;
+  /** Watches the dist folders for a build newer than the one running. */
+  buildWatcher: BuildWatcher;
   version: string;
   /** Marks running steps interrupted, runs cleanup callbacks, releases the instance file. Idempotent. */
   shutdown(): Promise<void>;
@@ -56,6 +62,14 @@ export interface StartOptions {
   runner?: SessionRunner;
   /** Replaces config.yml's webPort; 0 picks a free port (tests). */
   webPort?: number;
+  /** Watches the dist folders and restarts onto a newer build; off unless set, so tests and embedded uses never spawn a restart (the CLI `start` sets it). */
+  watchBuild?: boolean;
+  /** Copy the running build to the backup when the watcher starts (default true; tests turn it off). */
+  backupBuild?: boolean;
+  /** Why the newer build was not used, when this factoryd runs from the backup of the previous build. */
+  fallbackReason?: string;
+  /** Overrides the build watcher (tests, with watchBuild): poll and settle times, dist roots, idle check and restart request. */
+  buildWatcher?: Partial<Pick<BuildWatcherOptions, "pollMs" | "settleMs" | "roots" | "isIdle" | "requestRestart" | "checkBuild" | "spawnFn" | "cliPath">>;
 }
 
 /** Starts factoryd in this process. Throws InstanceAlreadyRunningError if a live instance holds the home. */
@@ -79,6 +93,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   let engine: RunEngine | undefined;
   let runLabels: RunLabelSync | undefined;
   let http: FactoryHttpServer | undefined;
+  let buildWatcher: BuildWatcher | undefined;
   const watchers =
     options.watchers ??
     new WatcherManager({
@@ -100,6 +115,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     const loaded = await loadGlobalConfig(home);
     if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
     let concurrencyLimit = loaded.ok ? loaded.value.concurrencyLimit : DEFAULT_CONCURRENCY_LIMIT;
+    let restartOnNewBuild = loaded.ok ? loaded.value.restartOnNewBuild : DEFAULT_RESTART_ON_NEW_BUILD;
     ({ engine, runLabels } = createEngine({
       concurrencyLimit: () => concurrencyLimit,
       store,
@@ -115,6 +131,14 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     // Binds the port before any run work starts, so a taken port fails startup cleanly.
     const token = generateToken();
     const sessionSecret = await loadOrCreateSessionSecret(home);
+    buildWatcher = new BuildWatcher({
+      home,
+      log,
+      restartOnNewBuild: () => restartOnNewBuild,
+      isIdle: () => isIdle(home),
+      ...(options.fallbackReason ? { initialError: `the newer build failed to start, so factoryd runs the previous build: ${options.fallbackReason}` } : {}),
+      ...options.buildWatcher,
+    });
     http = await startHttpServer({
       store,
       token,
@@ -130,10 +154,32 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       approve: (runId, actor) => engine!.approveRun(runId, actor),
       approvePlan: (runId, actor) => engine!.approvePlan(runId, actor),
       sendBack: (runId, comment, actor) => engine!.sendBack(runId, comment, actor),
+      version,
+      buildStatus: () => buildWatcher!.getStatus(),
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),
       log,
     });
     await writeInstanceAtomic(home, { ...instance, port: http.port, token });
+    buildWatcher.onChange((build) => http?.publishBuildStatus(build));
+    if (options.watchBuild) {
+      // The copy lets a later restart fall back to this build if the next one fails to start. It is made
+      // before the watcher takes its baseline, and dropped when dist changed while copying (a build under way).
+      if (!runsFromBackup() && options.backupBuild !== false) {
+        const roots = options.buildWatcher?.roots ?? defaultBuildRoots();
+        try {
+          const before = await newestMtime(roots);
+          await createBuildBackup(home, version);
+          if ((await newestMtime(roots)) !== before) {
+            await removeBuildBackup(home);
+            log.warn("dist changed while backing up the running build; no backup kept");
+          }
+        } catch (err) {
+          log.warn("could not back up the running build", { error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      await buildWatcher.start();
+      if (options.fallbackReason) log.warn("running the previous build after the newer one failed to start", { reason: options.fallbackReason });
+    }
     // Resumes interrupted runs, then handles runs queued while factoryd was down.
     runLabels.start();
     engine.start();
@@ -142,6 +188,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     log.info("factoryd started", { pid: process.pid, version, home, port: http.port, orphansChecked: orphans.length });
     config.subscribe((result) => {
       if (!result.ok) return;
+      restartOnNewBuild = result.value.restartOnNewBuild;
       if (result.value.concurrencyLimit !== concurrencyLimit) {
         concurrencyLimit = result.value.concurrencyLimit;
         engine?.kick();
@@ -152,6 +199,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     });
     config.start();
   } catch (err) {
+    buildWatcher?.stop();
     await http?.close();
     await runLabels?.stop();
     await engine?.stop();
@@ -163,6 +211,8 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   const runEngine = engine!;
   const runLabelSync = runLabels!;
   const httpServer = http!;
+  const watcher = buildWatcher!;
+  registry.register("build-watcher", () => watcher.stop());
   registry.register("http-server", () => httpServer.close());
   registry.register("config-watcher", () => config.stop());
   registry.register("run-engine", () => runEngine.stop());
@@ -182,7 +232,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     })();
     return shuttingDown;
   };
-  return { home, store, log, registry, config, watchers, engine: runEngine, http: httpServer, version, shutdown };
+  return { home, store, log, registry, config, watchers, engine: runEngine, http: httpServer, buildWatcher: watcher, version, shutdown };
 }
 
 /** SIGTERM and SIGINT run the graceful shutdown, then exit 0. */

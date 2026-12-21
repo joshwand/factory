@@ -291,7 +291,7 @@ export async function checkWalkthrough(root: string, report: VerifyReport | unde
     const steps: CheckedStep[] = [];
     for (const s of scenario.steps) {
       if (s.frame === undefined) {
-        steps.push({ step: s.step, caption: s.caption, notObserved: s.notObserved ?? s.caption });
+        steps.push({ step: s.step, caption: s.caption, notObserved: s.notObserved });
         continue;
       }
       const checked = await checkArtifact(root, s.frame);

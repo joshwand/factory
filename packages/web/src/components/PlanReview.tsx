@@ -7,7 +7,7 @@ import { CANCEL_LABEL } from "./ApproveActions.js";
 import { ABORT_LABEL, WORKING_LABEL, actionErrorMessage } from "./BlockedActions.js";
 import { PLAN_SENT_BACK_MESSAGE, SendBackBox, postWithBody, reviewActionErrorMessage } from "./ReviewActions.js";
 
-export const PLAN_HEADING = "Plan to approve";
+export const PLAN_HEADING = "Spec Review";
 export const IMPLEMENTATION_PLAN_HEADING = "Implementation plan";
 export const VERIFICATION_PLAN_HEADING = "Verification plan";
 export const EXISTING_PLAN_HEADING = "The task's existing plan";
@@ -35,9 +35,9 @@ export const VERDICT_LABELS: Record<PlanDetail["existingPlan"]["verdict"], strin
 export const PLAN_VERSION_LABEL = (version: number): string => `Version ${version}`;
 export const EARLIER_VERSIONS_HEADING = "Earlier versions";
 export const SENT_BACK_WITH_LABEL = "Sent back with:";
-export const APPROVE_PLAN_LABEL = "Approve plan";
-export const CONFIRM_APPROVE_PLAN_LABEL = "Confirm approve plan";
-export const APPROVE_PLAN_PROMPT = "Approve this plan? The run then claims the task and starts implementing.";
+export const APPROVE_PLAN_LABEL = "Approve specification";
+export const CONFIRM_APPROVE_PLAN_LABEL = "Confirm approve specification";
+export const APPROVE_PLAN_PROMPT = "Approve this specification? The run then claims the task and starts implementing.";
 export const PLAN_APPROVED_MESSAGE = "Plan approved. The run moves on to implement.";
 export const PLAN_ABORTED_MESSAGE = "Run aborted. The task stays ready.";
 export const NOT_AWAITING_PLAN_MESSAGE = "The run is no longer waiting for plan approval.";
@@ -51,7 +51,7 @@ export function planActionErrorMessage(error: unknown): string {
 export type PostPlanAction = (runId: number, action: RunAction, body?: ResumeBody | SendBackBody) => Promise<RunResponse>;
 
 /**
- * Approve plan (with a Confirm step, as Approve has) and Abort for a run waiting for plan approval.
+ * Approve specification (with a Confirm step, as Approve has) and Abort for a run waiting for plan approval.
  * Shows what the server answered: the outcome of the action, or the message for its error code.
  * Renders nothing for a run in any other state, unless an outcome is still on show.
  */
@@ -276,50 +276,64 @@ export function PlanView(props: { plan: PlanDetail }) {
           {TASK_CHANGED_MESSAGE}
         </p>
       ) : null}
-      <h4>{EXISTING_PLAN_HEADING}</h4>
-      <p className="plan-verdict">
-        <strong>{VERDICT_LABELS[plan.existingPlan.verdict]}.</strong> {plan.existingPlan.verdict === "none" ? NO_EXISTING_PLAN_MESSAGE : plan.existingPlan.reason}
-      </p>
-      {plan.existingPlan.verdict === "none" ? <p className="muted">{plan.existingPlan.reason}</p> : null}
-      <h4>{IMPLEMENTATION_PLAN_HEADING}</h4>
-      <PlanText markdown={plan.implementationPlan} />
-      <h4>{VERIFICATION_PLAN_HEADING}</h4>
-      <PlanText markdown={plan.verificationPlan} />
-      <ScenariosView scenarios={plan.scenarios} level={4} />
-      <ExpectedMethodsView methods={plan.expectedMethods} level={4} />
-      <h4>{CRITERIA_CHANGES_HEADING}</h4>
-      <CriteriaChangesView changes={plan.criteriaChanges} rejected={plan.criteriaRejected} />
-      <h4>{CONTEXT_HEADING}</h4>
-      {plan.context.length === 0 ? (
-        <p className="muted">
-          {NO_CONTEXT_MESSAGE}
-          {plan.contextEmptyReason ? ` ${plan.contextEmptyReason}` : ""}
+      {plan.planAnswers?.length ? <section>
+        <h4>Questions answered during planning</h4>
+        {plan.planAnswers.map((a, i) => <div key={i}>
+          <p className="question-text">{a.question}</p>
+          <p><strong>Your answer</strong> {a.reply}</p>
+        </div>)}
+      </section> : null}
+      {plan.specSummary ? <PlanText markdown={plan.specSummary} /> : null}
+      {(!plan.specSummary || plan.criteriaRejected?.length || plan.criteriaChanges?.add.length ||
+        plan.criteriaChanges?.remove.length || plan.criteriaChanges?.amend.length) ? <>
+        <h4>{CRITERIA_CHANGES_HEADING}</h4>
+        <CriteriaChangesView changes={plan.criteriaChanges} rejected={plan.criteriaRejected} />
+      </> : null}
+      <details open={!plan.specSummary}>
+        <summary>Technical details</summary>
+        <h4>{EXISTING_PLAN_HEADING}</h4>
+        <p className="plan-verdict">
+          <strong>{VERDICT_LABELS[plan.existingPlan.verdict]}.</strong> {plan.existingPlan.verdict === "none" ? NO_EXISTING_PLAN_MESSAGE : plan.existingPlan.reason}
         </p>
-      ) : (
-        <ul className="plan-context">
-          {plan.context.map((entry) => (
-            <li key={entry.path}>
-              <code>{entry.path}</code>
-              {missing.has(entry.path) ? <span className="chip chip-missing">{MISSING_PATH_LABEL}</span> : null}
-              <span className="muted"> {entry.why}</span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {rejected.length > 0 ? (
-        <>
-          <p className="muted">{REJECTED_CONTEXT_LEAD}</p>
-          <ul className="plan-context plan-context-rejected">
-            {rejected.map((entry, index) => (
-              <li key={`${index}:${entry.path}`}>
+        {plan.existingPlan.verdict === "none" ? <p className="muted">{plan.existingPlan.reason}</p> : null}
+        <h4>{IMPLEMENTATION_PLAN_HEADING}</h4>
+        <PlanText markdown={plan.implementationPlan} />
+        <h4>{VERIFICATION_PLAN_HEADING}</h4>
+        <PlanText markdown={plan.verificationPlan} />
+        <ScenariosView scenarios={plan.scenarios} level={4} />
+        <ExpectedMethodsView methods={plan.expectedMethods} level={4} />
+        <h4>{CONTEXT_HEADING}</h4>
+        {plan.context.length === 0 ? (
+          <p className="muted">
+            {NO_CONTEXT_MESSAGE}
+            {plan.contextEmptyReason ? ` ${plan.contextEmptyReason}` : ""}
+          </p>
+        ) : (
+          <ul className="plan-context">
+            {plan.context.map((entry) => (
+              <li key={entry.path}>
                 <code>{entry.path}</code>
-                <span className="chip chip-missing">{REJECTED_PATH_LABEL}</span>
-                <span className="muted"> {entry.reason}</span>
+                {missing.has(entry.path) ? <span className="chip chip-missing">{MISSING_PATH_LABEL}</span> : null}
+                <span className="muted"> {entry.why}</span>
               </li>
             ))}
           </ul>
-        </>
-      ) : null}
+        )}
+        {rejected.length > 0 ? (
+          <>
+            <p className="muted">{REJECTED_CONTEXT_LEAD}</p>
+            <ul className="plan-context plan-context-rejected">
+              {rejected.map((entry, index) => (
+                <li key={`${index}:${entry.path}`}>
+                  <code>{entry.path}</code>
+                  <span className="chip chip-missing">{REJECTED_PATH_LABEL}</span>
+                  <span className="muted"> {entry.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+      </details>
       {earlier.length > 0 ? (
         <>
           <h4>{EARLIER_VERSIONS_HEADING}</h4>
@@ -329,6 +343,8 @@ export function PlanView(props: { plan: PlanDetail }) {
                 {PLAN_VERSION_LABEL(v.version)}
                 {v.comment !== null ? ` (${SENT_BACK_WITH_LABEL} ${v.comment})` : ""}
               </summary>
+              {v.planAnswers?.map((a, i) => <p key={i}>{a.question} <strong>Your answer</strong> {a.reply}</p>)}
+              {v.specSummary ? <PlanText markdown={v.specSummary} /> : null}
               <h5>{IMPLEMENTATION_PLAN_HEADING}</h5>
               <PlanText markdown={v.implementationPlan} />
               <h5>{VERIFICATION_PLAN_HEADING}</h5>

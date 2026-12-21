@@ -14,7 +14,7 @@ import {
   type VerifyPromptInput,
 } from "./prompt.js";
 import type { ThreadsContext } from "./threads.js";
-import { verifyReportSchema } from "./verify-report.js";
+import { storedVerifyReportSchema, verifyReportSchema } from "./verify-report.js";
 
 const BASE_SHA = "0123456789abcdef0123456789abcdef01234567";
 const EVIDENCE_DIR = "/home/x/.factory/runs/7/evidence";
@@ -41,6 +41,16 @@ const input = (overrides: Partial<VerifyPromptInput> = {}): VerifyPromptInput =>
 });
 
 describe("buildVerifyPrompt", () => {
+  it("tells the agent to submit through submit_report, within three submissions, with an immutable test log", () => {
+    const prompt = buildVerifyPrompt(input({ testRun: { command: "pnpm test", exitCode: 1, log: "test-run.log" }, submissionsUsed: 1 }));
+    expect(prompt).toContain("`submit_report`");
+    expect(prompt).toContain("3 submissions in all");
+    expect(prompt).toContain("cannot be changed, and the command is not run again");
+    expect(prompt).toContain("Never change a result to get a report accepted");
+    expect(prompt).toContain("Submissions already used for this step: 1 of 3");
+    expect(prompt).not.toContain("structured report");
+  });
+
   it("lists the task with the numbers the evidence step stores", () => {
     const prompt = buildVerifyPrompt(input());
     expect(prompt).toContain("Verify TASK-15: Verify step");
@@ -83,14 +93,15 @@ describe("buildVerifyPrompt", () => {
   it("gives the dev server URL, the test command and the project's instructions only when set", () => {
     const bare = buildVerifyPrompt(input());
     expect(bare).not.toContain("## App");
-    expect(bare).not.toContain("Rerun the project's test command");
+    expect(bare).not.toContain("Factory already ran");
     expect(bare).not.toContain("Project instructions");
     const full = buildVerifyPrompt(
-      input({ appUrl: "http://127.0.0.1:5123/", devServerStarted: true, testCommand: "pnpm -r test", appInstructions: "Use the verify-studio skill." }),
+      input({ appUrl: "http://127.0.0.1:5123/", devServerStarted: true, testRun: { command: "pnpm -r test", exitCode: 1, log: "test-run.log" }, appInstructions: "Use the verify-studio skill." }),
     );
     expect(full).toContain("It answers at http://127.0.0.1:5123/");
-    expect(full).toContain("`pnpm -r test`");
-    expect(full).toContain("`save_check`");
+    expect(full).toContain("Factory already ran the project's test command in the worktree: `pnpm -r test`. It exited with code 1; the full output is in `test-run.log`");
+    expect(full).toContain("Do not run the command again as the backstop");
+    expect(full).toContain("`save_check` tool stays available for extra checks of your own. They do not replace factory's test run.");
     expect(full).toContain("list every failing test in `testRun.failures`");
     expect(full).toContain("`testRun.excerpt`");
     expect(full).toContain("## Project instructions for exercising the app\nUse the verify-studio skill.");
@@ -117,16 +128,22 @@ describe("buildVerifyPrompt", () => {
 
   it("tells the agent not to change files the implementer saved, and that it may add new ones", () => {
     const prompt = buildVerifyPrompt(input());
-    expect(prompt).toContain(`do not change a file the implementer saved; add new files instead`);
+    expect(prompt).toContain("add new files instead");
   });
 
   it("ends with the interruption note when given one", () => {
     expect(buildVerifyPrompt(input({ resumeNote: "NOTE" })).endsWith("\n\nNOTE")).toBe(true);
   });
 
-  it("mentions testRun in the report instruction only when a test command is set", () => {
+  it("mentions testRun in the report instruction only when factory's test run failed", () => {
     expect(buildVerifyPrompt(input())).not.toContain("and `testRun`");
-    expect(buildVerifyPrompt(input({ testCommand: "x" }))).toContain("and `testRun`");
+    expect(buildVerifyPrompt(input({ testRun: { command: "x", exitCode: 0, log: "test-run.log" } }))).not.toContain("and `testRun`");
+    expect(buildVerifyPrompt(input({ testRun: { command: "x", exitCode: 0, log: "test-run.log" } }))).toContain("The run passed, so `testRun` needs nothing from you.");
+    expect(buildVerifyPrompt(input({ testRun: { command: "x", exitCode: 3, log: "test-run.log" } }))).toContain("and `testRun`");
+  });
+
+  it("tells Verify not to change the factory test log", () => {
+    expect(buildVerifyPrompt(input())).toContain("do not change a file the implementer saved or the test log factory saved (test-run.log, test-run-<n>.log)");
   });
 });
 
@@ -152,14 +169,29 @@ describe("devServerRestartedNote", () => {
 describe("verify report schema with testRun", () => {
   const base = { writeUp: "w", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] };
 
-  it("takes a report with or without testRun", () => {
+  it("takes a report with or without testRun, and with only the failing tests and an excerpt in it", () => {
     expect(verifyReportSchema.safeParse(base).success).toBe(true);
-    expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "pnpm test", exitCode: 0, transcript: "tests.log" } }).success).toBe(true);
+    expect(verifyReportSchema.safeParse({ ...base, testRun: {} }).success).toBe(true);
+    expect(verifyReportSchema.safeParse({ ...base, testRun: { failures: ["a > b"], excerpt: "FAIL a > b" } }).success).toBe(true);
   });
 
-  it("rejects a testRun with an absolute transcript path or a non-integer exit code", () => {
-    expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0, transcript: "/tmp/t.log" } }).success).toBe(false);
-    expect(verifyReportSchema.safeParse({ ...base, testRun: { command: "c", exitCode: 0.5, transcript: "t.log" } }).success).toBe(false);
+  it("does not ask for or keep the command, exit code or transcript the agent reports", () => {
+    const parsed = verifyReportSchema.parse({ ...base, testRun: { command: "c", exitCode: 0, transcript: "/tmp/t.log", failures: ["x"] } });
+    expect(parsed.testRun).toEqual({ failures: ["x"] });
+  });
+
+  it("rejects a failure with an empty name", () => {
+    expect(verifyReportSchema.safeParse({ ...base, testRun: { failures: [""] } }).success).toBe(false);
+  });
+});
+
+describe("stored report with testRun", () => {
+  const base = { writeUp: "w", driveGuidance: { found: true, source: "CLAUDE.md" }, walkthrough: [], decisions: [], criteria: [], checks: [] };
+
+  it("still reads a report whose testRun has the command, exit code and transcript", () => {
+    const parsed = storedVerifyReportSchema.parse({ ...base, testRun: { command: "pnpm test", exitCode: 0, transcript: "tests.log" } });
+    expect(parsed.testRun).toEqual({ command: "pnpm test", exitCode: 0, transcript: "tests.log" });
+    expect(storedVerifyReportSchema.safeParse(base).success).toBe(true);
   });
 });
 

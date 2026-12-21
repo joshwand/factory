@@ -147,6 +147,7 @@ export type CriteriaChanges = z.infer<typeof criteriaChangesSchema>;
 /** The structured result of a plan session. */
 export const planOutputSchema = z
   .object({
+    specSummary: z.string().trim().min(1).describe("Short operator-facing behavior, assumptions and observable verification. No implementation details."),
     implementationPlan: z.string().min(1).describe("The implementation plan for this run, as markdown: what to change and where, in order"),
     verificationPlan: z
       .string()
@@ -264,9 +265,11 @@ export function resolveCriteriaChanges(changes: CriteriaChanges | undefined, cur
 }
 
 /** What factory stores on the plan step: the agent's output plus the context paths that are not usable and the ones left out. */
-export type PlanStepOutput = Omit<PlanOutput, "scenarios" | "expectedMethods"> & {
+export type PlanStepOutput = Omit<PlanOutput, "specSummary" | "scenarios" | "expectedMethods"> & {
   scenarios: PlanScenario[];
   expectedMethods: ExpectedMethod[];
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   missingContext: string[];
   rejectedContext: RejectedContextPath[];
   taskDigest?: string;
@@ -357,6 +360,8 @@ export function checkExpectedMethods(methods: readonly ExpectedMethod[], counts:
 
 /** The stored form read back from the store; it trusts what factory itself wrote. */
 export const planStepOutputSchema = z.object({
+  specSummary: z.string().optional(),
+  planAnswers: z.array(z.object({ question: z.string(), reply: z.string() })).optional(),
   implementationPlan: z.string(),
   verificationPlan: z.string(),
   /** Plans stored before the scenario and method lists existed have neither; their markdown holds both. */
@@ -404,6 +409,11 @@ function isInsideOrSame(root: string, real: string): boolean {
 
 export const PLAN_JOBS_INSTRUCTION = [
   "You are the plan step. You work in a git worktree of the project and have read-only tools: you cannot change files, and nothing you write is saved except your structured result. The operator reads your plan and approves it before anyone writes code.",
+  "Before proposing behavior, trace each entry point (web, CLI, API and manual moves), callers, stored state, tests and prerequisites in this checkout. Look for another path the task omits. Check whether dependencies are actually present. Explain the relevant findings in the technical handoff.",
+  "Resolve what the code settles yourself. For a consequential ambiguity that Implement would otherwise ask about, use ask_operator now, before returning a plan. Name the paths you found, the options and consequences, and your recommendation. Stop for the answer. Never treat a recommendation as consent.",
+  "Scope check before you finish: compare the entry points named by the task with the ones found in code. If changing a shared handler would also change a user-visible path the task never mentions, and neither tests, docs nor a previous answer settle that path, you MUST call ask_operator and stop. Do not expand scope by default, even if consistency seems obvious. Recommend one option and explain the alternative. Do not ask about internal callers with identical observable behavior.",
+  "Honor prior replies unless the operator supersedes them. Carry the decision into implementationPlan, verificationPlan and any necessary criteriaChanges. Do not ask it again. If a revision materially changes the choice, ask again.",
+  "In specSummary, lead with proposed observable behavior and scope, label correctable assumptions, then briefly say what will be checked. If clear, say Spec is sufficient. No open decisions. Do not repeat the task, list files or include empty sections.",
   "Read the task and the repo. Judge whether the task's existing implementation plan (if it has one) is enough for this run as it stands, and say why. Either way, return the plan for this run.",
 ].join("\n");
 
@@ -426,7 +436,7 @@ export const PLAN_NO_CRITERIA_INSTRUCTION =
   "This task has no acceptance criteria, and the later steps cannot check the work without them. You must return `criteriaChanges` with `add` listing at least one criterion, written from the description: each a single line that can be checked by a test or by watching the running app, covering what the description asks for and its edge cases. A result without them is incomplete. Number them in the verification plan from 1, in the order you list them, and mark them new.";
 
 export const PLAN_OUTPUT_INSTRUCTION =
-  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce), \`scenarios\` and \`expectedMethods\` (${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed), \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}) and \`criteriaChanges\` (required when the task has no acceptance criteria; otherwise only when they need changing) ({remove: [{number, text}], amend: [{number, text, newText}], add: [text]}).`;
+  `Finish with the structured result: specSummary (operator-facing review), \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce), \`scenarios\` and \`expectedMethods\` (${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed), \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}) and \`criteriaChanges\` (required when the task has no acceptance criteria; otherwise only when they need changing) ({remove: [{number, text}], amend: [{number, text, newText}], add: [text]}).`;
 
 /** Heading of the task's existing plan in the plan prompt. */
 export const PLAN_EXISTING_HEADING = "## Existing implementation plan";
@@ -438,6 +448,8 @@ export const PLAN_NO_EXISTING_NOTE = "The task has no implementation plan yet; u
 export interface PlanRevision {
   version: number;
   comment: string;
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   implementationPlan: string;
   verificationPlan: string;
   criteriaChanges?: CriteriaChanges;
@@ -477,6 +489,8 @@ export function buildPlanPrompt(task: TaskDetail, liveCheckUsd: number, resumeNo
   if (revision) {
     lines.push(
       PLAN_REVISION_PREVIOUS_HEADING,
+      ...(revision.specSummary ? [revision.specSummary] : []),
+      ...(revision.planAnswers ?? []).map(a => "Previous question: " + a.question + "\nOperator reply: " + a.reply),
       "### Implementation plan",
       revision.implementationPlan,
       "",

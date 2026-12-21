@@ -59,7 +59,15 @@ import {
   INTERRUPTED_NOTE,
   LIMIT_SUBTYPES,
   MAX_REPORTED_CHANGED_PATHS,
+  MAX_LOGGED_SUBMISSION_REASONS,
   MAX_STEP_ATTEMPTS,
+  MAX_VERIFY_SUBMISSIONS,
+  RESTORED_SUBMISSION_SUBTYPE,
+  SUBMISSION_MESSAGE,
+  submissionsUsedNote,
+  VERIFY_SUBMISSION_OUTCOME,
+  VERIFY_SUBMISSION_PATH,
+  type VerifySubmissionOutcome,
   NOT_A_TRANSCRIPT,
   ABORT_ERROR_CODE,
   ABORT_WAIT_MS,
@@ -133,13 +141,13 @@ import {
   RUN_STATE,
   RUN_STATE_FOR_ROLE,
   SETUP_COMMAND_TIMEOUT_MS,
+  testRunLogName,
   STEP_ROLE,
   STEP_STATE,
   STRUCTURED_OUTPUT_FAILURE_SUBTYPE,
   ENDED_AFTER_OUTPUT_NOTE,
   VERIFY_SESSION_NOTE_HEADING,
   endedAfterOutputLog,
-  TRANSCRIPT_MTIME_SLACK_MS,
   UNKNOWN_SESSION_ID,
   VERIFY_BLOCK,
   VERIFY_STATUS,
@@ -203,7 +211,7 @@ import {
 } from "./fix.js";
 import { hasReplyableQuestion, replyTarget } from "./open-questions.js";
 import { buildBaseTestsPrompt, baseTestsReportSchema, classifyFailures, failuresMissingFrom, newFailures, type BaseComparison } from "./base-tests.js";
-import { readCheckLog, type SaveCheckOptions } from "./check-log.js";
+import type { SaveCheckOptions } from "./check-log.js";
 import { createQuestionCollector } from "./operator-question.js";
 import { buildPlanPrompt, checkExpectedMethods, missingContextPaths, planOutputSchema, planStepOutputSchema, resolveCriteriaChanges, splitContextEntries, taskPlanDigest, verificationPlanMarkdown, type PlanOutput, type PlanRevision, type PlanStepOutput, type VerificationMethod } from "./plan.js";
 import {
@@ -215,7 +223,7 @@ import {
   type MergeStepOutput,
   type WorkSummary,
 } from "./merge.js";
-import { BlockRun, evidenceOutputDir, prepareOutputDir, prepareWorktree } from "./prepare.js";
+import { BlockRun, CommandAborted, evidenceOutputDir, prepareOutputDir, prepareWorktree } from "./prepare.js";
 import { conflictFixText, conflictUnresolvedReason, syncMergeMessage, syncOutputSchema, type SyncOutput } from "./sync.js";
 import {
   buildImplementPrompt,
@@ -230,7 +238,16 @@ import {
 import { buildReviewPrompt, formatReviewNotes, reviewReportSchema, storedReviewReportSchema, type ReviewReport, type StoredReviewReport } from "./review.js";
 import { numberItems, taskItems } from "./task-items.js";
 import { checkDriveGuidance } from "./drive-guidance.js";
-import { storedVerifyReportSchema, verifyReportSchema, type VerifyReport } from "./verify-report.js";
+import { storedVerifyReportSchema, verifyReportSchema, type AgentVerifyReport, type VerifyReport } from "./verify-report.js";
+import {
+  formatSubmissionAnswer,
+  shortReasons,
+  validateVerifySubmission,
+  type SubmissionAnswer,
+  type VerifySubmissionPayload,
+} from "./verify-submission.js";
+import type { SubmitReportHandler } from "./operator-question.js";
+import { findReusableTestRun, isTestRunResult, runConfiguredTests, sha256, snapshotKey, type TestRunResult } from "./test-run.js";
 
 /** Fields attached to a log line. */
 export type EngineLogFields = Record<string, unknown>;
@@ -250,6 +267,7 @@ export const ENGINE_LOG = {
   stepFailed: "step failed",
   runBlocked: "run blocked",
   nonSubscriptionCredential: "step session did not use the subscription login",
+  verifySubmission: "verify report submission",
 } as const;
 
 /** The apiKeySource values a session reports when it runs on the Claude subscription: the CLI login ("none") or a subscription token ("oauth"). Any other value is billed elsewhere. */
@@ -286,6 +304,8 @@ export interface RunEngineOptions {
   createWorktree?: CreateWorktreeFn;
   /** Per-command timeout for worktree.setup; defaults to SETUP_COMMAND_TIMEOUT_MS. */
   setupTimeoutMs?: number;
+  /** How long factory's run of verify.tests may take; defaults to the per-step minutes budget. */
+  testRunTimeoutMs?: number;
   /** How long an abort waits for the run's work to stop after firing its signal; defaults to ABORT_WAIT_MS. */
   abortWaitMs?: number;
   /** Environment the setup commands' allowlist is applied to; defaults to process.env. */
@@ -1165,7 +1185,11 @@ export class RunEngine {
             this.options.log?.(`plan of run ${runId} named a method for ${d.method.kind} ${d.method.number} that was left out: ${d.reason}`);
           }
           if (methods.missing.length > 0) this.options.log?.(`plan of run ${runId} named no expected method for ${methods.missing.join(", ")}`);
+          const planSteps = new Set(store.listSteps(runId).filter(s => s.role === STEP_ROLE.plan).map(s => s.id));
+          const planAnswers = store.listQuestions(runId).flatMap(q =>
+            planSteps.has(q.stepId) && q.reply !== null ? [{ question: q.question, reply: q.reply }] : []);
           const stored: PlanStepOutput = {
+            ...(planAnswers.length ? { planAnswers } : {}),
             ...rest,
             scenarios: rest.scenarios ?? [],
             expectedMethods: methods.kept,
@@ -1603,7 +1627,7 @@ export class RunEngine {
   private async verify(runId: number, ctx: EngineProject): Promise<boolean> {
     const { store } = this.options;
     await this.writeShoulds(runId, ctx);
-    return this.runAskableStep<VerifyReport>(runId, ctx, {
+    return this.runAskableStep<AgentVerifyReport>(runId, ctx, {
       role: STEP_ROLE.verify,
       runState: RUN_STATE.verify,
       record: (_result, step) => this.recordVerifyStatements(runId, step),
@@ -1617,10 +1641,22 @@ export class RunEngine {
         const app = config.verify.app;
         const guidance = await checkDriveGuidance(worktreePath, app?.instructions);
         if (!guidance.found) throw new BlockRun(VERIFY_BLOCK.noDriveGuidance(guidance.missing));
+        const submitted = this.submissionState(run);
+        // A report accepted before a restart is published from the stored copy, without a new session.
+        const restored = submitted.accepted !== undefined && store.getStep(submitted.accepted.stepId)?.state === STEP_STATE.interrupted;
         let devServer: DevServerHandle | undefined;
         try {
-          if (app?.start) devServer = await this.startVerifyDevServer(ctx, app.start, app.url, worktreePath, s.evidenceDir);
+          if (app?.start && !restored) devServer = await this.startVerifyDevServer(ctx, app.start, app.url, worktreePath, s.evidenceDir);
           const before = await this.verifyBaseline(run, worktreePath);
+          if (restored) {
+            const restoredProblem = await this.worktreeProblem(worktreePath, before, runId, ctx);
+            if (restoredProblem) throw new BlockRun(restoredProblem);
+          }
+          const testRun = config.verify.tests === undefined ? undefined : await this.factoryTestRun(run, ctx, worktreePath, s.evidenceDir);
+          if (restored) {
+            await this.recordAcceptedReport(step, ctx, { evidenceDir: s.evidenceDir, limits: s.limits }, testRun);
+            return { kind: "result", result: RESTORED_SUBMISSION_RESULT };
+          }
           const appUrl = devServer?.url ?? app?.url;
           const diff = await git(worktreePath, ["diff", run.baseSha!]);
           const featureMerge = await this.featureContext(run, s.task, ctx);
@@ -1635,16 +1671,20 @@ export class RunEngine {
                 stepShoulds: planStepShoulds(this.options.store.listStatements(runId, { kind: STATEMENT_KIND.should })),
                 appUrl,
                 devServerStarted: devServer !== undefined,
-                testCommand: config.verify.tests,
+                testRun: testRun && { command: testRun.command, exitCode: testRun.exitCode, log: testRun.log },
                 appInstructions: app?.instructions,
                 liveCheckUsd: config.verify.liveCheckUsd,
                 resumeNote,
                 featureMerge,
                 threads: this.threadsFor(runId, run.round),
+                submissionsUsed: submitted.used,
               }),
-            devServer && appUrl ? devServerRestartedNote(appUrl) : undefined,
+            [devServer && appUrl ? devServerRestartedNote(appUrl) : undefined, submitted.used > 0 ? submissionsUsedNote(submitted.used) : undefined]
+              .filter((note): note is string => note !== undefined)
+              .join("\n\n") || undefined,
           );
-          let outcome: AgentStepOutcome<VerifyReport>;
+          const submission = this.verifySubmissionTool(step, { worktreePath, before, factoryRun: testRun, command: config.verify.tests });
+          let outcome: AgentStepOutcome<AgentVerifyReport>;
           try {
             outcome = await this.runAgentStep(step, {
               taskId: run.taskId,
@@ -1655,7 +1695,8 @@ export class RunEngine {
               model,
               resumeSessionId: s.resumeSessionId,
               extraEnvAllow: config.worktree.envAllow,
-              outputSchema: verifyReportSchema,
+              submitReport: submission.handler,
+              isSubmissionAccepted: submission.isAccepted,
               saveCheck: { ...this.saveCheckOptions(worktreePath, s.evidenceDir, ctx), refuseExisting: true },
               preToolUseHooks: [buildGuardHook({ worktreePath, backlogDir: ctx.backlogDir, verifyEvidenceDir: s.evidenceDir })],
               extraMcpServers,
@@ -1668,7 +1709,8 @@ export class RunEngine {
             throw problem ? new BlockRun(`${describe(err)}; ${problem}`) : err;
           }
           const problem = await this.worktreeProblem(worktreePath, before, runId, ctx);
-          let reportError: unknown;
+          // A worktree change, like a limit or an abort, stops the step before any report is published.
+          if (problem) throw new BlockRun(problem);
           if (outcome.kind === "result") {
             if (outcome.result.exitSubtype === FACTORY_ENDED_AFTER_OUTPUT_SUBTYPE) {
               try {
@@ -1677,21 +1719,164 @@ export class RunEngine {
                 this.options.log?.(`could not append the verify session note to ${run.taskId} for run ${runId}: ${describe(err)}`);
               }
             }
-            try {
-              await this.recordVerifyOutcome(step, outcome.result, ctx, { evidenceDir: s.evidenceDir, limits: s.limits });
-            } catch (err) {
-              reportError = err;
-            }
+            await this.recordAcceptedReport(step, ctx, { evidenceDir: s.evidenceDir, limits: s.limits }, testRun);
           }
-          if (reportError !== undefined && problem) throw new BlockRun(`${describe(reportError)}; ${problem}`);
-          if (reportError !== undefined) throw reportError;
-          if (problem) throw new BlockRun(problem);
           return outcome;
         } finally {
           await devServer?.stop();
         }
       },
     });
+  }
+
+  /** The round's verify submissions since the last resume, oldest first. Stored as events, so a restart keeps them. */
+  private verifySubmissions(run: Run): VerifySubmissionPayload[] {
+    const boundary = this.attemptBoundary(run.id, STEP_ROLE.verify, run.round);
+    return this.options.store
+      .listEvents({ projectId: run.projectId, taskId: run.taskId, kind: ENGINE_EVENT.verifySubmission })
+      .map((e) => e.payload as VerifySubmissionPayload)
+      .filter((p) => isEventOfRound(p, run) && p.stepId > boundary)
+      .reverse();
+  }
+
+  /**
+   * How many submissions the verify step has used, the accepted one if any, the last counted one, and
+   * whether no submission may follow (the limit is used up, or a rejection no resubmission can fix).
+   */
+  private submissionState(run: Run): { used: number; accepted?: VerifySubmissionPayload; last?: VerifySubmissionPayload; closed: boolean } {
+    const counted = this.verifySubmissions(run).filter(
+      (p) => p.outcome === VERIFY_SUBMISSION_OUTCOME.accepted || p.outcome === VERIFY_SUBMISSION_OUTCOME.rejected,
+    );
+    const accepted = counted.find((p) => p.outcome === VERIFY_SUBMISSION_OUTCOME.accepted);
+    return {
+      used: counted.length,
+      ...(accepted ? { accepted } : {}),
+      ...(counted.length > 0 ? { last: counted.at(-1)! } : {}),
+      closed: counted.length >= MAX_VERIFY_SUBMISSIONS || counted.some((p) => p.correctable === false),
+    };
+  }
+
+  /** Writes one `run.verifySubmission` event and one log line for a call of the submit_report tool. */
+  private recordSubmission(step: Step, payload: Omit<VerifySubmissionPayload, "runId" | "round" | "stepId">, writeEvent: boolean): void {
+    const { store, logger } = this.options;
+    const run = store.getRun(step.runId)!;
+    if (writeEvent) {
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: ENGINE_EVENT.verifySubmission,
+        payload: { runId: run.id, round: run.round, stepId: step.id, ...payload },
+      });
+    }
+    const level = payload.outcome === VERIFY_SUBMISSION_OUTCOME.accepted || payload.outcome === VERIFY_SUBMISSION_OUTCOME.rejected ? "info" : "warn";
+    logger?.[level](ENGINE_LOG.verifySubmission, {
+      ...this.stepFields(run, store.getStep(step.id)!),
+      attempt: payload.attempt,
+      outcome: payload.outcome,
+      ...(payload.path ? { path: payload.path } : {}),
+      reasons: payload.reasons,
+    });
+  }
+
+  /**
+   * The `submit_report` tool of one verify session. Per call: a stopping engine or a changed worktree
+   * refuses the call without using a submission; a finished step (accepted, or no submission left) refuses
+   * it without writing; otherwise the shared validation runs. A rejection is counted and answered with
+   * every error; an acceptance saves the report on the step row and the acceptance event in one
+   * transaction, once. Nothing but an acceptance writes the report.
+   */
+  private verifySubmissionTool(
+    step: Step,
+    input: { worktreePath: string; before: WorktreeSnapshot; factoryRun?: TestRunResult; command?: string },
+  ): { handler: SubmitReportHandler; isAccepted: () => boolean } {
+    const { store, factoryHome } = this.options;
+    let accepted = this.submissionState(store.getRun(step.runId)!).accepted !== undefined;
+    let unsafe = false;
+    const answer = (a: Omit<SubmissionAnswer, "max">): string => formatSubmissionAnswer({ ...a, max: MAX_VERIFY_SUBMISSIONS });
+    const handler: SubmitReportHandler = async (candidate) => {
+      const run = store.getRun(step.runId)!;
+      const state = this.submissionState(run);
+      const refuse = (outcome: VerifySubmissionOutcome, message: string, reasons: string[], writeEvent = false): string => {
+        this.recordSubmission(step, { attempt: state.used, outcome, reasons }, writeEvent);
+        return answer({ accepted: false, attempt: state.used, message });
+      };
+      if (this.abort?.signal.aborted || this.stopping) {
+        return refuse(VERIFY_SUBMISSION_OUTCOME.refusedSafety, SUBMISSION_MESSAGE.stopping, ["the engine is stopping"]);
+      }
+      if (state.accepted) return refuse(VERIFY_SUBMISSION_OUTCOME.duplicate, SUBMISSION_MESSAGE.alreadyAccepted, ["a report was already accepted"]);
+      if (state.closed) return refuse(VERIFY_SUBMISSION_OUTCOME.exhausted, SUBMISSION_MESSAGE.exhausted, ["no submissions remain"]);
+      const changes = await worktreeChanges(input.worktreePath, input.before, await snapshotWorktree(input.worktreePath));
+      if (unsafe || changes.length > 0) {
+        unsafe = true;
+        return refuse(
+          VERIFY_SUBMISSION_OUTCOME.refusedSafety,
+          SUBMISSION_MESSAGE.worktreeChanged,
+          changes.slice(0, MAX_LOGGED_SUBMISSION_REASONS).map((c) => `worktree changed: ${c}`),
+          true,
+        );
+      }
+      const evidenceRoot = input.command === undefined ? "" : await trustedEvidenceFolder(factoryHome, step.runId, run.round);
+      const check = await validateVerifySubmission(candidate, { factoryRun: input.factoryRun, command: input.command, evidenceRoot });
+      const attempt = state.used + 1;
+      if (!check.ok) {
+        const correctable = check.errors.every((e) => e.correctable);
+        const remaining = MAX_VERIFY_SUBMISSIONS - attempt;
+        this.recordSubmission(
+          step,
+          {
+            attempt,
+            outcome: VERIFY_SUBMISSION_OUTCOME.rejected,
+            correctable,
+            reasons: shortReasons(check.errors, MAX_LOGGED_SUBMISSION_REASONS),
+            guidance: [...new Set(check.errors.map((e) => e.guidance))].slice(0, MAX_LOGGED_SUBMISSION_REASONS),
+          },
+          true,
+        );
+        const message = !correctable ? SUBMISSION_MESSAGE.notCorrectable : remaining > 0 ? SUBMISSION_MESSAGE.rejected(remaining) : SUBMISSION_MESSAGE.lastRejected;
+        return answer({ accepted: false, attempt, errors: check.errors, message });
+      }
+      const committed = store.transaction(() => {
+        if (this.submissionState(store.getRun(step.runId)!).accepted) return false;
+        store.saveStepOutput(step.id, check.report);
+        this.recordSubmission(
+          step,
+          {
+            attempt,
+            outcome: VERIFY_SUBMISSION_OUTCOME.accepted,
+            path: state.used === 0 ? VERIFY_SUBMISSION_PATH.firstPass : VERIFY_SUBMISSION_PATH.recovery,
+            reasons: [],
+          },
+          true,
+        );
+        return true;
+      });
+      if (!committed) return refuse(VERIFY_SUBMISSION_OUTCOME.duplicate, SUBMISSION_MESSAGE.alreadyAccepted, ["a report was already accepted"]);
+      accepted = true;
+      return answer({ accepted: true, attempt, message: SUBMISSION_MESSAGE.accepted });
+    };
+    return { handler, isAccepted: () => accepted };
+  }
+
+  /** Why the verify step has no accepted report: what the last rejection said, or that the session never submitted. */
+  private missingReportReason(run: Run): string {
+    const { used, last } = this.submissionState(run);
+    if (!last) return VERIFY_BLOCK.noSubmission(0);
+    const reasons = last.reasons ?? [];
+    const guidance = (last.guidance ?? []).map((g) => `to fix: ${g}`);
+    if (last.correctable === false) return VERIFY_BLOCK.submissionRejectedFinal([...reasons, ...guidance]);
+    return VERIFY_BLOCK.submissionsRejected(used, MAX_VERIFY_SUBMISSIONS, [...reasons, ...guidance]);
+  }
+
+  /**
+   * Publishes the report the session got accepted, or blocks the run when it has none. The stored copy
+   * (never the session's final text or structured output) goes through the shared validation again before
+   * it is saved.
+   */
+  private async recordAcceptedReport(step: Step, ctx: EngineProject, session: VerifySession, factoryRun: TestRunResult | undefined): Promise<void> {
+    const run = this.options.store.getRun(step.runId)!;
+    const { accepted } = this.submissionState(run);
+    if (!accepted) throw new BlockRun(this.missingReportReason(run));
+    await this.recordVerifyOutcome(step, this.options.store.getStepOutput(accepted.stepId), ctx, session, factoryRun);
   }
 
   /**
@@ -1738,6 +1923,7 @@ export class RunEngine {
         title: task.title,
         prompt: buildReviewPrompt({
           task,
+          evidenceDir: evidenceOutputDir(this.options.factoryHome, runId, run.round),
           baseSha: run.baseSha!,
           diff,
           verificationPlan: this.approvedPlan(runId)?.verificationPlan,
@@ -1893,6 +2079,56 @@ export class RunEngine {
   }
 
   /**
+   * Runs the project's verify.tests command itself, in the run's worktree, and returns the recorded result.
+   * A complete result of this round that matches the command and the worktree revision is reused, so a
+   * reply or a restart does not run the tests again; a new round, a changed command or a new commit
+   * runs them again. The run is a `test-run` step row; its log goes in the round's evidence folder under a
+   * name no earlier run of the round used. A nonzero exit is a result for Verify; a timeout, a launch
+   * failure or an unusable log blocks the run, and an engine stop leaves the row interrupted.
+   */
+  private async factoryTestRun(run: Run, ctx: EngineProject, worktreePath: string, evidenceDir: string): Promise<TestRunResult> {
+    const { store } = this.options;
+    const command = ctx.config.verify.tests!;
+    const rows = store.listSteps(run.id, run.round).filter((r) => r.role === STEP_ROLE.testRun);
+    const recorded = rows
+      .filter((r) => r.state === STEP_STATE.done)
+      .map((r) => store.getStepOutput(r.id))
+      .filter(isTestRunResult);
+    const reusable = await findReusableTestRun({ results: recorded, command, snapshot: await snapshotWorktree(worktreePath), evidenceDir });
+    if (reusable) return reusable;
+    const budgets = { ...this.options.budgets, ...ctx.config.budgets };
+    const step = store.createStep({ runId: run.id, role: STEP_ROLE.testRun, state: STEP_STATE.running, startedAt: Date.now() });
+    let state: string = STEP_STATE.failed;
+    let error: string | undefined;
+    try {
+      const ran = await runConfiguredTests({
+        command,
+        cwd: worktreePath,
+        env: this.options.env ?? process.env,
+        envAllow: ctx.config.worktree.envAllow,
+        evidenceDir,
+        logName: testRunLogName(rows.length + 1),
+        timeoutMs: this.options.testRunTimeoutMs ?? minutesToMs(budgets.perStepMinutes),
+        signal: this.abort?.signal,
+      });
+      const after = await snapshotWorktree(worktreePath);
+      const result: TestRunResult = { ...ran, head: after.head, revisionKey: snapshotKey(after) };
+      store.saveStepOutput(step.id, result);
+      state = STEP_STATE.done;
+      return result;
+    } catch (err) {
+      if (err instanceof CommandAborted || err instanceof EngineAborted || this.abort?.signal.aborted) {
+        state = STEP_STATE.interrupted;
+        throw new EngineAborted();
+      }
+      error = describe(err);
+      throw err;
+    } finally {
+      store.updateStep(step.id, { state, endedAt: Date.now(), ...(error ? { error } : {}) });
+    }
+  }
+
+  /**
    * The worktree state the verify step compares against. The round's first verify attempt takes it, after
    * the dev server is ready, and stores it as an event; every later attempt in that round (after an
    * interruption, a restart or a reply) reuses it, so an edit made before the interruption is still
@@ -1957,54 +2193,50 @@ export class RunEngine {
   }
 
   /**
-   * Saves the validated report on the verify step, then enforces the test rerun when the project configures one.
-   * A rerun that failed passes only when every failing test it lists also fails on the base commit, which a
-   * small agent checks on a temporary worktree there.
+   * Saves the validated report on the verify step, with the test run factory made as its `testRun` (the
+   * agent supplies only the failing test names and the excerpt), then enforces that run when the project
+   * configures one. A run that failed passes only when every failing test the agent lists also fails on
+   * the base commit, which a small agent checks on a temporary worktree there.
    */
-  private async recordVerifyOutcome(step: Step, result: SessionResult<VerifyReport>, ctx: EngineProject, session: VerifySession): Promise<void> {
+  private async recordVerifyOutcome(
+    step: Step,
+    submitted: unknown,
+    ctx: EngineProject,
+    session: VerifySession,
+    factoryRun: TestRunResult | undefined,
+  ): Promise<void> {
     const { store } = this.options;
-    const output = result.output;
-    if (output?.ok !== true) throw new BlockRun(VERIFY_BLOCK.noReport(output && !output.ok ? output.message : undefined));
-    store.saveStepOutput(step.id, output.value);
-    if (!output.value.driveGuidance.found) throw new BlockRun(VERIFY_BLOCK.agentFoundNoGuidance(output.value.driveGuidance.source.trim()));
     const command = ctx.config.verify.tests;
+    // The folder matters only to the test log rules, so a project without a test command never reads it here.
+    const root = command === undefined ? "" : await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
+    // The same checks the submit_report tool ran, once more before anything is saved.
+    const check = await validateVerifySubmission(submitted, { factoryRun, command, evidenceRoot: root });
+    const report = check.ok ? check.report : verifyReportSchema.safeParse(submitted).data;
+    if (report === undefined) throw new BlockRun(check.ok ? VERIFY_BLOCK.noReport(undefined) : check.blocks.join("; "));
+    const agentRun = report.testRun;
+    const failed = factoryRun !== undefined && factoryRun.exitCode !== 0;
+    const testRun =
+      command !== undefined && factoryRun
+        ? {
+            command: factoryRun.command,
+            exitCode: factoryRun.exitCode,
+            transcript: factoryRun.log,
+            ...(failed && agentRun?.failures ? { failures: agentRun.failures } : {}),
+            ...(failed && agentRun?.excerpt ? { excerpt: agentRun.excerpt } : {}),
+          }
+        : undefined;
+    const stored: VerifyReport = { ...report, testRun };
+    store.saveStepOutput(step.id, stored);
+    if (!report.driveGuidance.found) throw new BlockRun(VERIFY_BLOCK.agentFoundNoGuidance(report.driveGuidance.source.trim()));
     if (command === undefined) return;
-    const { testRun } = output.value;
-    if (!testRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
+    if (!testRun || !factoryRun) throw new BlockRun(VERIFY_BLOCK.testRunMissing(command));
     const problems: string[] = [];
     if (testRun.command.trim() !== command.trim()) problems.push(VERIFY_BLOCK.testCommandMismatch(testRun.command.trim(), command.trim()));
-    const root = await trustedEvidenceFolder(this.options.factoryHome, step.runId, step.round);
-    const transcript = await checkArtifact(root, testRun.transcript);
-    let transcriptText: string | undefined;
-    if (!transcript.ok) problems.push(VERIFY_BLOCK.testTranscript(testRun.transcript, transcript.reason));
-    else if (NOT_A_TRANSCRIPT.includes(transcript.path)) problems.push(VERIFY_BLOCK.testTranscriptNotAllowed(testRun.transcript));
-    else {
-      const info = await stat(path.join(root, transcript.path));
-      const firstStart = store.listSteps(step.runId, step.round).find((s) => s.role === STEP_ROLE.verify)?.startedAt ?? step.startedAt ?? 0;
-      if (info.size === 0 || info.mtimeMs < firstStart - TRANSCRIPT_MTIME_SLACK_MS) {
-        problems.push(VERIFY_BLOCK.testTranscriptStale(testRun.transcript));
-      } else {
-        transcriptText = await readFile(path.join(root, transcript.path), "utf8");
-      }
-    }
-    if (transcript.ok) {
-      const logged = await readCheckLog(path.join(root, transcript.path));
-      if (logged && logged.exitCode !== testRun.exitCode) problems.push(VERIFY_BLOCK.testExitCodeMismatch(testRun.exitCode, logged.exitCode));
-    }
-    if (testRun.exitCode !== 0) {
+    if (!check.ok) problems.push(...check.blocks);
+    else if (testRun.exitCode !== 0 && problems.length === 0) {
       const failures = [...new Set((testRun.failures ?? []).map((f) => f.trim()).filter((f) => f !== ""))];
-      if (failures.length === 0) {
-        problems.push(VERIFY_BLOCK.testFailuresNotListed(testRun.command, testRun.exitCode));
-      } else if (transcriptText !== undefined) {
-        const missing = failuresMissingFrom(failures, transcriptText);
-        if (missing.length > 0) problems.push(VERIFY_BLOCK.testFailureNotInTranscript(missing));
-        else if (problems.length === 0) {
-          // The comparison is saved on the base-tests step; startVerifyFixRound sends the new failures back to the implementer.
-          await this.compareFailuresWithBase(step, ctx, session, { command: testRun.command, exitCode: testRun.exitCode, failures });
-        }
-      } else {
-        problems.push(VERIFY_BLOCK.testRunFailed(testRun.command, testRun.exitCode));
-      }
+      // The comparison is saved on the base-tests step; startVerifyFixRound sends the new failures back to the implementer.
+      await this.compareFailuresWithBase(step, ctx, session, { command: testRun.command, exitCode: testRun.exitCode, failures });
     }
     if (problems.length > 0) throw new BlockRun(problems.join("; "));
   }
@@ -2145,10 +2377,12 @@ export class RunEngine {
       extraMcpServers?: Record<string, McpServerConfig>;
       /** Gives the agent the `save_check` tool, writing logs in this evidence folder. */
       saveCheck?: Omit<SaveCheckOptions, "signal">;
+      /** Gives the agent the `submit_report` tool, backed by this handler. */
+      submitReport?: SubmitReportHandler;
     },
   ): Promise<AgentStepOutcome<T>> {
-    const { role, extraMcpServers, saveCheck, ...rest } = input;
-    const collector = createQuestionCollector(saveCheck && { ...saveCheck, signal: this.abort?.signal });
+    const { role, extraMcpServers, saveCheck, submitReport, ...rest } = input;
+    const collector = createQuestionCollector(saveCheck && { ...saveCheck, signal: this.abort?.signal }, { submitReport });
     const result = await this.options.runner.run<T>({
       ...rest,
       onMessage: this.credentialWatcher(step),
@@ -2510,6 +2744,8 @@ export class RunEngine {
     return {
       version: event.version - 1,
       comment: event.comment,
+      specSummary: plan.data.specSummary,
+      planAnswers: plan.data.planAnswers,
       implementationPlan: plan.data.implementationPlan,
       verificationPlan: verificationPlanMarkdown(plan.data),
       criteriaChanges: plan.data.criteriaChanges,
@@ -3357,6 +3593,18 @@ export class RunEngine {
 }
 
 /** What the verify session hands to the check of its test rerun. */
+/** The stand-in session result of a verify step that published an already accepted report after a restart. */
+const RESTORED_SUBMISSION_RESULT: SessionResult<AgentVerifyReport> = {
+  sessionId: null,
+  exitSubtype: RESTORED_SUBMISSION_SUBTYPE,
+  limitHit: null,
+  isError: false,
+  error: null,
+  resultText: null,
+  turns: 0,
+  costUsd: null,
+};
+
 interface VerifySession {
   evidenceDir: string;
   limits: SessionLimits;

@@ -46,6 +46,21 @@ export interface ProjectChangeData {
   slug: string;
 }
 
+export interface BuildStatus {
+  pending: boolean;
+  detectedAt: number | null;
+  autoRestart: boolean;
+  restarting: boolean;
+  /** Why the last automatic restart was not done or failed; null when there is no problem. */
+  error: string | null;
+}
+
+/** Pushed to every open stream when the build watcher's status changes. */
+export interface FactorydChangeData {
+  kind: "factoryd";
+  build: BuildStatus;
+}
+
 export type ChangeData = RunChangeData | StepChangeData | EventChangeData | ProjectChangeData;
 
 export interface SseFilter {
@@ -110,7 +125,7 @@ function passes(filter: SseFilter, change: StoreChange): boolean {
 }
 
 /** Formats one SSE message; event-kind changes carry their store event id as `id:`. */
-export function formatSseMessage(data: ChangeData): string {
+export function formatSseMessage(data: ChangeData | FactorydChangeData): string {
   const idLine = data.kind === "event" ? `id: ${data.id}\n` : "";
   return `event: ${data.kind}\n${idLine}data: ${JSON.stringify(data)}\n\n`;
 }
@@ -118,6 +133,7 @@ export function formatSseMessage(data: ChangeData): string {
 /** Tracks open SSE streams so they can be counted and ended when the server closes. */
 export class SseHub {
   private readonly clients = new Set<() => void>();
+  private readonly writers = new Set<(chunk: string) => void>();
 
   constructor(
     private readonly store: Store,
@@ -126,6 +142,12 @@ export class SseHub {
 
   get clientCount(): number {
     return this.clients.size;
+  }
+
+  /** Sends a message to every open stream, whatever its filter. */
+  broadcast(data: FactorydChangeData): void {
+    const message = formatSseMessage(data);
+    for (const write of this.writers) write(message);
   }
 
   /** Starts a stream on `res`, subscribed to store changes until the client or server closes it. */
@@ -143,6 +165,10 @@ export class SseHub {
       const data = changeData(this.store, change);
       if (data) res.write(formatSseMessage(data));
     });
+    const write = (chunk: string): void => {
+      res.write(chunk);
+    };
+    this.writers.add(write);
     const heartbeat = setInterval(() => res.write(HEARTBEAT_COMMENT), this.heartbeatMs);
     heartbeat.unref();
 
@@ -153,6 +179,7 @@ export class SseHub {
       clearInterval(heartbeat);
       unsubscribe();
       this.clients.delete(close);
+      this.writers.delete(write);
       if (!res.writableEnded) res.end();
     };
     this.clients.add(close);

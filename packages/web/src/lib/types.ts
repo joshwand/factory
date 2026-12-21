@@ -125,6 +125,23 @@ export interface TaskItem {
   openRun: RunSummary | null;
 }
 
+/** Whether a build newer than the running factoryd is on disk (GET /api/factoryd and the `factoryd` stream message). */
+export interface BuildStatus {
+  pending: boolean;
+  detectedAt: number | null;
+  /** The global config's restartOnNewBuild. */
+  autoRestart: boolean;
+  /** A restart onto the newer build has been started. */
+  restarting: boolean;
+  /** Why the last automatic restart was not done or failed; null when there is no problem. */
+  error: string | null;
+}
+
+export interface FactorydMessage {
+  kind: "factoryd";
+  build: BuildStatus;
+}
+
 export interface RunMessage {
   kind: "run";
   id: number;
@@ -266,6 +283,8 @@ export type MergeOutput =
 
 /** The plan the plan step made, as GET /api/runs/:id returns it. */
 export interface PlanDetail {
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   implementationPlan: string;
   verificationPlan: string;
   /** The scenarios of the verification plan. Absent or empty for a plan made before they were returned as a list, whose markdown holds them. */
@@ -324,6 +343,8 @@ export interface PlanExpectedMethod {
 
 /** One version of a run's plan. */
 export interface PlanVersion {
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   version: number;
   stepId: number;
   madeAt: number | null;

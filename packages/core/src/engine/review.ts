@@ -123,6 +123,7 @@ export interface ReviewPromptInput {
   verifyReport?: VerifyReport;
   /** The run's open problems and choices from earlier rounds and the operator's statements; absent or empty in round 1. */
   threads?: ThreadsContext;
+  evidenceDir?: string;
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
   /** Set for a feature merge run: the subtasks the combined diff came from. */
@@ -142,7 +143,7 @@ export function formatVerifyResults(report: VerifyReport | undefined): string {
       : report.writeUp;
   const criteria = report.criteria.map((c) => `- ${c.kind === "ac" ? "Acceptance criterion" : "Definition of done item"} ${c.number}: ${c.status}, method ${c.method}. ${c.note}${c.proof.trim() ? ` Proof: "${c.proof.trim()}"` : ""}`);
   const checks = report.checks.map((c) => `- ${c.name}: ${c.status}, method ${c.method}. ${c.note}`);
-  const testRun = report.testRun ? `Test rerun: \`${report.testRun.command}\` exited ${report.testRun.exitCode}.` : "No test rerun was reported.";
+  const testRun = report.testRun ? `Test rerun: \`${report.testRun.command}\` exited ${report.testRun.exitCode} (log: ${report.testRun.transcript} in the evidence folder).` : "No test rerun was reported.";
   return [writeUp, "", "Results by item:", ...criteria, "", "Checks:", ...(checks.length ? checks : ["- (none)"]), "", testRun].join("\n");
 }
 
@@ -164,6 +165,11 @@ export function buildReviewPrompt(input: ReviewPromptInput): string {
     "",
     ...(input.featureMerge ? ["## Feature merge", ...featureMergeLines(task.id, input.featureMerge), ""] : []),
     "## Verify results",
+    ...(input.evidenceDir ? [
+      "Verify saves artifacts outside the worktree. Resolve cited relative paths under this round’s evidence directory:",
+      input.evidenceDir,
+      "Check there before reporting missing evidence. Distinguish a read failure from a missing file.",
+    ] : []),
     formatVerifyResults(input.verifyReport),
     "",
     ...threadsBlock(input.threads, THREADS_REVIEW_INSTRUCTION),

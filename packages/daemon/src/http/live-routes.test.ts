@@ -480,6 +480,30 @@ describe("evidence", () => {
   });
 });
 
+describe("GET /api/factoryd", () => {
+  it("reports the version and no pending build by default, and requires the token", async () => {
+    await start();
+    expect((await sendRaw(server.port, "/api/factoryd", {})).status).toBe(401);
+    const reply = await sendRaw(server.port, "/api/factoryd", auth);
+    expect(JSON.parse(reply.body.toString())).toEqual({
+      version: null,
+      build: { pending: false, detectedAt: null, autoRestart: true, restarting: false, error: null },
+    });
+  });
+
+  it("reports the build status and pushes a factoryd message to open streams", async () => {
+    const build = { pending: true, detectedAt: 5, autoRestart: false, restarting: false, error: null };
+    await start({ version: "v9", buildStatus: () => build });
+    const reply = await sendRaw(server.port, "/api/factoryd", auth);
+    expect(JSON.parse(reply.body.toString())).toEqual({ version: "v9", build });
+    const sse = clients[clients.push(openSse(server.port, "/api/events", auth)) - 1]!;
+    await vi.waitFor(() => expect(server.sseClientCount()).toBe(1));
+    server.publishBuildStatus(build);
+    const message = await sse.next((m) => m.event === "factoryd");
+    expect(message.data).toEqual({ kind: "factoryd", build });
+  });
+});
+
 describe("GET /api/events", () => {
   function seedTwo() {
     const alpha = store.upsertProject({ mainPath: "/p/alpha", slug: "alpha" });

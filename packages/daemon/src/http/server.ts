@@ -4,7 +4,7 @@ import type { Store } from "@factory/core";
 import { type Logger, silentLogger } from "../logger.js";
 import { API_PREFIX, type BaseBranchResolver, type ProjectStatusesFn, type ReplyFn, type AbortFn, type RetryFn, type ResumeFn, type ApproveFn, type ApprovePlanFn, type SendBackFn, type TaskDetailReader, type WatcherStatusFn, registerApiRoutes } from "./api-routes.js";
 import { HTTP_HOST, STATUS, TOKEN_QUERY_PARAM, checkHostAndOrigin, generateToken, isRequestAuthorized, sessionCookie, tokensMatch } from "./auth.js";
-import { SSE_HEARTBEAT_MS, SseHub } from "./events.js";
+import { type BuildStatus, SSE_HEARTBEAT_MS, SseHub } from "./events.js";
 import { defaultWebDistDir, serveWebApp } from "./static.js";
 import { createTranscriptFinder } from "./transcripts.js";
 import { HttpError, Router, sendError, sendJson } from "./router.js";
@@ -52,6 +52,10 @@ export interface HttpServerOptions {
   sendBack?: SendBackFn;
   /** Interval between SSE heartbeat comments; defaults to SSE_HEARTBEAT_MS. */
   sseHeartbeatMs?: number;
+  /** Version of the running factoryd, reported by GET /api/factoryd. */
+  version?: string;
+  /** Current build watcher state for GET /api/factoryd. */
+  buildStatus?: () => BuildStatus;
   log?: Logger;
   now?: () => number;
 }
@@ -62,6 +66,8 @@ export interface FactoryHttpServer {
   router: Router;
   /** Number of open /api/events streams (each holds one store change listener). */
   sseClientCount(): number;
+  /** Pushes the build watcher state to every open event stream. */
+  publishBuildStatus(build: BuildStatus): void;
   /** Ends open event streams, stops listening and destroys open connections. */
   close(): Promise<void>;
 }
@@ -75,6 +81,8 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     store: options.store,
     home: options.home,
     sse,
+    ...(options.version ? { version: options.version } : {}),
+    ...(options.buildStatus ? { buildStatus: options.buildStatus } : {}),
     ...(options.watcherStatus ? { watcherStatus: options.watcherStatus } : {}),
     ...(options.projectStatuses ? { projectStatuses: options.projectStatuses } : {}),
     ...(options.isProjectConfigured ? { isProjectConfigured: options.isProjectConfigured } : {}),
@@ -175,5 +183,5 @@ export async function startHttpServer(options: HttpServerOptions): Promise<Facto
     });
     return closing;
   };
-  return { port: boundPort, router, sseClientCount: () => sse.clientCount, close };
+  return { port: boundPort, router, sseClientCount: () => sse.clientCount, publishBuildStatus: (build) => sse.broadcast({ kind: "factoryd", build }), close };
 }
