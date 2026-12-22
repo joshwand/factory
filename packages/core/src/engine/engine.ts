@@ -1575,6 +1575,8 @@ export class RunEngine {
       const addendum = replyAddendum ? `\n\n${replyAddendum}` : "";
       if (reply !== undefined && last?.state === STEP_STATE.asked) return `${replyPrompt(reply)}${addendum}`;
       if (reply !== undefined && interruptedBefore) return `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}${addendum}`;
+      // The stored session already holds the full step prompt, so only the note is sent.
+      if (resumeSessionId !== undefined) return `${blockedNote ?? INTERRUPTED_NOTE}${addendum}`;
       return fresh(blockedNote ?? (interruptedBefore ? INTERRUPTED_NOTE : undefined));
     };
 
@@ -1911,6 +1913,7 @@ export class RunEngine {
 
     const finished = await this.step(runId, STEP_ROLE.review, RUN_STATE.review, async (step) => {
       store.updateStep(step.id, { model: models.review });
+      const reviewPromptFor = resumedFromBlock && failedBefore.sessionId ? this.blockedResumeNoteFor(failedBefore) : undefined;
       const task: TaskDetail = await ctx.backlog.getTask(run.taskId);
       const before = await this.verifyBaseline(run, worktreePath);
       const diff = await git(worktreePath, ["diff", run.baseSha!]);
@@ -1921,7 +1924,7 @@ export class RunEngine {
         taskId: run.taskId,
         step: STEP_ROLE.review,
         title: task.title,
-        prompt: buildReviewPrompt({
+        prompt: reviewPromptFor ?? buildReviewPrompt({
           task,
           evidenceDir: evidenceOutputDir(this.options.factoryHome, runId, run.round),
           baseSha: run.baseSha!,

@@ -1009,13 +1009,43 @@ describe("RunEngine", () => {
     expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
     expect(runner.inputs).toHaveLength(1);
     expect(runner.inputs[0]!.resumeSessionId).toBe("sess-prev");
-    expect(runner.inputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
-    expect(runner.inputs[0]!.prompt).toContain("check before you write one again");
+    expect(runner.inputs[0]!.prompt).toBe(INTERRUPTED_NOTE);
     const implement = store.listSteps(run.id).filter((s) => s.role === "implement");
     expect(implement.map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
     // Claim and worktree are not repeated.
     expect(backlog.comments).toHaveLength(0);
     expect(store.listSteps(run.id).filter((s) => s.role === "worktree")).toHaveLength(1);
+  });
+
+  it("sends only the stopped-by note when an implement step blocked on a limit is resumed", async () => {
+    const run = queue("TASK-7B");
+    const first = await engine(new FakeRunner(() => okResult({ sessionId: "sess-lim", exitSubtype: "error_max_turns", isError: true }))).processNext();
+    expect(first!.state).toBe(RUN_STATE.blocked);
+    const eng = engine(new FakeRunner());
+    await eng.resumeRun(run.id, "web", { turns: 99 });
+    const runner = new FakeRunner();
+    const finished = await engine(runner).processNext();
+    expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(runner.inputs[0]!.resumeSessionId).toBe("sess-lim");
+    expect(runner.inputs[0]!.prompt).toMatch(/^Your previous run of this step /);
+    expect(runner.inputs[0]!.prompt.length).toBeLessThan(900);
+  });
+
+  it("sends the full prompt and the interrupted note when the interrupted implement step has no session id", async () => {
+    const run = queue("TASK-7C");
+    await engine(
+      new FakeRunner(() => {
+        throw new Error("placeholder");
+      }),
+    ).processNext();
+    const stepId = store.listSteps(run.id).find((s) => s.role === "implement")!.id;
+    store.updateRun(run.id, { state: RUN_STATE.implement, outcome: undefined });
+    store.updateStep(stepId, { state: STEP_STATE.running, sessionId: undefined, error: undefined });
+    const runner = new FakeRunner();
+    await engine(runner).processNext();
+    expect(runner.inputs[0]!.resumeSessionId).toBeUndefined();
+    expect(runner.inputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+    expect(runner.inputs[0]!.prompt.length).toBeGreaterThan(INTERRUPTED_NOTE.length + 500);
   });
 
   it("does not rerun a finished implement session when only the evidence step was cut short", async () => {
@@ -3472,7 +3502,7 @@ describe("verify step", () => {
     expect(runner.inputs).toHaveLength(0);
     expect(runner.verifyInputs).toHaveLength(1);
     expect(runner.verifyInputs[0]!.resumeSessionId).toBe("sess-prev");
-    expect(runner.verifyInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
+    expect(runner.verifyInputs[0]!.prompt).toBe(INTERRUPTED_NOTE);
     expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
   });
 
@@ -3815,6 +3845,19 @@ describe("review step", () => {
     await engine(second).processNext();
     expect(second.reviewInputs).toHaveLength(0);
     expect(stepsOf(run.id, "review")).toHaveLength(1);
+  });
+
+  it("sends only the stopped-by note when a review blocked on a limit is resumed", async () => {
+    const run = queue("TASK-R9B");
+    const blockedRunner = new FakeRunner(undefined, undefined, () => okResult({ sessionId: "sess-rev", exitSubtype: "error_max_turns", isError: true }));
+    const first = engine(blockedRunner);
+    expect((await first.processNext())!.state).toBe(RUN_STATE.blocked);
+    await first.resumeRun(run.id, "web", { turns: 99 });
+    const second = new FakeRunner();
+    expect((await engine(second).processNext())!.state).toBe(RUN_STATE.awaitingHuman);
+    expect(second.reviewInputs[0]!.resumeSessionId).toBe("sess-rev");
+    expect(second.reviewInputs[0]!.prompt).toMatch(/^Your previous run of this step /);
+    expect(second.reviewInputs[0]!.prompt.length).toBeLessThan(900);
   });
 
   it("reruns an interrupted review with a note", async () => {
@@ -4622,8 +4665,8 @@ describe("fix loop", () => {
       expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
       expect(after.fixInputs).toHaveLength(1);
       expect(after.fixInputs[0]!.resumeSessionId).toBe("sess-fix-a");
-      expect(after.fixInputs[0]!.prompt).toContain(INTERRUPTED_NOTE);
-      expect(after.fixInputs[0]!.prompt).toContain("Defect A in the code.");
+      expect(after.fixInputs[0]!.prompt).toBe(INTERRUPTED_NOTE);
+      expect(after.fixInputs[0]!.prompt).not.toContain("Defect A in the code.");
       expect(stepsOf(run.id, 2, "fix").map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
       // The count came from the stored round start: the blocking review of round 2 starts no third round.
       expect(roundStarts(run.id)).toHaveLength(1);
@@ -5730,7 +5773,7 @@ describe("plan step", () => {
       expect(finished!.state).toBe(RUN_STATE.awaitingPlan);
       expect(planSteps(run.id).map((s) => s.state)).toEqual([STEP_STATE.interrupted, STEP_STATE.done]);
       expect(runner.planInputs[1]!.resumeSessionId).toBe("sess-plan-1");
-      expect(runner.planInputs[1]!.prompt).toContain(INTERRUPTED_NOTE);
+      expect(runner.planInputs[1]!.prompt).toBe(INTERRUPTED_NOTE);
     });
 
     it("blocks a run whose plan step was interrupted too many times", async () => {
@@ -6447,7 +6490,8 @@ describe("sendBack", () => {
       const resumed = new FakeRunner(undefined, undefined, undefined, undefined, () => planResult({ implementationPlan: "revised" }));
       const parked = await engine(resumed).processNext();
       expect(parked!.state).toBe(RUN_STATE.awaitingPlan);
-      expect(resumed.planInputs[0]!.prompt).toContain("revise");
+      expect(resumed.planInputs[0]!.resumeSessionId).toBeDefined();
+      expect(resumed.planInputs[0]!.prompt).toBe(INTERRUPTED_NOTE);
     });
   });
 });
