@@ -154,6 +154,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       approve: (runId, actor) => engine!.approveRun(runId, actor),
       approvePlan: (runId, actor) => engine!.approvePlan(runId, actor),
       sendBack: (runId, comment, actor) => engine!.sendBack(runId, comment, actor),
+      resolveConflicts: (runId, comment, actor) => engine!.resolveMergeConflicts(runId, comment, actor),
       version,
       buildStatus: () => buildWatcher!.getStatus(),
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),

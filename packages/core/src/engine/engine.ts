@@ -9,7 +9,7 @@ import { git, gitRaw } from "../git/exec.js";
 import { addDetachedWorktree, branchExists, finishFeatureBranch, removeDetachedWorktree } from "../git/worktrees.js";
 import { featureBranchName, resolveTargetBranch } from "./target-branch.js";
 import type { FeatureMergeContext } from "./feature-merge.js";
-import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeInProgress, unmergedPaths } from "../git/sync.js";
+import { filesWithConflictMarkers, isAncestor, isAncestorOfHead, mergeBaseIntoBranch, mergeHeadSha, mergeInProgress, unmergedPaths, type SyncMergeResult } from "../git/sync.js";
 import { buildGuardHook } from "../guard/hook.js";
 import { snapshotWorktree, worktreeChanges, type WorktreeSnapshot } from "../guard/worktree-snapshot.js";
 import { buildChildEnv } from "../runner/env.js";
@@ -78,6 +78,13 @@ import {
   SEND_BACK_DECISION_KIND,
   SEND_BACK_ERROR_CODE,
   type SendBackErrorCode,
+  RESOLVE_CONFLICTS_ERROR_CODE,
+  RUN_CONFLICT_RESOLVE_EVENT,
+  OPERATOR_RESOLVE_CONFLICTS_SOURCE,
+  OPERATOR_RESOLVE_CONFLICTS_TITLE,
+  conflictResolveComment,
+  conflictResolveCleanComment,
+  type ResolveConflictsErrorCode,
   planSentBackComment,
   sendBackDecisionComment,
   sentBackComment,
@@ -224,7 +231,7 @@ import {
   type WorkSummary,
 } from "./merge.js";
 import { BlockRun, CommandAborted, evidenceOutputDir, prepareOutputDir, prepareWorktree } from "./prepare.js";
-import { conflictFixText, conflictUnresolvedReason, syncMergeMessage, syncOutputSchema, type SyncOutput } from "./sync.js";
+import { conflictFixText, conflictUnresolvedReason, refusedMergeFixText, syncMergeMessage, syncOutputSchema, type SyncOutput } from "./sync.js";
 import {
   buildImplementPrompt,
   type ApprovedPlan,
@@ -343,6 +350,8 @@ export class RunEngine {
   /** The runs being processed now, with the work that processes each. */
   /** Runs whose abort is in progress; the scheduler skips them. */
   private readonly aborting = new Set<number>();
+  /** Runs with a resolveMergeConflicts call in progress, so a second call gets `busy`. */
+  private readonly resolvingConflicts = new Set<number>();
   private readonly active = new Map<number, { abort: AbortController; done: Promise<void> }>();
   /** Holds the abort controller of the run whose work is executing, so step code finds its own run's signal. */
   private readonly runScope = new AsyncLocalStorage<AbortController>();
@@ -819,8 +828,9 @@ export class RunEngine {
 
   /** Blocks the run unless the merge a conflict fix was asked to resolve is resolved: no merge in progress, no unmerged paths, the base tip committed into HEAD and no conflict markers left. */
   private async checkConflictResolved(run: Run, worktreePath: string): Promise<void> {
+    const requested = this.runEvents(run, RUN_CONFLICT_RESOLVE_EVENT).find((e) => isEventOfRound(e.payload, run))?.payload as { files?: string[] } | undefined;
     const previous = syncOutputSchema.safeParse(this.options.store.latestStepOutput(run.id, STEP_ROLE.sync, STEP_STATE.done, run.round - 1));
-    const listed = previous.success ? previous.data.files : [];
+    const listed = requested?.files ?? (previous.success ? previous.data.files : []);
     const unmerged = await unmergedPaths(worktreePath);
     if ((await mergeInProgress(worktreePath)) || unmerged.length > 0) {
       throw new BlockRun(conflictUnresolvedReason("the merge is still in progress", unmerged.length > 0 ? unmerged : listed));
@@ -2720,6 +2730,153 @@ export class RunEngine {
     this.kick();
   }
 
+  /**
+   * Starts a fix round for the conflict a refused merge hit. The run must be awaiting-human with no open
+   * question and its newest step must be a merge step that refused for a conflict. The current tip of the
+   * run's target branch is merged into the run branch in the worktree, leaving the conflict markers, and a
+   * fix round with source `conflict` starts with the conflicted files and the operator's optional comment.
+   * The round is not counted against review.maxFixRounds. When the fresh merge is clean (the conflict is gone)
+   * the merge is kept and a verify round starts instead. A merge left in progress by an earlier attempt that
+   * stopped before the round started is reused. Throws ResolveConflictsError and changes nothing then.
+   */
+  async resolveMergeConflicts(runId: number, comment: string, actor: string): Promise<{ round: number; outcome: "fix" | "verify" }> {
+    if (this.stopping) throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.stopping, "the engine is shutting down");
+    if (this.resolvingConflicts.has(runId)) {
+      throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.busy, `run ${runId} is already starting a merge conflict fix`);
+    }
+    this.resolvingConflicts.add(runId);
+    try {
+      return await this.startConflictResolution(runId, comment.trim(), actor);
+    } finally {
+      this.resolvingConflicts.delete(runId);
+    }
+  }
+
+  /** Throws unless the run waits in awaiting-human with no open question after a merge that refused for a conflict. */
+  private requireConflictRefusal(run: Run | undefined, runId: number): Run {
+    const { store } = this.options;
+    if (!run) throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.notFound, `run ${runId} does not exist`);
+    const newest = store.listSteps(runId).at(-1);
+    const output = newest && newest.role === STEP_ROLE.merge && newest.state === STEP_STATE.done ? (store.getStepOutput(newest.id) as MergeStepOutput | undefined) : undefined;
+    if (run.state !== RUN_STATE.awaitingHuman || output?.status !== "refused" || output.reason !== MERGE_REFUSAL.conflict) {
+      throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.notConflicted, `run ${runId} is not waiting after a merge refused for a conflict`);
+    }
+    if (hasReplyableQuestion(store, run)) {
+      throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.openQuestion, `run ${runId} is waiting for a reply to an agent question`);
+    }
+    return run;
+  }
+
+  /** The newest merge step's refusal of the run, if its output is one. */
+  private latestMergeRefusal(run: Run): MergeRefusal | undefined {
+    const output = this.options.store.latestStepOutput(run.id, STEP_ROLE.merge, STEP_STATE.done) as MergeStepOutput | undefined;
+    return output?.status === "refused" ? output : undefined;
+  }
+
+  /** Puts a worktree back to the commit it had before a merge this engine started: aborts a merge in progress, then resets to that commit. */
+  private async undoMerge(worktreePath: string, head: string): Promise<void> {
+    try {
+      if (await mergeInProgress(worktreePath)) await git(worktreePath, ["merge", "--abort"]);
+      if (head) await git(worktreePath, ["reset", "--hard", head]);
+    } catch (err) {
+      this.options.log?.(`could not undo the merge in ${worktreePath}: ${describe(err)}`);
+    }
+  }
+
+  private async startConflictResolution(runId: number, text: string, actor: string): Promise<{ round: number; outcome: "fix" | "verify" }> {
+    const { store } = this.options;
+    const run = this.requireConflictRefusal(store.getRun(runId), runId);
+    const project = store.getProject(run.projectId);
+    const ctx = project && (await this.options.resolveProject(project));
+    if (!ctx || !run.worktreePath || !run.branch) {
+      throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.mergeFailed, `the project or worktree of run ${runId} is not available`);
+    }
+    const target = this.targetOf(run, ctx);
+    let merge: SyncMergeResult;
+    const worktreePath = run.worktreePath;
+    // A merge already in progress is an earlier attempt's: it is reused and never undone here.
+    let madeMerge = false;
+    let headBefore = "";
+    try {
+      if (await mergeInProgress(worktreePath)) {
+        const pending = await unmergedPaths(worktreePath);
+        const listed = (this.latestMergeRefusal(run)?.files ?? []);
+        merge = { status: "conflict", baseTip: await mergeHeadSha(worktreePath), files: pending.length > 0 ? pending : listed };
+      } else {
+        headBefore = (await git(worktreePath, ["rev-parse", "HEAD"])).trim();
+        madeMerge = true;
+        merge = await mergeBaseIntoBranch({ worktreePath, targetBranch: target, message: syncMergeMessage(target, run.branch) });
+      }
+    } catch (err) {
+      if (madeMerge) await this.undoMerge(worktreePath, headBefore);
+      throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.mergeFailed, describe(err));
+    }
+    const files = merge.status === "conflict" ? merge.files : [];
+    let round: number;
+    try {
+      store.transaction(() => {
+      const fresh = this.requireConflictRefusal(store.getRun(runId), runId);
+      if (fresh.round !== run.round) {
+        throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.notConflicted, `run ${runId} changed while its merge conflict fix was starting`);
+      }
+      const brought = merge.status !== "unchanged" || merge.baseTip !== run.baseSha;
+      store.updateRun(runId, { baseSha: merge.baseTip });
+      if (brought) {
+        store.appendEvent({
+          projectId: run.projectId,
+          taskId: run.taskId,
+          kind: ENGINE_EVENT.syncMerged,
+          payload: { runId, round: run.round + 1, to: merge.baseTip },
+        });
+      }
+      store.appendEvent({
+        projectId: run.projectId,
+        taskId: run.taskId,
+        kind: RUN_CONFLICT_RESOLVE_EVENT,
+        payload: { runId, actor, round: run.round + 1, to: merge.baseTip, files, ...(text ? { comment: text } : {}) },
+      });
+      try {
+        if (merge.status === "conflict") {
+          round = this.startRound(runId, STEP_ROLE.fix, {
+            source: FIX_SOURCE.conflict,
+            own: [factoryFixNoteRow(FIX_SOURCE.conflict, refusedMergeFixText(target, files, target !== ctx.config.baseBranch))],
+            ...(text ? { comment: text } : {}),
+          });
+          if (text) {
+            store.addStatements(runId, null, round, [
+              { kind: STATEMENT_KIND.note, title: OPERATOR_RESOLVE_CONFLICTS_TITLE(round), body: text, author: STATEMENT_AUTHOR.operator, next: null, data: { source: OPERATOR_RESOLVE_CONFLICTS_SOURCE } },
+            ]);
+          }
+        } else {
+          round = this.startRound(runId, STEP_ROLE.verify);
+        }
+      } catch (err) {
+        if (err instanceof RoundError) {
+          throw new ResolveConflictsError(
+            err.code === ROUND_ERROR_CODE.stopping ? RESOLVE_CONFLICTS_ERROR_CODE.stopping : RESOLVE_CONFLICTS_ERROR_CODE.busy,
+            err.message,
+          );
+        }
+        throw err;
+      }
+      });
+    } catch (err) {
+      if (madeMerge) await this.undoMerge(worktreePath, headBefore);
+      throw err;
+    }
+    try {
+      await ctx.backlog.addComment(
+        run.taskId,
+        merge.status === "conflict" ? conflictResolveComment(runId, actor, round!, files, text || undefined) : conflictResolveCleanComment(runId, actor, round!, text || undefined),
+        COMMENT_AUTHOR,
+      );
+    } catch (err) {
+      this.options.log?.(`could not comment the merge conflict fix on ${run.taskId} for run ${runId}: ${describe(err)}`);
+    }
+    this.kick();
+    return { round: round!, outcome: merge.status === "conflict" ? "fix" : "verify" };
+  }
+
   /** The finished plan steps of the run, oldest first; the Nth is plan version N. */
   planVersions(runId: number): Step[] {
     return this.options.store.listSteps(runId).filter((s) => s.role === STEP_ROLE.plan && s.state === STEP_STATE.done);
@@ -3740,6 +3897,17 @@ export class SendBackError extends Error {
   ) {
     super(message);
     this.name = "SendBackError";
+  }
+}
+
+/** Thrown by RunEngine.resolveMergeConflicts when the conflict fix cannot start. */
+export class ResolveConflictsError extends Error {
+  constructor(
+    readonly code: ResolveConflictsErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ResolveConflictsError";
   }
 }
 

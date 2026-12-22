@@ -902,6 +902,31 @@ export const planSentBackComment = (runId: number, actor: string, version: numbe
 /** Decision comment of a send back: the human's own words. */
 export const sendBackDecisionComment = (comment: string): string => comment;
 
+/** Why RunEngine.resolveMergeConflicts refused. */
+export const RESOLVE_CONFLICTS_ERROR_CODE = {
+  notFound: "not-found",
+  notConflicted: "not-conflicted",
+  openQuestion: "open-question",
+  busy: "busy",
+  mergeFailed: "merge-failed",
+  stopping: "stopping",
+} as const;
+export type ResolveConflictsErrorCode = (typeof RESOLVE_CONFLICTS_ERROR_CODE)[keyof typeof RESOLVE_CONFLICTS_ERROR_CODE];
+
+/** Event kind appended when the operator asks to resolve the conflict a refused merge hit. */
+export const RUN_CONFLICT_RESOLVE_EVENT = "run.conflictResolveRequested";
+
+/** Label above the operator's comment in a conflict fix prompt. */
+export const OPERATOR_CONFLICT_GUIDANCE_LABEL = "Operator's guidance on combining the two sides:";
+
+/** Comment on the task saying the operator started a fix round for the conflict a merge refusal hit. */
+export const conflictResolveComment = (runId: number, actor: string, round: number, files: readonly string[], comment?: string): string =>
+  `executor: factory\nrun: ${runId}\nmerge conflict fix requested by: ${actor}\nfix round: ${round}\nfiles:\n${files.map((f) => `- ${f}`).join("\n")}${comment ? `\ncomment: ${comment}` : ""}`;
+
+/** Comment on the task saying the operator asked to resolve a conflict but the merge was clean, so the run is verified again. */
+export const conflictResolveCleanComment = (runId: number, actor: string, round: number, comment?: string): string =>
+  `executor: factory\nrun: ${runId}\nmerge conflict fix requested by: ${actor}\nthe merge of the current base tip was clean; verifying again as round ${round}${comment ? `\ncomment: ${comment}` : ""}`;
+
 /** Comment on the task saying a run with a live session was aborted and its session stopped. */
 export const liveAbortedComment = (runId: number, actor: string, state: string): string =>
   `executor: factory\nrun: ${runId}\naborted by: ${actor}\nsession stopped in state: ${state}`;
@@ -958,6 +983,9 @@ export const THREAD_BODY_MAX_CHARS = 1500;
 /** The title of the note that stores an operator's send-back comment, and the source it names in `data`. */
 export const OPERATOR_SEND_BACK_TITLE = (round: number): string => `Operator send-back, round ${round}`;
 export const OPERATOR_SEND_BACK_SOURCE = "send-back";
+/** The title of the note that stores an operator's merge-conflict guidance, and the source it names in `data`. */
+export const OPERATOR_RESOLVE_CONFLICTS_TITLE = (round: number): string => `Operator guidance on merge conflicts, round ${round}`;
+export const OPERATOR_RESOLVE_CONFLICTS_SOURCE = "resolve-conflicts";
 /** The title of the verdict Approve writes on a thread still open. */
 export const APPROVED_OPEN_TITLE = "Approved with this still open";
 /** The body of factory's confirmed verdict on a problem its checks no longer produce. */

@@ -28,6 +28,7 @@ import {
   runResumeCommand,
 } from "./resume.js";
 import { REPLY_COMMAND_NAME, ReplyCommandError, runReplyCommand } from "./reply.js";
+import { RESOLVE_CONFLICTS_COMMAND_NAME, ResolveConflictsCommandError, runResolveConflictsCommand } from "./resolve-conflicts.js";
 import {
   DEFAULT_RESTART_WAIT_TIMEOUT_MS,
   RESTART_COMMAND_NAME,
@@ -49,6 +50,7 @@ const USAGE = `usage: factory <command>
                                 from the current build
   ${OPEN_COMMAND_NAME} [--${OPEN_PRINT_FLAG}]                open the web app (--${OPEN_PRINT_FLAG} only prints its URL)
   ${REPLY_COMMAND_NAME} <run-id> <text...>       answer a run's open question (a lone - as the text reads stdin)
+  ${RESOLVE_CONFLICTS_COMMAND_NAME} <run-id> [comment...]  start a fix round for the conflict a refused merge hit (a lone - as the comment reads stdin)
   ${APPROVE_COMMAND_NAME} <run-id> [--${APPROVE_NO_WAIT_FLAG}] [--${APPROVE_WAIT_TIMEOUT_FLAG} <duration>]
                                 approve an awaiting-human run and wait for the merge (--${APPROVE_NO_WAIT_FLAG}
                                 returns once merging starts; default timeout ${formatDuration(DEFAULT_APPROVE_WAIT_TIMEOUT_MS)});
@@ -191,6 +193,16 @@ async function main(argv: string[]): Promise<void> {
         process.stdout.write(`${line}\n`);
       } catch (err) {
         if (err instanceof ReplyCommandError) fail(err.message);
+        throw err;
+      }
+      return;
+    }
+    case RESOLVE_CONFLICTS_COMMAND_NAME: {
+      try {
+        const line = await runResolveConflictsCommand({ home, args: [sub, ...rest].filter((a): a is string => a !== undefined) });
+        process.stdout.write(`${line}\n`);
+      } catch (err) {
+        if (err instanceof ResolveConflictsCommandError) fail(err.message);
         throw err;
       }
       return;
