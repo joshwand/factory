@@ -84,6 +84,7 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   `features/` (README index plus board, task page, runs view, agent question reply, plan approval, abort, retry and resume,
   sign-in persistence). It starts a scratch factoryd with its own FACTORY_HOME, project and port
   under `/tmp/verify-factory` and never touches the user's instance on 4747.
+- `.claude/skills/update-docs/`: the docs freshness skill (TASK-98.8). `SKILL.md` maps source areas (CLI, HTTP routes, config schemas, engine steps, web components) to the `docs/` pages and README sections they affect, says how to check and update a page against the code, and when to re-run `screenshots.sh`. Instructions only, no scripts; factory's implement and verify steps and interactive sessions use it.
 - `backlog/`: this project's own tasks (Backlog.md).
 - `_memory/`: durable project context. `basicTruths/` first, designs and reference
   notes in `knowledgeBase/`, session handoffs in `currentState/`.
