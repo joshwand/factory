@@ -3,7 +3,7 @@ import { z } from "zod";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import type { Statement } from "../store/store.js";
 import { threadsPromptSection, type ThreadsContext } from "./threads.js";
-import { FIX_SOURCE, FIX_THREAD_STATUSES, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, type FixSource } from "./constants.js";
+import { FIX_SOURCE, FIX_THREAD_STATUSES, OPERATOR_CONFLICT_GUIDANCE_LABEL, VERIFY_FIX_EXCERPT_MAX_CHARS, VERIFY_FIX_MAX_TEST_NAMES, type FixSource } from "./constants.js";
 import { ASK_OPERATOR_INSTRUCTION, IMPLEMENT_COMMIT_INSTRUCTION, LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION, evidenceInstruction, implementSummarySchema } from "./prompt.js";
 
 /** A fix round's input: the statements it acts on, by short id, and the sender's comment, with where they came from. */
@@ -112,11 +112,11 @@ export function buildFixPrompt(input: FixPromptInput): string {
   const { statements, comment } = fixInputParts(fix);
   const listed = input.listed ?? [];
   const section = input.threads
-    ? threadsPromptSection(input.threads, { splitFix: true, skipOperatorRound: fix.source === FIX_SOURCE.human ? input.round : undefined, excludeRefs: statements })
+    ? threadsPromptSection(input.threads, { splitFix: true, skipOperatorRound: fix.source === FIX_SOURCE.human || fix.source === FIX_SOURCE.conflict ? input.round : undefined, excludeRefs: statements })
     : "";
   const threadsLines = section ? [section, "", THREADS_FIX_INSTRUCTION, ""] : [];
   const inputLines = [
-    ...(comment ? [comment, ""] : []),
+    ...(comment ? (fix.source === FIX_SOURCE.conflict ? [OPERATOR_CONFLICT_GUIDANCE_LABEL, comment, ""] : [comment, ""]) : []),
     ...(listed.length > 0 ? [STATEMENTS_HEADING, ...listed.flatMap(statementInFull), FIX_VERDICT_INSTRUCTION, ""] : []),
   ];
   const lines = [

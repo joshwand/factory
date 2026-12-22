@@ -7,8 +7,8 @@ import { buildFixPrompt, fixInputParts, fixNotesHeading, readLogTail, verifyFail
 import { LEAVE_LIVE_DEMO_INSTRUCTION, NO_BACKGROUND_INSTRUCTION, USE_SUBAGENTS_INSTRUCTION } from "./prompt.js";
 import type { ThreadsContext } from "./threads.js";
 import type { Statement } from "../store/store.js";
-import { THREAD_BODY_MAX_CHARS } from "./constants.js";
-import { conflictFixText } from "./sync.js";
+import { OPERATOR_CONFLICT_GUIDANCE_LABEL, THREAD_BODY_MAX_CHARS } from "./constants.js";
+import { conflictFixText, refusedMergeFixText } from "./sync.js";
 import { formatEvidenceNotes, reviewStandingLine } from "./evidence.js";
 
 const input = { taskId: "TASK-9", title: "Do it", round: 2, evidenceDir: "/evidence/round-2" };
@@ -83,6 +83,18 @@ describe("buildFixPrompt", () => {
     expect(formatFixNotes(2, "conflict", "s", { changed: "a", verified: "b", left: "", evidence: "", verdicts: [] }).split("\n")[0]).toBe(
       "Fix round 2 (merge conflict), session s:",
     );
+  });
+
+  it("shows the operator's comment on a conflict round once, under its label, and none when there is no comment", () => {
+    const text = refusedMergeFixText("main", ["a.txt"]);
+    const withComment = buildFixPrompt({ ...input, fix: { source: "conflict", statements: [], comment: "keep both handlers" }, listed: [], threads: undefined });
+    expect(withComment).toContain(`${OPERATOR_CONFLICT_GUIDANCE_LABEL}\nkeep both handlers`);
+    expect(withComment.split("keep both handlers")).toHaveLength(2);
+    const without = buildFixPrompt({ ...input, fix: { source: "conflict", statements: [] } });
+    expect(without).not.toContain(OPERATOR_CONFLICT_GUIDANCE_LABEL);
+    expect(text).toContain("was refused because of conflicts");
+    expect(text).toContain("- a.txt");
+    expect(buildFixPrompt({ ...input, fix: { source: "human", statements: [], comment: "plain" } })).not.toContain(OPERATOR_CONFLICT_GUIDANCE_LABEL);
   });
 
   it("appends the interrupted note", () => {

@@ -41,6 +41,11 @@ export async function mergeInProgress(worktreePath: string): Promise<boolean> {
   return (await gitRaw(worktreePath, ["rev-parse", "-q", "--verify", "MERGE_HEAD"])).code === 0;
 }
 
+/** The commit being merged in a worktree whose merge is in progress. */
+export async function mergeHeadSha(worktreePath: string): Promise<string> {
+  return (await git(worktreePath, ["rev-parse", "--verify", "MERGE_HEAD"])).trim();
+}
+
 /**
  * Files among `files` that still contain conflict markers (a line starting with seven `<` or `>` and a space or the end of line).
  * Files that no longer exist are skipped.
