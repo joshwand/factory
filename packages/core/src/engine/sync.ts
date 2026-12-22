@@ -30,6 +30,18 @@ export function conflictFixText(targetBranch: string, files: readonly string[], 
   ].join("\n");
 }
 
+/** Text of the fix step's input when the operator asked to resolve the conflict a refused merge hit: the merge is now in progress in the worktree. */
+export function refusedMergeFixText(targetBranch: string, files: readonly string[], isFeatureBranch = false): string {
+  return [
+    `Factory's merge of your branch into the ${isFeatureBranch ? "feature" : "base"} branch \`${targetBranch}\` was refused because of conflicts. The operator asked you to resolve them, so factory merged \`${targetBranch}\` into your branch. The merge is in progress in your worktree and the conflicted files contain conflict markers (<<<<<<<, =======, >>>>>>>).`,
+    "",
+    "Conflicted files:",
+    ...files.map((f) => `- ${f}`),
+    "",
+    "Resolve every conflict so the result keeps your change together with what the merged branch changed, remove all conflict markers, stage the files and commit the merge (`git commit --no-edit`). Do not abort the merge, rebase or reset the branch. Check that the merged code still works.",
+  ].join("\n");
+}
+
 /** Block reason when a conflict fix left the merge unresolved. */
 export const conflictUnresolvedReason = (detail: string, files: readonly string[]): string =>
   `the fix for the merge conflict left the merge unresolved (${detail}): ${files.join(", ") || "no files listed"}`;

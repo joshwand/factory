@@ -1,4 +1,4 @@
-import type { RunSummary, TaskItem } from "./types.js";
+import type { MergeOutput, RunStatus, RunSummary, StepRecord, TaskItem } from "./types.js";
 
 /**
  * Run states that wait on the human. These are the engine's `awaiting-human` (ready for
@@ -47,6 +47,28 @@ export const canApprove = (run: { state: string; openQuestion?: boolean }): bool
 
 /** True when Approve specification is offered: the run waits for its plan to be approved. */
 export const canApprovePlan = (run: { state: string }): boolean => run.state === AWAITING_PLAN_STATE;
+
+/** The merge refusal reason and run status kind of a merge that hit a conflict (core MERGE_REFUSAL.conflict, RUN_STATUS_KIND.mergeRefused). */
+export const MERGE_CONFLICT_REASON = "conflict";
+export const MERGE_REFUSED_STATUS_KIND = "merge-refused";
+
+/**
+ * True when Resolve merge conflicts is offered on the task page: the run waits for review with no open question and
+ * its newest step is the merge step, whose output is a refusal for a conflict.
+ */
+export function canResolveConflicts(
+  state: string,
+  openQuestion: boolean,
+  merge: MergeOutput | null | undefined,
+  steps: readonly Pick<StepRecord, "role">[] | undefined,
+): boolean {
+  return state === AWAITING_HUMAN_STATE && !openQuestion && steps?.at(-1)?.role === MERGE_STEP_ROLE && merge?.status === "refused" && merge.reason === MERGE_CONFLICT_REASON;
+}
+
+/** The same decision for the board card, which has only the run's status: a merge refused for a conflict. */
+export function canResolveConflictsFromStatus(state: string, openQuestion: boolean, status: RunStatus | undefined): boolean {
+  return state === AWAITING_HUMAN_STATE && !openQuestion && status?.kind === MERGE_REFUSED_STATUS_KIND && status.reason === MERGE_CONFLICT_REASON;
+}
 
 export const needsHuman = (state: string): boolean => NEEDS_HUMAN_STATES.includes(state);
 export const isActive = (state: string): boolean => !TERMINAL_STATES.includes(state);
@@ -130,3 +152,9 @@ export const canAbortLive = (run: { state: string }): boolean =>
 export const SEND_BACK_NOT_SENDABLE_CODE = "not-sendable";
 export const SEND_BACK_OPEN_QUESTION_CODE = "open-question";
 export const SEND_BACK_EMPTY_COMMENT_CODE = "empty-comment";
+
+/** Error codes of a refused resolve-conflicts request (core RESOLVE_CONFLICTS_ERROR_CODE). */
+export const RESOLVE_CONFLICTS_NOT_CONFLICTED_CODE = "not-conflicted";
+export const RESOLVE_CONFLICTS_OPEN_QUESTION_CODE = "open-question";
+export const RESOLVE_CONFLICTS_BUSY_CODE = "busy";
+export const RESOLVE_CONFLICTS_MERGE_FAILED_CODE = "merge-failed";

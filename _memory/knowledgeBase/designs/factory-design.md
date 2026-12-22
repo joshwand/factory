@@ -346,6 +346,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   reason, when a merge is still in progress, paths are unmerged, the base tip is not in HEAD (the merge
   was aborted or not committed) or conflict markers remain in the conflicted files. Not covered: a
   base that moves again during a conflict fix gets a new sync, which can start another conflict round.
+  The operator can start the same kind of conflict round from a run whose merge was refused for a conflict (see merge, "Resolve merge conflicts").
 - **implement**: a session with the task's description, acceptance criteria,
   definition of done and references, plus the project's own CLAUDE.md/AGENTS.md
   (loaded through the project setting source). The agent writes a verification
@@ -455,7 +456,26 @@ implements. Runs claimed before the plan step existed continue without a plan or
   changes, or a main checkout that is not on base, leave base unchanged (decision 2026-12-03).
   A refusal (conflict, failing tests, off base, local changes) returns the run to
   `awaiting-human` with the reason, and approving again re-merges against the current base
-  tip. Factory never switches the main checkout's branch, and it treats the main checkout
+  tip. A refusal for a conflict also offers **Resolve merge conflicts** (TASK-136; web task page next
+  to Send back, board card next to Approve, `POST /api/runs/:id/resolve-conflicts` with an optional
+  `{text, actor}`, `factory resolve-conflicts <run-id> [comment...]`). The refusal itself starts nothing:
+  the run waits in `awaiting-human` until the operator picks an action. The action
+  (`RunEngine.resolveMergeConflicts`) needs an awaiting-human run with no open question whose newest step is
+  a merge step refused for `conflict`. It merges the current tip of the run's target (base or feature
+  branch) into the run branch in the run worktree, which `mergeRun` never does because it builds its
+  merge in a temporary worktree, so the worktree gets the conflict markers the refusal named. It then
+  moves `base_sha` to that tip and starts one fix round with source `conflict`, whose prompt lists the
+  conflicted files and shows the operator's optional comment as guidance (stored as an operator `note`
+  statement). The round is recorded as started by the operator (`run.conflictResolveRequested` with the
+  actor `web` or `cli`, the files and the comment), does not count against `review.maxFixRounds`, and
+  goes through sync, verify, review and evidence like any conflict round; approving again merges against
+  the then-current tip. If the fresh merge is clean (base moved again and the conflict is gone) the merge is
+  kept and a verify round starts instead, since there is nothing to fix and approving would skip the
+  merge-time tests. A merge left in progress by an earlier crashed attempt is reused. Concurrent calls
+  for one run get `busy`. The action adds no `decisions` row (the actor is in the event, the task comment
+  and the note). Rejected alternative: start a sync-only round first and let its conflict start the fix
+  round; that adds a round with no work in it and gives the operator comment no clean place to go. Factory
+  never switches the main checkout's branch, and it treats the main checkout
   being on any branch other than base as a project warning, because task edits (and
   auto_commit commits) land on whatever branch is checked out. After merging it ticks the
   criteria and DoD items the evidence shows as passed, writes a final summary from stored
@@ -1032,7 +1052,7 @@ checked, so other pages open in the browser cannot trigger a merge.
   box, sits at the top. Task description, step timeline (session ids, model,
   duration, cost) and decision history follow below. Actions: Approve (merge),
   Send back (comment box, starts a fix round), Abort (with a confirm step, offered for any open run that is
-  not blocked, waiting for plan approval or merging). Built: engine and `POST /api/runs/:id/send-back` (TASK-31),
+  not blocked, waiting for plan approval or merging), and Resolve merge conflicts (an optional guidance box; shown next to Send back on the task page and next to Approve on the board card, only for a run whose merge was refused for a conflict; TASK-136). Built: engine and `POST /api/runs/:id/send-back` (TASK-31),
   buttons (TASK-20). The Needs you strip on the board shows an agent question with a reply box. Each decision shows how long the run had waited for the human.
   Built (decision-1, TASK-20 adds Send back with a comment): a run waiting for plan approval shows the plan as
   evidence (the plan, the agent's verdict on any existing plan and why, the context
