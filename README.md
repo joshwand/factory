@@ -5,7 +5,7 @@ factory watches [Backlog.md](https://github.com/MrLesk/Backlog.md) projects and 
 A run goes like this:
 
 1. You assign a task to `@factory` and put it in the project's ready status. factory starts a run and a Claude Code session writes a plan.
-2. The run waits in **Plan to approve**. You read the plan and approve it, or send it back with a comment.
+2. The run waits in **Plan ready for you**. You read the plan and approve it, or send it back with a comment.
 3. After approval, factory moves the task to the active status and works in the run's worktree: implement, verify, review (by a different model), then an evidence page that shows what was checked and what was found.
 4. The run waits in **Ready for review**. You read the evidence and approve the result, send it back, or abort.
 5. On approval factory merges the run's branch into your base branch and moves the task to done.
@@ -141,7 +141,7 @@ A task starts a run when it is assigned to `@factory` and is in the ready status
 
 ### 5. Approve the plan
 
-When the run reaches **Plan to approve**, the card shows up in the Needs you strip of the board. Open the task page, read the plan and press **Approve plan**. The run id is shown on the task page and in the Runs view; a fresh `FACTORY_HOME` numbers its first run 1. The command line does the same:
+When the run reaches **Plan ready for you**, the card shows up in the Needs you strip of the board. Open the task page, read the plan and press **Approve specification**. The run id is shown on the task page and in the Runs view; a fresh `FACTORY_HOME` numbers its first run 1. The command line does the same:
 
 ```bash
 factory approve 1
@@ -198,6 +198,7 @@ In each project, factory's own settings are in `factory.yml` at the project root
 | `factory stop` | Stops the running factoryd. |
 | `factory restart` | Waits for in-flight work, then restarts factoryd on the current build. |
 | `factory open [--print]` | Opens the web app, or prints its URL. |
+| `factory resolve-conflicts <run-id> [comment...]` | Starts a fix round for the conflict a refused merge hit. |
 | `factory approve <run-id>` | Approves a plan or a finished run and waits for the merge. |
 | `factory reply <run-id> <text...>` | Answers a question the agent asked. |
 | `factory resume <task-id>` | Resumes a blocked run from the step that blocked it. |

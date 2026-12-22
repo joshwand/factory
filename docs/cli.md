@@ -2,7 +2,7 @@
 
 This page lists every `factory` command and option. It is written by hand from the code, so when the code and this page disagree, the code is right and the page needs fixing.
 
-Source of truth: the usage text and the command switch in `packages/daemon/src/cli.ts`, plus the per-command modules next to it (`detach.ts`, `restart.ts`, `open.ts`, `reply.ts`, `approve.ts`, `resume.ts`, `prune.ts`, `projects-config.ts`, `instance.ts`, `factoryd-client.ts`).
+Source of truth: the usage text and the command switch in `packages/daemon/src/cli.ts`, plus the per-command modules next to it (`detach.ts`, `restart.ts`, `open.ts`, `reply.ts`, `resolve-conflicts.ts`, `approve.ts`, `resume.ts`, `prune.ts`, `projects-config.ts`, `instance.ts`, `factoryd-client.ts`).
 
 ## Before you start
 
@@ -13,7 +13,7 @@ Every command reads the `FACTORY_HOME` environment variable, which names the fol
 ### Exit codes
 
 - 0: the command did what you asked. `factory help` and `factory` with no command also exit 0.
-- 1: the command failed. It prints one message on stderr. This covers a missing or unreachable factoryd, a refused request, an unknown option or a bad option value on `start`, `restart`, `open`, `approve`, `resume` and `worktrees prune`, a wrong argument count for `reply`, `approve` and `resume`, and an invalid duration.
+- 1: the command failed. It prints one message on stderr. This covers a missing or unreachable factoryd, a refused request, an unknown option or a bad option value on `start`, `restart`, `open`, `approve`, `resume` and `worktrees prune`, a wrong argument count for `reply`, `resolve-conflicts`, `approve` and `resume`, and an invalid duration.
 - 2: the command name is unknown, or `projects` or `worktrees` got a missing or unknown subcommand (or `projects add` and `projects remove` got no path). The usage text is printed on stderr.
 
 The usage text goes to stderr in every case, including the exit 0 of `factory help`.
@@ -22,7 +22,7 @@ The usage text goes to stderr in every case, including the exit 0 of `factory he
 
 | Command | Needs a running factoryd? |
 | --- | --- |
-| `reply`, `approve`, `resume` | Yes. They call its HTTP API and fail with `factoryd is not running (no factoryd.json); start it with `factory start``. |
+| `reply`, `resolve-conflicts`, `approve`, `resume` | Yes. They call its HTTP API and fail with `factoryd is not running (no factoryd.json); start it with `factory start``. |
 | `open` | Yes, to read its port and token from `factoryd.json`. |
 | `stop` | Yes. With nothing running it exits 1. |
 | `restart` | No. With nothing running it only starts a daemon. |
@@ -191,6 +191,35 @@ A missing run id or text prints the usage line and exits 1:
 ```
 $ factory reply
 usage: factory reply <run-id> <text...>  (or `-` as the text to read stdin)
+```
+
+## resolve-conflicts
+
+```
+factory resolve-conflicts <run-id> [comment...]
+```
+
+Starts a fix round for a run whose merge was refused because of a conflict with the target branch. The run must be waiting for your review, with no open agent question, and its latest merge must have been refused for a conflict. Factory merges the current tip of the target branch into the run branch in the run's worktree, leaving the conflict markers, and the implementing agent resolves them, guided by your optional comment. If the fresh merge turns out clean, factory keeps it and starts a verify round instead. The round does not count against `review.maxFixRounds`.
+
+The remaining words are joined with single spaces into the comment. If the only word after the run id is a lone `-`, the comment is read from standard input. The comment can be left out. Like `reply`, the command does not parse options. On success it prints one line and the run resumes. It exits 1, with the message factoryd returns, when factoryd is not running, the run does not exist, the run is not waiting after a conflict refusal, it has an open question, or a conflict fix is already starting for it.
+
+```
+$ factory resolve-conflicts 7 keep both handlers
+started a merge conflict fix round for run 7 (round 3); the run resumes
+```
+
+From standard input:
+
+```
+$ echo "Keep both handlers" | factory resolve-conflicts 7 -
+started a merge conflict fix round for run 7 (round 3); the run resumes
+```
+
+When the fresh merge is clean, the line reads `started a verify round for run 7 (round 3); the run resumes`. A missing or non-numeric run id prints the usage line and exits 1:
+
+```
+$ factory resolve-conflicts
+usage: factory resolve-conflicts <run-id> [comment...]  (or `-` as the comment to read stdin)
 ```
 
 ## approve

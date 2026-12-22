@@ -61,7 +61,7 @@ The plan agent can ask you questions (see Operator questions). When the plan is 
 
 You have these choices:
 
-- **Approve plan** in the web app (it asks you to confirm), or `factory approve <run-id>` on the command line. The run then claims the task and starts implementing.
+- **Approve specification** in the web app (it asks you to confirm), or `factory approve <run-id>` on the command line. The run then claims the task and starts implementing.
 - **Move the task to the active status by hand** in Backlog (for example drag it to In Progress, or edit it). Factory treats this as approval. This does not count when the task was already active when planning started, as can happen after a retry.
 - **Send back** with a comment. The plan agent revises and returns a new version. The page shows each version and the comment that caused it.
 - **Abort**. The run ends and the task stays in the ready status. Retry is not offered for a run that is waiting for plan approval, because nothing was claimed.
@@ -122,7 +122,7 @@ Approve and send back are refused while an agent question is still waiting for y
 
 The merge works like this. Factory builds a merge commit (`git merge --no-ff`, message `Merge <task>: <title>`) in a temporary worktree, so your main checkout is not touched while it is built. If the target branch moved since the run branch last took it in (the sync before verify) and `verify.tests` is set, factory runs the project's setup and tests on the merged result first; the target advances only if they pass. If it did not move, no tests run, and the task comment says "merge-time tests: not run". For the base branch the main checkout is then fast-forwarded to the merge commit.
 
-If anything stops the merge, the run returns to `awaiting-human` with a reason and you can approve again later. The reasons are: the merge conflicts with the target branch, the tests failed on the merged result, the main checkout is not on the base branch, local edits in the main checkout conflict with the merge, the run worktree has uncommitted changes to tracked files, the target feature branch is checked out in a worktree, or the merge hit an error.
+If anything stops the merge, the run returns to `awaiting-human` with a reason and you can approve again later. For the first reason, a conflict with the target branch, you can instead press **Resolve merge conflicts** in the web app or run `factory resolve-conflicts <run-id> [comment...]` (route `POST /api/runs/:id/resolve-conflicts`). Factory merges the target branch into the run branch, the implementing agent resolves the conflict markers with your optional comment as guidance, and the run goes through sync, verify and review again. These rounds do not count against `review.maxFixRounds`. If the fresh merge is clean, factory keeps it and starts a verify round. The reasons are: the merge conflicts with the target branch, the tests failed on the merged result, the main checkout is not on the base branch, local edits in the main checkout conflict with the merge, the run worktree has uncommitted changes to tracked files, the target feature branch is checked out in a worktree, or the merge hit an error.
 
 After a successful merge, factory closes the task: it ticks the acceptance criteria and definition-of-done items whose evidence passed, writes a final summary, comments with the merge commit, sets the status to done, creates a follow-up task for each "Check after merge" line, commits the task file changes as `Close <task>` on the base branch, removes the run worktree and deletes the run branch. A problem during close-out does not undo the merge; it is recorded in the run's outcome.
 
@@ -220,6 +220,7 @@ Source: `selectRunsToStart`, `orderRuns`, `queuePositions` in [scheduling.ts](..
 | `factory open [--print]` | Open the web app signed in. |
 | `factory approve <run-id> [--no-wait] [--wait-timeout <duration>]` | Approve a plan (run awaiting plan) or a finished run (run awaiting review). |
 | `factory reply <run-id> <text...>` or `factory reply <run-id> -` | Answer an agent's question. |
+| `factory resolve-conflicts <run-id> [comment...]` or `factory resolve-conflicts <run-id> -` | Start a fix round for the conflict a refused merge hit. |
 | `factory resume <task-id> [--run N] [--project slug] [--turns N] [--minutes N] [--budget USD]` | Resume a blocked run. |
 | `factory projects add\|list\|remove <path>` | Manage the projects factory watches. |
 | `factory worktrees prune [--max-age <duration>]` | Remove the worktree and branch of aborted or blocked runs that ended more than the duration ago (default 7d). A pruned blocked run loses its worktree and branch, so it can no longer be resumed; Abort or Retry it instead. |

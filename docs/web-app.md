@@ -47,13 +47,13 @@ The Run section is the part that changes with the run's state. A run that waits 
 
 ## Plan review and approval
 
-When the plan agent is done, the run waits in **Plan ready for you** and the task page shows the plan under its own heading: the implementation plan, the verification plan, any proposed changes to the acceptance criteria, and the context files the implementer will read first. A note warns you if the task changed after the plan was made.
+When the plan agent is done, the run waits in **Plan ready for you** and the task page shows the plan under the heading **Spec Review**: the implementation plan, the verification plan, any proposed changes to the acceptance criteria, and the context files the implementer will read first. A note warns you if the task changed after the plan was made.
 
 ![A plan waiting for approval, with the Plan actions at the top](images/plan-review.png)
 
 Read the plan, then choose:
 
-- **Approve plan** asks "Approve this plan? The run then claims the task and starts implementing." Press **Confirm approve plan** to go ahead or **Cancel** to back out. The page then says "Plan approved. The run moves on to implement."
+- **Approve specification** asks "Approve this specification? The run then claims the task and starts implementing." Press **Confirm approve specification** to go ahead or **Cancel** to back out. The page then says "Plan approved. The run moves on to implement."
 - **Abort** ends the run. The task stays in the ready status.
 
 The plan can also be sent back with a comment so the plan agent revises it; the comment box is the one described under Approve and send back. The earlier versions of a plan, and the comments it was sent back with, stay on the page under **Earlier versions**.
@@ -94,8 +94,9 @@ A run in **Ready for review** shows these buttons in its Run section:
 
 ![The review buttons with the confirm step of Approve and the Send back comment box open](images/review-actions.png)
 
-- **Approve** asks "Merge this run into its target branch and close the task?" Nothing happens until you press **Confirm approve**; **Cancel** backs out. After the confirm factory merges the run branch into the base branch, closes the task and removes the worktree. If the merge is refused (a conflict or failing tests), the page shows the reason and the conflicted files and the run stays in review.
+- **Approve** asks "Merge this run into its target branch and close the task?" Nothing happens until you press **Confirm approve**; **Cancel** backs out. After the confirm factory merges the run branch into the base branch, closes the task and removes the worktree. If the merge is refused (a conflict or failing tests), the page shows the reason and the conflicted files and the run stays in review; for a conflict, see **Resolve merge conflicts** below.
 - **Send back** opens a box labelled **What should change?**. Write what to fix or change and press **Send** (Ctrl+Enter or Cmd+Enter also sends). The page says "Sent back. The run starts another round." and the implementing agent works from your comment. The comment is required, and it is kept if the request fails.
+- **Resolve merge conflicts** appears (on the task page and on the board card) only when the latest merge was refused because of a conflict and the run has no open question. It opens a box labelled **Guidance for combining the two sides (optional)**; press **Start conflict fix** (Ctrl+Enter or Cmd+Enter also starts it). Factory merges the target branch into the run branch and the implementing agent resolves the conflict, using your guidance if you wrote any. The page says "Started a merge conflict fix round." If the conflict is already gone, the run is no longer waiting on one, or a fix is already starting, the page says so, and the text you typed is kept. **Cancel** closes the box without a request.
 - **Abort** ends the run after a **Confirm abort** step.
 
 ## The runs view
@@ -125,4 +126,4 @@ A run becomes blocked when something stopped it that it cannot get past alone: a
 
 None of these buttons asks for a confirmation. The details of each, and when a run blocks, are in [How a task moves through factory](workflow.md), under Blocked runs.
 
-Source: the components in [packages/web/src/components](../packages/web/src/components) (`PlanReview`, `ReplyForm`, `ReviewActions`, `ApproveActions`, `BlockedActions`, `EvidencePanel`, `DiffView`, `RunsView`, `TaskPage`) and the evidence page in [evidence-page.ts](../packages/core/src/engine/evidence-page.ts).
+Source: the components in [packages/web/src/components](../packages/web/src/components) (`PlanReview`, `ReplyForm`, `ReviewActions`, `ApproveActions`, `ResolveConflictsAction`, `BlockedActions`, `EvidencePanel`, `DiffView`, `RunsView`, `TaskPage`) and the evidence page in [evidence-page.ts](../packages/core/src/engine/evidence-page.ts).
