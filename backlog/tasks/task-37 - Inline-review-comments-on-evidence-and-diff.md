@@ -4,7 +4,7 @@ title: Inline review comments on evidence and diff
 status: To Do
 assignee: []
 created_date: '2026-11-29T06:10:31Z'
-updated_date: '2026-12-09T14:38:50Z'
+updated_date: '2026-12-21T07:10:51Z'
 labels:
   - later
   - web
@@ -19,12 +19,12 @@ ordinal: 37000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-A single free-text send-back comment makes the user describe where each problem is. Commenting directly on an evidence item or a diff line, collected as a draft and submitted together like a GitHub pull request review, is faster and gives the fix step exact locations. Future work; send-back stays free text until then.
+A single free-text send-back comment makes the user describe where each problem is. Commenting directly on a diff line or a walkthrough frame, collected as a draft and submitted together like a GitHub pull request review, is faster and gives the fix step exact locations. Comments should be written as operator statements (run-statements design, "Fix rounds and send-backs"). Choices and corrections on problems and agent decisions on the evidence page are TASK-135. Future work; send-back stays free text until then.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The user can comment on a diff line or an evidence item; comments are kept as a draft until submitted
+- [ ] #1 The user can comment on a diff line or a walkthrough frame; comments are kept as a draft until submitted
 - [ ] #2 Submitting sends all draft comments at once as one send-back, and the fix step receives each with its location
 - [ ] #3 The next run presentation shows each comment with what changed in response
 <!-- AC:END -->
