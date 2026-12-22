@@ -13,7 +13,7 @@ DEFAULT_FIXTURE_DIR="$VF_REPO/.claude/skills/verify-factory/fixtures/docs"
 DEFAULT_IMAGES_DIR="$VF_REPO/docs/images"
 FIXTURE_CLI="$VF_REPO/packages/daemon/dist/fixture-cli.js"
 PROJECT_ARCHIVE="project.tar.gz"
-IMAGE_NAMES="board plan-review operator-question evidence-page runs blocked-run"
+IMAGE_NAMES="signed-out board task-page plan-review operator-question evidence-page diff review-actions runs blocked-run"
 
 usage() {
   cat <<USAGE
