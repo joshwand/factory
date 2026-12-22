@@ -5,3 +5,16 @@ export const FACTORY_ASSIGNEE = "@factory";
 export function isAssignedToFactory(assignees: readonly string[] | undefined): boolean {
   return assignees?.includes(FACTORY_ASSIGNEE) ?? false;
 }
+
+/**
+ * Whether the Assign to factory action is offered: the task is not in the project's done status, is not already
+ * assigned to factory and has no open run. The server applies the same rules against the project's factory.yml.
+ */
+export function canAssignToFactory(task: {
+  status: string;
+  assignees: readonly string[] | undefined;
+  doneStatus: string | null | undefined;
+  hasOpenRun: boolean;
+}): boolean {
+  return !task.hasOpenRun && task.status !== task.doneStatus && !isAssignedToFactory(task.assignees);
+}

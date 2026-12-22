@@ -35,7 +35,7 @@ function SortControl(props: { project: string | undefined; sort: SortMode }) {
 }
 
 /** The columns of one project: a column per status, scrolling sideways when they do not fit. */
-function Lane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode }) {
+function Lane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode; onAssigned?: (projectSlug: string) => void }) {
   const { project, tasks, sort } = props;
   const [expanded, setExpanded] = useState(false);
   const columns = groupIntoColumns(project, tasks, sort, expanded);
@@ -51,7 +51,7 @@ function Lane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode }
             </h3>
             <ul className="cards">
               {column.visible.map((task) => (
-                <TaskCard key={task.taskId} projectSlug={project.slug} task={task} showStatus={column.other} />
+                <TaskCard key={task.taskId} projectSlug={project.slug} task={task} showStatus={column.other} doneStatus={project.doneStatus} onAssigned={props.onAssigned} />
               ))}
             </ul>
             {isDone && (hidden > 0 || expanded) && column.tasks.length > DONE_COLUMN_LIMIT ? (
@@ -67,18 +67,18 @@ function Lane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode }
 }
 
 /** A lane whose columns come from the project's statuses, or from its tasks' statuses with a note when those are unknown. */
-function KnownLane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode }) {
+function KnownLane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode; onAssigned?: (projectSlug: string) => void }) {
   const { project, tasks, sort } = props;
   const { statuses, known } = columnStatuses(project, tasks);
   return (
     <>
       {known ? null : <p className="muted">Status order unknown (project config not loaded); columns follow the tasks' statuses.</p>}
-      <Lane project={{ ...project, statuses }} tasks={tasks} sort={sort} />
+      <Lane project={{ ...project, statuses }} tasks={tasks} sort={sort} onAssigned={props.onAssigned} />
     </>
   );
 }
 
-function ProjectSection(props: { project: ProjectInfo; tasks: TaskItem[] | undefined; sort: SortMode }) {
+function ProjectSection(props: { project: ProjectInfo; tasks: TaskItem[] | undefined; sort: SortMode; onAssigned?: (projectSlug: string) => void }) {
   const { project, tasks, sort } = props;
   const alerts = projectAlerts(project);
   const hasProblem = alerts.some((a) => a.severity !== "info");
@@ -94,7 +94,7 @@ function ProjectSection(props: { project: ProjectInfo; tasks: TaskItem[] | undef
       ) : !project.enabled || tasks.length === 0 ? (
         <p className="muted">No tasks</p>
       ) : (
-        <KnownLane project={project} tasks={tasks} sort={sort} />
+        <KnownLane project={project} tasks={tasks} sort={sort} onAssigned={props.onAssigned} />
       )}
     </section>
   );
@@ -116,7 +116,7 @@ export function Board(props: { state: DataState; project: string | undefined; so
       </div>
       <NeedsYou items={needsYou(shownTasks)} onReplied={props.onReplied} />
       {shown.map((p) => (
-        <ProjectSection key={p.slug} project={p} tasks={state.tasks[p.slug]} sort={sort} />
+        <ProjectSection key={p.slug} project={p} tasks={state.tasks[p.slug]} sort={sort} onAssigned={props.onReplied} />
       ))}
     </div>
   );

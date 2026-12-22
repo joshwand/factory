@@ -5,13 +5,14 @@ import { ResolveConflictsAction } from "./ResolveConflictsAction.js";
 import { ReviewActions } from "./ReviewActions.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TaskToc } from "./TaskToc.js";
-import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
+import { ApiError, type AssignToFactoryResponse, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
-import { AWAITING_PLAN_STATE, DONE_STATE, canResolveConflicts } from "../lib/runs.js";
+import { AWAITING_PLAN_STATE, DONE_STATE, canResolveConflicts, isActive } from "../lib/runs.js";
 import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { isAssignedToFactory } from "../lib/assignee.js";
+import { AssignToFactoryAction } from "./AssignToFactoryAction.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
 import { Link } from "../lib/useRoute.js";
 import { PLAN_HEADING, PlanActions, PlanView } from "./PlanReview.js";
@@ -110,8 +111,19 @@ function useLoaded<T>(load: (() => Promise<T>) | undefined, key: string): [Loade
   return [state, reload];
 }
 
-export function Header(props: { project: string; taskId: string; task?: TaskResponse }) {
+export function Header(props: {
+  project: string;
+  taskId: string;
+  task?: TaskResponse;
+  /** The project's done status; the Assign to factory button is offered only when the task is elsewhere. */
+  doneStatus?: string | null;
+  /** Called after an assignment is accepted, so the page reloads the task. */
+  onAssigned?: (response: AssignToFactoryResponse) => void;
+}) {
   const { project, taskId, task } = props;
+  // Shows the new assignment until the reloaded task carries it; a held write has not changed the task yet.
+  const [assigned, setAssigned] = useState<AssignToFactoryResponse | null>(null);
+  const shown = task && assigned !== null && !assigned.held ? { assignees: assigned.assignees, status: assigned.status } : task?.task;
   return (
     <header className="task-header">
       <nav aria-label={BREADCRUMB_NAV_LABEL} className="breadcrumbs">
@@ -124,9 +136,23 @@ export function Header(props: { project: string; taskId: string; task?: TaskResp
       <h2>
         {taskId}
         {task ? <> {task.task.title}</> : null}
-        {task ? <span className="chip">{task.task.status}</span> : null}
-        {task && isAssignedToFactory(task.task.assignees) ? <FactoryChip /> : null}
+        {task && shown ? <span className="chip">{shown.status}</span> : null}
+        {task && shown && isAssignedToFactory(shown.assignees) ? <FactoryChip /> : null}
       </h2>
+      {task && shown ? (
+        <AssignToFactoryAction
+          project={project}
+          taskId={taskId}
+          status={shown.status}
+          assignees={shown.assignees}
+          doneStatus={props.doneStatus}
+          hasOpenRun={(task.runs ?? []).some((r) => isActive(r.state))}
+          onDone={(response) => {
+            setAssigned(response);
+            props.onAssigned?.(response);
+          }}
+        />
+      ) : null}
       {task?.hold ? <p className="warning">On hold: {task.hold.message}</p> : null}
     </header>
   );
@@ -161,7 +187,7 @@ export interface TaskPageProps {
 export function TaskPage({ route, state, now }: TaskPageProps) {
   const { project, taskId } = route;
   const liveKey = taskLiveKey(state, project, taskId);
-  const [task] = useLoaded(() => fetchTask(project, taskId), `${project}/${taskId}#${taskRunsKey(state, project, taskId)}`);
+  const [task, reloadTask] = useLoaded(() => fetchTask(project, taskId), `${project}/${taskId}#${taskRunsKey(state, project, taskId)}`);
   const runs = task.kind === "ready" ? task.data.runs : [];
   const shown = pickShownRun(runs, route.run);
   const [runData, reloadRun] = useLoaded<RunResponse>(
@@ -216,7 +242,13 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
   const contentKey = shown === undefined ? "" : runContentKey(state, shown.id, shown.state);
   return (
     <div className="task-page">
-      <Header project={project} taskId={taskId} task={data} />
+      <Header
+        project={project}
+        taskId={taskId}
+        task={data}
+        doneStatus={state.projects?.find((p) => p.slug === project)?.doneStatus}
+        onAssigned={() => reloadTask()}
+      />
       <div className="task-layout">
       <TaskToc contentRef={contentRef} />
       <div className="task-content" ref={contentRef}>

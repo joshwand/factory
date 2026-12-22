@@ -282,6 +282,23 @@ main.main-task {
   font-weight: 700;
 }
 
+/* Assign to factory shows while the pointer is over the card or focus is inside it; opacity keeps it focusable. */
+.card .assign-factory-button {
+  opacity: 0;
+}
+
+.card:hover .assign-factory-button,
+.card:focus-within .assign-factory-button,
+.card .assign-factory-button:disabled {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .card .assign-factory-button {
+    opacity: 1;
+  }
+}
+
 .card-title {
   margin: 0.35rem 0;
 }
