@@ -36,7 +36,12 @@ export interface EngineHostOptions {
  * write queue of held writes) is kept per checkout and base branch. The run label sync shares
  * those adapters, so its writes queue behind the engine's and are held with them.
  */
-export function createEngine(options: EngineHostOptions): { engine: RunEngine; runLabels: RunLabelSync } {
+export function createEngine(options: EngineHostOptions): {
+  engine: RunEngine;
+  runLabels: RunLabelSync;
+  /** The per-checkout adapter the engine writes through, so other writers share its queue and mutex. */
+  adapterFor: (projectPath: string, baseBranch: string) => BacklogAdapter;
+} {
   const { store, log } = options;
   const adapters = new Map<string, BacklogAdapter>();
   const adapterFor = (projectPath: string, baseBranch: string): BacklogAdapter => {
@@ -84,5 +89,5 @@ export function createEngine(options: EngineHostOptions): { engine: RunEngine; r
     logger: log,
     resolveProject,
   });
-  return { engine, runLabels };
+  return { engine, runLabels, adapterFor };
 }

@@ -44,6 +44,7 @@ import {
 } from "@factory/core";
 import { existsSync } from "node:fs";
 import { STATUS } from "./auth.js";
+import { ASSIGN_ERROR_CODE, AssignError, type AssignToFactoryFn } from "../assign.js";
 import { type Logger, silentLogger } from "../logger.js";
 import { listEvidence, openEvidenceFile, streamEvidence, trustedEvidenceRoot, warnRefusedOnce } from "./evidence.js";
 import type { BuildStatus, SseFilter, SseHub } from "./events.js";
@@ -208,6 +209,13 @@ const RESOLVE_CONFLICTS_STATUS: Record<string, number> = {
   [RESOLVE_CONFLICTS_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
+const ASSIGN_STATUS: Record<string, number> = {
+  [ASSIGN_ERROR_CODE.done]: STATUS.conflict,
+  [ASSIGN_ERROR_CODE.alreadyAssigned]: STATUS.conflict,
+  [ASSIGN_ERROR_CODE.openRun]: STATUS.conflict,
+  [ASSIGN_ERROR_CODE.projectUnavailable]: STATUS.unavailable,
+};
+
 const RESUME_STATUS: Record<string, number> = {
   [RESUME_ERROR_CODE.notFound]: STATUS.notFound,
   [RESUME_ERROR_CODE.notBlocked]: STATUS.conflict,
@@ -265,6 +273,8 @@ export interface ApiDeps {
   sendBack?: SendBackFn;
   /** Answers POST /api/runs/:id/resolve-conflicts; without it that route answers 503. */
   resolveConflicts?: ResolveConflictsFn;
+  /** Answers POST /api/projects/:slug/tasks/:taskId/assign-factory; without it that route answers 503. */
+  assignToFactory?: AssignToFactoryFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -658,6 +668,23 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
     if (!resume) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
     await refusable(() => resume(id, actor, limits));
     return runDetail(id);
+  });
+
+  router.post(`${API_PREFIX}/projects/:slug/tasks/:taskId/assign-factory`, async ({ params }) => {
+    const project = projectBySlug(store, params.slug!, isConfigured);
+    const taskId = validTaskId(params.taskId!);
+    const assign = deps.assignToFactory;
+    if (!assign) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    const snapshot = store.getTaskSnapshot(project.id, taskId);
+    if (!snapshot) throw notFound("task", `${project.slug}/${taskId}`);
+    const hasOpenRun = store.listOpenRuns(project.id).some((r) => r.taskId === taskId);
+    try {
+      const result = await assign(project, snapshot, hasOpenRun);
+      return { taskId, ...result };
+    } catch (err) {
+      if (err instanceof AssignError) throw new HttpError(ASSIGN_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
   });
 
   router.post(`${API_PREFIX}/runs/:id/approve`, async ({ req, params }) => {
