@@ -1,6 +1,6 @@
 # Refreshing the docs screenshots
 
-The images in `docs/images/` are generated, not hand-captured. One command starts a scratch factoryd, loads recorded runs into it, photographs six pages of the web app and removes the scratch instance. It costs nothing: no agent runs.
+The images in `docs/images/` are generated, not hand-captured. One command starts a scratch factoryd, loads recorded runs into it, photographs the pages of the web app that [the web app guide](web-app.md) shows and removes the scratch instance. It costs nothing: no agent runs.
 
 ## Prerequisites
 
@@ -21,14 +21,18 @@ It writes these files to `docs/images/`, all at a 1440 pixel width (full-page he
 
 | File | Page |
 |---|---|
+| `signed-out.png` | The app in a browser with no session cookie (the 401 banner) |
 | `board.png` | Board with the Needs you strip |
+| `task-page.png` | Whole task page of a run waiting for review |
 | `plan-review.png` | Task page of a run waiting for plan approval |
 | `operator-question.png` | Task page of a run asking the operator a question, with the reply form |
 | `evidence-page.png` | Evidence section of a finished run |
+| `diff.png` | Diff section of the same run |
+| `review-actions.png` | Approve (at its confirm step) and Send back (comment box open); neither is pressed |
 | `runs.png` | Runs view |
 | `blocked-run.png` | Task page of a blocked run with Abort and Retry |
 
-The images are only replaced after all six pages were photographed, so a failed run leaves the old ones in place. Two runs in a row give identical files: the fixture's timestamps are fixed and the browser clock is fixed to just after the recording.
+The images are only replaced after every page was photographed, so a failed run leaves the old ones in place. Two runs in a row give identical files: the fixture's timestamps are fixed and the browser clock is fixed to just after the recording.
 
 The script never touches `~/.factory` or the factoryd on port 4747. It refuses an exported `FACTORY_HOME` of `~/.factory` and a `FACTORY_PORT` of 4747, and it cleans up its scratch instance (home, project, daemon) even when it fails. Logs from the run are kept in a temp folder whose path it prints.
 

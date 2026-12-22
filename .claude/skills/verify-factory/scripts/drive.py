@@ -23,6 +23,7 @@ Needs the Python package `playwright` (pip) and a chromium build in ~/Library/Ca
 """
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -247,7 +248,11 @@ class Page:
         if focus is None:
             self.page.screenshot(path=png, full_page=True)
         else:
-            self.page.screenshot(path=png, full_page=True, clip=self.crop_box(focus, pad))
+            box = self.crop_box(focus, pad)
+            # Whole pixels: a fractional clip makes the antialiasing of the text differ between runs.
+            left, top = math.floor(box["x"]), math.floor(box["y"])
+            clip = {"x": left, "y": top, "width": math.ceil(box["x"] + box["width"]) - left, "height": math.ceil(box["y"] + box["height"]) - top}
+            self.page.screenshot(path=png, full_page=True, clip=clip)
         banners = self.page.locator(ERROR_BANNER).count()
         # A request aborted by navigation (the open event stream) is not a problem; an HTTP error status is.
         http_errors = [r for r in self.bad_requests if r.rsplit(" ", 1)[-1].isdigit()]
@@ -567,7 +572,8 @@ def journey_plan_to_review(run, page):
 
 
 DOCS_CLOCK_LEAD_MS = 60_000               # the browser clock reads this long after the recording's last timestamp
-DOCS_IMAGES = ("board", "plan-review", "operator-question", "evidence-page", "runs", "blocked-run")
+DOCS_IMAGES = ("signed-out", "board", "task-page", "plan-review", "operator-question", "evidence-page", "diff", "review-actions",
+               "runs", "blocked-run")
 
 
 def docs_runs(run):
@@ -590,8 +596,8 @@ def docs_runs(run):
 
 
 def journey_docs_screenshots(run, page):
-    """Photographs the six pages of the web app guide from the loaded fixture. Run it through screenshots.sh, which loads the
-    fixture first. Spends nothing: it opens pages and never presses an action button."""
+    """Photographs the pages of the web app guide (DOCS_IMAGES) from the loaded fixture. Run it through screenshots.sh, which
+    loads the fixture first. Spends nothing: it opens pages and never confirms an action."""
     from datetime import datetime, timezone
     rows = json.load(open(os.path.join(run.fixture_dir, "rows.json")))
     clock = datetime.fromtimestamp((rows["referenceTime"] + DOCS_CLOCK_LEAD_MS) / 1000, tz=timezone.utc)
@@ -606,6 +612,19 @@ def journey_docs_screenshots(run, page):
     run.check("no agent ran during the replay: cost equals the recording", round(sum(r["costUsd"] for r in live), 4) == recorded_cost,
               f"{sum(r['costUsd'] for r in live)} vs {recorded_cost}")
     runs = docs_runs(run)
+    # A browser with no session cookie sees the app without data; photograph that before signing in.
+    anonymous = page.page.context.browser.new_context(viewport=VIEWPORT)
+    try:
+        anon_page = anonymous.new_page()
+        anon_page.clock.set_fixed_time(clock)
+        anon_page.goto(f"{run.base}/")
+        anon_page.get_by_role("heading", name=APP_TITLE, level=1).wait_for()
+        anon_page.locator(ERROR_BANNER).first.wait_for()
+        anon_page.evaluate("() => document.fonts.ready")
+        anon_page.screenshot(path=os.path.join(run.docs_dir, "signed-out.png"), full_page=True)
+        run.say(f"docs image signed-out.png, text: {anon_page.locator('main').inner_text()[:200]!r}")
+    finally:
+        anonymous.close()
     page.sign_in()
     task = lambda key: f"{run.base}/p/{run.slug}/t/{runs[key]['taskId']}"
     page.page.goto(f"{run.base}/")
@@ -623,6 +642,19 @@ def journey_docs_screenshots(run, page):
     evidence = page.page.get_by_role("region", name="Evidence")
     evidence.wait_for()
     page.docs_shot("evidence-page", focus=evidence)
+    diff = page.page.get_by_role("region", name="Diff")
+    diff.wait_for()
+    page.docs_shot("diff", focus=diff)
+    page.page.goto(task("evidence"))
+    page.page.get_by_role("heading", name="Run", level=3).wait_for()
+    page.docs_shot("task-page")
+    review = page.page.get_by_role("group", name="Review actions")
+    review.get_by_role("button", name="Send back", exact=True).click()
+    page.page.get_by_label("What should change?").wait_for()
+    approve = page.page.get_by_role("group", name="Approve run")
+    approve.get_by_role("button", name="Approve", exact=True).click()
+    approve.get_by_role("button", name="Confirm approve", exact=True).wait_for()
+    page.docs_shot("review-actions", focus=[review, approve])
     page.page.goto(f"{run.base}/runs")
     page.page.locator("table.runs tbody tr").first.wait_for()
     page.docs_shot("runs")
