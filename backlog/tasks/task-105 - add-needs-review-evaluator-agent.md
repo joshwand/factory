@@ -4,8 +4,9 @@ title: add needs-review-evaluator agent
 status: To Do
 assignee: []
 created_date: '2026-12-10 18:48'
-updated_date: '2026-12-10 18:48'
-labels: []
+updated_date: '2026-12-21 06:15'
+labels:
+  - needs-fleshingout
 dependencies: []
 ---
 

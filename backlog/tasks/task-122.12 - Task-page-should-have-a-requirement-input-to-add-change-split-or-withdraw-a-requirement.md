@@ -3,9 +3,11 @@ id: TASK-122.12
 title: >-
   Task page should have a requirement input to add, change, split or withdraw a
   requirement
-status: To Do
-assignee: []
+status: Up Next
+assignee:
+  - '@factory'
 created_date: '2026-12-14T01:14:37Z'
+updated_date: '2026-12-21T07:11:03Z'
 labels:
   - web
 dependencies:
@@ -19,7 +21,7 @@ ordinal: 129000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The reply form takes free text, and factory does not read requirements out of it. The operator needs a control on the page that states a requirement change as such. This is the first of the page controls that write statements; replying to single problems, diff lines and frames is TASK-37. See 'Operator changes to requirements and the task file' in the design.
+The reply form takes free text, and factory does not read requirements out of it. The operator needs a control on the page that states a requirement change as such. This is the first of the page controls that write statements; choices and corrections on single problems and decisions are TASK-135, and comments on diff lines and frames are TASK-37. See 'Operator changes to requirements and the task file' in the design.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

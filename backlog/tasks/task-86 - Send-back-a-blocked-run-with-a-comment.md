@@ -4,11 +4,13 @@ title: Send back a blocked run with a comment
 status: To Do
 assignee: []
 created_date: '2026-12-09T20:39:32Z'
+updated_date: '2026-12-21T08:27:39Z'
 labels:
   - engine
   - web
 dependencies:
   - TASK-20
+  - TASK-136
 references:
   - _memory/knowledgeBase/designs/factory-design.md
   - packages/web/src/components/BlockedActions.tsx
@@ -38,3 +40,15 @@ ordinal: 86000
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+created: 2026-12-21T08:27:39Z
+
+---
+
+TASK-136 (resolve merge conflicts from a refused merge) builds most of what this task needs: an operator-started fix round with an optional comment from a state other than review, its HTTP route, CLI command and web comment box. Build TASK-136 first and reuse that path here; what remains for this task is accepting blocked runs, the refusal when the worktree or branch is gone (AC #3), and the button among the blocked-run actions.
+
+---
+<!-- COMMENTS:END -->
