@@ -5422,6 +5422,36 @@ describe("sync step", () => {
       expect(await readFile(join(repo, "conflict.txt"), "utf8")).toBe("mine\ntheirs\n");
     });
 
+    it("does not use up review.maxFixRounds: with a limit of 1, a blocking review after the operator's conflict round still gets its automatic round", async () => {
+      const run = queue("TASK-S11");
+      let fixCalls = 0;
+      const fix = async (input: SessionRunInput) => {
+        if (fixCalls++ === 0) {
+          await writeFile(join(input.cwd!, "conflict.txt"), "mine\ntheirs\n");
+          await gitIn(input.cwd!, "add", "conflict.txt");
+          await gitIn(input.cwd!, "commit", "-q", "--no-edit");
+        }
+        return fixResult();
+      };
+      const runner = new FakeRunner(implementing(["conflict.txt", "mine\n"]), undefined, reviews(clean, blocking("A"), clean), fix);
+      const config = { ...SETUP, review: { maxFixRounds: 1 } };
+      await engine(runner, config).processNext();
+      await commit(repo, "conflict.txt", "theirs\n");
+      const approver = engine(runner, config);
+      await approver.approveRun(run.id, "web");
+      approver.start();
+      await approver.idle();
+      await approver.stop();
+      const resolver = engine(runner, config);
+      await resolver.resolveMergeConflicts(run.id, "", "web");
+      const finished = await resolver.processNext();
+      expect(finished).toMatchObject({ state: RUN_STATE.awaitingHuman, round: 3 });
+      expect(roundStarts(run.id).map((r) => [r.round, r.fix.source])).toEqual([
+        [2, "conflict"],
+        [3, "review"],
+      ]);
+    });
+
     it("blocks an operator-started conflict round that commits the markers, naming the files the request recorded", async () => {
       const run = queue("TASK-S10");
       const fix = async (input: SessionRunInput) => {

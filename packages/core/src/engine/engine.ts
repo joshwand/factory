@@ -2767,6 +2767,22 @@ export class RunEngine {
     return run;
   }
 
+  /** The newest merge step's refusal of the run, if its output is one. */
+  private latestMergeRefusal(run: Run): MergeRefusal | undefined {
+    const output = this.options.store.latestStepOutput(run.id, STEP_ROLE.merge, STEP_STATE.done) as MergeStepOutput | undefined;
+    return output?.status === "refused" ? output : undefined;
+  }
+
+  /** Puts a worktree back to the commit it had before a merge this engine started: aborts a merge in progress, then resets to that commit. */
+  private async undoMerge(worktreePath: string, head: string): Promise<void> {
+    try {
+      if (await mergeInProgress(worktreePath)) await git(worktreePath, ["merge", "--abort"]);
+      if (head) await git(worktreePath, ["reset", "--hard", head]);
+    } catch (err) {
+      this.options.log?.(`could not undo the merge in ${worktreePath}: ${describe(err)}`);
+    }
+  }
+
   private async startConflictResolution(runId: number, text: string, actor: string): Promise<{ round: number; outcome: "fix" | "verify" }> {
     const { store } = this.options;
     const run = this.requireConflictRefusal(store.getRun(runId), runId);
@@ -2777,18 +2793,28 @@ export class RunEngine {
     }
     const target = this.targetOf(run, ctx);
     let merge: SyncMergeResult;
+    const worktreePath = run.worktreePath;
+    // A merge already in progress is an earlier attempt's: it is reused and never undone here.
+    let madeMerge = false;
+    let headBefore = "";
     try {
-      const pending = (await mergeInProgress(run.worktreePath)) ? await unmergedPaths(run.worktreePath) : [];
-      merge =
-        pending.length > 0
-          ? { status: "conflict", baseTip: await mergeHeadSha(run.worktreePath), files: pending }
-          : await mergeBaseIntoBranch({ worktreePath: run.worktreePath, targetBranch: target, message: syncMergeMessage(target, run.branch) });
+      if (await mergeInProgress(worktreePath)) {
+        const pending = await unmergedPaths(worktreePath);
+        const listed = (this.latestMergeRefusal(run)?.files ?? []);
+        merge = { status: "conflict", baseTip: await mergeHeadSha(worktreePath), files: pending.length > 0 ? pending : listed };
+      } else {
+        headBefore = (await git(worktreePath, ["rev-parse", "HEAD"])).trim();
+        madeMerge = true;
+        merge = await mergeBaseIntoBranch({ worktreePath, targetBranch: target, message: syncMergeMessage(target, run.branch) });
+      }
     } catch (err) {
+      if (madeMerge) await this.undoMerge(worktreePath, headBefore);
       throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.mergeFailed, describe(err));
     }
     const files = merge.status === "conflict" ? merge.files : [];
     let round: number;
-    store.transaction(() => {
+    try {
+      store.transaction(() => {
       const fresh = this.requireConflictRefusal(store.getRun(runId), runId);
       if (fresh.round !== run.round) {
         throw new ResolveConflictsError(RESOLVE_CONFLICTS_ERROR_CODE.notConflicted, `run ${runId} changed while its merge conflict fix was starting`);
@@ -2833,7 +2859,11 @@ export class RunEngine {
         }
         throw err;
       }
-    });
+      });
+    } catch (err) {
+      if (madeMerge) await this.undoMerge(worktreePath, headBefore);
+      throw err;
+    }
     try {
       await ctx.backlog.addComment(
         run.taskId,

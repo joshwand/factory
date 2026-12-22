@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
 import { git } from "../git/exec.js";
 import { createRunWorktree, mergeRun } from "../git/worktrees.js";
@@ -10,7 +10,7 @@ import type { SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
 import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import { APPROVE_ERROR_CODE, ENGINE_EVENT, RESOLVE_CONFLICTS_ERROR_CODE, RUN_CONFLICT_RESOLVE_EVENT, RUN_STATE, STEP_ROLE, STEP_STATE } from "./constants.js";
-import { ApproveError, RunEngine, type EngineBacklog } from "./engine.js";
+import { ApproveError, RoundError, RunEngine, type EngineBacklog } from "./engine.js";
 import { hasReplyableQuestion } from "./open-questions.js";
 import { mergeEvidenceDir, type MergeStepOutput } from "./merge.js";
 
@@ -1243,6 +1243,68 @@ describe("resolveMergeConflicts (TASK-136: a conflict refusal can start a confli
     stopped.start();
     await stopped.stop();
     await expect(stopped.resolveMergeConflicts(run.id, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.stopping });
+  });
+
+  it("undoes a fresh conflicting merge when the round cannot start", async () => {
+    const run = await conflictRefused();
+    const head = await runGit(run.worktreePath!, "rev-parse", "HEAD");
+    const engine = newEngine();
+    vi.spyOn(engine, "startRound").mockImplementation(() => {
+      throw new RoundError("not-startable", "run changed");
+    });
+    await expect(engine.resolveMergeConflicts(run.id, "x", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.busy });
+    await expect(runGit(run.worktreePath!, "rev-parse", "-q", "--verify", "MERGE_HEAD")).rejects.toBeDefined();
+    expect(await runGit(run.worktreePath!, "rev-parse", "HEAD")).toBe(head);
+    expect(await runGit(run.worktreePath!, "status", "--porcelain")).toBe("");
+    expect(store.getRun(run.id)).toMatchObject({ state: RUN_STATE.awaitingHuman, round: run.round, baseSha: run.baseSha });
+    expect(resolveEvents(run.id)).toEqual([]);
+  });
+
+  it("removes the merge commit of a clean merge when the round cannot start", async () => {
+    const run = await conflictRefused();
+    await writeFile(join(repo, "README.md"), "one\ntwo\nthree\n");
+    await writeFile(join(repo, "other.txt"), "other\n");
+    await commitAll(repo, "base undoes its edit");
+    const head = await runGit(run.worktreePath!, "rev-parse", "HEAD");
+    const engine = newEngine();
+    vi.spyOn(engine, "startRound").mockImplementation(() => {
+      throw new RoundError("stopping", "the engine is shutting down");
+    });
+    await expect(engine.resolveMergeConflicts(run.id, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.stopping });
+    expect(await runGit(run.worktreePath!, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it("reuses a pending merge whose paths are all resolved but not committed, starting the fix round with the refusal's files", async () => {
+    const run = await conflictRefused();
+    await git(run.worktreePath!, ["merge", "--no-ff", "-m", "manual", await mainTip()]).catch(() => undefined);
+    await writeFile(join(run.worktreePath!, "README.md"), "one\nBOTH\nthree\n");
+    await runGit(run.worktreePath!, "add", "README.md");
+    const result = await newEngine().resolveMergeConflicts(run.id, "", "web");
+    expect(result.outcome).toBe("fix");
+    expect(resolveEvents(run.id)[0]!.payload).toMatchObject({ files: ["README.md"] });
+    expect(await runGit(run.worktreePath!, "rev-parse", "MERGE_HEAD")).toBe(await mainTip());
+  });
+
+  it("merges the feature branch tip and names it in the fix text when the run targets a feature branch", async () => {
+    const FEATURE = "feature/TASK-9";
+    await runGit(repo, "branch", FEATURE, "main");
+    const run = await awaitingRun({ "README.md": BRANCH_EDIT }, FEATURE);
+    await runGit(repo, "update-ref", `refs/heads/${FEATURE}`, await (async () => {
+      const tmp = join(home, "feature-wt");
+      await runGit(repo, "worktree", "add", "-q", "--detach", tmp, FEATURE);
+      await writeFile(join(tmp, "README.md"), BASE_EDIT);
+      await commitAll(tmp, "feature edit");
+      const tip = await runGit(tmp, "rev-parse", "HEAD");
+      await runGit(repo, "worktree", "remove", "--force", tmp);
+      return tip;
+    })());
+    const tip = await runGit(repo, "rev-parse", FEATURE);
+    expect((await approveAndWait(run)).state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id).reason).toBe("conflict");
+    await newEngine().resolveMergeConflicts(run.id, "", "web");
+    expect(await runGit(run.worktreePath!, "rev-parse", "MERGE_HEAD")).toBe(tip);
+    const note = store.listStatements(run.id).find((r) => r.author === "factory" && (r.data as { source?: string } | null)?.source === "conflict")!;
+    expect(note.body).toContain(`feature branch \`${FEATURE}\``);
   });
 
   it("reports a git failure as merge-failed and starts no round", async () => {
