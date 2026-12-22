@@ -138,3 +138,32 @@ describe("Assign to factory placement", () => {
     expect(css).toMatch(/\.card:hover \.assign-factory-button,\s*\.card:focus-within \.assign-factory-button/);
   });
 });
+
+describe("assignment overrides follow the reloaded task", () => {
+  const taskResponse = (change: { status: string; assignees: string[]; updatedAt: number }): TaskResponse =>
+    ({ task: task(change), hold: null, runs: [] }) as unknown as TaskResponse;
+  const chips = (): string => [...container.querySelectorAll(".chip")].map((c) => c.textContent).join("|");
+
+  it("header shows the response until the task changes, then the reloaded status", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(accepted), { status: 200 })));
+    const before = { status: "To Do", assignees: [] as string[], updatedAt: 1 };
+    mount(<Header project="alpha" taskId="TASK-1" doneStatus="Done" task={taskResponse(before)} />);
+    await click(button()!);
+    expect(chips()).toContain("Up Next");
+    expect(chips()).toContain("@factory");
+    act(() => root!.render(<Header project="alpha" taskId="TASK-1" doneStatus="Done" task={taskResponse({ status: "In Progress", assignees: ["@factory"], updatedAt: 2 })} />));
+    expect(chips()).toContain("In Progress");
+    expect(chips()).not.toContain("Up Next");
+    act(() => root!.render(<Header project="alpha" taskId="TASK-1" doneStatus="Done" task={taskResponse({ status: "In Progress", assignees: [], updatedAt: 3 })} />));
+    expect(chips()).not.toContain("@factory");
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the project's trigger assignee for eligibility and the chip", () => {
+    const html = (assignees: string[]) =>
+      renderToString(<TaskCard projectSlug="alpha" doneStatus="Done" triggerAssignee="@bot" task={task({ status: "To Do", assignees, openRun: null })} />);
+    expect(html(["@bot"])).not.toContain(ASSIGN_TO_FACTORY_LABEL);
+    expect(html(["@bot"])).toContain("chip-factory");
+    expect(html(["@factory"])).toContain(ASSIGN_TO_FACTORY_LABEL);
+  });
+});

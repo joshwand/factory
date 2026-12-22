@@ -24,6 +24,8 @@ export function TaskCard(props: {
   showStatus?: boolean;
   /** The project's done status; the Assign to factory button is not offered there. */
   doneStatus?: string | null;
+  /** The project's trigger assignee from factory.yml. */
+  triggerAssignee?: string | null;
   /** Called after an assignment is accepted, so the board refetches its tasks. */
   onAssigned?: (projectSlug: string) => void;
 }) {
@@ -35,8 +37,8 @@ export function TaskCard(props: {
   const status = run?.status;
   const now = useNowWhile(statusTicks(status), CLOCK_TICK_MS);
   // Shows the new assignment until the refetched task list carries it.
-  const [assigned, setAssigned] = useState<AssignToFactoryResponse | null>(null);
-  const assignees = assigned !== null && !assigned.held ? assigned.assignees : task.assignees;
+  const [assigned, setAssigned] = useState<(AssignToFactoryResponse & { updatedAt: number }) | null>(null);
+  const assignees = assigned !== null && !assigned.held && assigned.updatedAt === task.updatedAt ? assigned.assignees : task.assignees;
   return (
     <li className={`card${waiting ? " card-needs-you" : ""}${working ? " card-active" : ""}`}>
       <div className="card-head">
@@ -44,7 +46,7 @@ export function TaskCard(props: {
           {task.taskId}
         </Link>
         {priority ? <span className={`chip chip-priority-${priority}`}>{priority}</span> : null}
-        {isAssignedToFactory(assignees) ? <FactoryChip /> : null}
+        {isAssignedToFactory(assignees, props.triggerAssignee) ? <FactoryChip /> : null}
         {props.showStatus ? <span className="chip chip-status">{task.status}</span> : null}
       </div>
       <div className="card-title">{task.title}</div>
@@ -54,9 +56,10 @@ export function TaskCard(props: {
         status={task.status}
         assignees={assignees}
         doneStatus={props.doneStatus}
+        triggerAssignee={props.triggerAssignee}
         hasOpenRun={run !== null}
         onDone={(response) => {
-          setAssigned(response);
+          setAssigned({ ...response, updatedAt: task.updatedAt });
           props.onAssigned?.(projectSlug);
         }}
       />

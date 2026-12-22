@@ -3,6 +3,8 @@ import { type BacklogAdapter, type Project, type TaskSnapshot, type WriteResult,
 export const ASSIGN_ERROR_CODE = {
   ...ASSIGN_REFUSAL,
   projectUnavailable: "project-unavailable",
+  /** The assignee was written but the move to the ready status failed. */
+  statusNotWritten: "assigned-not-ready",
 } as const;
 
 export class AssignError extends Error {
@@ -20,7 +22,7 @@ export interface AssignResult {
   status: string;
   /** True when a write waits in the queue because the main checkout is off its base branch. */
   held: boolean;
-  /** The branch the main checkout must return to; set when held. */
+  /** The project base branch the main checkout must return to; set when held. */
   branch?: string;
 }
 
@@ -46,13 +48,23 @@ export function createAssignToFactory(backlogFor: (project: Project, baseBranch:
     if (!plan.ok) throw new AssignError(plan.refusal, REFUSAL_MESSAGE[plan.refusal]);
     const adapter = backlogFor(project, loaded.config.baseBranch);
     const writes: WriteResult[] = [await adapter.setAssignees(task.taskId, plan.assignees)];
-    if (plan.status !== undefined) writes.push(await adapter.setStatus(task.taskId, plan.status));
-    const held = writes.find((w) => w.status === "held");
+    if (plan.status !== undefined) {
+      try {
+        writes.push(await adapter.setStatus(task.taskId, plan.status));
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new AssignError(
+          ASSIGN_ERROR_CODE.statusNotWritten,
+          `the task now has ${rule.assignee} but could not be moved to "${plan.status}" (${reason}); move it there by hand to start a run`,
+        );
+      }
+    }
+    const held = writes.some((w) => w.status === "held");
     return {
       assignees: plan.assignees,
       status: plan.status ?? task.status,
-      held: held !== undefined,
-      ...(held?.status === "held" ? { branch: held.branch } : {}),
+      held,
+      ...(held ? { branch: loaded.config.baseBranch } : {}),
     };
   };
 }

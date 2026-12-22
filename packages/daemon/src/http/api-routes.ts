@@ -69,7 +69,7 @@ export const resolveBaseBranchFromConfig: BaseBranchResolver = async (project) =
 export type WatcherStatusFn = (mainPath: string) => "running" | "down" | "not-watched";
 
 /** Backlog statuses (config order) and the done status of the project at the given main path. */
-export type ProjectStatusesFn = (mainPath: string) => { statuses: string[]; doneStatus: string | null };
+export type ProjectStatusesFn = (mainPath: string) => { statuses: string[]; doneStatus: string | null; triggerAssignee?: string | null };
 
 /** A checklist item of a task's acceptance criteria or definition of done. */
 export interface ChecklistItem {
@@ -214,6 +214,7 @@ const ASSIGN_STATUS: Record<string, number> = {
   [ASSIGN_ERROR_CODE.alreadyAssigned]: STATUS.conflict,
   [ASSIGN_ERROR_CODE.openRun]: STATUS.conflict,
   [ASSIGN_ERROR_CODE.projectUnavailable]: STATUS.unavailable,
+  [ASSIGN_ERROR_CODE.statusNotWritten]: STATUS.internalError,
 };
 
 const RESUME_STATUS: Record<string, number> = {
@@ -413,7 +414,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
   /** Refused evidence roots already logged by this process, as run id and reason pairs. */
   const warnedEvidenceRoots = new Set<string>();
   const watcherStatus = deps.watcherStatus ?? (() => "not-watched" as const);
-  const projectStatuses = deps.projectStatuses ?? (() => ({ statuses: [], doneStatus: null }));
+  const projectStatuses = deps.projectStatuses ?? (() => ({ statuses: [], doneStatus: null, triggerAssignee: null }));
   const isConfigured = deps.isProjectConfigured ?? (() => true);
   const resolveBaseBranch = deps.resolveBaseBranch ?? resolveBaseBranchFromConfig;
   const readTaskDetail = deps.readTaskDetail ?? createTaskDetailReader(resolveBaseBranch);
@@ -453,7 +454,7 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
         mainPath: p.mainPath,
         enabled: p.enabled,
         lastError: p.lastError,
-        ...(p.enabled ? projectStatuses(p.mainPath) : { statuses: [], doneStatus: null }),
+        ...(p.enabled ? projectStatuses(p.mainPath) : { statuses: [], doneStatus: null, triggerAssignee: null }),
         watcher: p.enabled ? watcherStatus(p.mainPath) : "not-watched",
         warnings: store.listProjectWarnings(p.id),
         openRuns: { total: open.length, byState },

@@ -11,6 +11,7 @@ export const ASSIGN_OPEN_RUN_MESSAGE = "This task already has an open run.";
 const ASSIGN_CODE_DONE = "task-done";
 const ASSIGN_CODE_ALREADY = "already-assigned";
 const ASSIGN_CODE_OPEN_RUN = "open-run";
+const ASSIGN_CODE_NOT_READY = "assigned-not-ready";
 
 export type PostAssignToFactory = (project: string, taskId: string) => Promise<AssignToFactoryResponse>;
 
@@ -33,6 +34,8 @@ export function assignErrorMessage(error: unknown): string {
         return ASSIGN_ALREADY_MESSAGE;
       case ASSIGN_CODE_OPEN_RUN:
         return ASSIGN_OPEN_RUN_MESSAGE;
+      case ASSIGN_CODE_NOT_READY:
+        return error.message;
     }
   }
   return actionErrorMessage(error);
@@ -51,6 +54,7 @@ export function AssignToFactoryAction(props: {
   assignees: readonly string[] | undefined;
   doneStatus: string | null | undefined;
   hasOpenRun: boolean;
+  triggerAssignee?: string | null;
   post?: PostAssignToFactory;
   onDone?: (response: AssignToFactoryResponse) => void;
 }) {

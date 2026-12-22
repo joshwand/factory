@@ -117,13 +117,15 @@ export function Header(props: {
   task?: TaskResponse;
   /** The project's done status; the Assign to factory button is offered only when the task is elsewhere. */
   doneStatus?: string | null;
+  triggerAssignee?: string | null;
   /** Called after an assignment is accepted, so the page reloads the task. */
   onAssigned?: (response: AssignToFactoryResponse) => void;
 }) {
   const { project, taskId, task } = props;
   // Shows the new assignment until the reloaded task carries it; a held write has not changed the task yet.
-  const [assigned, setAssigned] = useState<AssignToFactoryResponse | null>(null);
-  const shown = task && assigned !== null && !assigned.held ? { assignees: assigned.assignees, status: assigned.status } : task?.task;
+  const [assigned, setAssigned] = useState<(AssignToFactoryResponse & { updatedAt: number }) | null>(null);
+  // The response only stands in until the reloaded task differs from the one that was assigned.
+  const shown = task && assigned !== null && !assigned.held && assigned.updatedAt === task.task.updatedAt ? { assignees: assigned.assignees, status: assigned.status } : task?.task;
   return (
     <header className="task-header">
       <nav aria-label={BREADCRUMB_NAV_LABEL} className="breadcrumbs">
@@ -137,7 +139,7 @@ export function Header(props: {
         {taskId}
         {task ? <> {task.task.title}</> : null}
         {task && shown ? <span className="chip">{shown.status}</span> : null}
-        {task && shown && isAssignedToFactory(shown.assignees) ? <FactoryChip /> : null}
+        {task && shown && isAssignedToFactory(shown.assignees, props.triggerAssignee) ? <FactoryChip /> : null}
       </h2>
       {task && shown ? (
         <AssignToFactoryAction
@@ -146,9 +148,10 @@ export function Header(props: {
           status={shown.status}
           assignees={shown.assignees}
           doneStatus={props.doneStatus}
+          triggerAssignee={props.triggerAssignee}
           hasOpenRun={(task.runs ?? []).some((r) => isActive(r.state))}
           onDone={(response) => {
-            setAssigned(response);
+            setAssigned({ ...response, updatedAt: task.task.updatedAt });
             props.onAssigned?.(response);
           }}
         />
@@ -247,6 +250,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         taskId={taskId}
         task={data}
         doneStatus={state.projects?.find((p) => p.slug === project)?.doneStatus}
+        triggerAssignee={state.projects?.find((p) => p.slug === project)?.triggerAssignee}
         onAssigned={() => reloadTask()}
       />
       <div className="task-layout">

@@ -51,7 +51,7 @@ function Lane(props: { project: ProjectInfo; tasks: TaskItem[]; sort: SortMode; 
             </h3>
             <ul className="cards">
               {column.visible.map((task) => (
-                <TaskCard key={task.taskId} projectSlug={project.slug} task={task} showStatus={column.other} doneStatus={project.doneStatus} onAssigned={props.onAssigned} />
+                <TaskCard key={task.taskId} projectSlug={project.slug} task={task} showStatus={column.other} doneStatus={project.doneStatus} triggerAssignee={project.triggerAssignee} onAssigned={props.onAssigned} />
               ))}
             </ul>
             {isDone && (hidden > 0 || expanded) && column.tasks.length > DONE_COLUMN_LIMIT ? (

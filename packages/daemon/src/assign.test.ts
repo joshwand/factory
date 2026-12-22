@@ -58,9 +58,21 @@ describe("createAssignToFactory", () => {
     expect(calls).toEqual(["assignees T-1 @bot"]);
   });
   it("reports a held write with the branch main must return to", async () => {
-    result = { status: "held", held: {} as never, branch: "trunk" };
+    result = { status: "held", held: {} as never, branch: "other" };
     const out = await assign()(project, { taskId: "T-1", status: "Backlog", assignees: [] }, false);
     expect(out).toMatchObject({ held: true, branch: "trunk" });
+  });
+  it("reports the base branch, not the branch main is on, when held", async () => {
+    result = { status: "held", held: {} as never, branch: "other" };
+    const out = await assign()(project, { taskId: "T-1", status: "Backlog", assignees: [] }, false);
+    expect(out.branch).toBe("trunk");
+  });
+  it("reports a distinct error when the status write fails after the assignee write", async () => {
+    const failing = { ...fakeAdapter, setAssignees: fakeAdapter.setAssignees, setStatus: async () => { throw new Error("disk full"); } } as unknown as BacklogAdapter;
+    await expect(
+      createAssignToFactory(() => failing)(project, { taskId: "T-1", status: "Backlog", assignees: [] }, false),
+    ).rejects.toMatchObject({ code: ASSIGN_ERROR_CODE.statusNotWritten });
+    expect(calls).toEqual(["assignees T-1 @bot"]);
   });
   it("refuses without writing", async () => {
     const run = (status: string, assignees: string[], open: boolean) => assign()(project, { taskId: "T-1", status, assignees }, open);

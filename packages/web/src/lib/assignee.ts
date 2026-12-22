@@ -2,8 +2,8 @@
 export const FACTORY_ASSIGNEE = "@factory";
 
 /** True when the assignee list (absent in some payloads) contains the factory assignee (exact match, like the trigger rule). */
-export function isAssignedToFactory(assignees: readonly string[] | undefined): boolean {
-  return assignees?.includes(FACTORY_ASSIGNEE) ?? false;
+export function isAssignedToFactory(assignees: readonly string[] | undefined, triggerAssignee?: string | null): boolean {
+  return assignees?.includes(triggerAssignee ?? FACTORY_ASSIGNEE) ?? false;
 }
 
 /**
@@ -15,6 +15,8 @@ export function canAssignToFactory(task: {
   assignees: readonly string[] | undefined;
   doneStatus: string | null | undefined;
   hasOpenRun: boolean;
+  /** The project's trigger assignee; the default factory assignee when absent. */
+  triggerAssignee?: string | null;
 }): boolean {
-  return !task.hasOpenRun && task.status !== task.doneStatus && !isAssignedToFactory(task.assignees);
+  return !task.hasOpenRun && task.status !== task.doneStatus && !isAssignedToFactory(task.assignees, task.triggerAssignee);
 }
