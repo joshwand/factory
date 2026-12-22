@@ -35,7 +35,11 @@ name the branch.
 **Feature merge run** (TASK-72.2, decision-2): a parent task with subtasks and without the opt-out label
 waits under the hold kind `subtasks-open` (in `PENDING_HOLD_KINDS`; set in `decideTrigger` from the
 `openSubtasks` the evaluator passes, even for a parent with earlier runs) until every subtask is Done or
-archived (gone from the list), then gets a run like any other. The worktree step marks it with
+archived (gone from the list), then gets a run like any other. When the parent newly enters ready with the
+trigger assignee (`entered`, relative to the stored snapshot), `applyTaskList` returns a `cascade` and the
+daemon (`runSubtaskCascade`, wired by `onSubtaskCascade`) assigns the trigger assignee to each eligible
+direct and nested subtask and moves it to ready through the BacklogAdapter, so each queues through the normal
+trigger (TASK-140). Eligibility is `subtasksToQueue`; it happens once per entry, on every project. The worktree step marks it with
 `runs.feature_branch` (`feature/<task id>`) when `RunEngine.isFeatureParent` finds subtasks. The run
 branch starts from the feature tip (`startBranch` of `createRunWorktree`; the target tip when the feature
 branch does not exist) while `base_sha` and `target_branch` are the target (base, or the feature branch

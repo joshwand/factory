@@ -7,6 +7,8 @@ import {
   describeBranch,
   HOLD_KINDS,
   isTriggerable,
+  SKIP_REASONS,
+  subtasksToQueue,
   triggerRuleFor,
   WARNING_KINDS,
 } from "./trigger.js";
@@ -51,6 +53,17 @@ export interface ApplyTaskListResult {
   queuedRuns: Run[];
   /** Open runs in awaiting-plan whose task is in the active status: the operator approved the plan by moving the task by hand. */
   planApprovals: Run[];
+  /** Parents that newly entered ready in this change, with the subtasks factory should assign and move to ready. */
+  cascades: SubtaskCascade[];
+}
+
+export interface SubtaskCascade {
+  parentId: string;
+  /** Ids of the subtasks to assign the trigger assignee and move to the ready status. */
+  taskIds: string[];
+  assignee: string;
+  readyStatus: string;
+  baseBranch: string;
 }
 
 /**
@@ -89,12 +102,37 @@ export function applyTaskList(input: ApplyTaskListInput): ApplyTaskListResult {
 
     if (previous) events.push(...closeRunsOfDoneTasks(store, projectId, config, tasks));
 
+    const plans = previous ? planCascades(config, tasks, entered) : new Map<string, SubtaskCascadePlanFor>();
     const queuedRuns = evaluateTrigger(input, entered);
     for (const run of queuedRuns) {
       events.push(store.appendEvent({ projectId, kind: RUN_QUEUED_EVENT, taskId: run.taskId, payload: { runId: run.id } }));
     }
-    return { changes, events, queuedRuns, planApprovals: runsApprovedByHand(store, projectId, config, tasks) };
+    const rule = triggerRuleFor(config);
+    const cascades = [...plans].flatMap(([parentId, plan]) =>
+      plan.queue.length === 0
+        ? []
+        : [{ parentId, taskIds: plan.queue.map((t) => t.id), assignee: rule.assignee, readyStatus: rule.readyStatus, baseBranch: config.baseBranch }],
+    );
+    return { changes, events, queuedRuns, planApprovals: runsApprovedByHand(store, projectId, config, tasks), cascades };
   });
+}
+
+type SubtaskCascadePlanFor = ReturnType<typeof subtasksToQueue>;
+
+/**
+ * For each parent that newly entered ready with the trigger assignee, the subtasks to queue.
+ * "Newly entered" is relative to the stored snapshot, so a repeat emission or a restart
+ * (the snapshot survives) plans nothing for a parent that is already ready.
+ */
+function planCascades(config: ProjectConfig, tasks: readonly TaskSummary[], entered: ReadonlySet<string>): Map<string, SubtaskCascadePlanFor> {
+  const rule = triggerRuleFor(config);
+  const plans = new Map<string, SubtaskCascadePlanFor>();
+  for (const task of tasks) {
+    if (!entered.has(task.id) || task.labels.includes(config.featureBranch.optOutLabel)) continue;
+    const plan = subtasksToQueue(rule, config.featureBranch.optOutLabel, config.statusMap.review, task, tasks);
+    if (plan.queue.length > 0) plans.set(task.id, plan);
+  }
+  return plans;
 }
 
 /**
@@ -205,7 +243,13 @@ function evaluateTrigger(input: ApplyTaskListInput, entered: ReadonlySet<string>
       statusOf: (id) => statusById.get(id),
       openSubtasks: task.labels.includes(config.featureBranch.optOutLabel)
         ? []
-        : tasks.filter((t) => t.parentTaskId === task.id && t.status !== rule.doneStatus).map((t) => ({ id: t.id, status: t.status })),
+        : tasks
+            .filter((t) => t.parentTaskId === task.id && t.status !== rule.doneStatus)
+            .map((t) => ({
+              id: t.id,
+              status: t.status,
+              ...(t.assignees.some((a) => a !== rule.assignee) ? { note: SKIP_REASONS.otherAssignee } : {}),
+            })),
       hasOpenRun: store.getOpenRun(projectId, task.id) !== undefined,
       hasPriorRun: store.listRunsForTask(projectId, task.id).length > 0,
       entered: entered.has(task.id),

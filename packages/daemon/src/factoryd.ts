@@ -23,6 +23,7 @@ import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, start
 import { type InstanceInfo, acquireInstance, releaseInstance, writeInstanceAtomic } from "./instance.js";
 import { type Logger, createLogger, logFilePath } from "./logger.js";
 import { cleanupOrphans } from "./orphans.js";
+import { runSubtaskCascade } from "./subtask-cascade.js";
 import { ProjectStatusRegistry, type ProjectWatchTarget, syncProjects } from "./projects-sync.js";
 import { DEFAULT_CLEANUP_TIMEOUT_MS, ShutdownRegistry, markRunningStepsInterrupted } from "./shutdown.js";
 import { isIdle } from "./restart.js";
@@ -92,6 +93,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   const statusRegistry = new ProjectStatusRegistry();
   let engine: RunEngine | undefined;
   let runLabels: RunLabelSync | undefined;
+  let backlogFor: ReturnType<typeof createEngine>["backlogFor"] | undefined;
   let http: FactoryHttpServer | undefined;
   let buildWatcher: BuildWatcher | undefined;
   const watchers =
@@ -109,6 +111,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
           log.error("could not approve the plan of a task moved by hand", { runId: run.id, error: err instanceof Error ? err.message : String(err) });
         });
       },
+      onSubtaskCascade: (project, cascade) => {
+        if (!backlogFor) return;
+        void runSubtaskCascade({ project, cascade, backlogFor, log });
+      },
       onError: (err) => log.error("project watcher error", { error: err instanceof Error ? err.message : String(err) }),
     });
   try {
@@ -116,7 +122,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
     let concurrencyLimit = loaded.ok ? loaded.value.concurrencyLimit : DEFAULT_CONCURRENCY_LIMIT;
     let restartOnNewBuild = loaded.ok ? loaded.value.restartOnNewBuild : DEFAULT_RESTART_ON_NEW_BUILD;
-    ({ engine, runLabels } = createEngine({
+    ({ engine, runLabels, backlogFor } = createEngine({
       concurrencyLimit: () => concurrencyLimit,
       store,
       home,
