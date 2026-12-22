@@ -14,7 +14,10 @@ import { Store, type Project, type Run } from "../store/index.js";
 import { commitDriveGuidance, gitIn, makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
 import {
   ENGINE_EVENT,
+  blockedResumeNote,
   INTERRUPTED_NOTE,
+  limitResumeNote,
+  submissionsUsedNote,
   MAX_STEP_ATTEMPTS,
   NOT_REPORTED_STEP_TEXT,
   OPERATOR_QUESTION_RECORDED_TEXT,
@@ -44,7 +47,7 @@ import { fixSummarySchema } from "./fix.js";
 import { planOutputSchema, planStepOutputSchema, verificationPlanMarkdown } from "./plan.js";
 import { numberItems } from "./task-items.js";
 import { storedVerifyReportSchema } from "./verify-report.js";
-import { ASK_OPERATOR_INSTRUCTION, buildVerifyPrompt, implementSummarySchema } from "./prompt.js";
+import { ASK_OPERATOR_INSTRUCTION, buildVerifyPrompt, devServerRestartedNote, implementSummarySchema } from "./prompt.js";
 import { evidenceOutputDir, prepareOutputDir } from "./prepare.js";
 
 const VERSION = "v-test";
@@ -1017,18 +1020,47 @@ describe("RunEngine", () => {
     expect(store.listSteps(run.id).filter((s) => s.role === "worktree")).toHaveLength(1);
   });
 
+  /** Records on the blocked run's failed step the exit subtype the real runner stores for a turn limit. */
+  const recordTurnLimit = (runId: number, role: string) => {
+    const failed = store.listSteps(runId).filter((st) => role === st.role && st.state === STEP_STATE.failed).at(-1)!;
+    store.updateStep(failed.id, { exitSubtype: "error_max_turns" });
+  };
+
   it("sends only the stopped-by note when an implement step blocked on a limit is resumed", async () => {
     const run = queue("TASK-7B");
-    const first = await engine(new FakeRunner(() => okResult({ sessionId: "sess-lim", exitSubtype: "error_max_turns", isError: true }))).processNext();
+    const first = await engine(new FakeRunner(() => okResult({ sessionId: "sess-lim", exitSubtype: "factory_max_turns", limitHit: "turns", isError: true }))).processNext();
     expect(first!.state).toBe(RUN_STATE.blocked);
+    recordTurnLimit(run.id, "implement");
     const eng = engine(new FakeRunner());
     await eng.resumeRun(run.id, "web", { turns: 99 });
     const runner = new FakeRunner();
     const finished = await engine(runner).processNext();
     expect(finished!.state).toBe(RUN_STATE.awaitingHuman);
     expect(runner.inputs[0]!.resumeSessionId).toBe("sess-lim");
-    expect(runner.inputs[0]!.prompt).toMatch(/^Your previous run of this step /);
-    expect(runner.inputs[0]!.prompt.length).toBeLessThan(900);
+    expect(runner.inputs[0]!.prompt).toBe(limitResumeNote("turn limit"));
+  });
+
+  it("sends only the note that names the reason when an implement step blocked on an error is resumed", async () => {
+    const run = queue("TASK-7D");
+    const first = engine(new FakeRunner(() => okResult({ sessionId: "sess-err", exitSubtype: "error_during_execution", isError: true, error: "crashed" })));
+    expect((await first.processNext())!.state).toBe(RUN_STATE.blocked);
+    await first.resumeRun(run.id, "web", {});
+    const runner = new FakeRunner();
+    await engine(runner).processNext();
+    expect(runner.inputs[0]!.resumeSessionId).toBe("sess-err");
+    expect(runner.inputs[0]!.prompt).toBe(blockedResumeNote("crashed"));
+  });
+
+  it("sends only the stopped-by note when a verify step blocked on a limit is resumed", async () => {
+    const run = queue("TASK-7E");
+    const first = engine(new FakeRunner(undefined, () => okResult({ sessionId: "sess-vlim", exitSubtype: "factory_max_turns", limitHit: "turns", isError: true })));
+    expect((await first.processNext())!.state).toBe(RUN_STATE.blocked);
+    recordTurnLimit(run.id, "verify");
+    await first.resumeRun(run.id, "web", { turns: 99 });
+    const runner = new FakeRunner();
+    await engine(runner).processNext();
+    expect(runner.verifyInputs[0]!.resumeSessionId).toBe("sess-vlim");
+    expect(runner.verifyInputs[0]!.prompt).toBe(limitResumeNote("turn limit"));
   });
 
   it("sends the full prompt and the interrupted note when the interrupted implement step has no session id", async () => {
@@ -2487,6 +2519,22 @@ describe("verify step", () => {
       expect(submissionEvents(run.id).map((e) => e.outcome)).toEqual(["rejected", "rejected", "rejected"]);
     });
 
+    it("sends the interrupted note, then the dev-server note, then the submissions-used note when an interrupted verify step resumes its session", async () => {
+      const run = queue("TASK-S5B");
+      const config = { verify: { app: { start: DEV_SERVER_START, url: DEV_SERVER_URL } } };
+      await interruptVerify(config, async (input, _dir, ready) => {
+        expect((await submitReport(input, badReport())).attempt).toBe("1 of 3");
+        ready();
+      });
+      expect(stepsOf(run.id, "verify").map((s) => s.state)).toEqual([STEP_STATE.interrupted]);
+      const second = new FakeRunner(undefined, scripted(async () => {}));
+      await engine(second, config).processNext();
+      const prompt = second.verifyInputs[0]!.prompt;
+      const url = /http:\/\/127\.0\.0\.1:\d+\//.exec(prompt)![0];
+      expect(second.verifyInputs[0]!.resumeSessionId).toBe("sess-1");
+      expect(prompt).toBe(`${INTERRUPTED_NOTE}\n\n${devServerRestartedNote(url)}\n\n${submissionsUsedNote(1)}`);
+    });
+
     it("publishes an accepted report once after a restart, with no new session and no second run of the test command", async () => {
       const fixture = await fixtureTests();
       const run = queue("TASK-S6");
@@ -3849,15 +3897,16 @@ describe("review step", () => {
 
   it("sends only the stopped-by note when a review blocked on a limit is resumed", async () => {
     const run = queue("TASK-R9B");
-    const blockedRunner = new FakeRunner(undefined, undefined, () => okResult({ sessionId: "sess-rev", exitSubtype: "error_max_turns", isError: true }));
+    const blockedRunner = new FakeRunner(undefined, undefined, () => okResult({ sessionId: "sess-rev", exitSubtype: "factory_max_turns", limitHit: "turns", isError: true }));
     const first = engine(blockedRunner);
     expect((await first.processNext())!.state).toBe(RUN_STATE.blocked);
+    const failedReview = stepsOf(run.id, "review").find((st) => st.state === STEP_STATE.failed)!;
+    store.updateStep(failedReview.id, { exitSubtype: "error_max_turns" });
     await first.resumeRun(run.id, "web", { turns: 99 });
     const second = new FakeRunner();
     expect((await engine(second).processNext())!.state).toBe(RUN_STATE.awaitingHuman);
     expect(second.reviewInputs[0]!.resumeSessionId).toBe("sess-rev");
-    expect(second.reviewInputs[0]!.prompt).toMatch(/^Your previous run of this step /);
-    expect(second.reviewInputs[0]!.prompt.length).toBeLessThan(900);
+    expect(second.reviewInputs[0]!.prompt).toBe(limitResumeNote("turn limit"));
   });
 
   it("reruns an interrupted review with a note", async () => {
@@ -4132,6 +4181,7 @@ describe("fix loop", () => {
     expect(fix.limits).toMatchObject({ maxTurns: budgetsSchema.parse({}).perStepTurns });
     expect(fix.prompt).toContain("Defect A in the code.");
     expect(fix.prompt).toContain("Address each statement below");
+    expect(fix.prompt).not.toContain(INTERRUPTED_NOTE);
     expect(fix.prompt).toContain("Commit");
     expect(fix.prompt).toContain(evidenceOutputDir(home, run.id, 2));
     expect(Object.keys(fix.mcpServers ?? {})).toContain(OPERATOR_QUESTION_SERVER);

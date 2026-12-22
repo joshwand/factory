@@ -1586,7 +1586,7 @@ export class RunEngine {
       if (reply !== undefined && last?.state === STEP_STATE.asked) return `${replyPrompt(reply)}${addendum}`;
       if (reply !== undefined && interruptedBefore) return `${INTERRUPTED_NOTE}\n\n${replyPrompt(reply)}${addendum}`;
       // The stored session already holds the full step prompt, so only the note is sent.
-      if (resumeSessionId !== undefined) return `${blockedNote ?? INTERRUPTED_NOTE}${addendum}`;
+      if (resumeSessionId) return `${blockedNote ?? INTERRUPTED_NOTE}${addendum}`;
       return fresh(blockedNote ?? (interruptedBefore ? INTERRUPTED_NOTE : undefined));
     };
 
