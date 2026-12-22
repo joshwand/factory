@@ -22,7 +22,7 @@ List the files the change touches (`git diff --name-only <base>...HEAD`, or `git
 | Web app pages: `packages/web/src/components/` (`Board`, `TaskPage`, `PlanReview`, `ReplyForm`, `NeedsYou`, `ReviewActions`, `ApproveActions`, `BlockedActions`, `EvidencePanel`, `DiffView`, `RunsView` and the parts they use), `packages/web/src/lib/warnings.ts` | `docs/web-app.md` and its images; screenshot refresh (section 4) |
 | Daemon lifecycle, logging and state paths: `factoryd.ts`, `logger.ts`, `shutdown.ts`, `build-watcher.ts`, `detach.ts`, `instance.ts` | `docs/troubleshooting.md` |
 | A new page under `docs/` | The index in `README.md` between the `docs-index:start` and `docs-index:end` markers, and the `docs/` entry in `_memory/basicTruths/repoStructure.md` |
-| Screenshot script or fixture: `.claude/skills/verify-factory/scripts/screenshots.sh`, `fixtures/docs/` | `docs/screenshots.md` |
+| Screenshot script or fixture: `.claude/skills/verify-factory/scripts/screenshots.sh`, `.claude/skills/verify-factory/fixtures/docs/` | `docs/screenshots.md` |
 
 If none of the changed files matches a row (for example `packages/core/src/store/`, tests only, or comments only), report "no docs page affected" with that reason and stop. Do not create a page or a section to have something to edit. A row is a starting point: a change inside a mapped file that cannot be seen by a reader (a refactor with the same behavior) may also need no edit, and you say so.
 
