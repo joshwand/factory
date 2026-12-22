@@ -1,6 +1,7 @@
 import { StatementInspector } from "./StatementInspector.js";
 import { ApproveAction, MergeStatus } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
+import { ResolveConflictsAction } from "./ResolveConflictsAction.js";
 import { ReviewActions } from "./ReviewActions.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TaskToc } from "./TaskToc.js";
@@ -8,7 +9,7 @@ import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
-import { AWAITING_PLAN_STATE, DONE_STATE } from "../lib/runs.js";
+import { AWAITING_PLAN_STATE, DONE_STATE, canResolveConflicts } from "../lib/runs.js";
 import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { isAssignedToFactory } from "../lib/assignee.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
@@ -228,6 +229,14 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
         {shownRun !== undefined ? <ApproveAction runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <ReviewActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <PlanActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} onDone={() => reloadRun()} /> : null}
+        {shownRun !== undefined ? (
+          <ResolveConflictsAction
+            key={`resolve-${shownRun.id}`}
+            runId={shownRun.id}
+            visible={canResolveConflicts(shownRun.state, shownRun.openQuestion === true, runData.kind === "ready" ? runData.data.merge : undefined, runData.kind === "ready" ? runData.data.steps : undefined)}
+            onDone={() => reloadRun()}
+          />
+        ) : null}
         {shownRun !== undefined ? <MergeStatus state={shownRun.state} merge={runData.kind === "ready" ? runData.data.merge : undefined} steps={runData.kind === "ready" ? runData.data.steps : undefined} testLogHref={artifactHref} /> : null}
         {task.refreshError !== undefined ? <p className="error">Could not refresh the task: {task.refreshError}</p> : null}
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}

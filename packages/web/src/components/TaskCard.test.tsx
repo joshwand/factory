@@ -113,3 +113,47 @@ describe("TaskCard clock", () => {
     }
   });
 });
+
+describe("TaskCard Resolve merge conflicts", () => {
+  const refusedCard = (reason: string, state = "awaiting-human") => (
+    <TaskCard projectSlug="alpha" task={task({ openRun: run({ state, status: { kind: "merge-refused", reason, since: 1 } as never }) })} />
+  );
+
+  it("shows the button next to Approve for a merge refused for a conflict", () => {
+    const html = renderToString(refusedCard("conflict"));
+    expect(html).toContain("Resolve merge conflicts");
+    expect(html).toContain("Approve");
+  });
+
+  it.each(["tests-failed", "main-not-on-base", "local-changes", "uncommitted-changes", "merge-failed", "target-checked-out"])("shows no button for a %s refusal", (reason) => {
+    expect(renderToString(refusedCard(reason))).not.toContain("Resolve merge conflicts");
+  });
+
+  it("shows no button for a run in another state or without a refusal", () => {
+    expect(renderToString(refusedCard("conflict", "fix"))).not.toContain("Resolve merge conflicts");
+    expect(withState("awaiting-human")).not.toContain("Resolve merge conflicts");
+  });
+
+  it("opens the guidance box inside the card without following the task link", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const pushed = vi.fn();
+    window.addEventListener("hashchange", pushed);
+    const before = window.location.href;
+    await act(async () => root.render(<ul>{refusedCard("conflict")}</ul>));
+    const open = [...container.querySelectorAll("button")].find((b) => b.textContent === "Resolve merge conflicts")!;
+    await act(async () => open.click());
+    const textarea = container.querySelector("textarea")!;
+    expect(container.querySelector("li")!.contains(textarea)).toBe(true);
+    await act(async () => {
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      textarea.click();
+    });
+    expect(window.location.href).toBe(before);
+    expect(pushed).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+    container.remove();
+  });
+});
