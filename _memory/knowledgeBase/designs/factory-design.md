@@ -1015,6 +1015,13 @@ Rejected: running agents on every refresh (costs money each time); hand-built da
 Known limit: recorded agent output is kept as recorded, so it can show the recording user's account name (for
 example in an `ls -l` line); re-record on a machine where that is acceptable.
 
+Docs freshness (TASK-98.8, user decision 2026-12-11): the mechanism for now is the project skill
+`.claude/skills/update-docs/`, which maps source areas to docs pages and tells an agent how to check, update and when to
+refresh screenshots. It is instructions only, so factory's implement and verify steps and interactive sessions share it.
+A GitHub pre-release workflow comes later (TASK-120) and will reuse the skill unchanged. Rejected: a generated API or
+CLI reference (the pages are hand-written for readers); a test that diffs docs against code beyond the existing
+`docs.test.ts` configuration check (prose cannot be compared mechanically).
+
 ## 10. Metrics
 
 Each step row stores: run, role, model, factory version (git sha of factory),

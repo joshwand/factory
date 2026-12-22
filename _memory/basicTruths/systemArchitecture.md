@@ -350,7 +350,7 @@ notes say the review still blocks and quote it.
   concurrent runs do not affect each other.
 - **factoryd and CLI** (`packages/daemon`): `factory start [--detach]|stop|restart`, `projects
   add|list|remove`, `worktrees prune [--max-age]`, `reply <run-id> <text...>` (a lone `-` as the text
-  reads the reply from stdin). The hand-written reference for every command and option is `docs/cli.md`; update it when `cli.ts` or a command module changes. State is `FACTORY_HOME/state.db`;
+  reads the reply from stdin). The hand-written reference for every command and option is `docs/cli.md`; update it when `cli.ts` or a command module changes. The `update-docs` skill (`.claude/skills/update-docs/`) says which docs page each source area affects and how to check it. State is `FACTORY_HOME/state.db`;
   `factoryd.json` {pid, version, startedAt, port, token} is written atomically and a second start
   is refused while a live factoryd holds it (pid alive and `ps` command line matches
   factoryd). The version is the factory repo's short git sha (+`-dirty`), resolved
