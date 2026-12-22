@@ -113,6 +113,8 @@ export const STEP_ROLE = {
   review: "review",
   /** The small agent that reruns the verify step's failing tests on the base commit; it saves a BaseComparison on the step row. */
   baseTests: "base-tests",
+  /** Factory's own run of the project's verify.tests command before the verify session; it saves a TestRunResult on the step row. */
+  testRun: "test-run",
   evidence: "evidence",
   /** Merges the run branch into base after an approve and closes the task; it saves a MergeStepOutput on the step row. */
   merge: "merge",
@@ -128,6 +130,8 @@ export const ENGINE_EVENT = {
   evidenceNotesWritten: "run.evidenceNotesWritten",
   /** The worktree state the verify step compares against; stored once, by the run's first verify attempt. */
   verifyBaseline: "run.verifyBaseline",
+  /** Verify called submit_report; the payload has the run, round, step, attempt, outcome and a few short reasons, never the report. Counts the step's submissions across restarts. */
+  verifySubmission: "run.verifySubmission",
   /** A new round began; the payload names the run, the round and the role it starts from. */
   roundStarted: "run.roundStarted",
   /** The sync step merged the base branch into the run branch (cleanly or with conflicts); the payload has the run, the round and the base commit merged. Lets a restart rerun the setup commands the merge called for. */
@@ -155,6 +159,14 @@ export const ROUND_START_ROLES: readonly string[] = [STEP_ROLE.fix, STEP_ROLE.ve
 export const FIX_SOURCE = { review: "review", verify: "verify", human: "human", conflict: "conflict" } as const;
 export type FixSource = (typeof FIX_SOURCE)[keyof typeof FIX_SOURCE];
 
+/** The title of the statement factory writes when it starts a fix round from a failing test rerun or a merge conflict. */
+export const FIX_NOTE_TITLE: Readonly<Record<FixSource, string>> = {
+  review: "Open problems from the review",
+  verify: "The test command fails on this change",
+  human: "Operator send-back",
+  conflict: "The merge with the base branch has conflicts",
+};
+
 /** Error codes of RunEngine.startRound. */
 export const ROUND_ERROR_CODE = {
   notFound: "not-found",
@@ -178,6 +190,45 @@ export const RUN_STATE_FOR_ROLE: Readonly<Record<string, string>> = {
   [STEP_ROLE.fix]: RUN_STATE.fix,
   [STEP_ROLE.verify]: RUN_STATE.verify,
 };
+
+/** Verify may submit its report this many times in all (the first submission included) before the run blocks. */
+export const MAX_VERIFY_SUBMISSIONS = 3;
+/** A verify submission event and log line carry at most this many `path: reason` strings. */
+export const MAX_LOGGED_SUBMISSION_REASONS = 5;
+/** How a submit_report call ended. `accepted` and `rejected` count against MAX_VERIFY_SUBMISSIONS. */
+export const VERIFY_SUBMISSION_OUTCOME = {
+  accepted: "accepted",
+  rejected: "rejected",
+  exhausted: "exhausted",
+  refusedSafety: "refused-safety",
+  duplicate: "duplicate",
+} as const;
+export type VerifySubmissionOutcome = (typeof VERIFY_SUBMISSION_OUTCOME)[keyof typeof VERIFY_SUBMISSION_OUTCOME];
+/** How a submission that was accepted relates to the earlier ones of the step: first try, or after at least one rejection. */
+export const VERIFY_SUBMISSION_PATH = { firstPass: "first-pass", recovery: "recovery" } as const;
+
+/** What the submit_report tool says besides the error list. */
+export const SUBMISSION_MESSAGE = {
+  accepted: "Accepted. The report is recorded. End your turn now and do not call this tool again.",
+  rejected: (remaining: number): string =>
+    `Not accepted; nothing was recorded. Correct every error listed (change only your report, or gather more evidence in the evidence folder) and call ${SUBMIT_REPORT_TOOL} again. ${remaining} submission${remaining === 1 ? "" : "s"} remain${remaining === 1 ? "s" : ""}.`,
+  lastRejected:
+    "Not accepted, and no submissions remain. End your turn now. Factory blocks the run and shows the operator these errors.",
+  notCorrectable:
+    "Not accepted, and a new submission cannot change that: the cause is a factory-owned input, such as the saved test log. End your turn now. Factory blocks the run and tells the operator.",
+  exhausted: "No submissions remain for this step. Nothing was recorded. End your turn now.",
+  alreadyAccepted: "A report was already accepted for this step. Nothing was changed. End your turn now.",
+  worktreeChanged:
+    "Not accepted: the worktree changed during this session, which verify may not do. No correction is possible and nothing was recorded. End your turn now.",
+  stopping: "Factory is stopping or this run was aborted, so the report was not taken. End your turn now.",
+} as const;
+
+/** The prompt line for a verify session that resumes after earlier submissions of the same step. */
+export const submissionsUsedNote = (used: number): string =>
+  `Submissions already used for this step: ${used} of ${MAX_VERIFY_SUBMISSIONS}. Rejected ones recorded nothing; submit the corrected report through \`${SUBMIT_REPORT_TOOL}\`.`;
+
+/** exitSubtype of the stand-in result when a restart publishes an already accepted report without a new session. */
+export const RESTORED_SUBMISSION_SUBTYPE = "factory_restored_submission";
 
 /** An agent step is attempted at most this many times (first run plus reruns) before the run is blocked. */
 export const MAX_STEP_ATTEMPTS = 3;
@@ -367,6 +418,12 @@ export const OPERATOR_QUESTION_ARG_DESCRIPTION = "The question for the operator,
 export const OPERATOR_QUESTION_RECORDED_TEXT =
   "Your question was recorded. End your turn now; the operator's reply will be your next message. If a structured summary is required, give it with `left` saying you are waiting on the operator.";
 
+/** The factory tool verify calls to hand in its report. Factory validates it at once and answers with the errors to correct. */
+export const SUBMIT_REPORT_TOOL = "submit_report";
+export const SUBMIT_REPORT_TOOL_DESCRIPTION = `Submit your verify report. Factory checks it at once and answers \`accepted: true\` (end your turn then) or \`accepted: false\` with every error found: its path, the reason and what to correct. Fix only the report and call this tool again; you have ${MAX_VERIFY_SUBMISSIONS} submissions in all. Every field below is required except \`testRun\`. The report is the arguments of this call.`;
+/** The tool is advertised with the report's fields so the model sees the schema; every call still reaches factory's own validation, which counts it. */
+export const SUBMIT_REPORT_FIELD_NOTE = "Part of the verify report; factory validates it after the call and reports every error with its path.";
+
 /** The factory tool that runs a check command and saves its log with the command and exit code. */
 export const SAVE_CHECK_TOOL = "save_check";
 export const SAVE_CHECK_TOOL_DESCRIPTION =
@@ -468,28 +525,45 @@ export const VERIFICATION_PLAN_FILE = "verification-plan.md";
 /** Files in the evidence folder that cannot stand as the test rerun's transcript: factory or the implementer wrote them. */
 export const NOT_A_TRANSCRIPT: readonly string[] = [DEV_SERVER_LOG_FILE, VERIFICATION_PLAN_FILE];
 
-/** File times can be rounded down by this much on some file systems, so a transcript counts as fresh from this long before the step started. */
-export const TRANSCRIPT_MTIME_SLACK_MS = 1_000;
+/** Log of factory's first run of verify.tests in a round; a later run in the same round uses testRunLogName. */
+export const TEST_RUN_LOG_FILE = "test-run.log";
+
+/** Log name of factory's n-th run (1-based) of verify.tests in a round: test-run.log, then test-run-2.log, and so on. */
+export const testRunLogName = (n: number): string => (n <= 1 ? TEST_RUN_LOG_FILE : `test-run-${n}.log`);
+
+/** Matches the log names testRunLogName gives; verify may not write to them. */
+export const TEST_RUN_LOG_PATTERN = /^test-run(-\d+)?\.log$/;
 
 /** Why the verify step blocked the run, as it reads on the task. */
 export const VERIFY_BLOCK = {
+  noSubmission: (used: number): string =>
+    `the verify session ended without an accepted report: it never called ${SUBMIT_REPORT_TOOL}${used > 0 ? ` after ${used} rejected submission${used === 1 ? "" : "s"}` : ""}. Free text, fenced JSON and structured output are not read as a report`,
+  submissionsRejected: (used: number, max: number, problems: readonly string[]): string =>
+    `the verify report was not accepted after ${used} of ${max} submissions; the last rejection: ${problems.join("; ")}`,
+  submissionRejectedFinal: (problems: readonly string[]): string => `the verify report was rejected and cannot be corrected by resubmitting: ${problems.join("; ")}`,
   worktreeChanged: (paths: readonly string[], more: number): string =>
     `verify changed the worktree, which it may not (it may write only to the evidence folder). The changes may come from the agent, the test rerun or the dev server: ${paths.join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
   testCommandMismatch: (ran: string, configured: string): string =>
-    `the verify report says the test rerun ran \`${ran}\`, but verify.tests is \`${configured}\``,
-  testTranscriptStale: (cited: string): string => `the test rerun transcript "${cited}" is empty or was not written during the verify step`,
+    `factory's test run recorded \`${ran}\`, but verify.tests is now \`${configured}\``,
+  testTranscriptEmpty: (cited: string): string => `the test rerun transcript "${cited}" is empty`,
+  testRunCouldNotStart: (command: string, log: string): string =>
+    `factory could not run verify.tests \`${command}\`: the command did not start or was killed before it exited (log: ${log} in the run's evidence folder)`,
+  testRunTimedOut: (command: string, timeoutMs: number, log: string): string =>
+    `factory's run of verify.tests \`${command}\` timed out after ${timeoutMs} ms (log: ${log} in the run's evidence folder)`,
+  testRunLogUnusable: (command: string, log: string, why: string): string =>
+    `factory ran verify.tests \`${command}\` but its log ${log} is not usable: ${why}`,
+  testRunLogChanged: (log: string): string =>
+    `the factory test log ${log} changed during the verify step; verify may not edit it`,
   testTranscriptNotAllowed: (cited: string): string => `the test rerun transcript "${cited}" is a file factory or the implementer wrote`,
   noReport: (failure: string | undefined): string =>
     `the verify session did not return a valid report${failure ? ` (${failure})` : ""}`,
-  testRunMissing: (command: string): string => `verify.tests is set (${command}) but the verify report has no testRun`,
+  testRunMissing: (command: string): string => `verify.tests is set (${command}) but factory has no test run recorded for this round`,
   testFailuresNotListed: (command: string, exitCode: number): string =>
     `the test rerun \`${command}\` exited with code ${exitCode} and the report lists no failing tests (testRun.failures), so none could be compared with the base commit`,
   testFailureNotInTranscript: (names: readonly string[]): string =>
     `failing tests listed in testRun.failures do not appear in the transcript: ${names.join(", ")}`,
   newTestFailures: (command: string, exitCode: number, newFailures: readonly string[]): string =>
     `the test rerun \`${command}\` exited with code ${exitCode}; failing now and not shown to fail on the base commit: ${newFailures.join(", ")}`,
-  testExitCodeMismatch: (reported: number, logged: number | null): string =>
-    `the verify report says the test rerun exited ${reported}, but its transcript records ${logged === null ? "no exit code" : `exit code ${logged}`}`,
   baseTestsNoReport: (failure: string | undefined): string => `the base-tests session did not return a valid report${failure ? ` (${failure})` : ""}`,
   baseTestsAsked: (questions: readonly string[]): string => `the base-tests agent asked a question instead of checking the tests: ${questions.join(" / ")}`,
   baseTestsFailed: (message: string): string => `could not rerun the failing tests on the base commit: ${message}`,
@@ -531,6 +605,10 @@ export const STORED_AS_PASS: readonly RequirementStatus[] = ["pass", "qualified 
 /** How a result was shown (evidence-presentation.md, Coverage). */
 export const PROOF_METHODS = ["observed", "test", "read", "none"] as const;
 export type ProofMethod = (typeof PROOF_METHODS)[number];
+/** How strongly each method shows user-visible behavior; a pass by a method weaker than the plan's is weak. */
+export const METHOD_STRENGTH: Readonly<Record<ProofMethod, number>> = { observed: 3, test: 2, read: 1, none: 0 };
+/** What the walkthrough says for a plan step that verify gave no verdict for. */
+export const NOT_REPORTED_STEP_TEXT = "verify gave no verdict for this step";
 /** Severity of an agent decision, on the design's three-level scale. */
 export const DECISION_SEVERITIES = ["red", "yellow", "green"] as const;
 export type DecisionSeverity = (typeof DECISION_SEVERITIES)[number];
@@ -559,6 +637,8 @@ export const PROBLEM_GROUP_HEADINGS = {
   incomplete: "Incomplete",
   "unobserved or weakly checked": "Unobserved or weakly checked",
 } as const;
+/** The heading of the Problems group for open problems addressed to the operator, listed before the others. */
+export const OPERATOR_PROBLEMS_HEADING = "Waiting for the operator";
 export const PROBLEMS_INTRO = "Proposed fixes have not been made. Adopt them in a send-back, or leave them.";
 export const NO_REQUIREMENT_TEXT = "no requirement";
 export const DECISIONS_INTRO = "These are in the change as built. Overrule any you disagree with.";
@@ -601,7 +681,7 @@ export const ROUND_ONE_EVIDENCE_FILE = "round-1-evidence.md";
 export const REVIEW_STANDING = {
   blocksAfterRounds: (rounds: number): string =>
     `The review still blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
-  blocksNoRounds: "The review blocks merging; automatic fix rounds are turned off (review.maxFixRounds is 0).",
+  blocksNoRounds: "The review blocks merging and no automatic fix round was started: automatic fix rounds are turned off (review.maxFixRounds is 0), or no open red problem is addressed to fix.",
   clean: (rounds: number): string =>
     rounds === 0 ? "The review found nothing that blocks merging." : `The review found nothing that blocks merging after ${rounds} automatic fix round${rounds === 1 ? "" : "s"}.`,
 } as const;
@@ -822,6 +902,31 @@ export const planSentBackComment = (runId: number, actor: string, version: numbe
 /** Decision comment of a send back: the human's own words. */
 export const sendBackDecisionComment = (comment: string): string => comment;
 
+/** Why RunEngine.resolveMergeConflicts refused. */
+export const RESOLVE_CONFLICTS_ERROR_CODE = {
+  notFound: "not-found",
+  notConflicted: "not-conflicted",
+  openQuestion: "open-question",
+  busy: "busy",
+  mergeFailed: "merge-failed",
+  stopping: "stopping",
+} as const;
+export type ResolveConflictsErrorCode = (typeof RESOLVE_CONFLICTS_ERROR_CODE)[keyof typeof RESOLVE_CONFLICTS_ERROR_CODE];
+
+/** Event kind appended when the operator asks to resolve the conflict a refused merge hit. */
+export const RUN_CONFLICT_RESOLVE_EVENT = "run.conflictResolveRequested";
+
+/** Label above the operator's comment in a conflict fix prompt. */
+export const OPERATOR_CONFLICT_GUIDANCE_LABEL = "Operator's guidance on combining the two sides:";
+
+/** Comment on the task saying the operator started a fix round for the conflict a merge refusal hit. */
+export const conflictResolveComment = (runId: number, actor: string, round: number, files: readonly string[], comment?: string): string =>
+  `executor: factory\nrun: ${runId}\nmerge conflict fix requested by: ${actor}\nfix round: ${round}\nfiles:\n${files.map((f) => `- ${f}`).join("\n")}${comment ? `\ncomment: ${comment}` : ""}`;
+
+/** Comment on the task saying the operator asked to resolve a conflict but the merge was clean, so the run is verified again. */
+export const conflictResolveCleanComment = (runId: number, actor: string, round: number, comment?: string): string =>
+  `executor: factory\nrun: ${runId}\nmerge conflict fix requested by: ${actor}\nthe merge of the current base tip was clean; verifying again as round ${round}${comment ? `\ncomment: ${comment}` : ""}`;
+
 /** Comment on the task saying a run with a live session was aborted and its session stopped. */
 export const liveAbortedComment = (runId: number, actor: string, state: string): string =>
   `executor: factory\nrun: ${runId}\naborted by: ${actor}\nsession stopped in state: ${state}`;
@@ -839,3 +944,84 @@ export const LIVE_ABORT_RUN_STATES: readonly string[] = [
 /** Prompt text of a plan revision: the human's comment on the plan's latest version. */
 export const planRevisionNote = (version: number, comment: string): string =>
   `The operator read version ${version} of your plan and sent it back with this comment:\n\n${comment}\n\nMake a new version of the plan that answers the comment, and return the full plan again, not only the changes.`;
+
+/** Statement rows (run-statements.md): the author names, the statuses factory writes itself and the factory shoulds. */
+export const STATEMENT_AUTHOR = { factory: "factory", verify: "verify", review: "review", fix: "fix", operator: "operator" } as const;
+/** An author name for a step's model, such as `verify:claude-opus`. */
+export const statementAuthor = (role: string, model: string | null): string => (model ? `${role}${STATEMENT_AUTHOR_SEPARATOR}${model}` : role);
+
+export const STATEMENT_NEXT = { fix: "fix", verify: "verify", operator: "operator", later: "later" } as const;
+/** Who a review says acts next on a problem: a statement `next` value, or `nobody` (stored as no `next`). */
+export const NEXT_NOBODY = "nobody";
+export const REVIEW_NEXT_VALUES = [STATEMENT_NEXT.fix, STATEMENT_NEXT.verify, STATEMENT_NEXT.operator, STATEMENT_NEXT.later, NEXT_NOBODY] as const;
+export type ReviewNext = (typeof REVIEW_NEXT_VALUES)[number];
+export const STATEMENT_KIND = { should: "should", verdict: "verdict", problem: "problem", choice: "choice", note: "note" } as const;
+/** The status a verdict on a test rerun or the drive-guidance check carries. */
+export const VERDICT_STATUS = { pass: "pass", fail: "fail", notMet: "not met", notReported: "not reported", qualifiedPass: "qualified pass", replaced: "replaced", withdrawn: "withdrawn", notYetJudged: "not yet judged" } as const;
+/** What a verdict on a problem or choice says (run-statements.md, Threads). */
+export const THREAD_STATUS = {
+  confirmed: "confirmed",
+  partlyAddressed: "partly addressed",
+  notAddressed: "not addressed",
+  approvedWhileOpen: "approved while open",
+  /** The fix agent's claim that it dealt with a statement; it does not close the thread. */
+  addressed: "addressed",
+  /** The fix agent's refusal to act on a statement, with a reason. */
+  declined: "declined",
+  /** The author, or the operator, takes the statement back; final, unlike `confirmed`. */
+  withdrawn: "withdrawn",
+} as const;
+export type ThreadStatus = (typeof THREAD_STATUS)[keyof typeof THREAD_STATUS];
+/** The statuses a reviewer may give a listed problem or choice. */
+export const REVIEW_THREAD_STATUSES = [THREAD_STATUS.confirmed, THREAD_STATUS.partlyAddressed, THREAD_STATUS.notAddressed, THREAD_STATUS.withdrawn] as const;
+/** The statuses the fix agent may give a statement its round listed. */
+export const FIX_THREAD_STATUSES = [THREAD_STATUS.addressed, THREAD_STATUS.declined] as const;
+/** The statuses that close a thread; the latest verdict on it decides. */
+export const CLOSING_THREAD_STATUSES: readonly string[] = [THREAD_STATUS.confirmed, THREAD_STATUS.approvedWhileOpen, THREAD_STATUS.withdrawn];
+/** The most characters of one statement's body a prompt shows. */
+export const THREAD_BODY_MAX_CHARS = 1500;
+/** The title of the note that stores an operator's send-back comment, and the source it names in `data`. */
+export const OPERATOR_SEND_BACK_TITLE = (round: number): string => `Operator send-back, round ${round}`;
+export const OPERATOR_SEND_BACK_SOURCE = "send-back";
+/** The title of the note that stores an operator's merge-conflict guidance, and the source it names in `data`. */
+export const OPERATOR_RESOLVE_CONFLICTS_TITLE = (round: number): string => `Operator guidance on merge conflicts, round ${round}`;
+export const OPERATOR_RESOLVE_CONFLICTS_SOURCE = "resolve-conflicts";
+/** The title of the verdict Approve writes on a thread still open. */
+export const APPROVED_OPEN_TITLE = "Approved with this still open";
+/** The body of factory's confirmed verdict on a problem its checks no longer produce. */
+export const NO_LONGER_PRODUCED_NOTE = "This round's checks no longer produce this problem.";
+/** Why factory refuses a statement that names `replaces` or a withdrawal (run-statements.md, Changing a statement). */
+export const REPLACE_REFUSED = {
+  wrongKind: "only a should, problem or choice can replace statements, and only of its own kind",
+  unknownRef: (ref: string): string => `${ref} is not a statement of this run`,
+  unlistedRef: (ref: string): string => `${ref} was not listed for this step`,
+  mixedKind: (ref: string): string => `${ref} is not of the same kind`,
+  replyTarget: (ref: string): string => `${ref} is the statement this one answers, and a reply never replaces what it answers`,
+  itself: "a statement cannot replace itself",
+  shouldNotOperator: (ref: string): string => `${ref} is a should, which only the operator can replace`,
+  otherRole: (ref: string): string => `${ref} was written by another role, so only its author or the operator can replace it`,
+  withdrawNotAuthor: (ref: string): string => `${ref} was written by another role, so only its author or the operator can withdraw it`,
+  withdrawShould: (ref: string): string => `${ref} is a should, which only the operator can withdraw`,
+  withdrawNoTarget: "a withdrawal must reply to the statement it withdraws",
+  withdrawKind: (ref: string): string => `${ref} is not a should, problem or choice, so it cannot be withdrawn`,
+} as const;
+/** The title of a verdict on a thread. */
+export const replyTitle = (ref: string, status: string): string => `Reply to ${ref}: ${status}`;
+
+/** Why factory's judge did not accept a claimed pass (stored on its verdict's `data`). */
+export const PROOF_REJECTED = { noProof: "no proof", emptyLog: "empty log" } as const;
+export type ProofRejected = (typeof PROOF_REJECTED)[keyof typeof PROOF_REJECTED];
+/** The separator between a statement author's role and its model, as in `verify:claude-opus`. */
+export const STATEMENT_AUTHOR_SEPARATOR = ":";
+/** The role part of a statement author such as `verify:claude-opus`. */
+export const statementRole = (author: string): string => author.split(STATEMENT_AUTHOR_SEPARATOR)[0]!;
+/** The proof method written for a walkthrough frame, a test transcript and a rejected proof. */
+export const PROOF_METHOD = { observed: "observed", test: "test", read: "read" } as const;
+
+/** Keys of the shoulds factory writes for its own checks, with the sentence each states. */
+export const FACTORY_SHOULD = {
+  mergesCleanly: { key: "merges-cleanly", text: "The change merges cleanly with the target branch" },
+  testsPass: { key: "tests-pass", text: "The test command passes" },
+  driveGuidance: { key: "drive-guidance", text: "The repo documents how to drive the app" },
+  standingRules: { key: "standing-rules", text: "The change follows the repo's standing rules (CLAUDE.md, AGENTS.md)" },
+} as const;

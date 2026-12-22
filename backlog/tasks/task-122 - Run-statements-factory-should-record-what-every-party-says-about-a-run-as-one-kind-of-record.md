@@ -6,7 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-14T01:14:33Z'
-updated_date: '2026-12-14T01:56:13Z'
+updated_date: '2026-12-21T07:11:02Z'
 labels:
   - engine
   - evidence
@@ -19,7 +19,9 @@ ordinal: 117000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Each step of a run returns its own report format plus prose that repeats it, and the formats cannot refer to each other. In past runs this dropped an open review finding when the operator sent a run back, hid the operator's words from reviewers, and repeated open items every round (run 72); it also left findings in review prose that never reached the evidence page (run 80). The run-statements design replaces the formats with statements. The design, the mapping from today's fields, and the build order are in _memory/knowledgeBase/designs/run-statements.md. Subtasks follow that build order; each leaves factory working and is verified with a live run. The operator's later page controls for replying to single items (TASK-37) build on this and are not part of it.
+Each step of a run returns its own report format plus prose that repeats it, and the formats cannot refer to each other. In past runs this dropped an open review finding when the operator sent a run back, hid the operator's words from reviewers, and repeated open items every round (run 72); it also left findings in review prose that never reached the evidence page (run 80). The run-statements design replaces the formats with statements. The design, the mapping from today's fields, and the build order are in _memory/knowledgeBase/designs/run-statements.md. Subtasks follow that build order; each leaves factory working and is verified with a live run. The operator's later page controls for single items build on this and are not part of it: choices and corrections on problems and decisions (TASK-135), and comments on diff lines and frames (TASK-37).
+
+TASK-128 extends the same run Statements into Spec Review. Keep planning decisions, operator verdicts and approved requirements traceable by ID through Evidence. TASK-128 owns the pre-approval behavior and its end-to-end check. TASK-122.6 still owns structured scenarios and expected methods.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

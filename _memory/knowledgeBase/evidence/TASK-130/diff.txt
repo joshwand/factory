@@ -1,0 +1,7 @@
+git diff --stat 28a8417..79fe470
+_memory/knowledgeBase/designs/factory-design.md | 11 +++++++++++
+ packages/core/src/store/store.test.ts           | 22 ++++++++++++++++++++++
+ packages/core/src/store/store.ts                | 22 ++++++++++++++++------
+ 3 files changed, 49 insertions(+), 6 deletions(-)
+
+The Store still owns cost accounting. No architecture or repository layout change was needed. / factory-design.md records resumed cost accounting and the preview contract.

@@ -11,13 +11,13 @@ run engine takes each run through worktree, prepare and plan to awaiting-plan, t
 to awaiting-human. An agent can ask the operator a question and wait for a reply sent
 with `factory reply`. factoryd also serves an HTTP API (read routes, live events and
 POST routes for replies, abort, retry and approve) and the web app's board and runs views. The review step stores its
-review and flag, and a blocking review starts a fix loop (below). Steps can repeat in rounds:
+review, and a review with an open red problem addressed to fix starts a fix loop (below). Steps can repeat in rounds:
 `RunEngine.startRound(runId, "verify")` raises the run's round and reruns verify, review and
-evidence; `startRound(runId, "fix", {text, source})` starts at the fix step. The finished-step
+evidence; `startRound(runId, "fix", {source, statementIds?, own?, comment?})` starts at the fix step (the round-start event stores `{source, statements: [refs], comment?}`; an event stored before TASK-122.4 has `{source, text}` and still reads). The finished-step
 checks, latest verify report, verify baseline, evidence-notes guard and attempt limit use the
 current round, and a restart resumes it. Round 1 keeps its evidence in the run's evidence folder,
 later rounds in `evidence/round-<n>/`. The fix loop, the sync step's conflict handling and `RunEngine.sendBack` call `startRound`. The evidence folder's `evidence.md` (the file the web app shows) is the
-final round's bundle and links the earlier rounds. The evidence step (TASK-82.5) builds that page from the merged verify and review reports in the order of `evidence-presentation.md`: header, scorecard, problems, check after merge, decisions, walkthrough, coverage, then one collapsed block with the narrative, step costs, results and captured files. The merge, de-duplication, severity and scorecard rules are pure functions in `engine/evidence-page.ts`; the page never says which step raised an item, only that verify and review disagree. A requirement that can only be checked after merge is flagged by the optional `checkAfterMerge` field on a verify entry or a review problem. The web app rewrites the rendered evidence page after sanitizing it (severity dots, problem blocks with a reply slot, walkthrough figures, a collapsed file list); every rewrite fails open to plain markdown when a marker from the generator is missing (TASK-82.6).
+final round's bundle and links the earlier rounds. The evidence step (TASK-82.5) builds that page from the merged verify and review reports in the order of `evidence-presentation.md`: header, scorecard, problems, check after merge, decisions, walkthrough, coverage, then one collapsed block with the narrative, step costs, results and captured files. The merge, de-duplication, severity and scorecard rules are pure functions in `engine/evidence-page.ts`; the page never says which step raised an item, only that verify and review disagree. A requirement that can only be checked after merge is flagged by the optional `checkAfterMerge` field on a verify entry or a review problem. For a run that has statement rows (every run whose shoulds were written, TASK-122), the evidence step stores no `evidence_results`: it writes factory's rows (the problems it derives, a judged verdict per task item and check with the accepted artifacts, note and any rejected proof, and a not-reported verdict for each walkthrough frame it drops) in its done transaction and then renders `evidence.md` from the run's rows with `engine/evidence-from-rows.ts`, the same page (its Coverage marks a pass by a method weaker than the one the approved plan's `expectedMethods` named as weak, TASK-122.6) with each problem, decision and coverage row showing its statement id (`` `s12` `` after the bold title, after a decision's bold text and after the requirement in a coverage row; a problem folded from several rows lists every id). A should the round replaced or withdrew shows as a coverage row with that status, and one that replaces another shows `not yet judged` in that round (`engine/replacements.ts`). A finished evidence step whose `evidence.md` is missing (a crash between the transaction and the file write) writes it on the next pass. A run with no should rows (it began before the table) still uses `evidence_results` and the report-based render. The check-after-merge event payload is still computed from the report path. The web app rewrites the rendered evidence page after sanitizing it (severity dots, problem blocks with a reply slot, walkthrough figures, a collapsed file list); every rewrite fails open to plain markdown when a marker from the generator is missing (TASK-82.6).
 
 **Target branch** (TASK-72.1, decision-2): the worktree step resolves the run's target with
 `resolveTargetBranch` (`engine/target-branch.ts`): `feature/<parent id>` when the task has a parent
@@ -81,7 +81,7 @@ has a Resume column, and the task page shows a live `Resumed by ...` line (`Resu
 **Send back, live abort and plan versions** (TASK-31): `RunEngine.sendBack(runId, comment, actor)` (`SendBackError` codes
 `not-found`, `empty-comment`, `not-sendable`, `open-question`, `stopping`) handles both waits. For an `awaiting-human` run
 with no open question it stores a `send_back` decision (the trimmed comment, with its `at` time), calls
-`startRound(runId, "fix", {text, source: "human"})` in the same transaction and comments on the task; human rounds are
+`startRound(runId, "fix", {source: "human", statementIds: <open problems addressed to fix>, comment: <text>})` in the same transaction, stores the comment as a `note` statement authored `operator` (round N, no step, `data.source` `send-back`) and comments on the task; human rounds are
 not counted against `review.maxFixRounds` (only `source: "review"` and `source: "verify"` rounds are). For an `awaiting-plan` run it stores the
 `send_back` decision, appends `run.planRevision` ({version, comment, lastStepId}) and sets the run to `plan`: the plan
 step reruns as a new step row (`runAskableStep` ignores plan steps up to the event's `lastStepId`), its prompt carries
@@ -96,6 +96,8 @@ HTTP: `POST /api/runs/:id/send-back` with `{text, actor?}` (400 empty or malform
 `decisions[].waitedMs`, `plan.version` and `plan.versions` (version, stepId, madeAt, comment, both plan texts). The web
 plan view shows the version, the comment that asked for it and earlier versions; there is no send-back box yet (TASK-20).
 `RunEngine.runEvents` lists events newest first (the store's order).
+
+A statement can name earlier statements of its kind in `replaces`, and a verdict `withdrawn` takes one back. The engine drops a review row whose `replaces` or withdrawal the author rules refuse (`checkStatementRows`, `checkWithdrawals` in `engine/statements.ts`) and logs why; `openThreads` leaves out a replaced or withdrawn problem or choice, and the page shows a replacing problem or choice with the ids it replaces.
 
 **Approve and merge** (TASK-64): `RunEngine.approveRun(runId, actor)` accepts only an
 `awaiting-human` run with no open question (`ApproveError` codes `not-found`, `stopping`,
@@ -116,7 +118,7 @@ so an approved run is never blocked). Engine stop kills merge-time commands, rem
 worktree and leaves the run `merging` with the step interrupted; engine start removes leftover
 temporary merge worktrees. `run.mergeTested` is recorded after merge-time tests pass and before base
 advances, so a crash after the fast-forward still reports the tests. After a merge the
-close-out ticks criteria whose stored evidence result is `pass` and whose text still matches
+close-out ticks criteria whose stored evidence result is `pass` and whose text still matches (for a run with statement rows, `passedItemNumbersFromStatements` ticks an item whose should's effective status in the final round is exactly `pass`, from `engine/effective-status.ts`: verify's verdict unless factory or review replied with a status that is not met, which makes it not met; a qualified pass is never ticked; the item's text must still equal the should's title; `evidence_results` is then only for runs that began before the table)
 (`BacklogAdapter.checkItems`), writes a final summary (implement and fix steps now save their
 summary as step output), sets the task done, commits the task file alone (`commitPaths`, message
 `Close TASK-N`), removes the worktree and branch and marks the run `done`. Events `run.merged`,
@@ -130,7 +132,7 @@ close-out problems. Close-out problems after the merge do not block the run; the
 the run outcome. `POST /api/runs/:id/approve` calls it with actor `web`, or `cli` from an optional body `{"actor"}`
 (only `web` and `cli` are accepted); the open-question refusal uses `hasReplyableQuestion`, the same
 rule as the run summary's `openQuestion`; run detail has `merge`
-(the latest merge step output) and run summaries have `openQuestion`. `factory approve <run-id>`
+(the latest merge step output) and run summaries have `openQuestion`. `RunEngine.resolveMergeConflicts(runId, comment, actor)` (TASK-136; `ResolveConflictsError` codes `not-found`, `not-conflicted`, `open-question`, `busy`, `merge-failed`, `stopping`) starts a conflict fix round from a run whose newest step is a merge refused for `conflict`: it merges the target tip into the run worktree (markers left), moves `base_sha`, appends `run.conflictResolveRequested` (actor, round, `to`, files, comment) and `startRound(runId, "fix", {source: "conflict", own, comment})`, stores a non-blank comment as an operator `note` statement, and comments on the task; the fix prompt shows the comment under "Operator's guidance on combining the two sides:". A clean fresh merge starts a verify round instead, and a merge left in progress is reused. `checkConflictResolved` reads the files from that event when the previous sync output lists none. It adds no decision row and does not count against `review.maxFixRounds`. `POST /api/runs/:id/resolve-conflicts` (optional body `{text, actor}`; 404 `not-found`; 409 `not-conflicted`, `open-question`, `busy`, `merge-failed`; 503 `stopping` or no engine) returns the run detail plus `conflictResolution` ({round, outcome}); `factory resolve-conflicts <run-id> [comment...]` (`resolve-conflicts.ts`, a lone `-` reads stdin) posts to it; the web app's `ResolveConflictsAction.tsx` is the button and guidance box on the task page (`canResolveConflicts`, from the merge output and newest step) and the board card (`canResolveConflictsFromStatus`, from the run's `merge-refused` status with reason `conflict`). `factory approve <run-id>`
 posts to that route and waits for the outcome (`--no-wait`, `--wait-timeout`, default 2h; connection errors are retried for 60 s); the
 web app's `ApproveActions.tsx` shows Approve with a Confirm step on the task page and board card,
 the merging state (or that it waits for the current run) and the outcome. `ReviewActions.tsx` (TASK-20)
@@ -153,7 +155,7 @@ limited by `perRunUsd` and the per-step limits like every agent step, rerun afte
 `MAX_STEP_ATTEMPTS`. Its prompt (`engine/plan.ts`, `buildPlanPrompt`) carries the task and its Implementation
 Plan with factory run sections relabelled "Previous run N" (`labelPreviousRunPlans` in `backlog/plan.ts`) and
 asks for a verdict on the existing plan. The structured output (`planOutputSchema`) is the implementation
-plan, the verification plan, `context` ({path, why}; each path is meant to be relative to the worktree and inside it, or an absolute path
+plan, the verification plan (markdown), `scenarios` ({name, spec, steps}, names unique) and `expectedMethods` ({kind: ac|dod, number, method: observed|test|read}) as lists that the markdown no longer repeats (TASK-122.6; scenarios may be empty; `expectedMethods` number acceptance criteria as after `criteriaChanges`, and the plan step drops entries out of range or repeated and logs items with no method (`checkExpectedMethods`); the stored form defaults both to `[]`, so plans stored earlier parse and keep their markdown; `verificationPlanMarkdown` renders the lists back under `### Scenarios` and `### Expected methods` for the task's plan text, the verify, review, implement and revision prompts; the API returns the raw markdown with the lists beside it), `context` ({path, why}; each path is meant to be relative to the worktree and inside it, or an absolute path
 inside a run evidence folder `<home>/runs/<run id>/evidence/...`; an empty list needs `contextEmptyReason`) and `existingPlan` ({verdict: none|sufficient|insufficient, reason}).
 The schema accepts any path text, so one bad path never throws the plan away. After the session
 `splitContextEntries` drops the entries that are neither worktree-relative nor evidence paths (empty,
@@ -195,7 +197,7 @@ nothing.
 **Plan view** (TASK-71.3, decision-1): the plan step saves `taskDigest` with its output (`taskPlanDigest` in
 `engine/plan.ts`: a sha256 of the task's title, description, acceptance criteria and definition of done texts,
 references and implementation plan; status, assignees and comments are left out because factory writes them).
-`GET /api/runs/:id` returns `plan` (the stored output without the digest, plus `taskChanged`) for any run with a
+`GET /api/runs/:id` returns `plan` (the stored output without the digest, plus `taskChanged`; the plan page shows its `scenarios` and `expectedMethods` blocks, and each earlier version's) for any run with a
 finished plan step, else null. `taskChanged` is computed only while the run is `awaiting-plan`: the daemon's
 task reader (`createTaskDetailReader`) returns a `planDigest` of the task as it is now, and the run detail
 compares it with the stored one; it is null when the task cannot be read or the plan predates the digest
@@ -225,7 +227,7 @@ to the active status, actor `backlog`: `applyTaskList` returns `planApprovals` (
 whose task is in the active status, found on every evaluation) and `ProjectWatcher` passes each to
 `onPlanApprovedByHand`, which factoryd wires to `approvePlan(run.id, "backlog")` (a `not-awaiting-plan` refusal
 from a repeat emission is ignored); when the move came before the run parked, `parkForPlanApproval` reads the
-task status and approves itself. A task already in the active status when planning began (a retried run, whose task stayed In Progress) does not count: the plan step appends a `run.planStarted` event with `taskActive`, and both `parkForPlanApproval` and `runsApprovedByHand` skip a run whose event says true, so that run waits for the web app or `factory approve`. A parent's feature merge run (`run.featureBranch`) has no plan step and no base-sync; it is claimed at once. The claim step runs after approval: it writes the approved plan with
+task status and approves itself. A task already in the active status when planning began (a retried run, whose task stayed In Progress) does not count: the plan step appends a `run.planStarted` event with `taskActive`, and both `parkForPlanApproval` and `runsApprovedByHand` skip a run whose event says true, so that run waits for the web app or `factory approve`. A parent's feature merge run (`run.featureBranch`) has no plan step and no base-sync; it is claimed at once. `approvePlan` writes, in its transaction, one `should` statement per scenario step of the latest done plan step (data: scenario, spec, step, text, `planStepId`; once per plan step; none for a plan with no scenarios); `hasShoulds` ignores them, and the verify prompt lists them by id (`stepVerdicts`). The claim step runs after approval: it writes the approved plan with
 `mergePlan` (implementation and verification plan under `### ` headings in the run's marked section; a rerun
 after a crash replaces it, a write held while main is off base is replayed), sets the active status only when
 the task is not already in it and comments `starting: implement`. Then a `base-sync` step (role
@@ -243,19 +245,49 @@ queued by task priority, ordinal and run id. Each run runs inside an `AsyncLocal
 `AbortController`; `stop()` aborts all of them. `processNext()` still processes one run ignoring limits (tests). Run
 summaries have `queuePosition`; the web app shows "queued (#N)".
 
-**Fix loop** (TASK-13): after a review with `blocking: true`, and while the run has started fewer
+**Verify test run** (TASK-126): when `verify.tests` is set, `RunEngine.verify` runs the command itself (`RunEngine.factoryTestRun`,
+`engine/test-run.ts`) in the worktree after the dev server and the round's baseline snapshot and before the verify session. The run is a
+`test-run` step row (output: command, exit code, `log`, `logSha256`, `head`, `revisionKey`) with its log in the round's evidence folder as
+`test-run.log` (`test-run-<n>.log` for a later run of the round). A nonzero exit goes to verify; a timeout, launch failure, kill or unusable log
+blocks the run; an abort leaves the row interrupted. A done result is reused within the round while the command, the worktree revision and the log's
+sha256 are unchanged. Verify's prompt carries the result; `recordVerifyOutcome` stores `testRun` from factory's values plus the agent's `failures`
+and `excerpt`, blocks when the log's hash changed, and keeps the failure-listing, ANSI-stripped transcript check and base comparison.
+`storedVerifyReportSchema` still reads reports whose agent supplied the whole `testRun`.
+
+**Verify submission** (TASK-127): verify's report comes only from the `submit_report` tool on the `factory` MCP server (added by
+`createQuestionCollector` when `runAgentStep` is given a `submitReport` handler; the tool advertises the report's top-level fields with their
+JSON Schema and accepts any value, so every call reaches factory's validation). Verify's session has no `outputFormat`, so the final
+`structured_output`, a fenced json block and the SDK's early output are never read. `validateVerifySubmission` (`engine/verify-submission.ts`,
+side-effect free: it reads the test log, writes nothing) checks the report schema (Zod issues flattened to paths such as `walkthrough[2].steps[1]`,
+including the step frame rule and the qualified-pass qualifier) and, when `verify.tests` is set, the saved log (readable, non-empty, not a
+reserved file, sha256 equal to factory's) and the listed failing tests against the ANSI-stripped log. `recordVerifyOutcome` runs the same function
+again before it saves. A call answers JSON: `accepted`, `attempt` ("2 of 3"), `remaining`, `message` and, on a rejection, every error with
+`path`, `reason` and `guidance` (never advice to change a verdict, status or exit code). At most `MAX_VERIFY_SUBMISSIONS` (3) count per verify
+step, stored as `run.verifySubmission` events (run, round, step, attempt, outcome `accepted`/`rejected`/`exhausted`/`refused-safety`/`duplicate`,
+short reasons, never the report) counted from the round's events after the last resume (`attemptBoundary`), so restarts and questions keep the
+count and an operator resume resets it. Calls of one session run one at a time. A call is refused without using a submission (a worktree change
+writes a `refused-safety` event; an abort or stopping engine only logs) or without any write (after an acceptance or after the limit). An
+acceptance saves the agent's report on the verify step row and appends its event in one transaction after re-checking that none is accepted. A
+rejection writes only the event and one log line (`verify report submission`: run, step, attempt, outcome, reasons). After the session the worktree
+check, budget, limit and abort handling come first and discard an unpublished report; then an accepted report is rechecked and published
+(`recordVerifyOutcome`: `testRun`, drive guidance block, base comparison, which runs only after acceptance), and no accepted report blocks the run
+with the attempt count and the last rejection's paths and guidance (`VERIFY_BLOCK.submissionsRejected`, `submissionRejectedFinal`, `noSubmission`).
+A restart after an acceptance whose step was interrupted publishes the stored report without a new session. The runner takes
+`SessionRunInput.isSubmissionAccepted`: once true it starts the `STRUCTURED_OUTPUT_GRACE_MS` timer and ends a session that sends no result as a
+success with no `output` (`factory_ended_after_output`; a wall-clock limit after acceptance does the same).
+
+**Fix loop** (TASK-13, reworked in TASK-122.4): after a review that leaves an open red problem with `next: fix` (the review reports `next` per problem: fix, verify, operator, later or nobody; a red problem addressed to the operator or to verify starts no round), and while the run has started fewer
 than `review.maxFixRounds` automatic rounds (counted from stored `run.roundStarted` events whose fix
 source is `review` or `verify`, so a restart keeps the count; 0 means no fix step), the engine calls
-`startRound(runId, "fix", {text: <review markdown>, source: "review"})`. A verify step whose test rerun exits non-zero
+`startRound(runId, "fix", {source: "review", statementIds: <every open problem with next: fix>})`; a review stored before `next` existed (it has a `blocking` flag) starts a round from that flag with the review text as the comment. The fix prompt gives each listed statement in full and asks for one verdict per id (`addressed` or `declined` with a reason; stored as `fix:<model>` verdict rows; addressed does not close the problem). A verify step whose test rerun exits non-zero
 (and has no other problem) and has failures the base-tests comparison does not show failing on base starts a round the same way with source `verify` (TASK-85, `RunEngine.startVerifyFixRound`;
-fix text from `verifyFailureFixText` in `engine/fix.ts`: command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
+the fix text from `verifyFailureFixText` in `engine/fix.ts`, stored as a factory `note` statement with `next: fix` and passed as the round's `own` row (a sync conflict does the same with source `conflict`): command, exit code, the new failing test names from the base-tests step's comparison and the excerpt from the
 verify report's optional `testRun.excerpt`, or the saved log's tail, and the full log's path);
 when no automatic round remains the run blocks with "the tests still fail after N fix rounds". Other verify blocks
-(worktree changed, dev server, no drive guidance, bad report or transcript, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
+(worktree changed, dev server, no drive guidance, no accepted report after three submissions or a transcript problem, failures all already failing on base start no round and no block either) start no round. The run page shows such a step as "fix (failed verify)". The fix step (`RunEngine.fix`,
 run state `fix`, role `fix`, `engine/fix.ts`) resumes the latest implement or fix session on the
 implement model (`models.fix` no longer exists), can ask the operator, and its summary is appended
-to the task notes as "Fix round N (<source label>)". The round then runs verify, review (which also gets the previous
-round's review) and evidence. When rounds run out the run still goes to evidence, whose bundle and
+to the task notes as "Fix round N (<source label>)". The round then runs verify, review and evidence. From round 2 the fix, verify and review prompts list the run's open problems and choices by id and the operator's statements (`engine/threads.ts`, `RunEngine.threadsFor`); the review answers each listed one by id in `threadVerdicts` and the earlier review's markdown is no longer pasted. The fix prompt lists the problems addressed to fix under "Open problems to fix" next to the round's own input. When rounds run out the run still goes to evidence, whose bundle and
 notes say the review still blocks and quote it.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
@@ -282,7 +314,7 @@ notes say the review still blocks and quote it.
 - **Store** (`store/`): one SQLite file, WAL, foreign keys on, migrations tracked in
   `PRAGMA user_version`. Timestamps are epoch milliseconds. Tables: projects,
   task_snapshots, runs, steps (session metrics are columns on steps; no sessions
-  table), review_findings, decisions, events, held_writes, questions (migration 3), evidence_results (migration 4; `steps` also gained a nullable `output` TEXT column holding a step's structured report as JSON). Migration 6 adds a nullable `auth_source` TEXT column to `steps`: the `apiKeySource` of the session's system init message, written by `SdkSessionRunner.run` as soon as init arrives (null when none arrives; a resumed fix session has its own step row and records again). `"none"` (the CLI login) and `"oauth"` (a `CLAUDE_CODE_OAUTH_TOKEN` subscription token) are the subscription (`SUBSCRIPTION_AUTH_SOURCES`); `RunEngine` logs any other value at warn the moment the init message arrives, once per step (`ENGINE_LOG.nonSubscriptionCredential`, with run id, step id, role and `authSource`; it watches the session through the `onMessage` callback it passes to `runner.run`, and a logging failure never changes the step outcome), the run detail API returns it as `authSource` on each step, and the task page step table shows a warning under the role. Migration 5 adds `round` (default 1) to `steps` and `runs`: the run's current round, stamped on each step `createStep` makes; `listSteps(runId, round?)` and `latestStepOutput(runId, role, state, round?)` can filter by it. A `questions` row is one question an agent
+  table), review_findings, decisions, events, held_writes, questions (migration 3), evidence_results (migration 4; `steps` also gained a nullable `output` TEXT column holding a step's structured report as JSON). Migration 11 adds `statements` (run-statements.md, build step 1): one row per statement with `ref` (short id `s1`, `s2`, ... unique per run through a unique index on run and ref, assigned when the row is inserted), `kind` (should, verdict, problem, choice, note), `title`, `body`, JSON `about`, `reply_to`, `replaces` and `proof`, `next` (fix, verify, operator, later or null), `status`, `severity`, JSON `data`, `author` (`verify:<model>`, `review:<model>`, `factory`), `step_id` (null for the shoulds factory writes from the task), `ordinal` within the step's batch (unique with the step), `round` and `at`. Rows are never edited. `Store.addStatements(runId, stepId, round, rows)` writes a batch in one transaction and does nothing when the step already has rows; `listStatements(runId, {round?, kind?})` returns rows with no step and rows of a step that is `done` and is the latest done step of its role and round, so rows of failed, interrupted and superseded attempts are ignored. Rows cascade with the run. The evidence page and Approve read them for a run that has should rows; the prompts list the open ones (TASK-122.3): a problem or choice is open until its latest verdict with a thread status (`confirmed`, `partly addressed`, `not addressed`, `approved while open`) is a closing one (`confirmed` or `approved while open`), so a later `not addressed` reopens it (`openThreads` in `engine/threads.ts`). The review step stores its `threadVerdicts` as verdict rows by id and logs and drops an id factory did not list; the verify and evidence steps write a problem of their own (derived problems, check-after-merge problems) only when no open earlier one has the same title and subject, and close an earlier one they no longer produce with a factory `confirmed` verdict (`reconcileOwnProblems`). `approveRun` writes an operator verdict `approved while open` on every thread still open, in the same transaction as the `approve` decision. The evidence page of a round also shows the problems and choices still open from earlier rounds, once each, with "(raised in round N)". Migration 6 adds a nullable `auth_source` TEXT column to `steps`: the `apiKeySource` of the session's system init message, written by `SdkSessionRunner.run` as soon as init arrives (null when none arrives; a resumed fix session has its own step row and records again). `"none"` (the CLI login) and `"oauth"` (a `CLAUDE_CODE_OAUTH_TOKEN` subscription token) are the subscription (`SUBSCRIPTION_AUTH_SOURCES`); `RunEngine` logs any other value at warn the moment the init message arrives, once per step (`ENGINE_LOG.nonSubscriptionCredential`, with run id, step id, role and `authSource`; it watches the session through the `onMessage` callback it passes to `runner.run`, and a logging failure never changes the step outcome), the run detail API returns it as `authSource` on each step, and the task page step table shows a warning under the role. Migration 5 adds `round` (default 1) to `steps` and `runs`: the run's current round, stamped on each step `createStep` makes; `listSteps(runId, round?)` and `latestStepOutput(runId, role, state, round?)` can filter by it. A `questions` row is one question an agent
   asked the operator: run, step, question text and `asked_at`, with `reply` and
   `replied_at` null until answered. Rows are deleted with their run or step. A run is open unless its
   state is `done` or `aborted`; run and step states are free text.
@@ -304,7 +336,12 @@ notes say the review still blocks and quote it.
   `mainCheckoutMutex` keyed by the checkout's realpath (the same key as the git
   module). Reads parse `task list --json` and `task view --json` (schemaVersion 1,
   extra fields tolerated). Writes (status, assignees, comment, append notes, final
-  summary, labels via `setLabels` with `--add-label` and `--remove-label`) go through `task edit`, which has no JSON output. A lock collision is
+  summary, labels via `setLabels` with `--add-label` and `--remove-label`) go through `task edit`, which has no JSON output. `editCriteria` and
+  `editDefinitionOfDone` are read-modify-write ops: each re-reads the task inside every attempt, checks the number and text of
+  each item it changes, and commits the task file on the base branch (subjects `CRITERIA_COMMIT_SUBJECT` and
+  `DOD_COMMIT_SUBJECT`). The Definition of Done edit removes and adds items only (Backlog cannot reword one in place),
+  and neither op reads or writes the project's Backlog config, whose `definition_of_done` defaults Backlog copies into a task
+  when it creates it. A lock collision is
   recognised by a non-zero exit plus the CLI's documented "is being modified by
   another process" text, because the CLI offers no structured signal, and retried
   with exponential backoff and jitter (8 attempts). Before each write the adapter
@@ -323,8 +360,12 @@ notes say the review still blocks and quote it.
   `AbortController`, and `spawnClaudeCodeProcess` so the runner spawns the child
   itself and records its pid on the step (cleared at step end). Optional: `resume`,
   `tools`, PreToolUse `hooks`, and `outputFormat` with a draft-7 JSON schema from the
-  caller's zod schema (the CLI rejects zod's default 2020-12 schema); the result's
-  `structured_output` is validated, with a fenced json block as fallback. Every session
+  caller's zod schema (`outputJsonSchema` in `runner/structured-output.ts`; the CLI rejects
+  zod's default 2020-12 schema). The CLI checks each `StructuredOutput` call against that JSON
+  schema and returns the errors to the agent, which retries in the same session. Zod refinements
+  do not appear in the JSON schema, so a rule the agent must meet in-session is written as schema
+  structure (a union, a required field) and the refinement alone is checked only after the session ends; the result's
+  `structured_output` is validated, with a fenced json block as fallback (verify sets no `outputSchema`: its report comes from the `submit_report` tool, see Verify submission). Every session
   also gets `settings: {autoMemoryEnabled: false}`, and its prompt is a streaming
   input whose first user message is `/rename [factory] <task-id> <step>` (Claude Code
   answers it locally with its own result and writes a `custom-title` transcript
@@ -796,9 +837,9 @@ notes say the review still blocks and quote it.
   ask instruction, the three jobs, and the instruction to work out how to exercise the app from
   the repo's guidance, and to set `driveGuidance.found` false when it gives no documented way to drive the real app. The
   structured output is `verifyReportSchema`: write-up, `driveGuidance {found, source}`, criteria and checks (each with a
-  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a `qualifier`,
+  status of pass, fail, not met, not reported, not applicable, flaky, reason wrong or qualified pass with a non-blank `qualifier`, the last written as a union on `status` so the SDK enforces it during the session,
   a method of observed, test, read or none, a quoted `proof`, `artifacts`, `diffHunks` {path, startLine, endLine} and a note),
-  `walkthrough` (per scenario, steps each with exactly one of `frame` and `notObserved`), `decisions` (severity red,
+  `walkthrough` (per scenario, steps each with exactly one of `frame` and `notObserved`; used when the plan has no step shoulds), `stepVerdicts` (one entry per plan step should id listed in the prompt, each with exactly one of `frame` and `notObserved`; the page's walkthrough is rebuilt from them in plan order, a step with no entry showing as not reported), `decisions` (severity red,
   yellow or green, text, optional requirement) and an optional `testRun
   {command, exitCode, transcript}`. Before the session (before the dev server starts) `checkDriveGuidance`
   (`engine/drive-guidance.ts`) blocks the run with `VERIFY_BLOCK.noDriveGuidance` when the worktree has no
@@ -826,11 +867,11 @@ notes say the review still blocks and quote it.
   results, checks, test rerun), the diff against `baseSha` (capped like verify's), and five jobs:
   check the diff against the task for gaps only (no verdict per criterion; disagreements with verify are stated), check CLAUDE.md and AGENTS.md, call out unrequested changes,
   note what the plan missed, look for bugs. Output is `reviewReportSchema` `{problems, decisions, review (markdown),
-  blocking (boolean), summary}` (problems and decisions in the evidence page's shape; both default to empty so older stored reports parse); it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
+  summary}` (problems, each with `next`, and decisions in the evidence page's shape; both default to empty, and `storedReviewReportSchema` reads reports stored with `blocking` and without `next`); it is saved on the step (`saveStepOutput`) and `formatReviewNotes`
   appends `Review of run N by <model>: blocks merging | nothing blocks merging` plus the summary to
   the task notes. A failed session, a limit, a missing or invalid report or a changed worktree
   blocks the run; a done review step is never rerun, an interrupted one reruns with the
-  interruption note (at most `MAX_STEP_ATTEMPTS` steps). Nothing reads `blocking` yet.
+  interruption note (at most `MAX_STEP_ATTEMPTS` steps). "Blocks merging" means an open red problem the review raised exists in the run's statements (`RunEngine.reviewBlocks`), whoever it is addressed to (factory's and verify's own problems are not counted; the merge message also ignores the operator's "approved while open" verdicts); the notes line is written after the step's rows commit. A review stored with its own `blocking` flag uses that flag.
   Then the `evidence` step runs (run state `evidence`, plain
   code, no session; `RunEngineOptions.webPort` is a function because the HTTP server binds
   after the engine is built). It (1) empties and refills `<evidence>/factory/` with
@@ -845,7 +886,7 @@ notes say the review still blocks and quote it.
   the status (when not plain pass or fail), method and a proof excerpt (cut at 500 characters) are appended to the stored note. Frames of the walkthrough
   are checked like artifacts (`checkWalkthrough`; a bad one becomes Not observed) and `evidence.md` gets "Decisions the agent made" and "Walkthrough" sections. It also adds a fail "no result reported" for every
   acceptance criterion and DoD item the report omits (matched by kind and 1-based number, text
-  taken from the task at that moment); (3) replaces the run's `evidence_results` rows; (4) writes
+  taken from the task at that moment); (3) replaces the run's `evidence_results` rows; (3b) in the same transaction that marks the step done, writes the problems and verdicts factory derives itself as `statements` rows (`factoryRows` in `engine/statements.ts`: the weak, failed and rejected-proof problems from `deriveProblems`, unobserved scenarios, the base comparison, and a failing verdict on a task item whose claimed pass lost its proof), authored `factory` with the evidence step as `step_id`; the verify step writes the shoulds (once per run, before its first attempt, from the task and factory's own four checks) and its report's rows, and the review step its problems and choices, each in the transaction that marks the step done (`RunEngine.step` takes a `record` callback); (4) writes
   `evidence.md` (facts, write-up, results table, links to captured files; all links relative to
   the evidence folder); (5) appends `Evidence for run N: x pass, y fail` plus the failing items and
   `http://127.0.0.1:<port>/p/<slug>/t/<task>?run=<id>` to the task notes (once per run, recorded by the event `run.evidenceNotesWritten`; a failed write is
@@ -943,3 +984,11 @@ output of a `base-tests` step row and a "Test failures compared with base" secti
 evidence.md. The run continues when every failure already fails on base; otherwise
 `startVerifyFixRound` (TASK-85) starts a fix round with the new failures, or blocks naming them when no automatic round remains. Check results whose only cited logs are empty fail with
 "not reported" (`judge` in `evidence.ts`).
+
+The read-only GET /api/runs/:id/statements route returns all stored rows with the current state derived from Evidence-eligible attempts. The task page links by run and statement. The inspector does not reconstruct historical prompts.
+
+## Spec Review preview and cost accounting
+
+Plan traces entry points before proposing scope. A planning question parks the run until replied to. Each new plan stores an operator summary and the answered planning questions as of that version. Send-back carries those answers forward. Implement receives the approved summary and planning history. Saved plans without summaries still open with their technical contents expanded. Review receives the current round's evidence directory.
+
+Step cost on disk is the SDK snapshot. Store reads attribute only increases over previous snapshots in the same run and session. Budget checks and displayed step costs use those increases. Unidentified steps count independently.

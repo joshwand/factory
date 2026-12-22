@@ -1,0 +1,35 @@
+Dispatch rehearsal • two isolated Factory homes • 20 Dec 2026
+
+First prompt • planning only
+Task | run | state | recorded questions
+TASK-7 | 1 | awaiting-plan | 0
+TASK-8 | 1 | awaiting-plan | 0
+
+Revised prompt • TASK-7 run 1
+Role | state | ms | raw SDK USD (cumulative within a session) | questions
+worktree | done | None | None | 0
+prepare | done | None | None | 0
+plan | asked | 86136 | 0.06740589999999999 | 1
+plan | done | 13596 | 0.07754069999999999 | 0
+claim | done | None | None | 0
+base-sync | done | None | None | 0
+implement | done | 118653 | 0.12759199999999998 | 0
+sync | done | None | None | 0
+verify | done | 116686 | 0.1849353 | 0
+review | done | 91182 | 0.0863536 | 0
+fix | failed | 29387 | 0.15597459999999996 | 0
+
+Plan question and scripted reply
+Should the archiving confirmation apply to:
+
+A) Only the individual "Archive" button on each request row (matches task description exactly, but creates inconsistent UX), or
+
+B) Both the individual "Archive" button AND the "Archive selected" bulk action (more consistent UX, but expands scope beyond the task description)?
+
+Which approach would you prefer? | A. Confirm only the row action. Leave Archive selected immediate, with no confirmation, and verify both paths.
+
+Decision
+('approve-plan', 'plan approved by web')
+
+Final state
+blocked | budget limit reached (max budget)

@@ -94,6 +94,9 @@ const NO_COMMAND_RESULT: ExecResult = { exitCode: 0, stdout: "", stderr: "" };
 /** Subject of the commit factory makes on the base branch when it changes a task's acceptance criteria; the task id follows. */
 export const CRITERIA_COMMIT_SUBJECT = "factory: update acceptance criteria of";
 
+/** Subject of the commit factory makes on the base branch when it changes a task's Definition of Done; the task id follows. */
+export const DOD_COMMIT_SUBJECT = "factory: update definition of done of";
+
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class BacklogAdapter {
@@ -195,6 +198,19 @@ export class BacklogAdapter {
     return this.write({ kind: "edit-criteria", taskId, remove: changes.remove, amend: changes.amend, add: changes.add });
   }
 
+  /**
+   * Removes and adds Definition of Done items of the task and commits the task file on the base branch. The task is read when
+   * the write is applied, so it is safe to apply twice; does nothing when both lists are empty. The project's Backlog config
+   * is never read or written: Backlog copies its defaults into a task when it creates it, and they are edited there.
+   */
+  async editDefinitionOfDone(
+    taskId: string,
+    changes: { remove: readonly { number: number; text: string }[]; add: readonly string[] },
+  ): Promise<WriteResult> {
+    if (changes.remove.length === 0 && changes.add.length === 0) return { status: "applied" };
+    return this.write({ kind: "edit-dod", taskId, remove: changes.remove, add: changes.add });
+  }
+
   /** Adds and removes the named labels, leaving the task's other labels alone; does nothing when both lists are empty. */
   async setLabels(taskId: string, labels: { add: readonly string[]; remove: readonly string[] }): Promise<WriteResult> {
     if (labels.add.length === 0 && labels.remove.length === 0) return { status: "applied" };
@@ -289,7 +305,7 @@ export class BacklogAdapter {
   }
 
   /**
-   * Replays one held write. A merge-plan or edit-criteria write whose task cannot be read (missing, archived, or a
+   * Replays one held write. A merge-plan, edit-criteria or edit-dod write whose task cannot be read (missing, archived, or a
    * view that fails validation) is logged and dropped so it cannot block the writes behind it.
    */
   private async applyHeld(op: WriteOp): Promise<void> {
@@ -332,7 +348,17 @@ export class BacklogAdapter {
         taskPath = current.path;
         return criteriaEditArgs(op, numberItems("ac", current.acceptanceCriteria));
       });
-      if (taskPath) await this.commitTaskFile(op.taskId, taskPath);
+      if (taskPath) await this.commitTaskFile(op.taskId, taskPath, CRITERIA_COMMIT_SUBJECT);
+      return;
+    }
+    if (op.kind === "edit-dod") {
+      let taskPath: string | null | undefined;
+      await this.runWithLockRetry(async () => {
+        const current = await this.readTaskForWrite(op.taskId);
+        taskPath = current.path;
+        return dodEditArgs(op, numberItems("dod", current.definitionOfDone));
+      });
+      if (taskPath) await this.commitTaskFile(op.taskId, taskPath, DOD_COMMIT_SUBJECT);
       return;
     }
     const args = editArgs(op);
@@ -343,7 +369,7 @@ export class BacklogAdapter {
    * Commits the task file (and nothing else) on the main checkout's current branch when it differs from HEAD or is untracked.
    * It runs even when the edit had nothing left to change, so a replay after a crash between the edit and the commit finishes the commit.
    */
-  private async commitTaskFile(taskId: string, taskPath: string): Promise<void> {
+  private async commitTaskFile(taskId: string, taskPath: string, subject: string): Promise<void> {
     const git = async (args: string[]): Promise<ExecResult> => this.exec("git", ["-C", this.projectPath, ...args]);
     const fail = (what: string, result: ExecResult): never => {
       throw new BacklogCheckoutError(`cannot ${what} ${taskPath} in ${this.projectPath}: ${result.stderr.trim() || result.stdout.trim()}`);
@@ -352,7 +378,7 @@ export class BacklogAdapter {
     if (added.exitCode !== 0) fail("stage", added);
     const diff = await git(["diff", "--cached", "--quiet", "--", taskPath]);
     if (diff.exitCode === 0) return;
-    const committed = await git(["commit", "-m", `${CRITERIA_COMMIT_SUBJECT} ${taskId}`, "--", taskPath]);
+    const committed = await git(["commit", "-m", `${subject} ${taskId}`, "--", taskPath]);
     if (committed.exitCode !== 0) fail("commit", committed);
   }
 
@@ -391,7 +417,7 @@ export class BacklogAdapter {
   }
 }
 
-/** A merge-plan or edit-criteria write found that its task could not be read. */
+/** A merge-plan, edit-criteria or edit-dod write found that its task could not be read. */
 class PlanTaskUnreadableError extends Error {
   constructor(message: string) {
     super(message);
@@ -451,7 +477,35 @@ export function criteriaEditArgs(op: Extract<WriteOp, { kind: "edit-criteria" }>
   return final.length === 0 ? [...head, "--clear-ac"] : [...head, ...final.flatMap((text) => ["--acceptance-criteria", text])];
 }
 
-function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" | "edit-criteria" }>): string[] {
+/**
+ * The `backlog task edit` arguments for an edit-dod write against the task's current Definition of Done items, or an empty
+ * list when nothing is left to do. A removal stays only when the item with that number still has that text; an addition stays
+ * only when no remaining item has that text. A removal whose text is also being added is skipped, since removing and re-adding the same text would clear its check and repeat on every replay. Removal numbers are the
+ * numbers before the edit, which is how `--remove-dod` reads them, and Backlog keeps the checks of the other items.
+ */
+export function dodEditArgs(op: Extract<WriteOp, { kind: "edit-dod" }>, current: readonly NumberedItem[]): string[] {
+  const wanted = new Set(op.add.map((a) => a.trim()));
+  const removed = new Set(
+    op.remove.filter((r) => !wanted.has(r.text.trim()) && current.some((c) => c.number === r.number && c.text.trim() === r.text.trim())).map((r) => r.number),
+  );
+  const present = new Set(current.filter((c) => !removed.has(c.number)).map((c) => c.text.trim()));
+  const added: string[] = [];
+  for (const text of op.add.map((a) => a.trim())) {
+    if (text.length === 0 || present.has(text)) continue;
+    present.add(text);
+    added.push(text);
+  }
+  if (removed.size === 0 && added.length === 0) return [];
+  return [
+    "task",
+    "edit",
+    op.taskId,
+    ...[...removed].sort((a, b) => a - b).flatMap((n) => ["--remove-dod", String(n)]),
+    ...added.flatMap((text) => ["--dod", text]),
+  ];
+}
+
+function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" | "edit-criteria" | "edit-dod" }>): string[] {
   const head = ["task", "edit", op.taskId];
   switch (op.kind) {
     case "set-status":

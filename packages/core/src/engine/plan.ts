@@ -91,21 +91,39 @@ export function splitContextEntries<T extends { path: string }>(
   return { valid, rejected };
 }
 
-/** Methods a verification plan may name for a requirement, from weakest to strongest evidence of user-visible behavior. */
+/** Methods a verification plan may name for a requirement, from strongest to weakest evidence of user-visible behavior. */
 export const VERIFICATION_METHODS = ["observed", "test", "read"] as const;
+export type VerificationMethod = (typeof VERIFICATION_METHODS)[number];
 
 /** Headings the verification plan uses for its scenario list and its per-requirement methods. */
 export const VERIFICATION_SCENARIOS_HEADING = "Scenarios";
 export const VERIFICATION_METHODS_HEADING = "Expected methods";
 
 /**
- * What the verification plan must contain beyond the checks themselves. The scenarios feed the evidence
- * page's walkthrough and the methods set the coverage colors, so the operator approves both before coding.
+ * What the plan result must contain beyond the verification markdown. The scenarios feed the shoulds and the
+ * evidence page's walkthrough and the methods set the coverage colors, so the operator approves both before coding.
  */
 export const VERIFICATION_PLAN_CONTENT_INSTRUCTION = [
-  `Under a \`### ${VERIFICATION_SCENARIOS_HEADING}\` heading, list the user scenarios the change affects: each user flow, including error cases and empty cases, as its own entry with a one-line spec and its numbered steps. The "user" is whoever meets the change (for a prompt change, the agent that receives the prompt).`,
-  `Under a \`### ${VERIFICATION_METHODS_HEADING}\` heading, name the expected method for every acceptance criterion and every definition of done item by its number: ${VERIFICATION_METHODS.join(", ")} (observed: watched in the real app; test: an automated test assertion; read: code or diff reading).`,
+  `Do not list the scenarios or the expected methods in the \`verificationPlan\` markdown; return them in the \`scenarios\` and \`expectedMethods\` fields, which factory shows to the operator and appends to the plan text.`,
+  `\`scenarios\`: the user scenarios the change affects (an empty list when the change has no user-facing flow), each user flow including error cases and empty cases as its own entry: \`name\` (unique), \`spec\` (one line) and \`steps\` (one string per step, in order; each step is checked and reported on its own, so give every edge case its own step). The "user" is whoever meets the change (for a prompt change, the agent that receives the prompt).`,
+  `\`expectedMethods\`: one entry for every acceptance criterion and every definition of done item, as {kind: ac or dod, number, method}, numbering acceptance criteria as they will be after your \`criteriaChanges\` (the numbers used in the verification plan), where method is one of ${VERIFICATION_METHODS.join(", ")} (observed: watched in the real app; test: an automated test assertion; read: code or diff reading).`,
 ].join(" ");
+
+/** One user scenario of the verification plan: its steps are the shoulds that verify answers one by one. */
+export const planScenarioSchema = z.object({
+  name: z.string().min(1).describe("The scenario's name, unique within the plan"),
+  spec: z.string().min(1).describe("One line saying what the scenario shows"),
+  steps: z.array(z.string().min(1)).min(1).describe("The scenario's steps, in order, each checked and reported on its own"),
+});
+export type PlanScenario = z.infer<typeof planScenarioSchema>;
+
+/** The method the plan expects to check one acceptance criterion or definition of done item. */
+export const expectedMethodSchema = z.object({
+  kind: z.enum(["ac", "dod"]).describe("ac for an acceptance criterion, dod for a definition of done item"),
+  number: z.number().int().min(1).describe("The 1-based number of the item as the criteria are numbered after `criteriaChanges` are applied (definition of done items keep their task numbers)"),
+  method: z.enum(VERIFICATION_METHODS),
+});
+export type ExpectedMethod = z.infer<typeof expectedMethodSchema>;
 
 /** An acceptance criterion the plan proposes to remove: its 1-based number and its current text, so factory can refuse to remove a different one. */
 const criterionRemovalSchema = z.object({
@@ -129,6 +147,7 @@ export type CriteriaChanges = z.infer<typeof criteriaChangesSchema>;
 /** The structured result of a plan session. */
 export const planOutputSchema = z
   .object({
+    specSummary: z.string().trim().min(1).describe("Short operator-facing behavior, assumptions and observable verification. No implementation details."),
     implementationPlan: z.string().min(1).describe("The implementation plan for this run, as markdown: what to change and where, in order"),
     verificationPlan: z
       .string()
@@ -136,6 +155,11 @@ export const planOutputSchema = z
       .describe(
         `This run's verification plan as markdown, in the future tense. It covers every acceptance criterion and every definition of done item by number, the edge cases, the nearby features to re-check and the evidence each check should produce. ${VERIFICATION_PLAN_CONTENT_INSTRUCTION} Use headings of level 3 or deeper inside it`,
       ),
+    scenarios: z
+      .array(planScenarioSchema)
+      .refine((list) => new Set(list.map((sc) => sc.name.trim())).size === list.length, { message: "scenario names must be unique" })
+      .describe("The user scenarios with their one-line specs and steps; empty when the change has no user-facing flow"),
+    expectedMethods: z.array(expectedMethodSchema).describe("The expected method for each acceptance criterion and definition of done item"),
     context: z
       .array(z.object({ path: contextPathSchema, why: z.string().min(1).describe("Why the implementer should read it first") }))
       .describe("Files and folders the implementer should load first (source, tests, memory docs, design sections)"),
@@ -241,7 +265,11 @@ export function resolveCriteriaChanges(changes: CriteriaChanges | undefined, cur
 }
 
 /** What factory stores on the plan step: the agent's output plus the context paths that are not usable and the ones left out. */
-export type PlanStepOutput = PlanOutput & {
+export type PlanStepOutput = Omit<PlanOutput, "specSummary" | "scenarios" | "expectedMethods"> & {
+  scenarios: PlanScenario[];
+  expectedMethods: ExpectedMethod[];
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   missingContext: string[];
   rejectedContext: RejectedContextPath[];
   taskDigest?: string;
@@ -264,10 +292,81 @@ export function taskPlanDigest(task: PlanTaskFields): string {
   return createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 }
 
+/** Headings of the rendered scenario and method lists in the plan text. */
+const PLAN_SCENARIOS_HEADING = `### ${VERIFICATION_SCENARIOS_HEADING}`;
+const PLAN_METHODS_HEADING = `### ${VERIFICATION_METHODS_HEADING}`;
+const EXPECTED_METHOD_LABEL = { ac: "AC", dod: "DoD" } as const;
+
+/** The scenarios as markdown: a numbered entry per scenario with its one-line spec and numbered steps. */
+export function scenarioLines(scenarios: readonly PlanScenario[]): string[] {
+  return scenarios.flatMap((sc, i) => [
+    `${i + 1}. ${sc.name}`,
+    `   - One-line spec: ${sc.spec}`,
+    "   - Steps:",
+    ...sc.steps.map((step, j) => `     ${j + 1}. ${step}`),
+  ]);
+}
+
+/** The expected methods as markdown, one line per criterion or definition of done item. */
+export function expectedMethodLines(methods: readonly ExpectedMethod[]): string[] {
+  return methods.map((m) => `- ${EXPECTED_METHOD_LABEL[m.kind]} ${m.number}: ${m.method}`);
+}
+
+/**
+ * The verification plan as text for the operator and the later prompts: the stored markdown plus the Scenarios and
+ * Expected methods sections rendered from the lists. A plan stored before the lists existed comes back unchanged.
+ */
+export function verificationPlanMarkdown(plan: { verificationPlan: string; scenarios?: readonly PlanScenario[]; expectedMethods?: readonly ExpectedMethod[] }): string {
+  const parts = [plan.verificationPlan.trim()];
+  if (plan.scenarios && plan.scenarios.length > 0) parts.push(PLAN_SCENARIOS_HEADING, scenarioLines(plan.scenarios).join("\n"));
+  if (plan.expectedMethods && plan.expectedMethods.length > 0) parts.push(PLAN_METHODS_HEADING, expectedMethodLines(plan.expectedMethods).join("\n"));
+  return parts.join("\n\n");
+}
+
+/** What `checkExpectedMethods` found wrong with a plan's expected methods. */
+export interface ExpectedMethodsCheck {
+  /** The methods that name an item the task will have, first one per item. */
+  kept: ExpectedMethod[];
+  /** Methods dropped because their number is out of range or the item already has one, each with the reason. */
+  dropped: { method: ExpectedMethod; reason: string }[];
+  /** Items the task will have that no method names, as "AC 3" or "DoD 1". */
+  missing: string[];
+}
+
+/**
+ * Checks the expected methods against the number of acceptance criteria (after the plan's changes) and definition of
+ * done items the task will have: numbers out of range and repeated items are dropped, items without a method are listed.
+ */
+export function checkExpectedMethods(methods: readonly ExpectedMethod[], counts: { ac: number; dod: number }): ExpectedMethodsCheck {
+  const kept: ExpectedMethod[] = [];
+  const dropped: ExpectedMethodsCheck["dropped"] = [];
+  const seen = new Set<string>();
+  for (const m of methods) {
+    const key = `${m.kind}:${m.number}`;
+    if (m.number > counts[m.kind]) dropped.push({ method: m, reason: "no such item" });
+    else if (seen.has(key)) dropped.push({ method: m, reason: "the item already has a method" });
+    else {
+      seen.add(key);
+      kept.push(m);
+    }
+  }
+  const missing = (["ac", "dod"] as const).flatMap((kind) =>
+    Array.from({ length: counts[kind] }, (_, i) => i + 1)
+      .filter((n) => !seen.has(`${kind}:${n}`))
+      .map((n) => `${EXPECTED_METHOD_LABEL[kind]} ${n}`),
+  );
+  return { kept, dropped, missing };
+}
+
 /** The stored form read back from the store; it trusts what factory itself wrote. */
 export const planStepOutputSchema = z.object({
+  specSummary: z.string().optional(),
+  planAnswers: z.array(z.object({ question: z.string(), reply: z.string() })).optional(),
   implementationPlan: z.string(),
   verificationPlan: z.string(),
+  /** Plans stored before the scenario and method lists existed have neither; their markdown holds both. */
+  scenarios: z.array(planScenarioSchema).default([]),
+  expectedMethods: z.array(expectedMethodSchema).default([]),
   context: z.array(z.object({ path: z.string(), why: z.string() })),
   contextEmptyReason: z.string().optional(),
   existingPlan: z.object({ verdict: z.enum([PLAN_VERDICT.none, PLAN_VERDICT.sufficient, PLAN_VERDICT.insufficient]), reason: z.string() }),
@@ -310,6 +409,11 @@ function isInsideOrSame(root: string, real: string): boolean {
 
 export const PLAN_JOBS_INSTRUCTION = [
   "You are the plan step. You work in a git worktree of the project and have read-only tools: you cannot change files, and nothing you write is saved except your structured result. The operator reads your plan and approves it before anyone writes code.",
+  "Before proposing behavior, trace each entry point (web, CLI, API and manual moves), callers, stored state, tests and prerequisites in this checkout. Look for another path the task omits. Check whether dependencies are actually present. Explain the relevant findings in the technical handoff.",
+  "Resolve what the code settles yourself. For a consequential ambiguity that Implement would otherwise ask about, use ask_operator now, before returning a plan. Name the paths you found, the options and consequences, and your recommendation. Stop for the answer. Never treat a recommendation as consent.",
+  "Scope check before you finish: compare the entry points named by the task with the ones found in code. If changing a shared handler would also change a user-visible path the task never mentions, and neither tests, docs nor a previous answer settle that path, you MUST call ask_operator and stop. Do not expand scope by default, even if consistency seems obvious. Recommend one option and explain the alternative. Do not ask about internal callers with identical observable behavior.",
+  "Honor prior replies unless the operator supersedes them. Carry the decision into implementationPlan, verificationPlan and any necessary criteriaChanges. Do not ask it again. If a revision materially changes the choice, ask again.",
+  "In specSummary, lead with proposed observable behavior and scope, label correctable assumptions, then briefly say what will be checked. If clear, say Spec is sufficient. No open decisions. Do not repeat the task, list files or include empty sections.",
   "Read the task and the repo. Judge whether the task's existing implementation plan (if it has one) is enough for this run as it stands, and say why. Either way, return the plan for this run.",
 ].join("\n");
 
@@ -332,7 +436,7 @@ export const PLAN_NO_CRITERIA_INSTRUCTION =
   "This task has no acceptance criteria, and the later steps cannot check the work without them. You must return `criteriaChanges` with `add` listing at least one criterion, written from the description: each a single line that can be checked by a test or by watching the running app, covering what the description asks for and its edge cases. A result without them is incomplete. Number them in the verification plan from 1, in the order you list them, and mark them new.";
 
 export const PLAN_OUTPUT_INSTRUCTION =
-  `Finish with the structured result: \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce; ${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed), \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}) and \`criteriaChanges\` (required when the task has no acceptance criteria; otherwise only when they need changing) ({remove: [{number, text}], amend: [{number, text, newText}], add: [text]}).`;
+  `Finish with the structured result: specSummary (operator-facing review), \`implementationPlan\` (what to change and where, in order), \`verificationPlan\` (in the future tense; it covers every acceptance criterion and every definition of done item by its number, the edge cases you expect, the nearby features to re-check and the evidence each check should produce), \`scenarios\` and \`expectedMethods\` (${VERIFICATION_PLAN_CONTENT_INSTRUCTION}), \`context\` (the files and folders the implementer should load first, each as {path, why}; paths relative to the worktree root and inside it; an absolute path is accepted only inside a run evidence folder, \`<factory home>/runs/<run id>/evidence/...\`; any other path is dropped and shown to the operator), \`contextEmptyReason\` (only when \`context\` is empty: why none is needed), \`existingPlan\` ({verdict: none, sufficient or insufficient; reason}) and \`criteriaChanges\` (required when the task has no acceptance criteria; otherwise only when they need changing) ({remove: [{number, text}], amend: [{number, text, newText}], add: [text]}).`;
 
 /** Heading of the task's existing plan in the plan prompt. */
 export const PLAN_EXISTING_HEADING = "## Existing implementation plan";
@@ -344,6 +448,8 @@ export const PLAN_NO_EXISTING_NOTE = "The task has no implementation plan yet; u
 export interface PlanRevision {
   version: number;
   comment: string;
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   implementationPlan: string;
   verificationPlan: string;
   criteriaChanges?: CriteriaChanges;
@@ -383,6 +489,8 @@ export function buildPlanPrompt(task: TaskDetail, liveCheckUsd: number, resumeNo
   if (revision) {
     lines.push(
       PLAN_REVISION_PREVIOUS_HEADING,
+      ...(revision.specSummary ? [revision.specSummary] : []),
+      ...(revision.planAnswers ?? []).map(a => "Previous question: " + a.question + "\nOperator reply: " + a.reply),
       "### Implementation plan",
       revision.implementationPlan,
       "",

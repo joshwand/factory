@@ -4,7 +4,7 @@ import { formatCost, formatDuration, runElapsedMs } from "./format.js";
 import { project, run, task } from "./fixtures.js";
 import { RUN_STATES, type RunSummary } from "./types.js";
 import { parseRoute, routePath, withRouteProject } from "./route.js";
-import { canAbortLive, canApprove, canApprovePlan, waitingOn, filterRuns, isActive, isWorking, needsHuman, needsYou, runChipClass, sortRuns, stateLabel } from "./runs.js";
+import { canAbortLive, canApprove, canResolveConflicts, canResolveConflictsFromStatus, canApprovePlan, waitingOn, filterRuns, isActive, isWorking, needsHuman, needsYou, runChipClass, sortRuns, stateLabel } from "./runs.js";
 import { applyRunMessage, applyStepMessage, emptyState, sortTasksById, stepChangesCost } from "./state.js";
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RequestSequence, nextBackoffMs, openStream, type StreamSource } from "./stream.js";
 import { projectAlerts } from "./warnings.js";
@@ -391,7 +391,7 @@ describe("event stream reconnect", () => {
 
 describe("stateLabel", () => {
   it("names the two waiting states for the human and leaves other states as they are", () => {
-    expect(stateLabel("awaiting-plan")).toBe("Plan to approve");
+    expect(stateLabel("awaiting-plan")).toBe("Spec Review");
     expect(stateLabel("awaiting-human")).toBe("Ready for review");
     expect(stateLabel("blocked")).toBe("blocked");
     expect(stateLabel("implement")).toBe("implement");
@@ -445,5 +445,36 @@ describe("postRunAction body", () => {
   it("throws an ApiError with the server's code and message", async () => {
     const failing = postRunAction(7, "send-back", async () => new Response(JSON.stringify({ error: { code: "not-sendable", message: "no" } }), { status: 409 }), { text: "x" });
     await expect(failing).rejects.toMatchObject({ code: "not-sendable", status: 409, message: "no" });
+  });
+});
+
+describe("canResolveConflicts and canResolveConflictsFromStatus (a merge refused for a conflict)", () => {
+  const refused = (reason: string) => ({ status: "refused", reason, detail: "d" }) as never;
+  const mergeLast = [{ role: "implement" }, { role: "merge" }];
+  it("is true only for an awaiting-human run with no open question whose newest step is a merge refused for a conflict", () => {
+    expect(canResolveConflicts("awaiting-human", false, refused("conflict"), mergeLast)).toBe(true);
+    for (const reason of ["tests-failed", "main-not-on-base", "local-changes", "uncommitted-changes", "merge-failed", "target-checked-out"]) {
+      expect(canResolveConflicts("awaiting-human", false, refused(reason), mergeLast)).toBe(false);
+    }
+    expect(canResolveConflicts("awaiting-human", false, { status: "merged", mergeSha: "a", closeSha: null, testsRan: false }, mergeLast)).toBe(false);
+    expect(canResolveConflicts("awaiting-human", false, refused("conflict"), [{ role: "merge" }, { role: "verify" }])).toBe(false);
+    expect(canResolveConflicts("awaiting-human", true, refused("conflict"), mergeLast)).toBe(false);
+    expect(canResolveConflicts("fix", false, refused("conflict"), mergeLast)).toBe(false);
+    expect(canResolveConflicts("awaiting-human", false, undefined, mergeLast)).toBe(false);
+    expect(canResolveConflicts("awaiting-human", false, refused("conflict"), undefined)).toBe(false);
+  });
+
+  it("decides from the run status alone on the board card", () => {
+    const status = (reason: string) => ({ kind: "merge-refused", reason, since: 1 }) as const;
+    expect(canResolveConflictsFromStatus("awaiting-human", false, status("conflict"))).toBe(true);
+    for (const reason of ["tests-failed", "main-not-on-base", "local-changes", "uncommitted-changes", "merge-failed", "target-checked-out"]) {
+      expect(canResolveConflictsFromStatus("awaiting-human", false, status(reason))).toBe(false);
+    }
+    expect(canResolveConflictsFromStatus("awaiting-human", true, status("conflict"))).toBe(false);
+    expect(canResolveConflictsFromStatus("fix", false, status("conflict"))).toBe(false);
+    for (const other of [{ kind: "ready", since: 1 }, { kind: "working", role: null, step: null, startedAt: null }, { kind: "review-blocks", since: 1 }] as const) {
+      expect(canResolveConflictsFromStatus("awaiting-human", false, other)).toBe(false);
+    }
+    expect(canResolveConflictsFromStatus("awaiting-human", false, undefined)).toBe(false);
   });
 });

@@ -3,9 +3,11 @@ id: TASK-122.10
 title: >-
   Factory should pick up acceptance criteria and Definition of Done edits made
   in the task file during a run
-status: To Do
-assignee: []
+status: Up Next
+assignee:
+  - '@factory'
 created_date: '2026-12-14T01:14:36Z'
+updated_date: '2026-12-14T02:49:23Z'
 labels:
   - engine
 dependencies:

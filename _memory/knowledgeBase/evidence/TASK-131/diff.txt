@@ -1,0 +1,19 @@
+git diff --stat 79fe470..b9a90c4
+_memory/basicTruths/systemArchitecture.md          |   6 ++
+ .../core/src/engine/__fixtures__/run-37/run-37.ts  |  14 ++-
+ packages/core/src/engine/engine.test.ts            |   4 +
+ packages/core/src/engine/engine.ts                 |   7 ++
+ packages/core/src/engine/plan.test.ts              |  14 ++-
+ packages/core/src/engine/plan.ts                   |  18 +++-
+ packages/core/src/engine/prompt.ts                 |   4 +
+ packages/core/src/engine/review.test.ts            |   6 ++
+ packages/core/src/engine/review.ts                 |   6 ++
+ packages/daemon/src/http/api-routes.ts             |   2 +
+ packages/web/src/components/PlanReview.test.tsx    |  46 ++++++----
+ packages/web/src/components/PlanReview.tsx         | 100 ++++++++++++---------
+ packages/web/src/lib/lib.test.ts                   |   2 +-
+ packages/web/src/lib/runs.ts                       |   4 +-
+ packages/web/src/lib/types.ts                      |   4 +
+ 15 files changed, 163 insertions(+), 74 deletions(-)
+
+systemArchitecture.md reflects the plan contract. No repository reorganization. / factory-design.md records the preview contract in 79fe470.

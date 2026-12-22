@@ -113,6 +113,34 @@ describe("TaskPage reply", () => {
   });
 });
 
+describe("TaskPage Resolve merge conflicts", () => {
+  const BUTTON = "Resolve merge conflicts";
+  const mergeRefused = (reason: string) => ({ status: "refused", reason, detail: "d", files: ["a.txt"] }) as never;
+  const hasButton = (): boolean => [...container.querySelectorAll("button")].some((b) => b.textContent === BUTTON);
+
+  it("shows the button next to Send back when the newest step is a merge refused for a conflict", async () => {
+    currentRunA = runResponse(runA, { steps: [step("merge")], merge: mergeRefused("conflict") });
+    await render(RUN_A);
+    expect(hasButton()).toBe(true);
+    expect([...container.querySelectorAll("button")].some((b) => b.textContent === "Send back")).toBe(true);
+  });
+
+  it.each(["tests-failed", "main-not-on-base", "local-changes", "uncommitted-changes", "merge-failed", "target-checked-out"])("shows no button for a %s refusal", async (reason) => {
+    currentRunA = runResponse(runA, { steps: [step("merge")], merge: mergeRefused(reason) });
+    await render(RUN_A);
+    expect(hasButton()).toBe(false);
+  });
+
+  it("shows no button when a later step follows the refused merge or the run is in another state", async () => {
+    currentRunA = runResponse(runA, { steps: [step("merge"), step("verify")], merge: mergeRefused("conflict") });
+    await render(RUN_A);
+    expect(hasButton()).toBe(false);
+    currentRunA = runResponse(runA, { steps: [step("merge")], merge: mergeRefused("conflict") });
+    await render(RUN_B);
+    expect(hasButton()).toBe(false);
+  });
+});
+
 describe("TaskPage table of contents", () => {
   /** The nav follows the content on the next animation frame after it changes. */
   const renderAndSettle = async (runId: number): Promise<void> => {

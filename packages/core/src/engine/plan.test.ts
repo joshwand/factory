@@ -11,8 +11,8 @@ import {
   PLAN_OUTPUT_INSTRUCTION,
   PLAN_PROOF_INSTRUCTION,
   VERIFICATION_METHODS,
-  VERIFICATION_METHODS_HEADING,
-  VERIFICATION_SCENARIOS_HEADING,
+  verificationPlanMarkdown,
+  checkExpectedMethods,
   missingContextPaths,
   planOutputSchema,
   planStepOutputSchema,
@@ -25,8 +25,17 @@ import {
 } from "./plan.js";
 
 const validPlan = {
+  specSummary: "No open decisions.",
   implementationPlan: "1. change it",
   verificationPlan: "### AC1\nwill test",
+  scenarios: [
+    { name: "Empty list", spec: "the page shows the empty message", steps: ["open the page", "see the empty message"] },
+    { name: "Full list", spec: "the page shows every item", steps: ["add two items"] },
+  ],
+  expectedMethods: [
+    { kind: "ac", number: 1, method: "observed" },
+    { kind: "dod", number: 1, method: "read" },
+  ],
   context: [{ path: "src/a.ts", why: "the code" }],
   existingPlan: { verdict: "none", reason: "no plan yet" },
 };
@@ -36,7 +45,21 @@ describe("planOutputSchema", () => {
     expect(planOutputSchema.safeParse(validPlan).success).toBe(true);
   });
 
-  it.each(["implementationPlan", "verificationPlan", "context", "existingPlan"])("rejects a plan without %s", (field) => {
+  it.each(["scenarios"])("rejects a plan without %s", (field) => {
+    const { [field]: _removed, ...rest } = validPlan as Record<string, unknown>;
+    expect(planOutputSchema.safeParse(rest).success).toBe(false);
+  });
+
+  it("rejects a scenario without steps, two scenarios with one name and an unknown method", () => {
+    const [first, second] = validPlan.scenarios;
+    expect(planOutputSchema.safeParse({ ...validPlan, scenarios: [{ ...first, steps: [] }] }).success).toBe(false);
+    expect(planOutputSchema.safeParse({ ...validPlan, scenarios: [first, { ...second, name: first!.name }] }).success).toBe(false);
+    expect(planOutputSchema.safeParse({ ...validPlan, scenarios: [] }).success).toBe(true);
+    expect(planOutputSchema.safeParse({ ...validPlan, expectedMethods: [{ kind: "ac", number: 1, method: "guess" }] }).success).toBe(false);
+    expect(planOutputSchema.safeParse({ ...validPlan, expectedMethods: [{ kind: "ac", number: 0, method: "test" }] }).success).toBe(false);
+  });
+
+  it.each(["specSummary", "implementationPlan", "verificationPlan", "context", "existingPlan"])("rejects a plan without %s", (field) => {
     const { [field]: _removed, ...rest } = validPlan as Record<string, unknown>;
     expect(planOutputSchema.safeParse(rest).success).toBe(false);
   });
@@ -188,6 +211,17 @@ describe("buildPlanPrompt", () => {
     implementationPlan: null as string | null,
   };
 
+  it("asks about unstated behavior before implementation and carries prior answers on revision", () => {
+    const prompt = buildPlanPrompt(task as never, 2, undefined, {
+      version: 1, comment: "Add coverage", specSummary: "Only change the row action.",
+      planAnswers: [{ question: "Change bulk too?", reply: "Leave bulk alone." }],
+      implementationPlan: "i", verificationPlan: "v",
+    });
+    expect(prompt).toContain("MUST call ask_operator and stop");
+    expect(prompt).toContain("Operator reply: Leave bulk alone.");
+    expect(prompt).toContain("Only change the row action.");
+  });
+
   it("carries the task and asks for the verdict on the existing plan", () => {
     const prompt = buildPlanPrompt(task as never, 2);
     expect(prompt).toContain("Plan TASK-1: Do it");
@@ -242,10 +276,10 @@ describe("verification plan content asked of the plan step", () => {
   };
 
   const expectAsksForScenariosAndMethods = (text: string) => {
-    expect(text).toContain(`### ${VERIFICATION_SCENARIOS_HEADING}`);
+    expect(text).toContain("`scenarios`");
     expect(text).toContain("error cases and empty cases");
-    expect(text).toContain("numbered steps");
-    expect(text).toContain(`### ${VERIFICATION_METHODS_HEADING}`);
+    expect(text).toContain("`steps`");
+    expect(text).toContain("`expectedMethods`");
     expect(text).toContain("every acceptance criterion and every definition of done item");
     for (const method of VERIFICATION_METHODS) expect(text).toContain(method);
   };
@@ -254,7 +288,7 @@ describe("verification plan content asked of the plan step", () => {
     expect(VERIFICATION_METHODS).toEqual(["observed", "test", "read"]);
   });
 
-  it("asks for scenarios and a method per requirement in the plan prompt", () => {
+  it("asks for the scenarios and methods as lists in the plan prompt", () => {
     expectAsksForScenariosAndMethods(buildPlanPrompt(task as never, 2));
     expectAsksForScenariosAndMethods(PLAN_OUTPUT_INSTRUCTION);
   });
@@ -264,15 +298,30 @@ describe("verification plan content asked of the plan step", () => {
     expectAsksForScenariosAndMethods(buildPlanPrompt(task as never, 2, undefined, revision));
   });
 
-  it("describes the scenarios and methods in the verificationPlan schema field", () => {
-    const description = planOutputSchema.shape.verificationPlan.description ?? "";
-    expectAsksForScenariosAndMethods(description);
+  it("describes the lists in the verificationPlan schema field", () => {
+    expectAsksForScenariosAndMethods(planOutputSchema.shape.verificationPlan.description ?? "");
   });
 
-  it("keeps the scenarios and methods text in the plan the schema returns", () => {
-    const verificationPlan = `### ${VERIFICATION_SCENARIOS_HEADING}\n1. Empty list\n### ${VERIFICATION_METHODS_HEADING}\n- AC1: test`;
-    const parsed = planOutputSchema.parse({ ...validPlan, verificationPlan });
-    expect(parsed.verificationPlan).toBe(verificationPlan);
+  it("parses a plan stored before the lists existed with empty lists", () => {
+    const stored = { implementationPlan: "i", verificationPlan: "### Scenarios\n1. old", context: [], existingPlan: { verdict: "none", reason: "r" }, missingContext: [] };
+    const parsed = planStepOutputSchema.parse(stored);
+    expect(parsed.scenarios).toEqual([]);
+    expect(parsed.expectedMethods).toEqual([]);
+  });
+
+  it("renders the lists after the markdown and leaves an old plan unchanged", () => {
+    const text = verificationPlanMarkdown(planOutputSchema.parse(validPlan));
+    expect(text).toBe(
+      [
+        "### AC1\nwill test",
+        "### Scenarios",
+        "1. Empty list\n   - One-line spec: the page shows the empty message\n   - Steps:\n     1. open the page\n     2. see the empty message\n2. Full list\n   - One-line spec: the page shows every item\n   - Steps:\n     1. add two items",
+        "### Expected methods",
+        "- AC 1: observed\n- DoD 1: read",
+      ].join("\n\n"),
+    );
+    expect(verificationPlanMarkdown({ verificationPlan: "### Scenarios\n1. old\n" })).toBe("### Scenarios\n1. old");
+    expect(verificationPlanMarkdown({ verificationPlan: "v", scenarios: [], expectedMethods: [] })).toBe("v");
   });
 });
 
@@ -397,5 +446,22 @@ describe("criteriaChanges", () => {
     });
     expect(withProposal).toContain("### Proposed acceptance criteria changes\n- remove 2. old\n- amend 1. a -> b\n- add: new");
     expect(buildPlanPrompt(task as never, 2, undefined, base)).not.toContain("### Proposed acceptance criteria changes");
+  });
+});
+
+describe("checkExpectedMethods", () => {
+  it("drops out-of-range and repeated items, keeps the first, and lists items with no method", () => {
+    const result = checkExpectedMethods(
+      [
+        { kind: "ac", number: 1, method: "observed" },
+        { kind: "ac", number: 1, method: "read" },
+        { kind: "ac", number: 4, method: "test" },
+        { kind: "dod", number: 1, method: "read" },
+      ],
+      { ac: 3, dod: 2 },
+    );
+    expect(result.kept).toEqual([{ kind: "ac", number: 1, method: "observed" }, { kind: "dod", number: 1, method: "read" }]);
+    expect(result.dropped.map((d) => d.reason)).toEqual(["the item already has a method", "no such item"]);
+    expect(result.missing).toEqual(["AC 2", "AC 3", "DoD 2"]);
   });
 });

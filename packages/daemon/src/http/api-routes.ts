@@ -1,4 +1,5 @@
 import {
+  inspectStatements,
   ABORT_ERROR_CODE,
   RESUME_ERROR_CODE,
   ResumeError,
@@ -9,6 +10,8 @@ import {
   RUN_PLAN_REVISION_EVENT,
   SEND_BACK_ERROR_CODE,
   SendBackError,
+  RESOLVE_CONFLICTS_ERROR_CODE,
+  ResolveConflictsError,
   humanWaitMs,
   AbortError,
   ApprovePlanError,
@@ -151,6 +154,9 @@ export type ApprovePlanFn = (runId: number, actor: string) => Promise<void>;
 /** Sends back a run waiting for review or for plan approval with the human's comment (RunEngine.sendBack). */
 export type SendBackFn = (runId: number, comment: string, actor: string) => Promise<void>;
 
+/** Starts the conflict fix round for a run whose merge was refused for a conflict (RunEngine.resolveMergeConflicts); resolves with the round and what started. */
+export type ResolveConflictsFn = (runId: number, comment: string, actor: string) => Promise<{ round: number; outcome: "fix" | "verify" }>;
+
 /** Where each fix round's text came from (see FIX_SOURCE), by round number, read from the run's round-start events (listed newest first, so the first one seen for a round wins). */
 function fixSourcesByRound(store: Store, run: Run): Map<number, string> {
   const sources = new Map<number, string>();
@@ -191,6 +197,15 @@ const SEND_BACK_STATUS: Record<string, number> = {
   [SEND_BACK_ERROR_CODE.notSendable]: STATUS.conflict,
   [SEND_BACK_ERROR_CODE.openQuestion]: STATUS.conflict,
   [SEND_BACK_ERROR_CODE.stopping]: STATUS.unavailable,
+};
+
+const RESOLVE_CONFLICTS_STATUS: Record<string, number> = {
+  [RESOLVE_CONFLICTS_ERROR_CODE.notFound]: STATUS.notFound,
+  [RESOLVE_CONFLICTS_ERROR_CODE.notConflicted]: STATUS.conflict,
+  [RESOLVE_CONFLICTS_ERROR_CODE.openQuestion]: STATUS.conflict,
+  [RESOLVE_CONFLICTS_ERROR_CODE.busy]: STATUS.conflict,
+  [RESOLVE_CONFLICTS_ERROR_CODE.mergeFailed]: STATUS.conflict,
+  [RESOLVE_CONFLICTS_ERROR_CODE.stopping]: STATUS.unavailable,
 };
 
 const RESUME_STATUS: Record<string, number> = {
@@ -248,6 +263,8 @@ export interface ApiDeps {
   approvePlan?: ApprovePlanFn;
   /** Answers POST /api/runs/:id/send-back; without it that route answers 503. */
   sendBack?: SendBackFn;
+  /** Answers POST /api/runs/:id/resolve-conflicts; without it that route answers 503. */
+  resolveConflicts?: ResolveConflictsFn;
   now?: () => number;
   /** Receives warnings such as a refused evidence root; defaults to silent. */
   log?: Logger;
@@ -522,8 +539,12 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
           stepId: step.id,
           madeAt: step.endedAt,
           comment: revisionComments.get(version) ?? null,
+          specSummary: output.data.specSummary,
+          planAnswers: output.data.planAnswers,
           implementationPlan: output.data.implementationPlan,
           verificationPlan: output.data.verificationPlan,
+          scenarios: output.data.scenarios,
+          expectedMethods: output.data.expectedMethods,
           criteriaChanges: output.data.criteriaChanges,
           criteriaRejected: output.data.criteriaRejected,
         },
@@ -578,6 +599,13 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       })),
     };
   };
+
+  router.get(`${API_PREFIX}/runs/:id/statements`, ({ params }) => {
+    const id = validRunId(params.id!);
+    const run = store.getRun(id);
+    if (!run) throw notFound("run", String(id));
+    return inspectStatements(store.listStatements(id), id, run.round, store.storedStatements(id));
+  });
 
   router.get(`${API_PREFIX}/runs/:id`, ({ params }) => runDetail(validRunId(params.id!)));
 
@@ -664,6 +692,26 @@ export function registerApiRoutes(router: Router, deps: ApiDeps): void {
       throw err;
     }
     return runDetail(id);
+  });
+
+  router.post(`${API_PREFIX}/runs/:id/resolve-conflicts`, async ({ req, params }) => {
+    const id = validRunId(params.id!);
+    const body = await readOptionalJsonBody(req, MAX_REPLY_BODY_BYTES);
+    const fields = typeof body === "object" && body !== null && !Array.isArray(body) ? (body as { text?: unknown; actor?: unknown }) : undefined;
+    if (body !== undefined && (!fields || (fields.text !== undefined && typeof fields.text !== "string"))) {
+      throw new HttpError(STATUS.badRequest, "bad-request", `body must be empty or JSON {"text"?: string, "actor"?: ${APPROVE_ACTORS.map((a) => `"${a}"`).join(" | ")}}`);
+    }
+    const actor = approveActor(fields?.actor === undefined ? undefined : { actor: fields.actor });
+    const resolveConflicts = deps.resolveConflicts;
+    if (!resolveConflicts) throw new HttpError(STATUS.unavailable, "unavailable", "the run engine is not available");
+    let started: { round: number; outcome: "fix" | "verify" };
+    try {
+      started = await resolveConflicts(id, typeof fields?.text === "string" ? fields.text : "", actor);
+    } catch (err) {
+      if (err instanceof ResolveConflictsError) throw new HttpError(RESOLVE_CONFLICTS_STATUS[err.code] ?? STATUS.internalError, err.code, err.message);
+      throw err;
+    }
+    return { ...(await runDetail(id)), conflictResolution: started };
   });
 
   router.post(`${API_PREFIX}/runs/:id/approve-plan`, async ({ req, params }) => {

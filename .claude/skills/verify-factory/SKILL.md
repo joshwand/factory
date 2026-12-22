@@ -107,7 +107,7 @@ Proof standards:
 
 - Exercise the real user path: the browser, the `factory` CLI or the HTTP API with the token. Do not write to `state.db`, call engine functions, or edit task files to fake a state the user could not reach.
 - Capture the action and the resulting state, not only the final screen: a screenshot before and after (cropped to the changed area, with its `-full.png` companion), the ARIA snapshot, and the API response that backs it. The evidence page features the cropped image and lists the full-page file as the regression reference.
-- Check the side effects next to the screen: Backlog task files (`<project>/backlog/tasks/*.md`), store rows (`sqlite3 -readonly <home>/state.db "select id, task_id, state from runs"`; tables are `runs`, `steps`, `questions`, `decisions`, `events`, `evidence_results`, `task_snapshots`), and git refs (`git -C <project> branch --list 'factory/*'`, `git -C <project> worktree list`).
+- Check the side effects next to the screen: Backlog task files (`<project>/backlog/tasks/*.md`), store rows (`sqlite3 -readonly <home>/state.db "select id, task_id, state from runs"`; tables are `runs`, `steps`, `questions`, `decisions`, `events`, `evidence_results`, `statements`, `task_snapshots`), and git refs (`git -C <project> branch --list 'factory/*'`, `git -C <project> worktree list`).
 - A dry run or a seeded state proves only what you observed it do. Say which entry point you used; do not report a skipped entry point as covered by another.
 - If a journey's precondition is missing (for example no agent run available), report the failure and the missing precondition. Do not weaken the journey.
 

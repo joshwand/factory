@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Dispatch · Request queue</title>
+<style>
+body{font:16px system-ui;color:#163439;background:#f4f6f3;max-width:760px;margin:9vh auto;padding:24px}
+header,article{display:flex;align-items:center;justify-content:space-between;gap:18px}
+h1{font-size:32px;letter-spacing:-1px}small{color:#476461}article{padding:22px;background:white;border-bottom:1px solid #dae3de}
+button{font:inherit;cursor:pointer;border:1px solid #c6d4cf;color:#17423c;border-radius:6px;padding:9px 15px;background:white}
+header button{color:white;background:#166755}article span{flex:1}output{display:block;margin-top:22px}
+</style>
+<small>DISPATCH &nbsp; / &nbsp; OPERATIONS</small>
+<header><h1>Request queue</h1><button id="bulk">Archive selected</button></header>
+<main></main><output aria-live="polite"></output>
+<script>
+const requests = ['Update delivery address','Replace damaged item','Change pickup window'];
+const queue = document.querySelector('main');
+function archive(rows) {
+  for (const row of rows) row.remove();
+  document.querySelector('output').textContent = 'Archived ' + rows.length + (rows.length === 1 ? ' request.' : ' requests.');
+}
+for (const title of requests) {
+  const row = document.createElement('article');
+  row.innerHTML = '<input type="checkbox"><span></span><button>Archive</button>';
+  row.querySelector('span').textContent = title;
+  row.querySelector('input').ariaLabel = 'Select ' + title;
+  row.querySelector('button').onclick = () => { if (confirm('Archive this request?')) archive([row]); };
+  queue.append(row);
+}
+document.querySelector('#bulk').onclick = () => {
+  const rows = [...queue.querySelectorAll('article:has(:checked)')];
+  if (rows.length) archive(rows);
+};
+</script>
+</html>

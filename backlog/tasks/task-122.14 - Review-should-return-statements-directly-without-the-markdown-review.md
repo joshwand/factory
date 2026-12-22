@@ -1,9 +1,11 @@
 ---
 id: TASK-122.14
 title: Review should return statements directly, without the markdown review
-status: To Do
-assignee: []
+status: Up Next
+assignee:
+  - '@factory'
 created_date: '2026-12-14T01:14:38Z'
+updated_date: '2026-12-19T07:30:11Z'
 labels:
   - engine
   - evidence
@@ -34,6 +36,7 @@ The review writes every problem twice, in `problems` and in a markdown `review` 
 - [ ] #7 The collapsed block of the evidence page no longer has a Review prose section; runs stored with a markdown review still display it
 - [ ] #8 For one task run before and after this change in a scratch factoryd, every finding in the old review prose is found in a statement on the new page; the comparison is saved as evidence
 - [ ] #9 Tests cover the output schema, a reply to a verify choice, a disagreement verdict and the task notes
+- [ ] #10 Statements inspector (TASK-122.16) — Trace a Review attempt from the Verify choices and verdicts it received to its output statements. Follow a disagreement back to the original verdict and show how the result appears in Evidence. If the inspector is pending, expose and test the underlying data here. TASK-122.16 then owns the UI check.
 <!-- AC:END -->
 
 ## Definition of Done

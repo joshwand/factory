@@ -3,9 +3,11 @@ id: TASK-122.11
 title: >-
   A send-back should accept requirement changes and write them to the task, and
   be refused when the task write is held or fails
-status: To Do
-assignee: []
+status: Up Next
+assignee:
+  - '@factory'
 created_date: '2026-12-14T01:14:37Z'
+updated_date: '2026-12-14T02:49:23Z'
 labels:
   - engine
 dependencies:

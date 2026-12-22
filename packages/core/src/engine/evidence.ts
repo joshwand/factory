@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { git } from "../git/exec.js";
 import type { EvidenceResult, NewEvidenceResult, Step } from "../store/index.js";
@@ -14,10 +14,15 @@ import {
   PAGE_DOT_SEPARATOR,
   PROBLEMS_INTRO,
   PROBLEM_GROUP_HEADINGS,
+  DECISION_SEVERITIES,
+  OPERATOR_PROBLEMS_HEADING,
+  STATEMENT_NEXT,
   FRAME_DROPPED_NOTE,
   HUNK_DROPPED_NOTE,
   NO_PROOF_NOTE,
+  PROOF_REJECTED,
   STORED_AS_PASS,
+  type ProofRejected,
   DIFF_STAT_FILE,
   EMPTY_LOG_NOTE,
   EVIDENCE_DIR,
@@ -43,16 +48,22 @@ import type { NumberedItem } from "./task-items.js";
 import { checkDiffHunk, hunkLabel } from "./diff-hunks.js";
 import {
   buildCoverage,
+  type ShouldChange,
   buildProblems,
   checkAfterMergeLines,
   computeScorecard,
   mergeDecisions,
   parseDiffStat,
   quoteProof,
+  type PageDecision,
   type PageInput,
   type PageProblem,
+  type PageResult,
+  mergeProblems,
+  withCarriedDecisions,
+  withCarriedProblems,
 } from "./evidence-page.js";
-import type { ReviewReport } from "./review.js";
+import type { ReviewReport, StoredReviewProblem } from "./review.js";
 import type { ReportedEntry, VerifyReport } from "./verify-report.js";
 
 const KIND_LABEL = { ac: "AC", dod: "DoD", check: "Check" } as const;
@@ -145,6 +156,14 @@ function detailNotes(reported: Reported): string[] {
   return notes;
 }
 
+/** A stored result with what the judge decided about the proof, which the statement rows keep. */
+export type JudgedResult = NewEvidenceResult & {
+  /** Why a claimed pass was turned into a fail, when it was. */
+  proofRejected: ProofRejected | null;
+  /** The diff hunks accepted as proof. */
+  hunksAccepted: string[];
+};
+
 /**
  * Applies the proof rules to one reported entry: invalid artifacts and diff hunks are dropped with the
  * reason, and a claim of met with neither a valid artifact nor a valid hunk is a fail. A status other than
@@ -158,7 +177,7 @@ async function judge(
   artifactPrefix = "",
   hunks?: HunkContext,
   isCheck = false,
-): Promise<Pick<NewEvidenceResult, "result" | "artifacts" | "note">> {
+): Promise<Pick<JudgedResult, "result" | "artifacts" | "note" | "proofRejected" | "hunksAccepted">> {
   const valid: string[] = [];
   let allEmpty = true;
   const notes = reported.note.trim() ? [reported.note.trim()] : [];
@@ -180,15 +199,18 @@ async function judge(
   }
   if (validHunks.length > 0) notes.push(`diff hunk accepted: ${validHunks.join(", ")}`);
   let result: NewEvidenceResult["result"] = STORED_AS_PASS.includes(reported.status) ? "pass" : "fail";
+  let proofRejected: ProofRejected | null = null;
   if (CLAIMS_MET.includes(reported.status) && valid.length === 0 && validHunks.length === 0) {
     result = "fail";
+    proofRejected = PROOF_REJECTED.noProof;
     notes.push(NO_PROOF_NOTE);
   } else if (CLAIMS_MET.includes(reported.status) && isCheck && valid.length > 0 && allEmpty) {
     // An empty log does not tell a clean run from no run: logs saved through factory always carry the command and exit code.
     result = "fail";
+    proofRejected = PROOF_REJECTED.emptyLog;
     notes.push(EMPTY_LOG_NOTE);
   }
-  return { result, artifacts: valid, note: [...notes, ...detailNotes(reported), ...extraNotes].join("; ") };
+  return { result, artifacts: valid, note: [...notes, ...detailNotes(reported), ...extraNotes].join("; "), proofRejected, hunksAccepted: validHunks };
 }
 
 /**
@@ -204,8 +226,8 @@ export async function buildEvidenceResults(
   report: VerifyReport | undefined,
   artifactPrefix = "",
   hunks?: HunkContext,
-): Promise<NewEvidenceResult[]> {
-  const results: NewEvidenceResult[] = [];
+): Promise<JudgedResult[]> {
+  const results: JudgedResult[] = [];
   const claimed = new Set<string>();
   const key = (kind: string, number: number) => `${kind}:${number}`;
   for (const item of items) {
@@ -218,7 +240,9 @@ export async function buildEvidenceResults(
       number: item.number,
       name: null,
       text: item.text,
-      ...(reported ? await judge(root, reported, duplicates, artifactPrefix, hunks) : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE }),
+      ...(reported
+        ? await judge(root, reported, duplicates, artifactPrefix, hunks)
+        : { result: "fail" as const, artifacts: [], note: NO_RESULT_NOTE, proofRejected: null, hunksAccepted: [] }),
     });
   }
   for (const entry of report?.criteria ?? []) {
@@ -232,6 +256,8 @@ export async function buildEvidenceResults(
       result: "fail",
       artifacts: [],
       note: UNMATCHED_ITEM_NOTE(entry.status, entry.note.trim()),
+      proofRejected: null,
+      hunksAccepted: [],
     });
   }
   for (const check of report?.checks ?? []) {
@@ -265,7 +291,7 @@ export async function checkWalkthrough(root: string, report: VerifyReport | unde
     const steps: CheckedStep[] = [];
     for (const s of scenario.steps) {
       if (s.frame === undefined) {
-        steps.push({ step: s.step, caption: s.caption, notObserved: s.notObserved ?? s.caption });
+        steps.push({ step: s.step, caption: s.caption, notObserved: s.notObserved });
         continue;
       }
       const checked = await checkArtifact(root, s.frame);
@@ -288,8 +314,8 @@ export interface ReviewStanding {
   /** The reviewer's full markdown. */
   markdown: string;
   /** The review's structured problems and decisions; a review stored before they existed has none. */
-  problems?: ReviewReport["problems"];
-  decisions?: ReviewReport["decisions"];
+  problems?: readonly (StoredReviewProblem & { id?: string })[];
+  decisions?: readonly (ReviewReport["decisions"][number] & { id?: string })[];
   /** Automatic fix rounds used (rounds started from a review, not human send-backs). */
   fixRounds: number;
 }
@@ -399,6 +425,19 @@ export async function captureFactoryFiles(options: {
   return { files, gitLog, diffStat };
 }
 
+/** Reads back what `captureFactoryFiles` wrote, for an evidence page rendered after the step that captured it. */
+export async function readCapturedFiles(evidenceRoot: string): Promise<CapturedFiles> {
+  const dir = path.join(evidenceRoot, FACTORY_CAPTURE_DIR);
+  const read = async (name: string): Promise<string> => readFile(path.join(dir, name), "utf8").catch((err) => (isMissing(err) ? "" : Promise.reject(err)));
+  const prepareDir = path.join(dir, CAPTURED_PREPARE_DIR);
+  const names = (await readdir(prepareDir).catch((err) => (isMissing(err) ? [] : Promise.reject(err)))).sort();
+  return {
+    files: [GIT_LOG_FILE, DIFF_STAT_FILE, GIT_STATUS_FILE, ...names.map((n) => `${CAPTURED_PREPARE_DIR}/${n}`)].map((f) => `${FACTORY_CAPTURE_DIR}/${f}`),
+    gitLog: await read(GIT_LOG_FILE),
+    diffStat: await read(DIFF_STAT_FILE),
+  };
+}
+
 export interface EvidenceMarkdownInput {
   task: { id: string; title: string };
   runId: number;
@@ -414,10 +453,19 @@ export interface EvidenceMarkdownInput {
   /** The report's walkthrough with each frame checked. */
   walkthrough?: readonly CheckedScenario[];
   verify: VerifyStatus;
-  results: readonly Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note">[];
+  results: readonly (Pick<EvidenceResult, "kind" | "number" | "name" | "text" | "result" | "artifacts" | "note"> & Pick<PageResult, "id" | "proofRejected" | "hunksAccepted">)[];
+  /** The problems factory wrote itself, from a page built from statement rows; when set, none are derived from the report. */
+  derivedProblems?: readonly PageProblem[];
+  /** Problems and choices raised in earlier rounds that are still open; each shows once, with the round it was raised in. */
+  carriedProblems?: readonly PageProblem[];
+  carriedDecisions?: readonly PageDecision[];
+  /** The shoulds this round shows as replaced or withdrawn. */
+  shouldChanges?: readonly ShouldChange[];
   capturedFiles: readonly string[];
   /** How the verify rerun's failing tests compare with the base commit; shown as its own section. */
   baseComparison?: BaseComparison;
+  /** The method the approved plan expected for each numbered item, keyed "AC 3" or "DoD 1"; a pass by a weaker method shows as weak. */
+  plannedMethods?: PageInput["plannedMethods"];
   /** The round's review, with where it stands; shown as its own section. */
   review?: ReviewStanding;
   /** Prefix for the links this function builds from the report and the captured files (results carry their own paths); empty for the round's own folder. */
@@ -459,11 +507,18 @@ function walkthroughLines(scenarios: readonly CheckedScenario[], prefix: string)
   ];
 }
 
+/** The statement ids shown after a title or requirement, each as inline code and led by a space; nothing when there are none. */
+const idTokens = (ids: readonly string[] | undefined, raisedInRound?: number): string =>
+  (ids ?? []).map((id) => ` \`${id}\``).join("") + (raisedInRound === undefined ? "" : ` (raised in round ${raisedInRound})`);
+
+/** What a newer version of a problem or choice says it replaces, led by a space; nothing for one that replaces nothing. */
+const replacesToken = (replaces: readonly string[] | undefined): string => (replaces?.length ? ` (replaces ${replaces.map((r) => `\`${r}\``).join(", ")})` : "");
+
 /** One problem as a block: dot, bold title, requirements, then expected, actual, comments and the proposed fix. */
 function problemLines(p: PageProblem): string[] {
   const requirements = p.requirements.length > 0 ? p.requirements.map(cell).join(", ") : NO_REQUIREMENT_TEXT;
   return [
-    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${PAGE_DOT_SEPARATOR}${requirements}`,
+    `${DECISION_DOT[p.severity]} **${cell(p.title)}**${idTokens(p.ids, p.raisedInRound)}${replacesToken(p.replaces)}${PAGE_DOT_SEPARATOR}${requirements}`,
     "",
     ...(p.expected ? [`- Expected: ${cell(p.expected)}`] : []),
     `- Actual: ${cell(p.actual) || "-"}`,
@@ -476,13 +531,20 @@ function problemLines(p: PageProblem): string[] {
 /** The Problems section: left out when there are none, and each group left out when empty. */
 function problemsLines(problems: readonly PageProblem[]): string[] {
   if (problems.length === 0) return [];
+  const forOperator = problems
+    .filter((p) => p.next === STATEMENT_NEXT.operator)
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => DECISION_SEVERITIES.indexOf(a.p.severity) - DECISION_SEVERITIES.indexOf(b.p.severity) || a.i - b.i)
+    .map(({ p }) => p);
+  const others = problems.filter((p) => p.next !== STATEMENT_NEXT.operator);
   return [
     "## Problems",
     "",
     PROBLEMS_INTRO,
     "",
+    ...(forOperator.length > 0 ? [`### ${OPERATOR_PROBLEMS_HEADING}`, "", ...forOperator.flatMap(problemLines)] : []),
     ...(Object.keys(PROBLEM_GROUP_HEADINGS) as (keyof typeof PROBLEM_GROUP_HEADINGS)[]).flatMap((group) => {
-      const inGroup = problems.filter((p) => p.group === group);
+      const inGroup = others.filter((p) => p.group === group);
       return inGroup.length === 0 ? [] : [`### ${PROBLEM_GROUP_HEADINGS[group]}`, "", ...inGroup.flatMap(problemLines)];
     }),
   ];
@@ -498,7 +560,7 @@ function decisionLines(decisions: ReturnType<typeof mergeDecisions>): string[] {
     "",
     ...decisions.map((d) => {
       const requirement = d.requirement ? cell(d.requirement) : DECISION_NOT_ASKED_FOR.replace(/\.$/, "");
-      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
+      return `- ${DECISION_DOT[d.severity]} **${cell(d.text)}**${idTokens(d.ids, d.raisedInRound)}${replacesToken(d.replaces)}${PAGE_DOT_SEPARATOR}${requirement}.${d.context ? ` ${cell(d.context)}` : ""}`;
     }),
     "",
   ];
@@ -512,7 +574,7 @@ function coverageLines(rows: ReturnType<typeof buildCoverage>): string[] {
     "",
     "| Requirement | Status | Method | Proof | Review |",
     "| --- | --- | --- | --- | --- |",
-    ...rows.map((r) => `| ${cell(r.requirement)} | ${r.dot} ${cell(r.status)} | ${r.method} | ${cell(r.proof)} | ${cell(r.review)} |`),
+    ...rows.map((r) => `| ${cell(r.requirement)}${idTokens(r.id ? [r.id] : [])} | ${r.dot} ${cell(r.status)} | ${r.method} | ${cell(r.proof)} | ${cell(r.review)} |`),
     "",
   ];
 }
@@ -582,7 +644,7 @@ function narrativeLines(input: EvidenceMarkdownInput, prefix: string): string[] 
   ];
 }
 
-type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison">;
+type PageInputSource = Pick<EvidenceMarkdownInput, "report" | "verify" | "review" | "results" | "walkthrough" | "baseComparison" | "shouldChanges" | "plannedMethods">;
 
 function pageInputOf(input: PageInputSource): PageInput {
   return {
@@ -592,6 +654,8 @@ function pageInputOf(input: PageInputSource): PageInput {
     results: input.results,
     walkthrough: input.walkthrough ?? [],
     baseComparison: input.baseComparison,
+    ...(input.shouldChanges ? { shouldChanges: input.shouldChanges } : {}),
+    ...(input.plannedMethods ? { plannedMethods: input.plannedMethods } : {}),
   };
 }
 
@@ -608,8 +672,8 @@ export function checkAfterMergeLinesOf(input: PageInputSource): { requirements: 
 export function renderEvidenceMarkdown(input: EvidenceMarkdownInput): string {
   const prefix = input.linkPrefix ?? "";
   const page = pageInputOf(input);
-  const problems = buildProblems(page);
-  const decisions = mergeDecisions(input.report, page.review);
+  const problems = withCarriedProblems(input.derivedProblems ? mergeProblems(page, input.derivedProblems) : buildProblems(page), input.carriedProblems ?? []);
+  const decisions = withCarriedDecisions(mergeDecisions(input.report, page.review), input.carriedDecisions ?? []);
   const scorecard = computeScorecard(problems, decisions);
   const afterMerge = checkAfterMergeLines(problems);
   const commits = input.gitLog.split("\n").filter((l) => l.trim() !== "").length;

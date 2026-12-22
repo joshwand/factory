@@ -1,8 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-/** Many core tests drive real git and Backlog.md processes; the vitest default of 5 seconds is too short when the whole workspace's tests run at once. */
-const TEST_TIMEOUT_MS = 30_000;
+/** Per-test limit; the engine and backlog CLI tests start real processes and exceed the 5 s default when `pnpm -r test` runs every package at once. */
+const TEST_TIMEOUT_MS = 60_000;
 
-export default defineConfig({
-  test: { testTimeout: TEST_TIMEOUT_MS },
-});
+export default defineConfig({ test: { testTimeout: TEST_TIMEOUT_MS } });

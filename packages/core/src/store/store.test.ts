@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MIGRATIONS, openDatabase, schemaVersion, Store } from "./index.js";
+import { MIGRATIONS, openDatabase, schemaVersion, Store, type NewStatement } from "./index.js";
 import { migrate } from "./db.js";
 import { DatabaseSync } from "./sqlite.js";
 
@@ -286,6 +286,28 @@ describe("runs and steps", () => {
     expect(store.getRunCostUsd(run.id)).toBe(2);
   });
 
+  it("attributes only new session spend across rounds, missing results and lower snapshots", () => {
+    const { run } = seedRun();
+    const add = (sessionId: string | null, costUsd: number | null, round = 1) => {
+      store.updateRun(run.id, { round });
+      const step = store.createStep({ runId: run.id, role: "fix", state: "done" });
+      store.recordSessionMetrics(step.id, { sessionId, costUsd });
+      return step.id;
+    };
+    add("a", 3);
+    add("b", 1);
+    add("a", null);
+    add("a", 0);
+    add("a", 3);
+    add(null, 2);
+    add(null, 4);
+    const last = add("a", 5, 2);
+    expect(store.listSteps(run.id).map(s => s.costUsd)).toEqual([3, 1, null, 0, 0, 2, 4, 2]);
+    expect(store.getStep(last)?.costUsd).toBe(2);
+    expect(store.listSteps(run.id, 2).map(s => s.costUsd)).toEqual([2]);
+    expect(store.getRunCostUsd(run.id)).toBe(12);
+  });
+
   it("rejects an unknown patch field", () => {
     const { run } = seedRun();
     expect(() => store.updateRun(run.id, { bogus: 1 } as never)).toThrow(/unknown runs field/);
@@ -358,5 +380,109 @@ describe("events and held writes", () => {
     const { project, run } = seedRun();
     store.db.prepare("DELETE FROM projects WHERE id = ?").run(project.id);
     expect(store.getRun(run.id)).toBeUndefined();
+  });
+});
+
+describe("statements", () => {
+  const row = (title: string, extra: Partial<NewStatement> = {}): NewStatement => ({ kind: "verdict", title, author: "verify:m", ...extra });
+  const stepOf = (runId: number, role: string, state = "done") => store.createStep({ runId, role, state });
+
+  it("creates the table with every part of a statement", () => {
+    const names = (store.db.prepare("PRAGMA table_info(statements)").all() as { name: string }[]).map((c) => c.name);
+    expect(names).toEqual([
+      "id", "run_id", "ref", "kind", "title", "body", "about", "reply_to", "replaces", "next", "status", "severity", "proof", "data", "author", "step_id", "ordinal", "round", "at",
+    ]);
+  });
+
+  it("stores and returns every part, with defaults for the ones left out", () => {
+    const { run } = seedRun();
+    const step = stepOf(run.id, "verify");
+    const [full, bare] = store.addStatements(run.id, step.id, 2, [
+      row("AC 1: pass", {
+        kind: "problem",
+        body: "text",
+        about: [{ type: "statement", ref: "s9" }, { type: "hunk", path: "a.ts", startLine: 1, endLine: 3 }],
+        replyTo: ["s1"],
+        replaces: ["s2"],
+        next: "later",
+        status: "pass",
+        severity: "yellow",
+        proof: [{ method: "test", artifacts: ["a.log"], hunks: [{ path: "a.ts", startLine: 1, endLine: 2 }], excerpt: "q" }],
+        data: { command: "t", exitCode: 1 },
+      }),
+      row("bare"),
+    ]);
+    expect(full).toMatchObject({
+      ref: "s1", kind: "problem", body: "text", replyTo: ["s1"], replaces: ["s2"], next: "later", status: "pass", severity: "yellow",
+      data: { command: "t", exitCode: 1 }, author: "verify:m", stepId: step.id, ordinal: 1, round: 2,
+    });
+    expect(full!.about).toHaveLength(2);
+    expect(full!.proof[0]).toMatchObject({ method: "test", artifacts: ["a.log"] });
+    expect(bare).toMatchObject({ ref: "s2", ordinal: 2, body: "", about: [], replyTo: [], replaces: [], next: null, status: null, severity: null, proof: [], data: null });
+    expect(typeof full!.at).toBe("number");
+  });
+
+  it("numbers the short ids per run, and never repeats or changes one", () => {
+    const { project, run } = seedRun();
+    const other = store.createRun({ projectId: project.id, taskId: "TASK-2", state: "queued", factoryVersion: "abc123" });
+    store.addStatements(run.id, null, 1, [row("a", { kind: "should" }), row("b", { kind: "should" })]);
+    const step = stepOf(run.id, "verify");
+    store.addStatements(run.id, step.id, 1, [row("c")]);
+    store.addStatements(other.id, null, 1, [row("x", { kind: "should" })]);
+    expect(store.listStatements(run.id).map((s) => s.ref)).toEqual(["s1", "s2", "s3"]);
+    expect(store.listStatements(other.id).map((s) => s.ref)).toEqual(["s1"]);
+    expect(() => store.db.prepare("INSERT INTO statements (run_id, ref, kind, title, author, ordinal, round, at) VALUES (?, 's1', 'note', 't', 'a', 9, 1, 1)").run(run.id)).toThrow();
+  });
+
+  it("writes a step's rows once", () => {
+    const { run } = seedRun();
+    const step = stepOf(run.id, "verify");
+    expect(store.addStatements(run.id, step.id, 1, [row("a"), row("b")])).toHaveLength(2);
+    expect(store.addStatements(run.id, step.id, 1, [row("a"), row("b")])).toEqual([]);
+    expect(store.listStatements(run.id)).toHaveLength(2);
+  });
+
+  it("ignores the rows of steps that failed, were interrupted or were run again", () => {
+    const { run } = seedRun();
+    const failed = stepOf(run.id, "verify", "failed");
+    const interrupted = stepOf(run.id, "verify", "interrupted");
+    const first = stepOf(run.id, "verify");
+    const second = stepOf(run.id, "verify");
+    const review = stepOf(run.id, "review");
+    const running = stepOf(run.id, "evidence", "running");
+    for (const s of [failed, interrupted, first, second, review, running]) store.addStatements(run.id, s.id, 1, [row(`from ${s.id}`)]);
+    store.addStatements(run.id, null, 1, [row("should", { kind: "should" })]);
+    expect(store.listStatements(run.id).map((s) => s.title)).toEqual([`from ${second.id}`, `from ${review.id}`, "should"]);
+  });
+
+  it("lists one round or one kind", () => {
+    const { run } = seedRun();
+    store.addStatements(run.id, null, 1, [row("s", { kind: "should" })]);
+    const one = stepOf(run.id, "verify");
+    store.addStatements(run.id, one.id, 1, [row("v1")]);
+    store.updateRun(run.id, { round: 2 });
+    const two = stepOf(run.id, "verify");
+    store.addStatements(run.id, two.id, 2, [row("v2")]);
+    expect(store.listStatements(run.id, { round: 2 }).map((s) => s.title)).toEqual(["v2"]);
+    expect(store.listStatements(run.id, { round: 1 }).map((s) => s.title)).toEqual(["s", "v1"]);
+    expect(store.listStatements(run.id, { kind: "should" }).map((s) => s.title)).toEqual(["s"]);
+    expect(store.hasShoulds(run.id)).toBe(true);
+  });
+
+  it("does not count the shoulds of a plan's steps as the run's shoulds", () => {
+    const { run } = seedRun();
+    store.addStatements(run.id, null, 1, [row("step", { kind: "should", data: { scenario: "S", spec: "s", step: 1, text: "t", planStepId: 5 } })]);
+    expect(store.hasShoulds(run.id)).toBe(false);
+    expect(store.hasPlanStepShoulds(run.id, 5)).toBe(true);
+    expect(store.hasPlanStepShoulds(run.id, 6)).toBe(false);
+    store.addStatements(run.id, null, 1, [row("task", { kind: "should", data: { source: "ac", number: 1 } })]);
+    expect(store.hasShoulds(run.id)).toBe(true);
+  });
+
+  it("deletes a run's rows with the run", () => {
+    const { run } = seedRun();
+    store.addStatements(run.id, stepOf(run.id, "verify").id, 1, [row("a")]);
+    store.db.prepare("DELETE FROM runs WHERE id = ?").run(run.id);
+    expect(store.db.prepare("SELECT COUNT(*) AS n FROM statements").get()).toEqual({ n: 0 });
   });
 });

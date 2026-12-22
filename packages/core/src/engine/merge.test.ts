@@ -2,15 +2,15 @@ import { existsSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { budgetsSchema, modelsSchema } from "../config/schema.js";
 import { git } from "../git/exec.js";
 import { createRunWorktree, mergeRun } from "../git/worktrees.js";
 import type { SessionRunner } from "../runner/types.js";
 import { Store, type Project, type Run } from "../store/index.js";
 import { makeGitRepo, testConfig, TEST_STATUSES } from "../watcher/test-helpers.js";
-import { APPROVE_ERROR_CODE, ENGINE_EVENT, RUN_STATE, STEP_ROLE, STEP_STATE } from "./constants.js";
-import { ApproveError, RunEngine, type EngineBacklog } from "./engine.js";
+import { APPROVE_ERROR_CODE, ENGINE_EVENT, RESOLVE_CONFLICTS_ERROR_CODE, RUN_CONFLICT_RESOLVE_EVENT, RUN_STATE, STEP_ROLE, STEP_STATE } from "./constants.js";
+import { ApproveError, RoundError, RunEngine, type EngineBacklog } from "./engine.js";
 import { hasReplyableQuestion } from "./open-questions.js";
 import { mergeEvidenceDir, type MergeStepOutput } from "./merge.js";
 
@@ -333,6 +333,42 @@ describe("merge step: a clean merge (TASK-64 AC2 and AC6)", () => {
     await approveAndWait(run);
     expect(backlog.acceptanceCriteria.map((i) => i.checked)).toEqual([false, false]);
     expect(backlog.definitionOfDone.map((i) => i.checked)).toEqual([true, false]);
+  });
+
+  describe("a run with statement rows", () => {
+    /** Replaces the stored results with shoulds and verify verdicts: AC 1 pass, AC 2 qualified pass, DoD 1 pass, DoD 2 pass that factory rejected. */
+    const withRows = async (): Promise<Run> => {
+      const run = await awaitingRun();
+      store.replaceEvidenceResults(run.id, []);
+      const should = (title: string, source: "ac" | "dod", number: number) => ({ kind: "should" as const, title, data: { source, number }, author: "factory" });
+      const [ac1, ac2, dod1, dod2] = store.addStatements(run.id, null, 1, [
+        should("It works", "ac", 1),
+        should("It scales", "ac", 2),
+        should("Docs updated", "dod", 1),
+        should("Changelog written", "dod", 2),
+      ]);
+      const verdict = (replyTo: string, status: string, author = "verify:m") => ({ kind: "verdict" as const, title: status, replyTo: [replyTo], status, author });
+      const verify = store.createStep({ runId: run.id, role: STEP_ROLE.verify, state: STEP_STATE.done, startedAt: Date.now() });
+      store.addStatements(run.id, verify.id, 1, [verdict(ac1!.ref, "pass"), verdict(ac2!.ref, "qualified pass"), verdict(dod1!.ref, "pass"), verdict(dod2!.ref, "pass")]);
+      const evidence = store.createStep({ runId: run.id, role: STEP_ROLE.evidence, state: STEP_STATE.done, startedAt: Date.now() });
+      store.addStatements(run.id, evidence.id, 1, [verdict(dod2!.ref, "fail", "factory")]);
+      return run;
+    };
+
+    it("ticks a plain pass only: not a qualified pass and not a pass factory rejected", async () => {
+      const run = await withRows();
+      await approveAndWait(run);
+      expect(backlog.acceptanceCriteria.map((i) => i.checked)).toEqual([true, false]);
+      expect(backlog.definitionOfDone.map((i) => i.checked)).toEqual([true, false]);
+      expect(backlog.status).toBe(TEST_STATUSES.done);
+    });
+
+    it("does not tick an item whose text changed after verify", async () => {
+      const run = await withRows();
+      backlog.acceptanceCriteria[0]!.text = "It works differently now";
+      await approveAndWait(run);
+      expect(backlog.acceptanceCriteria.map((i) => i.checked)).toEqual([false, false]);
+    });
   });
 
   it("ticks nothing when the evidence has no stored results", async () => {
@@ -1065,5 +1101,219 @@ describe("merge step: follow-up tasks for Check after merge lines (TASK-82.7)", 
     await runGit(repo, "checkout", "-q", "main");
     await approveAndWait(store.getRun(run.id)!);
     expect(backlog.created).toHaveLength(2);
+  });
+});
+
+describe("resolveMergeConflicts (TASK-136: a conflict refusal can start a conflict fix round)", () => {
+  const BASE_EDIT = "one\nBASE\nthree\n";
+  const BRANCH_EDIT = "one\nBRANCH\nthree\n";
+
+  /** A run whose approve was refused for a conflict on README.md. */
+  async function conflictRefused(): Promise<Run> {
+    const run = await awaitingRun({ "README.md": BRANCH_EDIT });
+    await writeFile(join(repo, "README.md"), BASE_EDIT);
+    await commitAll(repo, "base edit");
+    const refused = await approveAndWait(run);
+    expect(refused.state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id)).toMatchObject({ reason: "conflict" });
+    return store.getRun(run.id)!;
+  }
+
+  const resolveEvents = (runId: number) => store.listEvents({ projectId: project.id }).filter((e) => e.kind === RUN_CONFLICT_RESOLVE_EVENT && (e.payload as { runId: number }).runId === runId);
+  const roundEvents = (runId: number) => store.listEvents({ projectId: project.id }).filter((e) => e.kind === ENGINE_EVENT.roundStarted && (e.payload as { runId: number }).runId === runId);
+
+  it("starts no round on its own after the refusal", async () => {
+    const run = await conflictRefused();
+    const engine = newEngine();
+    engine.start();
+    await engine.idle();
+    await engine.stop();
+    const after = store.getRun(run.id)!;
+    expect(after.state).toBe(RUN_STATE.awaitingHuman);
+    expect(after.round).toBe(run.round);
+    expect(existsSync(join(run.worktreePath!, ".git"))).toBe(true);
+    await expect(runGit(run.worktreePath!, "rev-parse", "-q", "--verify", "MERGE_HEAD")).rejects.toBeDefined();
+    expect(resolveEvents(run.id)).toEqual([]);
+    expect(roundEvents(run.id)).toEqual([]);
+  });
+
+  it("merges the current base tip into the worktree with markers and starts a conflict fix round with the comment", async () => {
+    const run = await conflictRefused();
+    const tip = await mainTip();
+    const result = await newEngine().resolveMergeConflicts(run.id, "  keep both  ", "web");
+    expect(result).toEqual({ round: run.round + 1, outcome: "fix" });
+
+    const after = store.getRun(run.id)!;
+    expect(after.state).toBe(RUN_STATE.fix);
+    expect(after.round).toBe(run.round + 1);
+    expect(after.baseSha).toBe(tip);
+    expect(await runGit(run.worktreePath!, "rev-parse", "MERGE_HEAD")).toBe(tip);
+    expect(await runGit(run.worktreePath!, "diff", "--name-only", "--diff-filter=U")).toBe("README.md");
+    expect(await readFile(join(run.worktreePath!, "README.md"), "utf8")).toContain("<<<<<<<");
+
+    const started = roundEvents(run.id).at(0)!.payload as { round: number; from: string; fix: { source: string; comment?: string; statements: string[] } };
+    expect(started).toMatchObject({ round: run.round + 1, from: "fix", fix: { source: "conflict", comment: "keep both" } });
+    expect(resolveEvents(run.id)[0]!.payload).toMatchObject({ actor: "web", round: run.round + 1, to: tip, files: ["README.md"], comment: "keep both" });
+
+    const note = store.listStatements(run.id).find((r) => r.author === "operator");
+    expect(note).toMatchObject({ kind: "note", body: "keep both", round: run.round + 1 });
+    const factoryNote = store.listStatements(run.id).find((r) => r.author === "factory" && r.data && (r.data as { source?: string }).source === "conflict");
+    expect(factoryNote!.body).toContain("- README.md");
+    expect(backlog.comments.at(-1)).toContain("merge conflict fix requested by: web");
+    expect(backlog.comments.at(-1)).toContain("comment: keep both");
+  });
+
+  it("starts the round without an operator note when the comment is blank, and records the cli actor", async () => {
+    const run = await conflictRefused();
+    await newEngine().resolveMergeConflicts(run.id, "   ", "cli");
+    expect(store.listStatements(run.id).filter((r) => r.author === "operator")).toEqual([]);
+    expect(resolveEvents(run.id)[0]!.payload).toMatchObject({ actor: "cli" });
+    expect(resolveEvents(run.id)[0]!.payload).not.toHaveProperty("comment");
+    expect((roundEvents(run.id)[0]!.payload as { fix: object }).fix).not.toHaveProperty("comment");
+    expect(store.listDecisions(run.id).map((d) => d.kind)).toEqual(["approve"]);
+  });
+
+  it("does not use up an automatic fix round", async () => {
+    const run = await conflictRefused();
+    projectConfig = { review: { maxFixRounds: 0 } };
+    await expect(newEngine().resolveMergeConflicts(run.id, "", "web")).resolves.toMatchObject({ outcome: "fix" });
+    const sources = roundEvents(run.id).map((e) => (e.payload as { fix?: { source: string } }).fix?.source);
+    expect(sources.filter((s) => s === "review" || s === "verify")).toEqual([]);
+  });
+
+  it("uses the newest base tip when base moved again after the refusal", async () => {
+    const run = await conflictRefused();
+    await writeFile(join(repo, "other.txt"), "other\n");
+    await commitAll(repo, "base moves again");
+    const tip = await mainTip();
+    await newEngine().resolveMergeConflicts(run.id, "", "web");
+    expect(store.getRun(run.id)!.baseSha).toBe(tip);
+    expect(await runGit(run.worktreePath!, "rev-parse", "MERGE_HEAD")).toBe(tip);
+  });
+
+  it("reuses a merge an earlier attempt left in progress instead of merging again", async () => {
+    const run = await conflictRefused();
+    const tip = await mainTip();
+    await git(run.worktreePath!, ["merge", "--no-ff", "-m", "manual", tip]).catch(() => undefined);
+    const headBefore = await runGit(run.worktreePath!, "rev-parse", "HEAD");
+    await newEngine().resolveMergeConflicts(run.id, "", "web");
+    expect(await runGit(run.worktreePath!, "rev-parse", "HEAD")).toBe(headBefore);
+    expect(resolveEvents(run.id)[0]!.payload).toMatchObject({ files: ["README.md"], to: tip });
+  });
+
+  it("keeps a clean merge and starts a verify round when the conflict is gone", async () => {
+    const run = await conflictRefused();
+    await writeFile(join(repo, "README.md"), "one\ntwo\nthree\n");
+    await writeFile(join(repo, "other.txt"), "other\n");
+    await commitAll(repo, "base undoes its edit");
+    const tip = await mainTip();
+    const result = await newEngine().resolveMergeConflicts(run.id, "note", "web");
+    expect(result.outcome).toBe("verify");
+    expect(store.getRun(run.id)).toMatchObject({ state: RUN_STATE.verify, round: run.round + 1, baseSha: tip });
+    expect(await runGit(run.worktreePath!, "merge-base", "--is-ancestor", tip, "HEAD").then(() => true)).toBe(true);
+    expect((roundEvents(run.id)[0]!.payload as { from: string }).from).toBe("verify");
+    expect(backlog.comments.at(-1)).toContain("merge of the current base tip was clean");
+  });
+
+  it("refuses a run whose merge was refused for another reason and changes nothing", async () => {
+    const run = await awaitingRun();
+    await writeFile(join(repo, "base.txt"), "base\n");
+    await commitAll(repo, "base moves");
+    projectConfig = { verify: { tests: "exit 1" } };
+    await approveAndWait(run);
+    expect(refusal(run.id).reason).toBe("tests-failed");
+    const eventsBefore = store.listEvents({ projectId: project.id }).length;
+    await expect(newEngine().resolveMergeConflicts(run.id, "x", "web")).rejects.toMatchObject({ name: "ResolveConflictsError", code: RESOLVE_CONFLICTS_ERROR_CODE.notConflicted });
+    expect(store.listEvents({ projectId: project.id })).toHaveLength(eventsBefore);
+    expect(store.getRun(run.id)!.round).toBe(run.round);
+  });
+
+  it("refuses an unknown run, an open question, a second call and a stopping engine", async () => {
+    await expect(newEngine().resolveMergeConflicts(999, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.notFound });
+
+    const run = await conflictRefused();
+    const engine = newEngine();
+    const first = engine.resolveMergeConflicts(run.id, "", "web");
+    await expect(engine.resolveMergeConflicts(run.id, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.busy });
+    await first;
+    await expect(engine.resolveMergeConflicts(run.id, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.notConflicted });
+    expect(roundEvents(run.id)).toHaveLength(1);
+
+    const stopped = newEngine();
+    stopped.start();
+    await stopped.stop();
+    await expect(stopped.resolveMergeConflicts(run.id, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.stopping });
+  });
+
+  it("undoes a fresh conflicting merge when the round cannot start", async () => {
+    const run = await conflictRefused();
+    const head = await runGit(run.worktreePath!, "rev-parse", "HEAD");
+    const engine = newEngine();
+    vi.spyOn(engine, "startRound").mockImplementation(() => {
+      throw new RoundError("not-startable", "run changed");
+    });
+    await expect(engine.resolveMergeConflicts(run.id, "x", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.busy });
+    await expect(runGit(run.worktreePath!, "rev-parse", "-q", "--verify", "MERGE_HEAD")).rejects.toBeDefined();
+    expect(await runGit(run.worktreePath!, "rev-parse", "HEAD")).toBe(head);
+    expect(await runGit(run.worktreePath!, "status", "--porcelain")).toBe("");
+    expect(store.getRun(run.id)).toMatchObject({ state: RUN_STATE.awaitingHuman, round: run.round, baseSha: run.baseSha });
+    expect(resolveEvents(run.id)).toEqual([]);
+  });
+
+  it("removes the merge commit of a clean merge when the round cannot start", async () => {
+    const run = await conflictRefused();
+    await writeFile(join(repo, "README.md"), "one\ntwo\nthree\n");
+    await writeFile(join(repo, "other.txt"), "other\n");
+    await commitAll(repo, "base undoes its edit");
+    const head = await runGit(run.worktreePath!, "rev-parse", "HEAD");
+    const engine = newEngine();
+    vi.spyOn(engine, "startRound").mockImplementation(() => {
+      throw new RoundError("stopping", "the engine is shutting down");
+    });
+    await expect(engine.resolveMergeConflicts(run.id, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.stopping });
+    expect(await runGit(run.worktreePath!, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  it("reuses a pending merge whose paths are all resolved but not committed, starting the fix round with the refusal's files", async () => {
+    const run = await conflictRefused();
+    await git(run.worktreePath!, ["merge", "--no-ff", "-m", "manual", await mainTip()]).catch(() => undefined);
+    await writeFile(join(run.worktreePath!, "README.md"), "one\nBOTH\nthree\n");
+    await runGit(run.worktreePath!, "add", "README.md");
+    const result = await newEngine().resolveMergeConflicts(run.id, "", "web");
+    expect(result.outcome).toBe("fix");
+    expect(resolveEvents(run.id)[0]!.payload).toMatchObject({ files: ["README.md"] });
+    expect(await runGit(run.worktreePath!, "rev-parse", "MERGE_HEAD")).toBe(await mainTip());
+  });
+
+  it("merges the feature branch tip and names it in the fix text when the run targets a feature branch", async () => {
+    const FEATURE = "feature/TASK-9";
+    await runGit(repo, "branch", FEATURE, "main");
+    const run = await awaitingRun({ "README.md": BRANCH_EDIT }, FEATURE);
+    await runGit(repo, "update-ref", `refs/heads/${FEATURE}`, await (async () => {
+      const tmp = join(home, "feature-wt");
+      await runGit(repo, "worktree", "add", "-q", "--detach", tmp, FEATURE);
+      await writeFile(join(tmp, "README.md"), BASE_EDIT);
+      await commitAll(tmp, "feature edit");
+      const tip = await runGit(tmp, "rev-parse", "HEAD");
+      await runGit(repo, "worktree", "remove", "--force", tmp);
+      return tip;
+    })());
+    const tip = await runGit(repo, "rev-parse", FEATURE);
+    expect((await approveAndWait(run)).state).toBe(RUN_STATE.awaitingHuman);
+    expect(refusal(run.id).reason).toBe("conflict");
+    await newEngine().resolveMergeConflicts(run.id, "", "web");
+    expect(await runGit(run.worktreePath!, "rev-parse", "MERGE_HEAD")).toBe(tip);
+    const note = store.listStatements(run.id).find((r) => r.author === "factory" && (r.data as { source?: string } | null)?.source === "conflict")!;
+    expect(note.body).toContain(`feature branch \`${FEATURE}\``);
+  });
+
+  it("reports a git failure as merge-failed and starts no round", async () => {
+    const run = await conflictRefused();
+    await writeFile(join(run.worktreePath!, "other.txt"), "local\n");
+    await writeFile(join(repo, "other.txt"), "base\n");
+    await commitAll(repo, "base adds other.txt");
+    await expect(newEngine().resolveMergeConflicts(run.id, "", "web")).rejects.toMatchObject({ code: RESOLVE_CONFLICTS_ERROR_CODE.mergeFailed });
+    expect(store.getRun(run.id)).toMatchObject({ state: RUN_STATE.awaitingHuman, round: run.round });
+    expect(roundEvents(run.id)).toEqual([]);
   });
 });

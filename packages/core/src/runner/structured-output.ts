@@ -1,5 +1,16 @@
-import type { z } from "zod";
+import { z } from "zod";
 import type { StructuredOutput } from "./types.js";
+
+/** JSON Schema draft factory converts output schemas to for the SDK's structured output. */
+export const OUTPUT_JSON_SCHEMA_TARGET = "draft-7";
+
+/**
+ * The JSON Schema the SDK enforces on a session's structured output. Zod refinements do not appear in it,
+ * so a rule the agent must meet during the session has to be written as plain schema structure.
+ */
+export function outputJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  return z.toJSONSchema(schema, { target: OUTPUT_JSON_SCHEMA_TARGET }) as Record<string, unknown>;
+}
 
 /** Matches a fenced json block; the last one in the text wins. */
 const JSON_FENCE = /```json[^\S\n]*\n([\s\S]*?)```/g;

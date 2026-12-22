@@ -157,16 +157,22 @@ describe("factory restart", () => {
     const old = await startFixture(home, "v1");
     const { runId, finish } = seedActiveRun();
     let finishedAt = 0;
-    setTimeout(() => {
-      finishedAt = Date.now();
-      finish();
-    }, 300);
+    // The work ends a while after restart first reports waiting, so a slow start on a busy machine cannot finish it before the first check.
+    const waitingReported = setInterval(() => {
+      if (lines.length === 0) return;
+      clearInterval(waitingReported);
+      setTimeout(() => {
+        finishedAt = Date.now();
+        finish();
+      }, 300);
+    }, 10);
     const start = vi.fn(async (h: string) => {
       expect(finishedAt).toBeGreaterThan(0);
       expect(isPidAlive(old.pid)).toBe(false);
       return startV2(h);
     });
     const line = await runRestart({ home, start, write, pollMs: TEST_POLL_MS, progressIntervalMs: 100 });
+    clearInterval(waitingReported);
     expect(start).toHaveBeenCalledTimes(1);
     expect(lines[0]).toBe(
       `waiting for running work to finish before restarting (--now skips the wait): run ${runId} (TASK-1, implement)`,

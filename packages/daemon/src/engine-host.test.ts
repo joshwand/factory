@@ -86,12 +86,23 @@ const planResult: SessionResult = {
   },
 };
 
+/** Hands the verify result's report in through the submit_report tool of the factory MCP server, as a verify agent does. */
+async function submitVerifyReport(input: SessionRunInput): Promise<void> {
+  const server = input.mcpServers?.factory as unknown as {
+    instance: { _registeredTools: Record<string, { handler: (args: unknown, extra: unknown) => Promise<unknown> }> };
+  };
+  await server.instance._registeredTools.submit_report!.handler((verifyResult.output as { value: unknown }).value, {});
+}
+
 class FakeRunner implements SessionRunner {
   /** Inputs of implement sessions; verify and review sessions answer with canned results and are not recorded. */
   inputs: SessionRunInput[] = [];
   constructor(private readonly behavior: (input: SessionRunInput) => Promise<SessionResult> = async () => okResult) {}
   async run<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "verify") {
+      await submitVerifyReport(input as SessionRunInput);
+      return verifyResult as SessionResult<T>;
+    }
     if (input.step === "review") return reviewResult as SessionResult<T>;
     if (input.step === "plan") return planResult as SessionResult<T>;
     this.inputs.push(input as SessionRunInput);
@@ -335,7 +346,10 @@ class ScriptedRunner implements SessionRunner {
     return result as SessionResult<T>;
   }
   private async session<T>(input: SessionRunInput<T>): Promise<SessionResult<T>> {
-    if (input.step === "verify") return verifyResult as SessionResult<T>;
+    if (input.step === "verify") {
+      await submitVerifyReport(input as SessionRunInput);
+      return verifyResult as SessionResult<T>;
+    }
     if (input.step === "review") return reviewResult as SessionResult<T>;
     if (input.step === "plan") {
       this.planInputs.push(input as SessionRunInput);
@@ -349,7 +363,7 @@ class ScriptedRunner implements SessionRunner {
       return {
         ...okResult,
         sessionId: "sess-fix",
-        output: { ok: true, value: { changed: "fixed", verified: "checked", left: "", evidence: "none" } },
+        output: { ok: true, value: { changed: "fixed", verified: "checked", left: "", evidence: "none", verdicts: [] } },
       } as SessionResult<T>;
     }
     this.inputs.push(input as SessionRunInput);
@@ -506,17 +520,23 @@ describe("human decisions through the HTTP API on a scratch repo", () => {
 
     it("fails within seconds, naming the run, its state and the reason, when the run blocks", async () => {
       const runner = new ScriptedRunner();
-      runner.implement = failingImplement;
+      // Measure dead-end detection from the injected failure. Claim, backlog writes
+      // and worktree sync before Implement cannot be observed as a blocked run.
+      let failedAt: number | undefined;
+      runner.implement = async () => {
+        failedAt = Date.now();
+        return failingImplement();
+      };
       const { daemon, runId } = await start(runner);
       try {
         await post(daemon, `/api/runs/${runId}/approve-plan`);
-        const startedAt = Date.now();
         const error = await waitFor(stateIs(daemon, runId, "awaiting-human")).then(
           () => undefined,
           (e: Error) => e,
         );
         expect(error).toBeDefined();
-        expect(Date.now() - startedAt).toBeLessThan(FAST_FAIL_MS);
+        expect(failedAt).toBeDefined();
+        expect(Date.now() - failedAt!).toBeLessThan(FAST_FAIL_MS);
         expect(error!.message).toContain(`run ${runId}`);
         expect(error!.message).toContain("blocked");
         expect(error!.message).toContain(IMPLEMENT_ERROR);

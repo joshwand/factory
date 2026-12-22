@@ -23,7 +23,7 @@ const base = (over: Partial<EvidenceMarkdownInput> = {}): EvidenceMarkdownInput 
 
 const headings = (md: string): string[] => md.split("\n").filter((l) => /^#{1,3} /.test(l));
 const entry = { status: "pass" as const, method: "test" as const, proof: "p", artifacts: [] as string[], note: "n" };
-const cleanReport = { writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [{ kind: "ac", number: 1, ...entry }], checks: [], walkthrough: [], decisions: [] } as VerifyReport;
+const cleanReport = { writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [{ kind: "ac", number: 1, ...entry }], checks: [], walkthrough: [], stepVerdicts: [], decisions: [] } as VerifyReport;
 const cleanResult: PageResult & { name: null } = { kind: "ac", number: 1, name: null, text: "one", result: "pass", artifacts: [], note: "" };
 const clean = (over: Partial<EvidenceMarkdownInput> = {}) => base({ report: cleanReport, verify: "ran", results: [cleanResult], review: { blocking: false, markdown: "fine", problems: [], decisions: [], fixRounds: 0 }, ...over });
 

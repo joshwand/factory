@@ -1,6 +1,6 @@
 # Run statements
 
-Status: agreed with the user on 2026-12-13; not built. The work is TASK-122 and its
+Status: agreed with the user on 2026-12-13; build steps 1, 2, 3 and 5 and subtask 6.1 are built (TASK-122.1, TASK-122.2, TASK-122.3, TASK-122.4, TASK-122.6 and TASK-122.7, see Build decisions); the rest is not built. The work is TASK-122 and its
 subtasks, in the build order below. When built, it replaces the report formats in `factory-design.md` section 8.3 and feeds the page in
 `evidence-presentation.md`. The page layout of decision-3 stays, with one change: the Problems
 groups "Wrong or missing" and "Incomplete" become one group (see Scorecard).
@@ -209,7 +209,7 @@ What the code does today, and so what build step 6 has to add:
 
 | Gap | Today |
 | --- | --- |
-| Editing Definition of Done items | `editCriteria` in the Backlog adapter edits acceptance criteria only. The `backlog` CLI has `--dod` and `--remove-dod`, so the adapter can be extended |
+| Editing Definition of Done items | Done in TASK-122.8: `editDefinitionOfDone` in the Backlog adapter removes and adds items of the task's own list, checking number and text, held like other writes and committed on the base branch. It cannot amend: the CLI has `--dod` and `--remove-dod` but no flag that replaces the list, so an item cannot be reworded in place (rejected: remove plus re-add, which moves the item to the end and loses its check; also rejected: remove the item and every later item, re-add them in order and restore the earlier checks with `--check-dod`, which keeps order but loses the checks of later items unless restored in a second call. The operator was shown the first two options and chose to drop amend, in the TASK-122.8 implement step on 2026-12-13, so acceptance criteria 1 and 5 lose "amend"). The project config defaults are never touched |
 | Refusing a send-back on a held write | The plan-approval path blocks the run on a held criteria write (`writeApprovedCriteria`). A send-back has no such path |
 | Keeping numbers current | Numbers are read once from the task. `passedItemNumbers` skips an item whose number and text no longer match, so a stale number loses the tick without a message |
 | Noticing direct task edits | The watcher compares status, assignees and title (`diffTasks`) and stores the raw task, but does not compare criteria or Definition of Done items |
@@ -259,7 +259,8 @@ and the page cite them, and the engine queries them (the open red problems addre
   path, which stays in the code. Nothing is backfilled.
 
 Size: the mapped runs had roughly 50 to 100 statements a round and averaged about two rounds, so
-100 to 200 statements and at most 150 KB a run. 1,000 runs is at most 200,000 rows and about
+100 to 200 statements and at most 150 KB a run. Factory's judged verdict on each task item and check adds
+10 to 30 rows a round (TASK-122.2), which is within that range. 1,000 runs is at most 200,000 rows and about
 150 MB, read one run at a time through an index on the run. Today's database is 3.8 MB for 80
 runs, next to 381 MB of evidence files. The text is stored twice while the raw step output is
 kept; the existing prune can drop the raw output of old runs if that matters.
@@ -291,7 +292,7 @@ does not change for them.
 | "Gaps in the verification plan" in review prose | Problems with `next: verify` |
 | Review disagreeing with verify | A verdict on verify's verdict |
 | "Earlier blocking findings" in review prose | Verdicts that confirm or reopen threads |
-| Review `blocking` | Computed: an open red problem exists |
+| Review `blocking` | Computed: an open red problem exists (built, TASK-122.4) |
 | `checkAfterMerge` | `next: later` |
 | Verify `writeUp`, review `review` prose | Removed. What only the prose said becomes notes and problems |
 | Fix summary (`changed`, `left`) | Verdicts on the statements the round was given, plus notes |
@@ -325,7 +326,7 @@ These have no field. A field is added only if agents are seen to leave the conte
 - **Criteria edits.** The plan-approval path (`writeApprovedCriteria` in `engine.ts`) edits
   acceptance criteria only and blocks the run when the write is held. The gap table in "Operator
   changes to requirements and the task file" lists what is missing.
-- **Plan output.** `verificationPlan` is one markdown string, and factory does not parse its
+- **Plan output.** (Built in TASK-122.6; this is what it was before.) `verificationPlan` was one markdown string, and factory did not parse its
   Scenarios and Expected methods headings. In run 80 the plan's steps and verify's walkthrough rows
   did not line up (4 steps and 5 rows in scenario 2). For scenario steps to be shoulds with ids, the
   plan step has to return scenarios, steps and expected methods as a list. The plan already returns
@@ -363,22 +364,22 @@ These have no field. A field is added only if agents are seen to leave the conte
 
 Each step leaves the system working and can be verified with a live run.
 
-1. **The table, filled from today's reports.** Factory writes statement rows from the existing
+1. **The table, filled from today's reports (built).** Factory writes statement rows from the existing
    verify and review reports and its own checks, with `next` worked out from today's fields (a
    problem's group, `checkAfterMerge`). The page is rendered from the rows and shows ids. Agents
    and prompts do not change.
-2. **Later prompts list what is still open.** From round 2, the verify, review and fix prompts
+2. **Later prompts list what is still open (built, TASK-122.3).** From round 2, the verify, review and fix prompts
    list the run's open problems and choices by id, plus the operator's statements. Verdicts and
    notes from earlier rounds are not passed forward. Review and verify answer earlier problems by
    id. After it, factory writes the run's full statement list to a file each round, which agents
    read on demand (TASK-122.15).
-3. **Fix rounds take a list of statements.** The review reports `next` on each problem, and
+3. **Fix rounds take a list of statements (built, TASK-122.4).** The review reports `next` on each problem, and
    automatic rounds start from open red problems addressed to fix.
 4. **Scorecard and Problems groups from statements.** The review stops reporting `group`.
-5. **The plan step returns scenarios and methods as a list**, and scenario steps become shoulds.
+5. **The plan step returns scenarios and methods as a list**, and scenario steps become shoulds (built, TASK-122.6).
 6. **Changing statements and writing requirement changes to the task.** Its subtasks, each
    closing one gap in the table under "Operator changes to requirements and the task file":
-   1. Statements should support `replaces` and withdrawal, with the author check.
+   1. Statements should support `replaces` and withdrawal, with the author check. (Built, TASK-122.7.)
    2. Factory should edit a task's own Definition of Done items as it edits acceptance criteria.
       Project-level defaults are out of scope.
    3. Factory should keep each should's task item number current after every task write.
@@ -389,6 +390,94 @@ Each step leaves the system working and can be verified with a live run.
    6. A send-back should be refused with the reason when its task write is held or fails.
 7. **Verify and review return statements directly.** The prose fields stop being requested, last,
    once nothing reads them.
+
+## Build decisions (build step 1, TASK-122.1)
+
+Decisions made while building the table, where the design left a gap.
+
+- **Short id.** `ref` is `s` plus a per-run counter (`s1`, `s2`, ...), assigned when the row is inserted, with a unique index on run and ref. Rows are never edited or deleted, so a ref never changes or repeats. Two runs both start at `s1`.
+- **Rows are written in the step's done transaction.** `RunEngine.step` takes a `record` callback that runs in the same transaction as the update to state `done`. A step is never done without its rows, a throw rolls both back, and a restart cannot write a finished step's rows again. A unique index on step and ordinal plus `addStatements` doing nothing for a step that already has rows is a second guard. Rows of failed, interrupted and superseded attempts stay in the table; `listStatements` returns only rows with no step and rows of the latest done step of a role and round.
+- **Factory's own rows come from the evidence step.** They need the proof checks, the walkthrough check and the base comparison, which exist only there. Their step is the evidence step. They are the problems from `deriveProblems` (extracted from `buildProblems` with no change to the page) and a failing verdict on a task item whose claimed pass lost its proof. An entry with `checkAfterMerge` is left out of that derivation because the verify step already writes a `later` problem for it.
+- **Shoulds have no step.** Factory writes them once per run, just before the first verify attempt, from the task (full item text as the title, `data` holds source and number) and its four own checks (`data.key`: merges-cleanly, tests-pass, drive-guidance, standing-rules). A run whose round already has a finished verify step when it first reaches verify (it began before the table) gets none.
+- **Check verdicts reply to nothing.** The free-text `checks` list has no id to match on, and matching by name would be the heuristic this design avoids. The test rerun and drive guidance verdicts reply to their factory should by key. A verdict for a criterion the task does not have is still written, with no reply.
+- **`next` precedence.** `later` when `checkAfterMerge` is set (it wins over the group), else `verify` for the group "unobserved or weakly checked", else `fix`. Factory-derived problems follow the same rule from their group.
+- **Walkthrough verdicts.** One per step: `data` holds scenario and step number, status `pass` with the frame as proof or `not reported` with no proof, caption in the body, no reply.
+- **Page and Approve read the rows (TASK-122.2).** For a run that has should rows, `evidence.md` is rendered from the rows and shows ids, and Approve ticks from the effective status. The prompts and the agents' output are unchanged. A run with no should rows (it began before the table) keeps `evidence_results`, the report-based page and `passedItemNumbers`.
+- **Rows carry what the page needs in `data`.** Verify verdicts keep their item (`source`, `number`) or check name, the proof `method` and the `qualifier`; a walkthrough verdict keeps scenario, spec, step number, step text, caption and the not-observed text; review problems keep group, requirements, expected, actual, comments (a list), proposed fix and `checkAfterMerge`; factory problems keep the same plus `afterMerge`; choices keep requirement and context; a verify problem for a check-after-merge entry keeps which item or check. The page reads these fields. Rejected: parsing the labelled lines ("Expected: ...", "Requirements: ...") back out of `body`, which would make the page depend on the wording of every writer and lose requirements no should names.
+- **Factory writes a judged verdict per task item and per check.** Its status is the stored `pass` or `fail`, it replies to the item's should (a check has no should and replies to nothing), and `data` holds the artifacts the judge accepted (relative to the round's folder), the note, `proofRejected` (`no proof`, `empty log` or null) and the accepted diff hunks. The earlier "the proof was rejected" verdict is the fail case of this verdict. For a walkthrough frame that `checkWalkthrough` dropped, factory also writes a `not reported` verdict with the scenario, step and the Not observed text, and the page shows that text. This adds one factory row per item and check each round, 10 to 30 rows, which fits the size estimate under Storage.
+- **One effective status per should and round (`effective-status.ts`).** Verify's verdict on the should in the round; when verify's status is met (pass or qualified pass) and a verdict by factory or review in the same round replies to the should or to verify's verdict with a status that is not met, the status is `not met` and cites that verdict; no verify verdict gives `not reported`. Shoulds are written once, in the first round, and apply to every later round, so the function reads the run's rows of every round and filters verdicts by round. Approve ticks only an effective `pass` with the item's text unchanged, so a qualified pass is not ticked (an old run's stored result ticked it). A pass whose proof factory rejected is `not met` for Approve, while the coverage row still reads "pass, proof not accepted" as before.
+- **Ids on the page.** A problem line is the dot, the bold title, the ids as inline code, then the dot separator and the requirements, so the web layout's "dot then bold" test still matches. A problem factory folded into a review problem lists every id. A decision lists the ids of both writers when both stated it. The Requirement cell of a coverage row ends with the should's id; a check, which has no should, shows its judged verdict's id. The rows-versus-reports test strips the id tokens and compares the two pages for the run 37 fixture in rounds 1 and 2.
+- **Left as it was.** The collapsed narrative still shows the verify write-up and the review's markdown, which are step output and not statements (build step 7 removes them). The check-after-merge event that creates follow-up tasks is still computed from the report path. A verify problem for a check-after-merge entry and factory's problem for the same result are folded into one on the page, matched by the requirement label. A walkthrough scenario with no steps has no rows and so does not appear on a rows-based page. A frame path is shown as verify cited it, not as factory normalized it.
+
+## Build decisions (build step 2, TASK-122.3)
+
+- **Open and closed.** A thread is a problem or choice. It is open until the latest verdict that replies to it and carries a thread status has a closing one: `confirmed` (review, verify or factory) or `approved while open` (the operator, at Approve). `partly addressed` and `not addressed` leave it open, and the latest verdict wins, so `not addressed` on a closed thread reopens it. `openThreads` in `engine/threads.ts` takes the round the prompt is for and reads verdicts up to that round.
+- **Choices are closed too.** The review answers every listed problem and every listed choice; `confirmed` on a choice means it stands. Without this a choice such as "DoD out of scope" would be listed in every later prompt. Acceptance criteria 3, 4 and 5 were amended from "problem" to "problem or choice".
+- **Reopening in production is for the statements file.** Factory rejects a verdict that names an id it did not list, and a closed thread is not listed, so a review cannot reopen one until the statements file of TASK-122.15 exists. In this task reopening is a rule of `openThreads`, tested on stored rows.
+- **Only a send-back to a run waiting for review is an operator statement.** It is a `note` authored `operator`, in the new round, with no step. A plan send-back stays a decision plus a plan revision, because round 1 plan feedback is stale once the plan is revised.
+- **Each listed thing is answered once.** The review prompt lists open problems, choices and the operator's statements, and says to give one `threadVerdicts` entry per id and not to restate a listed item. A verdict on an id factory did not list is logged and dropped; the valid ones are kept, as the design says. The earlier review's markdown is no longer pasted into the prompt and `RunEngine.previousReview` is gone. The review's `review` text now holds only the round's new problems.
+- **Verify and fix.** Verify reads the same section and is told not to restate it. The fix prompt lists the open problems addressed to fix under "Open problems to fix" and the rest under "Also open"; for a send-back it leaves out the current round's operator statement, which is already under the comment heading. The fix agent's own "addressed or declined" verdicts are not part of this step.
+- **Problems factory and verify write themselves.** The evidence step's derived problems and verify's check-after-merge problems are produced again every round. `reconcileOwnProblems` drops a new row whose identity (title plus the requirements, check or task item in its `data`, never the wording of the body) matches an open earlier problem of the same author role, so it is not listed twice, and writes a factory `confirmed` verdict for an open earlier one the round no longer produces.
+- **Page.** Open earlier problems and choices are appended to the round's own after the merge of review and factory problems, sorted by group and severity, count in the scorecard and Agent decisions, and show "(raised in round N)" after the id. A problem the reviewer raises again in a later round is the reviewer's own row and shows separately; the page does not match by wording.
+- **Approve.** Approve writes one operator verdict `approved while open` per open thread, in the transaction of the `approve` decision. A merge refusal that returns the run to awaiting-human keeps those threads closed.
+- **Rejected alternatives.** Matching problems by wording (fragile, and the design avoids it). Listing only problems (leaves choices open forever). Rejecting no ids (an agent could close a thread factory never listed).
+
+## Build decisions (build step 3, TASK-122.4)
+
+- **The review's `next`.** Each review problem has a required `next`: fix, verify, operator, later or nobody. `nobody` is stored as no `next`, which `STATEMENT_NEXT` has no value for. `checkAfterMerge` still wins and gives `later`, and the row's severity is stored as yellow then, so a problem for after merge never counts as an open red problem. The prompt names each value and uses a criterion only the operator can close (the operator must confirm the wording in the task, or a check on the operator's own machine) as the operator example. `group` stays until build step 4.
+- **`blocking` is gone from the review's schema.** `storedReviewReportSchema` (the pattern of `storedVerifyReportSchema`) reads reports saved before this change: `next` and `blocking` are optional. `reviewRows` falls back to `nextFor(group, checkAfterMerge)` for a problem with no `next`. A stored review that has a `blocking` flag is the marker of the old shape: it keeps the old behavior (a round from the flag, with the review text as the comment) and `reviewBlocks` returns the flag.
+- **"Blocks merging" is computed** (`RunEngine.reviewBlocks`): an open red problem that the review raised exists in the run's statements through the round, whoever it is addressed to. Problems factory and verify write themselves are not counted and do not start rounds, because the evidence step reconciles them only after the review, so one from an earlier round can be stale; the operator's "approved while open" verdict closes a problem for the round decision and the review notes (a run sent back after a refused merge does not start rounds for it), but the merge message ignores it, so it still says the review blocked merging after Approve. Problems factory and verify write do not count even when this round's verify fails a criterion: the page shows them, and the notes line speaks for the review only. A send-back lists the same set of problems as an automatic round. The task notes line, the evidence step's review standing, the page's standing line and the merge message all use it. The review step appends its notes line after the step's rows commit, because the rows decide the wording. The standing line for zero rounds says either automatic rounds are off or no open red problem is addressed to fix, since both now give zero rounds.
+- **Automatic rounds start from rows.** A round starts only when an open red problem has `next: fix` and automatic rounds remain. Its input lists every open problem with `next: fix`, whatever its severity, so the fix agent sees the yellow ones that go with the red one. A red problem addressed to the operator, verify or later starts nothing and the run goes on to evidence and awaiting-human.
+- **Round input.** The round-start event stores `{source, statements: [refs], comment?}`. Events stored before this change hold `{source, text}`; `fixInputParts` reads both, and `fixSourcesByRound`, `currentRoundStart` and the automatic-round count read only `source`. `startRound` takes `statementIds`, `own` (statements written inside the same transaction at the new round, with no step, and appended to the stored list) and `comment`, and refuses a round with none of them (`missing-fix-input`).
+- **Verify and conflict rounds** write their text as a factory `note` with `next: fix`, titled for the source, with `data.source`. A note and not a problem, because a problem would stay open for ever, appear in later prompts and count as an open red problem.
+- **Send-back.** The round lists the open problems with `next: fix` by id and carries the typed text as the comment. The operator's note statement is written as before, and the fix prompt leaves the current round's operator statement out of its threads section because the comment shows it.
+- **Fix prompt.** `buildFixPrompt` resolves the refs and gives each statement in full (title, kind, round, severity, next, whole body, with no `THREAD_BODY_MAX_CHARS` cut), then the comment. Listed statements are left out of the open-threads section. The `fixFromReview` audience is gone, because the review markdown is no longer pasted.
+- **Fix verdicts.** `THREAD_STATUS` gains `addressed` and `declined`, neither in `CLOSING_THREAD_STATUSES`, so addressed does not close a problem; the next review decides. The fix summary gains `verdicts` (default empty, so stored summaries parse). `recordFixStatements` writes one verdict row per valid id, authored `fix:<model>`; an id the round did not list, and a decline with no reason, are logged and dropped, and a missing verdict is logged and leaves the thread open. The thread lines in later prompts show the latest fix reply ("fix agent: declined, <reason>").
+- **Page.** Problems with `next: operator` form a first group, "Waiting for the operator", sorted by severity; the other groups leave them out and the scorecard still counts them. A page with none renders as before.
+- **Rejected alternatives.** Having factory write a problem row for a failing test rerun or a conflict (it would stay open and count as red). Keeping `blocking` as the trigger and adding `next` beside it (two flags that can disagree, which is what started two useless rounds in run 71). A separate `fix` kind for the round's input (the five kinds follow what the reader does with a statement, and a note already fits). Detecting a legacy review by the lack of rows (a clean new review writes no rows).
+
+## Build decisions (build step 5, TASK-122.6)
+
+- **Plan output.** The plan step returns `scenarios` (name, one-line spec, steps; names unique) and
+  `expectedMethods` (ac or dod, number, observed, test or read) next to the `verificationPlan` markdown,
+  which no longer repeats them. The stored form defaults both to empty lists, so a plan stored earlier still
+  parses. `verificationPlanMarkdown` renders the lists back as `### Scenarios` and `### Expected methods`
+  for the task's plan text, the verify, review and implement prompts and the plan revision prompt.
+- **Step shoulds.** `approvePlan` writes one should per scenario step, in plan order, in its transaction.
+  The data holds scenario, spec, step, text and `planStepId`. The `planStepId` guards against writing twice
+  and against mixing plan versions: `planStepShoulds` returns the rows of the newest plan step only. A plan
+  with no scenarios writes none and its run keeps the report's walkthrough.
+- **`hasShoulds` ignores step shoulds.** It still means "the run has its task shoulds". Otherwise the first
+  verify would skip writing them and the evidence step would pick the rows page too early.
+- **`stepVerdicts` beside `walkthrough`.** Verify answers by id in a new `stepVerdicts` list (should id, frame
+  and caption or `notObserved`) when the prompt lists step ids. `walkthrough` stays for runs whose plan has no
+  step shoulds, so old reports and old runs still parse. Reusing `walkthrough` was rejected because its
+  scenario and step names are free text that a model can change.
+- **A missing verdict.** `walkthroughFromStepVerdicts` returns the plan's steps in plan order; a step with no
+  verdict gets the text `NOT_REPORTED_STEP_TEXT` as its Not observed line, and `verifyRows` writes a
+  `not reported` verdict row for it replying to its should, so effective status and the page agree. A verdict
+  naming an unknown id is dropped and logged; the first of two verdicts for one id wins.
+- **Method comparison.** `METHOD_STRENGTH` (observed 3, test 2, read 1, none 0) orders the methods. When a
+  pass uses a method weaker than the one the plan expected for that requirement, `assess` returns a weak
+  result ("pass, read (plan: observed)"): a yellow Coverage row and a yellow problem under Unobserved or
+  weakly checked. A plan that names no method for an item, or a method as strong or stronger, changes nothing.
+
+## Build decisions (build step 6.1, TASK-122.7)
+
+The rules in "Changing a statement" are built in core only. There is no operator input yet (subtasks 6.5 and later), so the operator's path is a pure check over rows that tests exercise with operator-authored rows.
+
+- **Who may carry `replaces`.** Only a should, problem or choice row. A verdict or note with `replaces` is refused, and a row that names one of its own `replyTo` refs in `replaces` is refused, so a reply never replaces what it answers. Every ref must exist in the run, be of the row's kind and, for the review, be one factory listed for it. A should is replaced only by the operator. A problem or choice is replaced by the operator or by a row whose author role (`statementRole`, so `review:modelA` and `review:modelB` match) is the old row's role. `checkStatementRows` in `engine/statements.ts` does this.
+- **A refused row is dropped whole.** The step's other statements are stored and the engine logs "run N review: statement 'title' not stored: reason".
+- **Replacing an already replaced statement is allowed.** A split needs several new statements to replace the same old one. Rejected: refusing it, which would make a split impossible.
+- **Withdrawal.** A verdict with status `withdrawn` replies to the statement it withdraws. The author's role or the operator may withdraw a problem or choice, and only the operator a should (`checkWithdrawals`). The review may give `withdrawn` in `threadVerdicts` for its own listed problem or choice. A withdrawn thread stays closed whatever verdict follows. Rejected: letting `confirmed` and `withdrawn` both be latest-wins, because a withdrawal is the author taking the statement back, and a later "not addressed" from another step should not undo it.
+- **Reading the chain.** `engine/replacements.ts` is pure and reads the rows, which are never edited: `replacementIndex`, `latestRefs` (forward, several for a split), `earliestRefs` (backward, several for a merge), `resolveAbout`, `isClosedByChange` and `statementHistory`. `openThreads` drops a problem or choice that a replacement written up to the round names, and returns each row's `about` resolved to the live statements. `shouldRefsOf` leaves out a replaced or withdrawn should, so a row written about "AC 3" points at the live one.
+- **Next-round rule.** `effectiveStatuses` leaves a replaced or withdrawn should out from the round after the change. In the round of the change the old should reads `replaced` (with the refs that replaced it) or `withdrawn`, and a should written in that round with `replaces` reads `not yet judged`, whatever verify said. A later round judges it as usual. `passedItemNumbersFromStatements` is unchanged, because none of these statuses is `pass`. The page adds a coverage row for a replaced or withdrawn should that has no result row of its own (`shouldChanges` on the page input).
+- **Review output.** Only the review agent returns `replaces`, as an optional list on a problem and on a decision, so a stored report without it still parses. Verify's report is unchanged. `threadVerdicts` has no `replaces` field.
+- **Data for the statements inspector (TASK-122.16).** `statementHistory` returns, for each should, problem and choice, its own ref, the refs standing in for it now, the refs it replaced, the original refs at the start of its chain, the kind of change, the round the change was written in and the round it takes effect (the change round for a problem or choice, the next round for a should). Given a `throughRound` it shows what a prompt of that round saw. It is exported from core; the inspector only has to render it.
+- **Open point.** For an operator send-back, the new round's statements and verify's verdicts share a round, so "counts from the next round" means the round after the one the statement was written in. If the operator's change is to take effect for the verify run of the same round, the writer has to run before verify and the rule has to change to the same round.
+- **Page history.** A problem or choice that replaces earlier ones shows "(replaces `sA`, `sB`)" after its ids, and a replaced should shows a coverage row "Replaced by sN". The replaced problem itself is not shown; the full chain, in both directions, is `statementHistory` for TASK-122.16.
+- **Nothing judges a should in the round it changes.** The evidence step leaves out the problems it would derive from verify's status for a should that round shows as replaced, withdrawn or not yet judged (`factoryRows` takes those refs).
+- **A refused replacement leaves the listed thread open.** The review's "gave no verdict" log counts only stored verdicts and stored replacing rows, so a thread whose replacement was refused is named in it.
 
 ## Open points
 
@@ -404,3 +493,7 @@ Each step leaves the system working and can be verified with a live run.
    statements` command, which is more work to build (user, 2026-12-13). Factory does not track
    the reads itself. They can be counted later from the session transcripts, and the question is
    listed in `reflection-ideas.md`.
+
+## Read-only inspector preview
+
+TASK-122.16 uses the selected run and its short statement ID together. Show every stored record, including excluded attempts, and derive the current state only from the rows Evidence uses. The history, effective requirement verdict and latest thread verdict reuse the core rules. TASK-133 owns future dispatch-time capture and search. Current state cannot tell us what a past attempt received.

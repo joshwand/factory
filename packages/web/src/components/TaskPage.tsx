@@ -1,5 +1,7 @@
+import { StatementInspector } from "./StatementInspector.js";
 import { ApproveAction, MergeStatus } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
+import { ResolveConflictsAction } from "./ResolveConflictsAction.js";
 import { ReviewActions } from "./ReviewActions.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TaskToc } from "./TaskToc.js";
@@ -7,7 +9,7 @@ import { ApiError, fetchRun, fetchTask } from "../lib/api.js";
 import type { DataState } from "../lib/state.js";
 import type { Route } from "../lib/route.js";
 import { routePath } from "../lib/route.js";
-import { AWAITING_PLAN_STATE, DONE_STATE } from "../lib/runs.js";
+import { AWAITING_PLAN_STATE, DONE_STATE, canResolveConflicts } from "../lib/runs.js";
 import type { QuestionRecord, RunResponse, RunSummary, TaskResponse } from "../lib/types.js";
 import { isAssignedToFactory } from "../lib/assignee.js";
 import { resolveEvidencePath } from "../lib/evidence.js";
@@ -221,16 +223,27 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
       <section className="task-section">
         <h3>Run</h3>
         {shown === undefined ? <p className="muted">{NO_RUNS_MESSAGE}</p> : <RunFacts run={runData.kind === "ready" ? runData.data.run : shown} now={now} steps={runData.kind === "ready" ? runData.data.steps : undefined} />}
+        {shown && <Link to={{ ...base, run: shown.id, statement: "all" }}>Statements</Link>}
         {shownRun !== undefined ? <BlockedActions runId={shownRun.id} state={shownRun.state} reason={shownRun.outcome} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <ResumeNotice resumes={runData.kind === "ready" ? runData.data.resumes : undefined} state={shownRun.state} /> : null}
         {shownRun !== undefined ? <ApproveAction runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <ReviewActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} openQuestion={shownRun.openQuestion === true} onDone={() => reloadRun()} /> : null}
         {shownRun !== undefined ? <PlanActions key={shownRun.id} runId={shownRun.id} state={shownRun.state} onDone={() => reloadRun()} /> : null}
+        {shownRun !== undefined ? (
+          <ResolveConflictsAction
+            key={`resolve-${shownRun.id}`}
+            runId={shownRun.id}
+            visible={canResolveConflicts(shownRun.state, shownRun.openQuestion === true, runData.kind === "ready" ? runData.data.merge : undefined, runData.kind === "ready" ? runData.data.steps : undefined)}
+            onDone={() => reloadRun()}
+          />
+        ) : null}
         {shownRun !== undefined ? <MergeStatus state={shownRun.state} merge={runData.kind === "ready" ? runData.data.merge : undefined} steps={runData.kind === "ready" ? runData.data.steps : undefined} testLogHref={artifactHref} /> : null}
         {task.refreshError !== undefined ? <p className="error">Could not refresh the task: {task.refreshError}</p> : null}
         {runData.kind === "ready" && runData.refreshError !== undefined ? <p className="error">Could not refresh the run: {runData.refreshError}</p> : null}
         {runs.length > 1 ? <RunsList runs={runs} shownId={shown?.id} base={base} /> : null}
       </section>
+      {shown && route.run === shown.id && route.statement &&
+        <StatementInspector key={shown.id} route={{ ...base, run: shown.id }} selected={route.statement} reloadKey={contentKey} />}
       {shownRun?.state === AWAITING_PLAN_STATE && runData.kind === "ready" && runData.data.run.id === shown?.id && runData.data.plan ? (
         <section className="task-section">
           <h3>{PLAN_HEADING}</h3>
@@ -247,7 +260,7 @@ export function TaskPage({ route, state, now }: TaskPageProps) {
           <section className="task-section">
             <h3>{route.artifact === undefined ? "Evidence" : "Artifact"}</h3>
             {route.artifact === undefined ? (
-              <EvidencePanel runId={shown.id} artifactHref={artifactHref} reloadKey={contentKey} />
+              <EvidencePanel taskRoute={{ ...base, run: shown.id }} runId={shown.id} artifactHref={artifactHref} reloadKey={contentKey} />
             ) : artifactPath === null ? (
               <p className="error">{NOT_AN_EVIDENCE_FILE_MESSAGE}</p>
             ) : (

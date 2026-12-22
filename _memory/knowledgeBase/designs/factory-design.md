@@ -327,7 +327,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   changes nothing that changed meanwhile and finishes the commit. A failed write of the criteria or of the plan text, and a criteria write held because the main checkout is off its base
   branch, blocks the run at claim (the operator asked for this in review), since implement, verify and review need both; resuming the run writes them again. A held edit whose
   task cannot be read is dropped on replay, as for the plan text. A criterion is matched by number and text, so with two
-  criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step.
+  criteria of the same text a replayed removal can match the second. A send back or an abort leaves the task as it was. Definition of Done items are not changed by the plan step; the adapter can edit them since TASK-122.8 (`editDefinitionOfDone`, remove and add only, see run-statements.md).
 - **sync**: implemented in TASK-30 (2026-12-03). Before each verify (after implement and after each
   fix) the engine merges the current base branch into the run branch in the run worktree with a
   merge commit (`git merge --no-ff`; no rebase, so the agent's commits stay as they are). When base
@@ -340,13 +340,14 @@ implements. Runs claimed before the plan step existed continue without a plan or
   (`from`). A restart makes no second merge commit (the branch already has the tip) and does not
   repeat a finished sync; an attempt that died after the merge repairs `baseSha` and reruns setup.
   A conflict leaves the markers in the worktree and starts a fix round with the fix source `conflict`
-  (`startRound(runId, "fix", {text, source: "conflict"})`); the text lists the conflicted files and
+  (`startRound(runId, "fix", {source: "conflict", own: [<factory note>]})`, TASK-122.4); the note's text lists the conflicted files and
   tells the agent to resolve them and commit the merge. The round then runs fix, sync, verify, review
   and evidence. Conflict rounds do not count against `review.maxFixRounds` (only sources `review`
   and `verify` count) and run even when it is 0. The sync after such a fix blocks the run, with the files in the
   reason, when a merge is still in progress, paths are unmerged, the base tip is not in HEAD (the merge
   was aborted or not committed) or conflict markers remain in the conflicted files. Not covered: a
   base that moves again during a conflict fix gets a new sync, which can start another conflict round.
+  The operator can start the same kind of conflict round from a run whose merge was refused for a conflict (see merge, "Resolve merge conflicts").
 - **implement**: a session with the task's description, acceptance criteria,
   definition of done and references, plus the project's own CLAUDE.md/AGENTS.md
   (loaded through the project setting source). The agent writes a verification
@@ -363,18 +364,18 @@ implements. Runs claimed before the plan step existed continue without a plan or
 - **verify**: an agent session that reads the task's requirements and the repo,
   then exercises the change to produce the evidence for it: that the task's
   requirements are met, that nothing else broke and the repo's working
-  agreements were followed. It reruns the test suite as a backstop hard check,
+  agreements were followed. Factory itself runs the project's test command (`verify.tests`) before the session starts, and the agent works from that result,
   works through the verification plan, and packages the result in the evidence
   format factory presents (section 8.3). It can ask the operator a question like
-  implement, and the reply resumes it. A failing test rerun (non-zero exit code, with a
-  valid transcript, listed failures and no other problem) that has a failure not shown to fail on the base commit (see below) starts a fix round with source `verify` instead of
+  implement, and the reply resumes it. A failing test run (non-zero exit code, with an
+  unchanged log, listed failures and no other problem) that has a failure not shown to fail on the base commit (see below) starts a fix round with source `verify` instead of
   blocking (TASK-85; user, 2026-12-10, replacing the 2026-12-01 decision that blocked the run
   on it): the review and evidence steps of that round do not run, and the round counts against
   `review.maxFixRounds` together with review rounds. When no automatic rounds remain, or the cap
   is 0, the run blocks with a reason saying the tests still fail after N fix rounds. The other
   verify blocks stay blocks and start no round: a changed worktree, a dev server that did not
-  start, no documented way to drive the app, no valid report, a missing `testRun`, a command that differs from `verify.tests`, and a
-  transcript that is missing, stale or not allowed (the evidence step does not run and the run
+  start, no documented way to drive the app, no valid report, a test command that times out, cannot start or leaves an unusable log, a factory test log that verify changed, and failing
+  tests that are not listed or not in the log (the evidence step does not run and the run
   shows the block reason, user, 2026-12-01). A failing rerun that also has one of those
   problems blocks with all the reasons. A bare claim that tests pass is never
   taken as verification; the implementer's saved test output and the verify
@@ -383,29 +384,31 @@ implements. Runs claimed before the plan step existed continue without a plan or
   the task, the verification plan, the verify output and the project's
   CLAUDE.md/AGENTS.md. It returns a markdown review, calling out changes the
   task did not ask for (section 8.2), and one flag saying whether anything in it
-  blocks merging; the flag is all the fix loop needs (decision 2026-11-28). The
+  blocks merging; the flag was all the fix loop needed (decision 2026-11-28), until TASK-122.4 replaced it with `next` on each problem and an open-red-problem rule (`run-statements.md`, build step 3). The
   reviewer
   cannot edit files: its session is restricted with the SDK `tools` option to
   read-only tools and the diff is passed in the prompt.
   Implemented in TASK-12 (2026-12-02): the tools are Read, Grep and Glob, the session has no
   MCP servers (so no `ask_operator`; the review cannot stop to ask), and factory compares the
   worktree before and after like verify and blocks the run on a change. The result is
-  `{review, blocking, summary}`: the extra short `summary` goes to the task notes with the flag
+  `{review, blocking, summary}` (now `{problems, decisions, threadVerdicts, review, summary}`, with `blocking` computed): the extra short `summary` goes to the task notes with the flag
   and the full markdown stays on the step row for the run page. Config that sets
   `models.review` equal to `models.implement` (trimmed, case-insensitive; aliases such as
   `opus` against a full model id are not resolved) is rejected at load, and the engine checks
-  again before the session. The fix step (TASK-13) acts on `blocking`; a reviewer in a later round also
-  gets the previous round's review and says whether each earlier blocking finding was addressed.
+  again before the session. The fix step (TASK-13) acts on the open problems addressed to fix; a reviewer in a later round gets the run's open
+  problems and choices by id and answers each with a verdict by id (build step 2 of `run-statements.md`);
+  the previous round's review markdown is no longer passed on.
 - **fix**: resumes the implement session (`resume: <session-id>`; the latest fix session in
-  later rounds) with the full review markdown, or the human's send-back comment. Implemented
+  later rounds) with a list of statements (the open problems addressed to fix, each in full) and the sender's comment, plus the rest of the run's open problems
+  and choices by id and the operator's statements (build steps 2 and 3 of `run-statements.md`). Implemented
   in TASK-13 (2026-12-03). It runs on the implement model (`models.fix` was removed; an old
   config that still has it loads and the key is ignored), has the `fix` run state and step role,
   can ask the operator like implement does (the reply resumes the fix session), is interrupted and
   resumed within `MAX_STEP_ATTEMPTS`, and counts against `perRunUsd` and the per-step limits; a
   spent budget blocks the run before the fix with the usual reason. The step takes the text it
-  acts on and its source (`review`, `verify`, `human` or `conflict`) as inputs, stored in the round-start event
-  (`RunEngine.startRound(runId, "fix", {text, source})`), so the human send-back (`RunEngine.sendBack`, TASK-31, source `human`) feeds
-  it a comment without changing the step. After a blocking review the engine starts a fix round
+  acts on and its source (`review`, `verify`, `human` or `conflict`) as inputs: statement refs and a comment, stored in the round-start event
+  (`RunEngine.startRound(runId, "fix", {source, statementIds?, own?, comment?})`; events stored earlier keep `{text, source}` and still read), so the human send-back (`RunEngine.sendBack`, TASK-31, source `human`) feeds
+  it a comment without changing the step. After a review with an open red problem addressed to fix (`next: fix`) the engine starts a fix round
   while the run's automatic rounds (round starts with source `review` or `verify`, counted from the stored
   events so a restart does not reset the count) are fewer than `review.maxFixRounds`; `0` means no
   fix step. Human send-backs are not capped and do not use up automatic rounds. A failing verify test rerun
@@ -416,7 +419,7 @@ implements. Runs claimed before the plan step existed continue without a plan or
   starts no round. The task notes head the round "Fix round N (failed verify)" and the
   run page shows the fix step as "fix (failed verify)". A round that
   starts from fix runs fix, sync, verify, review and evidence; the fix agent is told to address each
-  blocking finding, commit, and give a summary that factory appends to the task notes as "Fix
+  listed statement, commit, give one verdict per statement (addressed, or declined with a reason) and a summary that factory appends to the task notes as "Fix
   round N". When rounds run out the run still goes to evidence: evidence.md and the task notes say
   the review still blocks after N automatic fix rounds and carry the final review (a "turned off"
   line when `maxFixRounds` is 0). A fix round can also start from a sync conflict (source `conflict`, TASK-30; see sync).
@@ -454,7 +457,26 @@ implements. Runs claimed before the plan step existed continue without a plan or
   changes, or a main checkout that is not on base, leave base unchanged (decision 2026-12-03).
   A refusal (conflict, failing tests, off base, local changes) returns the run to
   `awaiting-human` with the reason, and approving again re-merges against the current base
-  tip. Factory never switches the main checkout's branch, and it treats the main checkout
+  tip. A refusal for a conflict also offers **Resolve merge conflicts** (TASK-136; web task page next
+  to Send back, board card next to Approve, `POST /api/runs/:id/resolve-conflicts` with an optional
+  `{text, actor}`, `factory resolve-conflicts <run-id> [comment...]`). The refusal itself starts nothing:
+  the run waits in `awaiting-human` until the operator picks an action. The action
+  (`RunEngine.resolveMergeConflicts`) needs an awaiting-human run with no open question whose newest step is
+  a merge step refused for `conflict`. It merges the current tip of the run's target (base or feature
+  branch) into the run branch in the run worktree, which `mergeRun` never does because it builds its
+  merge in a temporary worktree, so the worktree gets the conflict markers the refusal named. It then
+  moves `base_sha` to that tip and starts one fix round with source `conflict`, whose prompt lists the
+  conflicted files and shows the operator's optional comment as guidance (stored as an operator `note`
+  statement). The round is recorded as started by the operator (`run.conflictResolveRequested` with the
+  actor `web` or `cli`, the files and the comment), does not count against `review.maxFixRounds`, and
+  goes through sync, verify, review and evidence like any conflict round; approving again merges against
+  the then-current tip. If the fresh merge is clean (base moved again and the conflict is gone) the merge is
+  kept and a verify round starts instead, since there is nothing to fix and approving would skip the
+  merge-time tests. A merge left in progress by an earlier crashed attempt is reused. Concurrent calls
+  for one run get `busy`. The action adds no `decisions` row (the actor is in the event, the task comment
+  and the note). Rejected alternative: start a sync-only round first and let its conflict start the fix
+  round; that adds a round with no work in it and gives the operator comment no clean place to go. Factory
+  never switches the main checkout's branch, and it treats the main checkout
   being on any branch other than base as a project warning, because task edits (and
   auto_commit commits) land on whatever branch is checked out. After merging it ticks the
   criteria and DoD items the evidence shows as passed, writes a final summary from stored
@@ -626,6 +648,36 @@ implements. Runs claimed before the plan step existed continue without a plan or
   exists.
 - Limits per step: turns, wall-clock minutes, and the run's remaining dollar budget.
   Factory aborts the query when a limit is crossed and moves the run to `blocked`.
+- Verify's report comes only from the `submit_report` tool (TASK-127). Verify's session sets no
+  `outputFormat`, so the SDK's early output, the final `structured_output` and a fenced json block
+  in the result text have no path to a report; plan, review, implement, fix and base-tests keep the
+  structured-output contract. The tool is on the always-loaded `factory` MCP server beside
+  `ask_operator` and `save_check`, and advertises the report's top-level fields with their JSON Schema
+  but accepts any value for each: the SDK checks arguments before a handler runs and answers a bad
+  call with an error that has no field paths and is not counted, so factory does the checking itself
+  (`engine/verify-submission.ts`, the same function the engine runs again before it publishes). A
+  rejected call answers `accepted: false` with every error (path, reason, what to fix in the
+  report; never advice to change a verdict, status or exit code), and the session corrects and
+  resubmits in the same session, round and evidence folder. Three submissions in all per verify
+  step; the count is stored as `run.verifySubmission` events (outcome, attempt, a few short reasons,
+  never the report), so an interruption, restart or question cannot reset it, and an operator
+  resume starts a fresh count like the step attempt limit. Only an acceptance writes the report (on
+  the step row, in one transaction with its event, after checking that none was accepted yet);
+  calls run one at a time, and a call after acceptance or after the limit is refused without a
+  write. A worktree change, an abort or a stopping engine refuses a call without using a
+  submission, and the run blocks as before. A third rejection, a rejection that no resubmission
+  can fix (the test log is missing, empty, changed or not a transcript) or a session that ends
+  without an accepted report blocks the run with the attempt count and the last paths and
+  guidance. A truthful report of a failing check, failing tests or `driveGuidance.found: false` is
+  accepted; the engine then blocks or starts a fix round as before. After an acceptance the runner
+  ends a session that sends no final result after the same grace period, as a success with no
+  output (`SessionRunInput.isSubmissionAccepted`). A restart after an acceptance publishes the
+  stored report without a new session or a test rerun. Missing observations, dropped frames and
+  downgraded evidence stay in `evidence.ts` and never cause a rejection. Rejected alternatives:
+  keeping `StructuredOutput` and adding a second tool (two ways to produce a report, and the SDK's
+  early output could still bypass acceptance); counting in memory (a restart would reset the count
+  or publish twice); a fresh session per attempt (it loses the context and evidence that make the
+  correction cheap); rejecting unlisted failure names without a count (the agent could loop).
 - A session that has returned its structured output but sends no final result (the CLI
   waits for background shell tasks) is ended after a grace period (30 s): factory kills the
   session's process tree, keeps the output and records exit subtype
@@ -636,6 +688,11 @@ implements. Runs claimed before the plan step existed continue without a plan or
   `duration_api_ms`, `total_cost_usd`, exit subtype, and tokens from `modelUsage`
   (the top-level `usage` can be all zeros, as on a budget stop). With CLI
   authentication the cost is an API-equivalent estimate (`costBasis: "list"`).
+- Store the raw SDK cost on each step. For display and run budgets count only
+  increases over earlier snapshots of the same session in this run. A lower
+  result cannot refund spend. Missing session IDs count separately. A genuine
+  reset within a session can understate spend until it passes the previous peak.
+  SDK maxBudgetUsd applies to the current call, so pass remaining dollars unchanged.
 - The SDK spawns its bundled native `claude` binary as a direct child; it exits about
   a second after the result message, and its `~/.claude/sessions/<pid>.json` entry
   is removed with it. The pid in that file is the child pid factory records.
@@ -727,16 +784,21 @@ plan to hold a `### Scenarios` list (user flows including error and empty cases,
 its steps) and a `### Expected methods` list naming observed, test or read for every
 acceptance criterion and DoD item. The plan stays one markdown field, so the operator
 sees and approves it as before and verify and the evidence step read it from the stored
-plan output. Factory does not parse the sections yet: the verify step capturing one frame
-per scenario step and the coverage colors reading the methods
-(`evidence-presentation.md`) are later tasks.
+plan output. Built (TASK-122.6): the plan step also returns the scenarios and the expected
+methods as lists (`scenarios`: name, one-line spec and steps; `expectedMethods`: kind, number
+and method), and the `verificationPlan` markdown no longer repeats them. Factory renders them
+back under `### Scenarios` and `### Expected methods` (`verificationPlanMarkdown` in
+`engine/plan.ts`) wherever it hands the plan text on, and the plan page shows them. A plan
+stored before this change has no lists and keeps its markdown. Plan approval writes one should
+per scenario step, verify answers each by id and the evidence page reads the methods; see
+`run-statements.md`, build step 5.
 
 Built (TASK-82.4): the review step's output schema (`reviewReportSchema` in `engine/review.ts`)
 adds `problems` (title, severity, group, requirements, expected, actual, comments, proposed
 fix) and `decisions` (sentence, severity, requirement or "not asked for", context). The review
 prompt no longer asks for a verdict per criterion and asks the reviewer to state any
 disagreement with the verify report in that problem's comments. `review` (markdown),
-`blocking` and `summary` stay, since the fix loop and notes read them; both new arrays
+`blocking` and `summary` stayed then, since the fix loop and notes read them (TASK-122.4 removed `blocking`: it is computed from open red problems, and each problem has `next`); both new arrays
 default to empty so reports stored earlier still parse. Merging verify and review output
 into the page is TASK-82.5, below.
 
@@ -752,9 +814,10 @@ on the same requirement, the problem's Comments say so without naming an agent. 
 requirement that can only be checked after merge is flagged by the optional
 `checkAfterMerge` field (verify entry or review problem) and becomes a 🟡 problem under
 Unobserved or weakly checked (also when review gave it another severity) and one Check
-after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Not yet built: comparing the method with the one the approved
-plan names (factory does not parse the plan's `### Expected methods`; Coverage marks only
-a pass by method none or a qualified pass as weak), and one Coverage row for the plan's
+after merge line per distinct check, listing every requirement it covers (so one check text never makes two tasks). Requirements match across reports by id ("AC 5", "Acceptance criterion 5", each number of "DoD 1 and 2", "Definition of done item 1") or by their whole normalized text. A failing check or a test that fails only on this change is 🔴 under Wrong or missing. Built (TASK-122.6): comparing the method with the one the approved
+plan names (`expectedMethods`; Coverage marks a pass by a weaker method, by `METHOD_STRENGTH`
+observed over test over read, as weak, in addition to a pass by method none or a qualified
+pass). Not yet built: one Coverage row for the plan's
 edge cases (each reported check has its own row). The web app's view of the page is
 TASK-82.6.
 
@@ -853,9 +916,10 @@ and not applicable are stored as pass; every other status as fail), with status,
 proof in the note, so no database migration was needed. The report also carries the
 walkthrough (per scenario, a frame per step or a Not observed text) and the agent's
 decisions; factory checks each frame file like an artifact, turns a bad one into Not observed
-and writes both into evidence.md. The rerun is reported in the report's `testRun` (command,
-exit code, the transcript's path in the evidence folder and, when the exit code is
-not 0, `failures`: each failing test as named in the transcript). Agents run checks
+and writes both into evidence.md. The test run is recorded in the report's `testRun` (command,
+exit code, the log's path in the evidence folder and, when the exit code is
+not 0, `failures`: each failing test as named in the log), but factory fills command, exit code and
+path itself from its own run (TASK-126): the agent returns only `failures` and `excerpt`. Agents run checks
 through the factory `save_check` tool, which writes the command first and the exit
 code last into the log, so an empty typecheck log still shows the check ran; a check
 whose only logs are empty is reported "not reported". When the rerun failed, factory
@@ -865,10 +929,26 @@ reads the repo's own files to learn how to run a subset of tests and reports whi
 fail, and factory records each failure as "already failing on base" or "new" (a test the
 agent did not report is "not checked on base" and blocks like a new one). New failures start a fix round with source `verify` (TASK-85, user, 2026-12-10) and block the run only when no automatic round remains; failures that
 already fail on base show in a "Test failures compared with base" section of evidence.md.
-When `verify.tests` is set, factory also blocks the run if `testRun` is missing, the
-failures are not listed or not in the transcript, or the transcript is not a real file
-in the evidence folder, regardless of anything else; factory running the command itself
-for the verify rerun may come later (user, 2026-12-01). The agent may write only to the run's evidence folder, never to the
+When `verify.tests` is set, factory runs that exact command itself (TASK-126, operator-approved plan, 2026-12-18):
+in `RunEngine.verify`, in the run's worktree, after the dev server is ready and the round's baseline snapshot is
+taken and before the session starts, with the project's environment allowlist (`worktree.envAllow`), the per-step
+minutes budget as its time limit and the engine's abort signal. The run is a `test-run` step row in the round; its full
+output goes in the round's evidence folder as `test-run.log` (`test-run-<n>.log` for a later run of the same round), in the
+`save_check` format (command first, exit code last). A nonzero exit is a result handed to verify, not a block. A timeout,
+a command that cannot start or is killed, a missing or empty log, or a log without its command line and exit footer blocks
+the run before any session starts and is never a pass; an engine stop leaves the row interrupted so the command runs
+again after a restart. Verify gets the command, exit code and log path in its prompt and reads the log; it does not rerun
+the command and may not change the log (the guard hook refuses file-tool writes to it, `save_check` refuses its name, and
+factory blocks the run if the log's sha256 differs after the session). `save_check` stays available for extra checks, which
+do not replace the factory run. A complete result is reused within a round (after a question and reply, a block and a
+resume) only when the command (trimmed), the worktree revision (HEAD and a hash of the worktree snapshot taken after the
+run) and the log's bytes are unchanged; a new round, a changed command or a new commit runs the command again under a new
+log name that leaves the earlier log in place. When the exit code is not 0, factory blocks the run if the failures are not
+listed or are not in the log (ANSI codes are stripped before the match), then compares them with the base commit as before.
+Rejected: TASK-103's requirement that the verify agent run the backstop and report command, exit code and transcript
+(run 90 blocked despite exit 0 because the agent combined PATH setup, `test-isolation.sh` and `pnpm -r test`; run 58 omitted
+`testRun` although it had the log), and re-running the setup commands before the factory run (a new round already has its
+own folder and rows, so stale evidence is never reused). The agent may write only to the run's evidence folder, never to the
 worktree: the guard hook limits its file tools to that folder, and because Bash
 cannot be limited by pattern, factory compares the worktree before and after the
 session (HEAD, and every changed or untracked file that git does not ignore) and
@@ -909,10 +989,10 @@ its test rerun), and the check output the implementer saved. The only structured
 acceptance criterion and DoD item, each linked to its artifacts, which the review
 page arranges evidence by and which factory uses to check them in the task on
 Approve. Git sha and cost come from the run and its steps (decision 2026-11-28).
-The verify session hands its report back as its structured output: the write-up,
-one result for each acceptance criterion and DoD item (numbered the way the task
-numbers them, with the artifacts that show it and a note), and any named checks it
-ran besides. Factory stores that report on the verify step. In the evidence folder
+The verify session hands its report in through the `submit_report` tool (TASK-127,
+below): the write-up, one result for each acceptance criterion and DoD item (numbered
+the way the task numbers them, with the artifacts that show it and a note), and any
+named checks it ran besides. Factory stores the accepted report on the verify step. In the evidence folder
 factory keeps two names for itself: `evidence.md` and the `factory/` folder (the
 git log, diffstat, uncommitted changes and setup logs it captures). The agent may
 save anything else there and cite it, but may not cite factory's own files. Once the
@@ -973,7 +1053,7 @@ checked, so other pages open in the browser cannot trigger a merge.
   box, sits at the top. Task description, step timeline (session ids, model,
   duration, cost) and decision history follow below. Actions: Approve (merge),
   Send back (comment box, starts a fix round), Abort (with a confirm step, offered for any open run that is
-  not blocked, waiting for plan approval or merging). Built: engine and `POST /api/runs/:id/send-back` (TASK-31),
+  not blocked, waiting for plan approval or merging), and Resolve merge conflicts (an optional guidance box; shown next to Send back on the task page and next to Approve on the board card, only for a run whose merge was refused for a conflict; TASK-136). Built: engine and `POST /api/runs/:id/send-back` (TASK-31),
   buttons (TASK-20). The Needs you strip on the board shows an agent question with a reply box. Each decision shows how long the run had waited for the human.
   Built (decision-1, TASK-20 adds Send back with a comment): a run waiting for plan approval shows the plan as
   evidence (the plan, the agent's verdict on any existing plan and why, the context
@@ -1057,3 +1137,9 @@ pnpm workspace, TypeScript, vitest.
    user's approval per project.
 8. Runner protocol for a provider-agnostic runner: ACP, AHP or vsagent's daemon
    JSON-RPC (section 7).
+
+### Spec Review preview (TASK-131)
+
+Keep the existing manual approval gate and the blocking planning question. Investigate all user-facing paths before proposing behavior. A shared code path alone does not grant permission to change a second workflow. New plans require a concise specSummary. Factory snapshots actual answered planning questions at each version and supplies them to revisions and implementation. The implementation and verification text remains the technical handoff. Old plans open expanded. TASK-128 owns authoritative decision links and supersession in Statements. Avoid a temporary second decision store.
+
+Review receives the path of the current evidence directory alongside Verify results so it can check cited artifacts outside the worktree.

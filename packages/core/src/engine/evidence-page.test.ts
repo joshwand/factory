@@ -20,11 +20,12 @@ import type { VerifyReport } from "./verify-report.js";
 const result = (over: Partial<PageResult> & Pick<PageResult, "kind" | "number">): PageResult => ({ name: null, text: "item text", result: "pass", artifacts: [], note: "", ...over });
 const entry = { status: "pass" as const, method: "test" as const, proof: "p", artifacts: [] as string[], note: "n" };
 const reportOf = (over: Partial<VerifyReport> = {}): VerifyReport =>
-  ({ writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [], checks: [], walkthrough: [], decisions: [], ...over }) as VerifyReport;
+  ({ writeUp: "w", driveGuidance: { found: true, source: "s" }, criteria: [], checks: [], walkthrough: [], stepVerdicts: [], decisions: [], ...over }) as VerifyReport;
 const reviewProblem = (over: Partial<ReviewReport["problems"][number]> = {}): ReviewReport["problems"][number] => ({
   title: "Something is wrong",
   severity: "yellow",
   group: "wrong or missing",
+  next: "fix",
   requirements: [],
   expected: "",
   actual: "it breaks",
@@ -279,6 +280,23 @@ describe("buildProblems", () => {
     expect(problems[0]).toMatchObject({ severity: "red", group: "wrong or missing" });
   });
 
+  it("gives one test-command verdict, with no duplicate, when the agent's extra checks do not name the command factory ran", () => {
+    const command = "pnpm -r test";
+    const checks = [
+      { name: "lint", ...entry },
+      { name: "isolation script", ...entry },
+    ];
+    const input = pageInput({
+      report: reportOf({ checks, testRun: { command, exitCode: 1, transcript: "test-run.log", failures: ["a > b"] } }),
+      results: checks.map((c) => result({ kind: "check", number: null, name: c.name })),
+      baseComparison: { command, exitCode: 1, baseSha: "abc", summary: "s", entries: [{ test: "a > b", status: "new", note: "passes on base" }] },
+    });
+    const problems = buildProblems(input);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ severity: "red", requirements: [`Full test rerun: ${command}`] });
+    expect(buildCoverage(input, problems).map((row) => row.requirement)).toEqual(["lint", "isolation script"]);
+  });
+
   describe("disagreements", () => {
     const withReview = (review: ReviewReport["problems"]) =>
       buildProblems(pageInput({ report: reportOf({ criteria: [{ kind: "ac", number: 5, ...entry }] }), results: [result({ kind: "ac", number: 5 })], review: { decisions: [], problems: review } }));
@@ -373,5 +391,24 @@ describe("parseDiffStat", () => {
     expect(parseDiffStat(" a | 2 +-\n 8 files changed, 223 insertions(+), 12 deletions(-)\n")).toEqual({ files: 8, added: 223, removed: 12 });
     expect(parseDiffStat(" 1 file changed, 3 insertions(+)")).toEqual({ files: 1, added: 3, removed: 0 });
     expect(parseDiffStat("")).toBeUndefined();
+  });
+});
+
+describe("the method the plan expected", () => {
+  const input = (method: "observed" | "test" | "read" | "none", plannedMethods?: PageInput["plannedMethods"]) =>
+    pageInput({ report: reportOf({ criteria: [{ kind: "ac", number: 1, ...entry, method }] }), results: [result({ kind: "ac", number: 1 })], ...(plannedMethods ? { plannedMethods } : {}) });
+  const coverageOf = (i: PageInput) => buildCoverage(i, buildProblems(i))[0]!;
+
+  it("marks a pass by read where the plan said observed as weak, with a yellow problem", () => {
+    const i = input("read", { "AC 1": "observed" });
+    expect(coverageOf(i)).toMatchObject({ status: "pass, read (plan: observed)", dot: "🟡" });
+    expect(buildProblems(i)).toEqual([expect.objectContaining({ severity: "yellow", group: "unobserved or weakly checked", title: expect.stringContaining("only weakly shown") })]);
+  });
+
+  it("keeps a pass green when the method is as strong as, or stronger than, the plan's, or the plan named none", () => {
+    for (const i of [input("observed", { "AC 1": "test" }), input("read", { "AC 1": "read" }), input("test", { "AC 1": "test" }), input("test"), input("test", { "DoD 1": "observed" })]) {
+      expect(coverageOf(i)).toMatchObject({ status: "pass", dot: "🟢" });
+      expect(buildProblems(i)).toEqual([]);
+    }
   });
 });

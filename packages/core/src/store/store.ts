@@ -203,6 +203,80 @@ export interface EvidenceResult {
 
 export type NewEvidenceResult = Omit<EvidenceResult, "id" | "runId" | "ordinal">;
 
+/** The five kinds of statement (run-statements.md, Kinds). */
+export type StatementKind = "should" | "verdict" | "problem" | "choice" | "note";
+/** Who has to act on a statement; null when nobody has to. */
+export type StatementNext = "fix" | "verify" | "operator" | "later";
+export type StatementSeverity = "red" | "yellow" | "green";
+
+/** A cited stretch of the run's diff. */
+export interface StatementHunk {
+  path: string;
+  startLine: number;
+  endLine: number;
+}
+
+/** What a statement is about: another statement of the run, a step, a stretch of the diff or a file. */
+export type StatementAbout =
+  | { type: "statement"; ref: string }
+  | { type: "step"; stepId: number }
+  | { type: "hunk"; path: string; startLine: number; endLine: number }
+  | { type: "file"; path: string };
+
+/** One citation: how the claim was checked, the evidence files and diff hunks that show it, and a quoted excerpt. */
+export interface StatementProof {
+  method: string;
+  artifacts: string[];
+  hunks: StatementHunk[];
+  excerpt: string;
+}
+
+/** One stored statement. Rows are never edited. */
+export interface Statement {
+  id: number;
+  runId: number;
+  /** Short id, unique in the run: `s1`, `s2`, ... */
+  ref: string;
+  kind: StatementKind;
+  title: string;
+  body: string;
+  about: StatementAbout[];
+  /** Refs of the statements this one answers. */
+  replyTo: string[];
+  /** Refs of the statements of the same kind this one stands in for. */
+  replaces: string[];
+  next: StatementNext | null;
+  status: string | null;
+  severity: StatementSeverity | null;
+  proof: StatementProof[];
+  /** A few machine-read values, where factory's code needs them. */
+  data: unknown;
+  /** `verify:<model>`, `review:<model>`, `factory` or `operator`. */
+  author: string;
+  /** The step that produced it; null for a should factory wrote from the task. */
+  stepId: number | null;
+  /** Position within the step's batch. */
+  ordinal: number;
+  round: number;
+  at: EpochMs;
+}
+
+/** A statement to add; factory gives the id, ref, ordinal, round and time. */
+export interface NewStatement {
+  kind: StatementKind;
+  title: string;
+  body?: string;
+  about?: StatementAbout[];
+  replyTo?: string[];
+  replaces?: string[];
+  next?: StatementNext | null;
+  status?: string | null;
+  severity?: StatementSeverity | null;
+  proof?: StatementProof[];
+  data?: unknown;
+  author: string;
+}
+
 export interface Decision {
   id: number;
   runId: number;
@@ -302,6 +376,8 @@ const RUN_COLUMNS: Record<keyof RunPatch, string> = {
   budgetExtraUsd: "budget_extra_usd",
 };
 
+/** Prefix of a statement's short id. */
+const STATEMENT_REF_PREFIX = "s";
 const json = (v: unknown): string => JSON.stringify(v ?? null);
 
 function toProject(r: Row): Project {
@@ -362,6 +438,16 @@ function toResume(r: Row): Resume {
   };
 }
 
+// SDK results can include all prior calls in a resumed session. Keep raw
+// snapshots on disk and attribute only increases above the prior maximum.
+// Missing session IDs never match in SQL. A zeroed result cannot refund spend.
+const STEP_COST = `MAX(0, steps.cost_usd - COALESCE((
+  SELECT MAX(prior.cost_usd) FROM steps AS prior
+  WHERE prior.run_id = steps.run_id AND prior.session_id = steps.session_id
+    AND prior.ordinal < steps.ordinal
+), 0))`;
+const STEP_SELECT = `SELECT *, ${STEP_COST} AS step_cost_usd FROM steps`;
+
 function toStep(r: Row): Step {
   const sources = r.setting_sources as string | null;
   return {
@@ -384,7 +470,7 @@ function toStep(r: Row): Step {
     outputTokens: r.output_tokens as number | null,
     cacheReadTokens: r.cache_read_tokens as number | null,
     cacheCreateTokens: r.cache_create_tokens as number | null,
-    costUsd: r.cost_usd as number | null,
+    costUsd: r.step_cost_usd as number | null,
     exitSubtype: r.exit_subtype as string | null,
     error: r.error as string | null,
     authSource: r.auth_source as string | null,
@@ -404,6 +490,30 @@ function toEvidenceResult(r: Row): EvidenceResult {
     artifacts: JSON.parse(r.artifacts as string) as string[],
     note: r.note as string,
     ordinal: r.ordinal as number,
+  };
+}
+
+function toStatement(r: Row): Statement {
+  return {
+    id: r.id as number,
+    runId: r.run_id as number,
+    ref: r.ref as string,
+    kind: r.kind as StatementKind,
+    title: r.title as string,
+    body: r.body as string,
+    about: JSON.parse(r.about as string) as StatementAbout[],
+    replyTo: JSON.parse(r.reply_to as string) as string[],
+    replaces: JSON.parse(r.replaces as string) as string[],
+    next: r.next as StatementNext | null,
+    status: r.status as string | null,
+    severity: r.severity as StatementSeverity | null,
+    proof: JSON.parse(r.proof as string) as StatementProof[],
+    data: r.data === null ? null : JSON.parse(r.data as string),
+    author: r.author as string,
+    stepId: r.step_id as number | null,
+    ordinal: r.ordinal as number,
+    round: r.round as number,
+    at: r.at as EpochMs,
   };
 }
 
@@ -774,7 +884,7 @@ export class Store {
   }
 
   getStep(id: number): Step | undefined {
-    const r = this.get("SELECT * FROM steps WHERE id = ?", id);
+    const r = this.get(`${STEP_SELECT} WHERE id = ?`, id);
     return r && toStep(r);
   }
 
@@ -789,18 +899,18 @@ export class Store {
 
   /** A run's steps in order; with `round`, only that round's. */
   listSteps(runId: number, round?: number): Step[] {
-    if (round === undefined) return this.all("SELECT * FROM steps WHERE run_id = ? ORDER BY ordinal", runId).map(toStep);
-    return this.all("SELECT * FROM steps WHERE run_id = ? AND round = ? ORDER BY ordinal", runId, round).map(toStep);
+    if (round === undefined) return this.all(`${STEP_SELECT} WHERE run_id = ? ORDER BY ordinal`, runId).map(toStep);
+    return this.all(`${STEP_SELECT} WHERE run_id = ? AND round = ? ORDER BY ordinal`, runId, round).map(toStep);
   }
 
   /** Steps that were running when the process stopped, for restart recovery. */
   listStepsInState(state: string): Step[] {
-    return this.all("SELECT * FROM steps WHERE state = ? ORDER BY id", state).map(toStep);
+    return this.all(`${STEP_SELECT} WHERE state = ? ORDER BY id`, state).map(toStep);
   }
 
   /** Sum of recorded step cost for a run, for budget checks. */
   getRunCostUsd(runId: number): number {
-    return this.get("SELECT COALESCE(SUM(cost_usd), 0) AS c FROM steps WHERE run_id = ?", runId)!.c as number;
+    return this.get(`SELECT COALESCE(SUM(${STEP_COST}), 0) AS c FROM steps WHERE run_id = ?`, runId)!.c as number;
   }
 
   /** Saves a step's structured report (any JSON value) on its row. */
@@ -862,6 +972,97 @@ export class Store {
 
   listEvidenceResults(runId: number): EvidenceResult[] {
     return this.all("SELECT * FROM evidence_results WHERE run_id = ? ORDER BY ordinal", runId).map(toEvidenceResult);
+  }
+
+  // Statements
+
+  /**
+   * Adds statements to a run in one transaction and returns them. Each gets the next short id of the run
+   * (`s1`, `s2`, ...), its position in the batch and the time. When `stepId` is set and the step already
+   * has rows, nothing is written and the result is empty, so a step's rows are written once.
+   */
+  addStatements(runId: number, stepId: number | null, round: number, rows: readonly NewStatement[]): Statement[] {
+    return this.transaction(() => {
+      if (stepId !== null && this.get("SELECT 1 AS x FROM statements WHERE step_id = ? LIMIT 1", stepId)) return [];
+      let next = (this.get("SELECT COALESCE(MAX(CAST(SUBSTR(ref, 2) AS INTEGER)), 0) AS n FROM statements WHERE run_id = ?", runId)!.n as number) + 1;
+      const at = this.now();
+      const ids = rows.map((r, index) =>
+        this.run(
+          `INSERT INTO statements (run_id, ref, kind, title, body, about, reply_to, replaces, next, status, severity, proof, data, author, step_id, ordinal, round, at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          runId,
+          `${STATEMENT_REF_PREFIX}${next++}`,
+          r.kind,
+          r.title,
+          r.body ?? "",
+          json(r.about ?? []),
+          json(r.replyTo ?? []),
+          json(r.replaces ?? []),
+          r.next ?? null,
+          r.status ?? null,
+          r.severity ?? null,
+          json(r.proof ?? []),
+          r.data === undefined ? null : json(r.data),
+          r.author,
+          stepId,
+          index + 1,
+          round,
+          at,
+        ),
+      );
+      return ids.map((id) => toStatement(this.get("SELECT * FROM statements WHERE id = ?", id)!));
+    });
+  }
+
+  /**
+   * A run's statements in the order they were written. Rows with no step are always listed; a row of a
+   * step is listed only when that step is done and is the latest done step of its role and round, so rows of
+   * retried, interrupted, failed or superseded attempts are ignored.
+   */
+  listStatements(runId: number, filter: { round?: number; kind?: StatementKind } = {}): Statement[] {
+    const where = ["s.run_id = ?"];
+    const params: SQLInputValue[] = [runId];
+    if (filter.round !== undefined) {
+      where.push("s.round = ?");
+      params.push(filter.round);
+    }
+    if (filter.kind !== undefined) {
+      where.push("s.kind = ?");
+      params.push(filter.kind);
+    }
+    return this.all(
+      `SELECT s.* FROM statements s LEFT JOIN steps st ON st.id = s.step_id
+       WHERE ${where.join(" AND ")} AND (s.step_id IS NULL OR (st.state = 'done' AND st.id = (
+         SELECT MAX(x.id) FROM steps x WHERE x.run_id = st.run_id AND x.role = st.role AND x.round = st.round AND x.state = 'done')))
+       ORDER BY s.id`,
+      ...params,
+    ).map(toStatement);
+  }
+
+  /** Inspector only. Keep superseded attempts visible without using them in Evidence. */
+  storedStatements(runId: number): Statement[] {
+    return this.all("SELECT * FROM statements WHERE run_id = ? ORDER BY id", runId).map(toStatement);
+  }
+
+  /** Whether factory has already written the run's task shoulds; the shoulds of a plan's steps do not count. */
+  hasShoulds(runId: number): boolean {
+    return (
+      this.get(
+        "SELECT 1 AS x FROM statements WHERE run_id = ? AND kind = 'should' AND step_id IS NULL AND json_extract(data, '$.planStepId') IS NULL LIMIT 1",
+        runId,
+      ) !== undefined
+    );
+  }
+
+  /** Whether factory has already written the shoulds of the scenario steps of one plan step. */
+  hasPlanStepShoulds(runId: number, planStepId: number): boolean {
+    return (
+      this.get(
+        "SELECT 1 AS x FROM statements WHERE run_id = ? AND kind = 'should' AND step_id IS NULL AND json_extract(data, '$.planStepId') = ? LIMIT 1",
+        runId,
+        planStepId,
+      ) !== undefined
+    );
   }
 
   // Operator questions

@@ -1,8 +1,9 @@
 import { z } from "zod";
 import type { TaskDetail } from "../backlog/schemas.js";
-import { RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
+import { MAX_VERIFY_SUBMISSIONS, RESERVED_NAMES_DESCRIPTION, SAVE_CHECK_TOOL, SUBMIT_REPORT_TOOL, TEST_RUN_LOG_FILE, submissionsUsedNote, VERIFICATION_SKILL_DIR, VERIFY_DIFF_MAX_CHARS, notesSessionHeading } from "./constants.js";
 import { featureMergeLines, type FeatureMergeContext } from "./feature-merge.js";
 import { numberItems } from "./task-items.js";
+import { threadsBlock, type ThreadsContext } from "./threads.js";
 
 /** Structured final output requested from the implement session. */
 export const implementSummarySchema = z.object({
@@ -36,6 +37,8 @@ export const NO_APPROVED_PLAN_NOTE = "No approved plan is stored for this run: w
 
 /** The approved plan as the implement prompt carries it. */
 export interface ApprovedPlan {
+  specSummary?: string;
+  planAnswers?: { question: string; reply: string }[];
   implementationPlan: string;
   verificationPlan: string;
   context: ReadonlyArray<{ path: string; why: string }>;
@@ -54,6 +57,8 @@ export function approvedPlanLines(plan: ApprovedPlan): string[] {
   return [
     APPROVED_PLAN_HEADING,
     "",
+    ...(plan.specSummary ? ["### Approved specification", plan.specSummary, ""] : []),
+    ...(plan.planAnswers ?? []).map(a => "Planning history (later revisions take precedence): " + a.question + "\nOperator reply: " + a.reply),
     APPROVED_CONTEXT_HEADING,
     APPROVED_CONTEXT_INSTRUCTION,
     ...context,
@@ -153,10 +158,44 @@ export const VERIFY_JOBS_INSTRUCTION = [
 export const VERIFY_GUIDANCE_INSTRUCTION = `Work out how to exercise the app from the repo's own guidance: a verification skill under ${VERIFICATION_SKILL_DIR}, CLAUDE.md and AGENTS.md. Factory does not prescribe how. If that guidance does not tell you how to drive the real app, set \`driveGuidance.found\` to false and say what is missing in \`driveGuidance.source\`: factory then blocks the run so the repo can add it.`;
 
 /** Tells the verify agent how to report each requirement, the walkthrough and its decisions. */
+/** The walkthrough part of the report instruction for a run whose plan has no listed steps. */
+export const WALKTHROUGH_INSTRUCTION =
+  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.";
+
+/** Heading of the plan steps with their ids in the verify prompt. */
+export const VERIFY_STEPS_HEADING = "## Plan steps to answer";
+
+/** The report instruction for the plan steps listed with ids: one `stepVerdicts` entry per id, and no `walkthrough`. */
+export const STEP_VERDICTS_INSTRUCTION =
+  "In `stepVerdicts`, give exactly one entry for each plan step id listed above: `should` (the id), then a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out, and leave `walkthrough` empty.";
+
+/** The plan steps as prompt lines, grouped by scenario in plan order, each with its id. */
+export function stepShouldLines(steps: NonNullable<VerifyPromptInput["stepShoulds"]>): string[] {
+  const lines: string[] = [VERIFY_STEPS_HEADING];
+  let current: string | undefined;
+  for (const st of steps) {
+    if (st.scenario !== current) {
+      current = st.scenario;
+      lines.push(`### ${st.scenario}`, st.spec);
+    }
+    lines.push(`- ${st.ref}: step ${st.step}: ${st.text}`);
+  }
+  lines.push("");
+  return lines;
+}
+
 export const VERIFY_REPORT_INSTRUCTION = [
   "For each requirement report a status (pass, fail, not met, not reported, not applicable, flaky, reason wrong, or qualified pass with its qualifier), the method that showed it (observed in the real app, test, read, or none), a proof excerpt quoted in the report (the test name and assertion, the diff lines, the log lines; \"71 passed\" alone shows only that tests ran) and a note.",
-  "In `walkthrough`, give one section per scenario of the approved verification plan, with one entry per step: a captured frame (screenshot, recording, terminal session or log excerpt from the real app) and a caption, or `notObserved` saying what the frame needed to show. Do not leave a step out.",
+  WALKTHROUGH_INSTRUCTION,
   "In `decisions`, list the choices visible in the diff that the reviewer may overrule: readings of an ambiguous requirement, scope calls, user-visible formats and changes the task did not ask for. Leave out plain bugs and unchanged behavior.",
+].join("\n");
+
+/** Tells the verify agent to hand in its report through `submit_report`, how rejections work and what it may not change. */
+export const VERIFY_SUBMIT_INSTRUCTION = [
+  `Hand in your report by calling the factory \`${SUBMIT_REPORT_TOOL}\` tool; its arguments are the report. Factory checks it at once and answers \`accepted: true\` or \`accepted: false\` with every error found (its path, the reason and what to fix). Your final message, a fenced JSON block and structured output are never read as a report.`,
+  `You have ${MAX_VERIFY_SUBMISSIONS} submissions in all, the first included. After a rejection, change only your report, or add evidence to the evidence folder under the rules below (new files only; checks through \`${SAVE_CHECK_TOOL}\`), then submit again. Evidence you already saved stays valid.`,
+  `Factory's test log and its result (command and exit code) cannot be changed, and the command is not run again. Report what you found: a report of a failing check or a failed result is a valid report. Never change a result to get a report accepted.`,
+  `When the answer says \`accepted: true\`, end your turn. When no submission is accepted, factory blocks the run.`,
 ].join("\n");
 
 /**
@@ -182,19 +221,34 @@ export function liveCheckSpendInstruction(usd: number, role: "plan" | "verify"):
 export function verifyWriteInstruction(evidenceDir: string): string {
   return [
     `The evidence folder is: ${evidenceDir}`,
-    `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved; add new files instead.`,
+    `The file edit tools may write only there, and the worktree must not change: do not edit, create or delete files in it, and do not commit. In the evidence folder, do not change a file the implementer saved or the test log factory saved (${TEST_RUN_LOG_FILE}, test-run-<n>.log); add new files instead.`,
     `Save the output of each check by running it through the factory \`${SAVE_CHECK_TOOL}\` tool (the command and a log name in the evidence folder): factory writes the command first and the exit code last. Other captured output can go into the evidence folder from the shell; a log written that way carries no exit code. Factory compares the worktree before and after your session and blocks the run if anything differs. Do not edit task files or run \`backlog\` commands.`,
     `${RESERVED_NAMES_DESCRIPTION}.`,
   ].join("\n");
 }
 
-/** Tells the verify agent to rerun the project's test command and report it. */
-export function verifyTestInstruction(testCommand: string): string {
-  return [
-    `Rerun the project's test command as a backstop and report it in \`testRun\`: \`${testCommand}\``,
-    `Run it through the factory \`${SAVE_CHECK_TOOL}\` tool so its full output is saved in the evidence folder with the command and exit code. Set \`testRun.transcript\` to that log's path relative to the evidence folder, \`testRun.exitCode\` to the exit code the tool returned and \`testRun.command\` to what you ran.`,
-    "When the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the transcript. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory also blocks the run when the file is missing or `testRun` is absent.",
-  ].join("\n");
+/** What the prompt says about factory's own run of the project's test command. */
+export interface VerifyTestRunInput {
+  command: string;
+  exitCode: number;
+  /** The log path relative to the evidence folder. */
+  log: string;
+}
+
+/** Tells the verify agent factory already ran the project's test command and what is left for it to report. */
+export function verifyTestInstruction(testRun: VerifyTestRunInput): string {
+  const lines = [
+    `Factory already ran the project's test command in the worktree: \`${testRun.command}\`. It exited with code ${testRun.exitCode}; the full output is in \`${testRun.log}\` in the evidence folder. Read that log. Do not run the command again as the backstop, and do not report its command, exit code or transcript: factory records them. Do not change the log.`,
+    `The \`${SAVE_CHECK_TOOL}\` tool stays available for extra checks of your own. They do not replace factory's test run.`,
+  ];
+  if (testRun.exitCode !== 0) {
+    lines.push(
+      "Because the exit code is not 0, list every failing test in `testRun.failures`, each named as it appears in the log. Factory reruns those tests on the base commit. A failure that does not also fail there goes back to the implementer to fix in a new round; also set `testRun.excerpt` to the lines of the output that show those failures. Factory rejects the submission when no failing test is listed or a listed name is not in the log, and tells you which.",
+    );
+  } else {
+    lines.push("The run passed, so `testRun` needs nothing from you.");
+  }
+  return lines.join("\n");
 }
 
 export interface VerifyPromptInput {
@@ -208,18 +262,29 @@ export interface VerifyPromptInput {
   appUrl?: string;
   /** Whether factory started the app's dev server itself. */
   devServerStarted?: boolean;
-  testCommand?: string;
+  /** Factory's run of the project's test command, when the project sets one. */
+  testRun?: VerifyTestRunInput;
   /** Project config `verify.app.instructions`. */
   appInstructions?: string;
   /** Project config `verify.liveCheckUsd`: the approved spend on live checks outside the session. */
   liveCheckUsd: number;
   /** The verification plan the operator approved at the plan step. */
   verificationPlan?: string;
+  /** The scenario steps of the approved plan with the ids of their shoulds; when there are some, verify answers each by id. */
+  stepShoulds?: readonly { ref: string; scenario: string; spec: string; step: number; text: string }[];
   /** Added when an earlier attempt of the step was interrupted. */
   resumeNote?: string;
+  /** Submissions the step already used in earlier sessions; the prompt says how many remain. */
+  submissionsUsed?: number;
   /** Set for a feature merge run: the subtasks the combined diff came from. */
   featureMerge?: FeatureMergeContext;
+  /** The run's open problems and choices from earlier rounds and the operator's statements; absent or empty in round 1. */
+  threads?: ThreadsContext;
 }
+
+/** What verify is told about the listed threads: it reads them and does not write them out again. */
+export const THREADS_VERIFY_INSTRUCTION =
+  "The problems and choices above were raised in earlier rounds and are still open; the reviewer answers them, not you. Take them into account when you check the change, and do not restate any of them in your report. The operator's statements are what the operator asked for.";
 
 /** The diff as the prompt carries it: at most VERIFY_DIFF_MAX_CHARS, with a note when it was cut. */
 export function capDiff(diff: string, baseSha: string): string {
@@ -246,6 +311,7 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
   if (dod.length) lines.push("## Definition of done", ...dod.map((c) => `${c.number}. ${c.text}`), "");
   lines.push("## Verification plan", input.verificationPlan?.trim() || NO_VERIFICATION_PLAN_NOTE, "");
   if (input.featureMerge) lines.push("## Feature merge", ...featureMergeLines(task.id, input.featureMerge), "There is no implementer verification plan for this run: work out the checks from the criteria and the combined diff.", "");
+  lines.push(...threadsBlock(input.threads, THREADS_VERIFY_INSTRUCTION));
   lines.push(`## Diff against the base commit ${input.baseSha}`, input.diff.trim() ? capDiff(input.diff, input.baseSha) : "(no changes)", "");
   if (input.appUrl) {
     lines.push(
@@ -257,17 +323,21 @@ export function buildVerifyPrompt(input: VerifyPromptInput): string {
     );
   }
   if (input.appInstructions) lines.push("## Project instructions for exercising the app", input.appInstructions, "");
-  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", VERIFY_REPORT_INSTRUCTION, "");
+  const steps = input.stepShoulds ?? [];
+  if (steps.length > 0) lines.push(...stepShouldLines(steps));
+  else lines.push("No plan step ids were supplied. Return an empty stepVerdicts array.", "");
+  lines.push(VERIFY_GUIDANCE_INSTRUCTION, "", steps.length > 0 ? VERIFY_REPORT_INSTRUCTION.replace(WALKTHROUGH_INSTRUCTION, STEP_VERDICTS_INSTRUCTION) : VERIFY_REPORT_INSTRUCTION, "", VERIFY_SUBMIT_INSTRUCTION, "");
   lines.push(liveCheckSpendInstruction(input.liveCheckUsd, "verify"), "");
-  if (input.testCommand) lines.push(verifyTestInstruction(input.testCommand), "");
+  if (input.testRun) lines.push(verifyTestInstruction(input.testRun), "");
   lines.push(
     verifyWriteInstruction(input.evidenceDir),
     "",
     ASK_OPERATOR_INSTRUCTION,
     NO_BACKGROUND_INSTRUCTION,
     "",
-    `Finish with the structured report: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testCommand ? " and `testRun`" : ""}.`,
+    `Finish by submitting the report through \`${SUBMIT_REPORT_TOOL}\`: \`writeUp\` (markdown for the operator, including how you exercised the app and anything the repo's guidance lacks), \`criteria\` (one entry per acceptance criterion and definition of done item, numbered as above, each with a result, the artifacts that show it and a note; add \`checkAfterMerge\` (what to check, and when or where) only to an item that can be checked only after the change is merged), \`checks\` (the regression and working-agreement checks you ran, each with a result and artifacts)${input.testRun && input.testRun.exitCode !== 0 ? " and `testRun` (the failing tests and an excerpt)" : ""}.`,
   );
   if (input.resumeNote) lines.push("", input.resumeNote);
+  if (input.submissionsUsed) lines.push("", submissionsUsedNote(input.submissionsUsed));
   return lines.join("\n");
 }

@@ -27,14 +27,12 @@ const acItems: readonly string[] = [
 
 type Status = VerifyReport["criteria"][number]["status"];
 type Method = VerifyReport["criteria"][number]["method"];
-const entry = (status: Status, method: Method, proof: string, extra: { qualifier?: string; note?: string } = {}) => ({
-  status,
-  method,
-  proof,
-  artifacts: [] as string[],
-  note: extra.note ?? "",
-  ...(extra.qualifier ? { qualifier: extra.qualifier } : {}),
-});
+const entry = (status: Status, method: Method, proof: string, extra: { qualifier?: string; note?: string } = {}) => {
+  const fields = { method, proof, artifacts: [] as string[], note: extra.note ?? "" };
+  if (status !== "qualified pass") return { ...fields, status };
+  if (!extra.qualifier) throw new Error("A qualified pass needs a qualifier");
+  return { ...fields, status, qualifier: extra.qualifier };
+};
 
 const criteria: VerifyReport["criteria"] = [
   { kind: "ac", number: 1, ...entry("qualified pass", "test", '`daemon-spawn-env.test.ts`: "turns on system certificates by default"', { qualifier: "not observed in the real app" }) },
@@ -66,6 +64,7 @@ export const run37Report: VerifyReport = {
     { name: "Typecheck", ...entry("pass", "test", "`typecheck.log` empty") },
   ],
   walkthrough: [],
+  stepVerdicts: [],
   decisions: [
     { severity: "yellow", text: "Only the supervisors get the setting, not the jobs they run", requirement: "AC 3: supervisors inherit the setting" },
     { severity: "green", text: "An empty-string `NODE_USE_SYSTEM_CA` is kept as-is", requirement: "AC 2: host value passes through unchanged" },
@@ -82,10 +81,10 @@ const reviewProblem = (
   actual: string,
   comments: string,
   proposedFix: string,
-): ReviewReport["problems"][number] => ({ severity, group, title, requirements, expected, actual, comments, proposedFix });
+): ReviewReport["problems"][number] => ({ severity, group, next: group === "unobserved or weakly checked" ? "verify" : "fix", title, requirements, expected, actual, comments, proposedFix });
 
 export const run37Review: ReviewReport = {
-  blocking: true,
+  threadVerdicts: [],
   summary: "Memory was not updated and one log case is missed.",
   review: "Run 37 review (hand-built from the mockup).",
   problems: [
