@@ -3,14 +3,13 @@ id: TASK-122.11
 title: >-
   A send-back should accept requirement changes and write them to the task, and
   be refused when the task write is held or fails
-status: Up Next
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-14T01:14:37Z'
-updated_date: '2026-12-22T22:28:18Z'
+updated_date: '2026-12-23T03:10:16Z'
 labels:
   - engine
-  - factory:claimed
 dependencies:
   - TASK-122.7
   - TASK-122.9
@@ -28,23 +27,23 @@ A requirement the operator states in a send-back is free text today. In run 72 r
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The send-back API and a new `factory send-back` command accept requirement changes with the comment: add an acceptance criterion or Definition of Done item, change the text of an acceptance criterion, split one into several, withdraw one (a Definition of Done item cannot be reworded in place, so a change to one is refused with the reason, as decided in TASK-122.8)
-- [ ] #2 Each change is one line of text; empty text, several lines, or text identical to an existing item is refused with the reason
-- [ ] #3 Factory writes the changes to the task and records them as the operator's shoulds: a change or split replaces the old should, a withdrawal removes the item from the task
-- [ ] #4 When the task write is held or fails, the send-back is refused with the reason, no decision or statement is recorded, no round starts, and the refused write is not queued for later
-- [ ] #5 The next round's verify judges the changed list, and a new requirement has a Coverage row
-- [ ] #6 Later rounds' review does not list work a new requirement asked for as not asked for
+- [x] #1 The send-back API and a new `factory send-back` command accept requirement changes with the comment: add an acceptance criterion or Definition of Done item, change the text of an acceptance criterion, split one into several, withdraw one (a Definition of Done item cannot be reworded in place, so a change to one is refused with the reason, as decided in TASK-122.8)
+- [x] #2 Each change is one line of text; empty text, several lines, or text identical to an existing item is refused with the reason
+- [x] #3 Factory writes the changes to the task and records them as the operator's shoulds: a change or split replaces the old should, a withdrawal removes the item from the task
+- [x] #4 When the task write is held or fails, the send-back is refused with the reason, no decision or statement is recorded, no round starts, and the refused write is not queued for later
+- [x] #5 The next round's verify judges the changed list, and a new requirement has a Coverage row
+- [x] #6 Later rounds' review does not list work a new requirement asked for as not asked for
 - [ ] #7 Task files are written in the project's main checkout, whatever branch the run targets
-- [ ] #8 Tests cover each kind of change, each refusal, and a held and a failed write
-- [ ] #9 A send-back of a run waiting for plan approval that carries requirement changes is refused with the reason and records nothing; a plan send-back without them behaves as before
-- [ ] #10 A replaced or withdrawn should is left out of renumbering, the review's list of shoulds and the close-out list of items not ticked
+- [x] #8 Tests cover each kind of change, each refusal, and a held and a failed write
+- [x] #9 A send-back of a run waiting for plan approval that carries requirement changes is refused with the reason and records nothing; a plan send-back without them behaves as before
+- [x] #10 A replaced or withdrawn should is left out of renumbering, the review's list of shoulds and the close-out list of items not ticked
 <!-- AC:END -->
 
 ## Definition of Done
 <!-- DOD:BEGIN -->
-- [ ] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
-- [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
-- [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
+- [x] #1 Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed.
+- [x] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
+- [x] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
 
 ## Implementation Plan
@@ -202,6 +201,73 @@ Unit and engine tests prove each rule. One live pass in a scratch factoryd (veri
 <!-- factory:end run 119 plan -->
 <!-- SECTION:PLAN:END -->
 
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Session e6433901-bc26-4c94-a4cd-c9df0f5204e8:
+Changed: A send-back to a run waiting for review now takes requirement changes (add, change, split or withdraw an AC or DoD item) through the API and a new `factory send-back` command. Factory checks the changes, writes them to the task in one edit and one commit, and only then records the send-back.
+
+- **New code:**
+  - `engine/requirement-changes.ts` holds the zod schema, the validation against the task, the edit it builds, the change lines and the operator's statement rows.
+  - `BacklogAdapter.editRequirements` is a new `edit-requirements` op that applies the AC and DoD changes in one `task edit` and one commit. It refuses instead of queueing when the checkout is off base or held writes can't be replayed, so nothing is replayed later.
+  - `RunEngine.sendBack` takes a fourth argument and has three new error codes: `invalid-requirement` (400), `task-write-held` (409) and `task-write-failed` (500).
+  - The requirement rows are written at the round before the new one, so the next verify judges the new shoulds. Add gives a should, change and split give replacing shoulds, and withdraw gives a `withdrawn` operator verdict.
+- **Reasons shown to the operator:** the comment may be empty when a change is given. The note, fix comment, decision, task comment and event carry a "Requirement changes" block.
+- **Live shoulds only:** a new `liveShoulds` helper makes renumbering, the close-out "not ticked" list and the review's disputable list skip replaced and withdrawn shoulds.
+- **Prompts:** the fix and review prompts say that work the changes ask for is asked for.
+- **Refusals:** a DoD change is refused with the reason. A plan send-back with changes is refused, and one without changes is unchanged.
+- **CLI, API and web types:** `send-back.ts` and its wiring in `cli.ts` implement the command. `api-routes.ts`, `server.ts` and `factoryd.ts` carry the new argument, and the web `SendBackBody` type has the new field (no UI).
+- **Docs:** I updated `run-statements.md` (build decisions, gap table, rejected alternatives, the residual race), `systemArchitecture.md` and `repoStructure.md`. I also added `.claude/skills/verify-factory/features/send-back.md`. `factory-design.md` is untouched because it doesn't describe send-back.
+Verified: - **Typecheck:** `pnpm -r typecheck` exits 0.
+- **Full test run:** `pnpm -r test` exits 0. Web: 409 passed. Core: 1529 passed, 4 skipped. Daemon: 319 passed. The log is saved in the evidence folder.
+- **New tests, all passing:**
+  - **Engine:** `engine.test.ts` has 18 new engine tests in a "requirement changes" block under sendBack. They cover:
+    - each kind of change, with the task and the rows read back
+    - an empty comment with a change
+    - ten refusal reasons, plus a partly valid request
+    - a held write, a failed write, and a write that doesn't show up in the task
+    - a plan send-back, an open question, and the state-changed race with its log line
+    - the next round's fix, verify and review prompts
+    - A to B to A renumbering
+    - the review prompt leaving out replaced and withdrawn shoulds
+  - **Adapter:** unit tests cover one edit and one commit, `--clear-ac`, refusal off base with an empty queue, queue replay, and a failing command. Integration tests against the real `backlog` CLI cover one commit touching only the task file, refusal off base with no queue and no later replay, and the commit landing on base while a run worktree exists.
+  - **Other:** unit tests for `requirement-changes` and the live-should filter in `unmatchedShoulds`, the review and fix prompt sentence, the route tests (every kind, 400 with the field path, the new status codes) and the CLI tests (every flag, stdin, refusal text).
+Left: - **Live run not done:** I ran no scratch-factoryd check. The plan expected observed methods for AC 1, 3, 4 and 5: `factory send-back` on a real run, reading the task file and `statements` table, the held-checkout case, and the evidence-page Coverage row. The verify step still has to do these, using the new `features/send-back.md` recipe (about $0.5 of agent spend).
+- **AC 7 engine test not written:** I didn't write the engine test with a feature-branch target run. The adapter integration test covers the base-branch commit while a worktree exists, and the engine writes only through `ctx.backlog`.
+- **AC 6 asserted on the prompt only:** I assert the prompt text, not what a live reviewer says about an added item.
+- **Web form unchanged:** the web form for requirement changes is TASK-122.12.
+- **Task files untouched:** I did not touch Backlog task files, notes or status. Work is committed on the current branch in 3 commits, and I stopped all background commands.
+Evidence: typecheck.log: `pnpm -r typecheck` over core, daemon and web; command first, exit code 0 last.
+full-test-run.log: `pnpm -r test` over all three packages (web 409, core 1529 with 4 skipped, daemon 319); exit code 0.
+
+Review of run 119 by opus: blocks merging
+The send-back API, the CLI, the refusals and the held-write handling match the acceptance criteria, and the tests cover each kind of change and each refusal. Definition of Done item 2 (reconcile the design) is not met: two docs cite a "Build decisions (build steps 6.5 and 6.6, TASK-122.11)" section that is not in run-statements.md, so the rejected alternatives are not recorded. The task write also happens outside any lock on the run, so an approve or abort that lands between the write and the recording transaction leaves the task changed with nothing recorded.
+
+Fix round 2 (review), session e6433901-bc26-4c94-a4cd-c9df0f5204e8:
+Changed: Two fixes, committed as c9249e8.
+
+- **s102, design record:** The "Build decisions (build steps 6.5 and 6.6, TASK-122.11)" section was missing from `run-statements.md`. My round-1 insert never matched its anchor, so only citations of it existed. I added it before "Open points". It records each decision and its rejected alternatives: never queue a refused write versus hold and replay, one edit versus two, rows at the old round versus the new, and remove plus re-add for a DoD change. It also records the commit-scope note. I updated the status line at the top to say 6.5 (API and CLI half) and 6.6 are built.
+- **s103, race with other actions:** `RunEngine` now keeps an in-memory per-run set, `writingRequirements`, of runs with a send-back in flight.
+  - `sendBack` with changes sets it before its first await and clears it after the record (the decision, statements, round and event) is made.
+  - `approveRun`, `abortRun`/`retryRun` and a second send-back with changes on that run are refused with "run N has a send-back writing requirement changes to its task; try again when that finishes". Approve uses the `not-awaiting-human` code, abort uses `not-blocked`, and a second send-back uses `not-sendable`.
+  - Because the approve and abort checks run synchronously, the state check in the send-back transaction can no longer fail because of them.
+  - To support this I split `sendBack` into the write step and a new private `recordSendBack`.
+Verified: `pnpm -r typecheck` exits 0 and `pnpm -r test` exits 0 (saved logs below). I added an engine test that holds `editRequirements` open. It checks that approve, abort and a second send-back are refused with the reason. It then releases the write and checks that the first send-back completes: round 2, one decision, the new AC in the task. I did not read the counts in the full-run log; its exit code is 0.
+Left: The set covers only approve, abort, retry and send-back. Other writers of the run's state (the watcher, a restart) are not covered. If one of them changes the state in the window, the transaction still refuses and the log names the task and the changes, as before. The design section documents this. I left the other open items (s96 to s101, s104 to s110) alone: they are choices or later work. s104 (the requirements commit taking the whole task file) is noted in the design as a follow-up.
+Evidence: round-2/typecheck.log: `pnpm -r typecheck`, command first, exit code 0 last.
+round-2/full-test-run.log: `pnpm -r test` over web, core and daemon, including the new concurrency test; exit code 0.
+Verdicts:
+- s102: addressed, Added the 'Build decisions (build steps 6.5 and 6.6, TASK-122.11)' section to run-statements.md with the decisions and rejected alternatives (hold and replay, two edits, rows at the new round, remove plus re-add for DoD). The status line at the top now lists 6.5 (API and CLI half) and 6.6 as built.
+- s103: addressed, Added a per-run in-memory flag (writingRequirements) set for the whole send-back, from before the state check until the record is made. approveRun, abortRun/retryRun and a second send-back on that run are refused with a reason while it is set. Covered by a new engine test with a gated editRequirements. Writers outside the engine's own entry points (the watcher, a restart) are not covered; the design records that the log line remains for them.
+
+Review of run 119 by opus: nothing blocks merging
+Round 1's missing design section is fixed, and approve, abort and retry are now refused while a send-back writes the task. A comment-only send-back still skips the per-run write flag, so it can start a round during another send-back's task write and leave the task changed with nothing recorded. Some change kinds remain checked only by tests.
+
+Evidence for run 119: 16 pass, 0 fail
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-122.11?run=119
+<!-- SECTION:NOTES:END -->
+
 ## Comments
 
 <!-- COMMENTS:BEGIN -->
@@ -232,4 +298,82 @@ acceptance criteria proposed to amend:
 - 4. When the task write is held or fails, the send-back is refused with the reason, no statement is recorded and no round starts -> When the task write is held or fails, the send-back is refused with the reason, no decision or statement is recorded, no round starts, and the refused write is not queued for later
 
 ---
+
+author: factory
+created: 2026-12-22T22:28:19Z
+
+---
+
+executor: factory 5479c7c-dirty
+run: 119
+starting: implement
+
+---
+
+author: factory
+created: 2026-12-23T03:10:12Z
+
+---
+
+executor: factory
+run: 119
+merged: 08bb40c06ab67901741867acfe165e27955c5229
+branch: feature/TASK-122
+merge-time tests: not run
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 119 (branch factory/TASK-122.11-r1) into feature/TASK-122 as commit 08bb40c06ab67901741867acfe165e27955c5229.
+
+Round 1:
+Changed: A send-back to a run waiting for review now takes requirement changes (add, change, split or withdraw an AC or DoD item) through the API and a new `factory send-back` command. Factory checks the changes, writes them to the task in one edit and one commit, and only then records the send-back.
+
+- **New code:**
+  - `engine/requirement-changes.ts` holds the zod schema, the validation against the task, the edit it builds, the change lines and the operator's statement rows.
+  - `BacklogAdapter.editRequirements` is a new `edit-requirements` op that applies the AC and DoD changes in one `task edit` and one commit. It refuses instead of queueing when the checkout is off base or held writes can't be replayed, so nothing is replayed later.
+  - `RunEngine.sendBack` takes a fourth argument and has three new error codes: `invalid-requirement` (400), `task-write-held` (409) and `task-write-failed` (500).
+  - The requirement rows are written at the round before the new one, so the next verify judges the new shoulds. Add gives a should, change and split give replacing shoulds, and withdraw gives a `withdrawn` operator verdict.
+- **Reasons shown to the operator:** the comment may be empty when a change is given. The note, fix comment, decision, task comment and event carry a "Requirement changes" block.
+- **Live shoulds only:** a new `liveShoulds` helper makes renumbering, the close-out "not ticked" list and the review's disputable list skip replaced and withdrawn shoulds.
+- **Prompts:** the fix and review prompts say that work the changes ask for is asked for.
+- **Refusals:** a DoD change is refused with the reason. A plan send-back with changes is refused, and one without changes is unchanged.
+- **CLI, API and web types:** `send-back.ts` and its wiring in `cli.ts` implement the command. `api-routes.ts`, `server.ts` and `factoryd.ts` carry the new argument, and the web `SendBackBody` type has the new field (no UI).
+- **Docs:** I updated `run-statements.md` (build decisions, gap table, rejected alternatives, the residual race), `systemArchitecture.md` and `repoStructure.md`. I also added `.claude/skills/verify-factory/features/send-back.md`. `factory-design.md` is untouched because it doesn't describe send-back.
+Verified: - **Typecheck:** `pnpm -r typecheck` exits 0.
+- **Full test run:** `pnpm -r test` exits 0. Web: 409 passed. Core: 1529 passed, 4 skipped. Daemon: 319 passed. The log is saved in the evidence folder.
+- **New tests, all passing:**
+  - **Engine:** `engine.test.ts` has 18 new engine tests in a "requirement changes" block under sendBack. They cover:
+    - each kind of change, with the task and the rows read back
+    - an empty comment with a change
+    - ten refusal reasons, plus a partly valid request
+    - a held write, a failed write, and a write that doesn't show up in the task
+    - a plan send-back, an open question, and the state-changed race with its log line
+    - the next round's fix, verify and review prompts
+    - A to B to A renumbering
+    - the review prompt leaving out replaced and withdrawn shoulds
+  - **Adapter:** unit tests cover one edit and one commit, `--clear-ac`, refusal off base with an empty queue, queue replay, and a failing command. Integration tests against the real `backlog` CLI cover one commit touching only the task file, refusal off base with no queue and no later replay, and the commit landing on base while a run worktree exists.
+  - **Other:** unit tests for `requirement-changes` and the live-should filter in `unmatchedShoulds`, the review and fix prompt sentence, the route tests (every kind, 400 with the field path, the new status codes) and the CLI tests (every flag, stdin, refusal text).
+Left: - **Live run not done:** I ran no scratch-factoryd check. The plan expected observed methods for AC 1, 3, 4 and 5: `factory send-back` on a real run, reading the task file and `statements` table, the held-checkout case, and the evidence-page Coverage row. The verify step still has to do these, using the new `features/send-back.md` recipe (about $0.5 of agent spend).
+- **AC 7 engine test not written:** I didn't write the engine test with a feature-branch target run. The adapter integration test covers the base-branch commit while a worktree exists, and the engine writes only through `ctx.backlog`.
+- **AC 6 asserted on the prompt only:** I assert the prompt text, not what a live reviewer says about an added item.
+- **Web form unchanged:** the web form for requirement changes is TASK-122.12.
+- **Task files untouched:** I did not touch Backlog task files, notes or status. Work is committed on the current branch in 3 commits, and I stopped all background commands.
+
+Round 2:
+Changed: Two fixes, committed as c9249e8.
+
+- **s102, design record:** The "Build decisions (build steps 6.5 and 6.6, TASK-122.11)" section was missing from `run-statements.md`. My round-1 insert never matched its anchor, so only citations of it existed. I added it before "Open points". It records each decision and its rejected alternatives: never queue a refused write versus hold and replay, one edit versus two, rows at the old round versus the new, and remove plus re-add for a DoD change. It also records the commit-scope note. I updated the status line at the top to say 6.5 (API and CLI half) and 6.6 are built.
+- **s103, race with other actions:** `RunEngine` now keeps an in-memory per-run set, `writingRequirements`, of runs with a send-back in flight.
+  - `sendBack` with changes sets it before its first await and clears it after the record (the decision, statements, round and event) is made.
+  - `approveRun`, `abortRun`/`retryRun` and a second send-back with changes on that run are refused with "run N has a send-back writing requirement changes to its task; try again when that finishes". Approve uses the `not-awaiting-human` code, abort uses `not-blocked`, and a second send-back uses `not-sendable`.
+  - Because the approve and abort checks run synchronously, the state check in the send-back transaction can no longer fail because of them.
+  - To support this I split `sendBack` into the write step and a new private `recordSendBack`.
+Verified: `pnpm -r typecheck` exits 0 and `pnpm -r test` exits 0 (saved logs below). I added an engine test that holds `editRequirements` open. It checks that approve, abort and a second send-back are refused with the reason. It then releases the write and checks that the first send-back completes: round 2, one decision, the new AC in the task. I did not read the counts in the full-run log; its exit code is 0.
+Left: The set covers only approve, abort, retry and send-back. Other writers of the run's state (the watcher, a restart) are not covered. If one of them changes the state in the window, the transaction still refuses and the log names the task and the changes, as before. The design section documents this. I left the other open items (s96 to s101, s104 to s110) alone: they are choices or later work. s104 (the requirements commit taking the whole task file) is noted in the design as a follow-up.
+
+Review: nothing blocked merging. Round 1's missing design section is fixed, and approve, abort and retry are now refused while a send-back writes the task. A comment-only send-back still skips the per-run write flag, so it can start a round during another send-back's task write and leave the task changed with nothing recorded. Some change kinds remain checked only by tests.
+<!-- SECTION:FINAL_SUMMARY:END -->
