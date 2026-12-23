@@ -1147,7 +1147,7 @@ table.runs {
   overflow-wrap: break-word;
 }
 
-/* The label stays whole; the detail wraps onto its own line when the pill is wider than its container. */
+/* The label and the detail wrap only between words, and the detail moves to its own line when the pill is wider than its container. */
 .status-detail {
   min-width: 0;
   font-weight: 500;
