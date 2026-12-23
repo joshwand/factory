@@ -320,6 +320,105 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
       });
     });
 
+    describe("subtask cascade when a parent enters ready", () => {
+      const parentIn = (status: string, fields: Parameters<typeof task>[1] = {}) =>
+        task("TASK-P", { status, assignees: status === "To Do" ? [ME] : [], ...fields });
+      const sub = (id: string, fields: Parameters<typeof task>[1] = {}, parentTaskId = "TASK-P") =>
+        task(id, { status: "To Do", parentTaskId, ...fields });
+      /** The parent sits in Draft with the given subtasks; a second emission then moves it to ready. */
+      const enter = (subs: ReturnType<typeof task>[], parentFields: Parameters<typeof task>[1] = {}) => {
+        apply([parentIn("Draft", parentFields), ...subs]);
+        return apply([parentIn("To Do", parentFields), ...subs]);
+      };
+      const queued = (r: ReturnType<typeof apply>) => r.cascades.flatMap((c) => c.taskIds).sort();
+
+      it("queues each eligible direct subtask with the assignee, ready status and base branch", () => {
+        const result = enter([sub("TASK-P.1"), sub("TASK-P.2")]);
+        expect(result.cascades).toEqual([
+          { parentId: "TASK-P", taskIds: ["TASK-P.1", "TASK-P.2"], assignee: ME, readyStatus: "To Do", leaveAloneStatuses: ["Done", "In Progress", "In Review"], baseBranch: "main" },
+        ]);
+        expect(store.getTaskHold(projectId, "TASK-P")?.kind).toBe(HOLD_KINDS.subtasksOpen);
+        expect(queuedFor("TASK-P")).toEqual([]);
+      });
+
+      it("includes nested subtasks", () => {
+        const result = enter([sub("TASK-P.1"), sub("TASK-P.1.1", {}, "TASK-P.1")]);
+        expect(queued(result)).toEqual(["TASK-P.1", "TASK-P.1.1"]);
+      });
+
+      it("leaves Done, opted-out, other-assignee, in-progress and in-review subtasks alone", () => {
+        const result = enter([
+          sub("TASK-P.1"),
+          sub("TASK-P.2", { status: "Done" }),
+          sub("TASK-P.3", { labels: ["no-feature-branch"] }),
+          sub("TASK-P.3.1", {}, "TASK-P.3"),
+          sub("TASK-P.4", { assignees: ["@someone"] }),
+          sub("TASK-P.1.2", { assignees: ["@someone"] }, "TASK-P.1"),
+          sub("TASK-P.5", { status: "In Progress" }),
+          sub("TASK-P.6", { status: "In Review" }),
+        ]);
+        expect(queued(result)).toEqual(["TASK-P.1"]);
+        const message = store.getTaskHold(projectId, "TASK-P")!.message;
+        expect(message).toContain("TASK-P.4 (To Do, assigned to someone else)");
+        expect(message).toContain("TASK-P.1.2 (To Do, assigned to someone else)");
+        expect(message).toContain("TASK-P.3 (To Do, opted out of the feature branch)");
+        expect(message).not.toContain("TASK-P.3.1");
+        expect(message).toContain("TASK-P.5 (In Progress, already past the ready status)");
+        expect(message).toContain("TASK-P.6 (In Review)");
+        expect(message).not.toContain("TASK-P.2");
+      });
+
+      it("moves a subtask that has the assignee but is in another status, and skips one already ready with it", () => {
+        const result = enter([sub("TASK-P.1", { status: "Draft", assignees: [ME] }), sub("TASK-P.2", { assignees: [ME] })]);
+        expect(queued(result)).toEqual(["TASK-P.1"]);
+      });
+
+      it("does not list a cascaded subtask as left alone once factory is running it", () => {
+        enter([sub("TASK-P.1"), sub("TASK-P.2", { assignees: ["@someone"], status: "In Progress" })]);
+        apply([parentIn("To Do"), sub("TASK-P.1", { status: "In Progress", assignees: [ME] }), sub("TASK-P.2", { assignees: ["@someone"], status: "In Progress" })]);
+        const message = store.getTaskHold(projectId, "TASK-P")!.message;
+        expect(message).not.toContain("TASK-P.1 (In Progress, already past");
+        expect(message).toContain("TASK-P.2 (In Progress, already past the ready status)");
+      });
+
+      it("cascades nothing when the parent has the opt-out label", () => {
+        const result = enter([sub("TASK-P.1")], { labels: ["no-feature-branch"] });
+        expect(result.cascades).toEqual([]);
+      });
+
+      it("cascades once: not on a repeat emission, a re-evaluation without diff, or a later subtask", () => {
+        const subs = [sub("TASK-P.1")];
+        expect(enter(subs).cascades).toHaveLength(1);
+        expect(apply([parentIn("To Do"), ...subs]).cascades).toEqual([]);
+        expect(apply([parentIn("To Do"), ...subs, sub("TASK-P.2")]).cascades).toEqual([]);
+        const noDiff = applyTaskList({ store, projectId, config, tasks: [parentIn("To Do"), ...subs], mainStatus: ON_BASE, factoryVersion: "v1", diff: false });
+        expect(noDiff.cascades).toEqual([]);
+      });
+
+      it("does not requeue a subtask the operator unassigned after the cascade", () => {
+        enter([sub("TASK-P.1")]);
+        const result = apply([parentIn("To Do"), sub("TASK-P.1", { assignees: [] })]);
+        expect(result.cascades).toEqual([]);
+      });
+
+      it("cascades again when the parent leaves ready and re-enters it", () => {
+        const subs = [sub("TASK-P.1")];
+        enter(subs);
+        apply([parentIn("Draft"), ...subs]);
+        expect(queued(apply([parentIn("To Do"), ...subs]))).toEqual(["TASK-P.1"]);
+      });
+
+      it("still runs the queued subtasks and later the parent's feature merge run", () => {
+        enter([sub("TASK-P.1")]);
+        const sub1 = (status: string) => sub("TASK-P.1", { status, assignees: [ME] });
+        const started = apply([parentIn("To Do"), sub1("To Do")]);
+        expect(started.cascades).toEqual([]);
+        expect(queuedFor("TASK-P.1")).toHaveLength(1);
+        const finished = apply([parentIn("To Do"), sub1("Done")]);
+        expect(finished.queuedRuns.map((r) => r.taskId)).toEqual(["TASK-P"]);
+      });
+    });
+
     describe("active status without a factory run", () => {
       it("warns and never queues", () => {
         const result = apply([task("TASK-1", { assignees: [ME], status: "In Progress" })]);

@@ -30,7 +30,12 @@ export type WriteOp =
    */
   | { kind: "edit-dod"; taskId: string; remove: readonly { number: number; text: string }[]; add: readonly string[] }
   /** Adds and removes individual labels; labels not named are left alone. */
-  | { kind: "set-labels"; taskId: string; add: readonly string[]; remove: readonly string[] };
+  | { kind: "set-labels"; taskId: string; add: readonly string[]; remove: readonly string[] }
+  /**
+   * Assigns the assignee and sets the ready status when the write is applied, after re-reading the task: it is skipped
+   * when the task now has another assignee or is in one of `leaveAloneStatuses`, so a held replay never overwrites a later edit.
+   */
+  | { kind: "queue-subtask"; taskId: string; assignee: string; readyStatus: string; leaveAloneStatuses: readonly string[] };
 
 export interface QueuedWrite {
   /** Unique, increasing in enqueue order. */

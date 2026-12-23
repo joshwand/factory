@@ -145,6 +145,14 @@ export class BacklogAdapter {
     return this.write({ kind: "set-status", taskId, status });
   }
 
+  /**
+   * Assigns the assignee and moves the task to the ready status, re-reading the task inside the write (also when
+   * a held write is replayed) and skipping it when it now has another assignee or is in one of `leaveAloneStatuses`.
+   */
+  queueSubtask(taskId: string, options: { assignee: string; readyStatus: string; leaveAloneStatuses: readonly string[] }): Promise<WriteResult> {
+    return this.write({ kind: "queue-subtask", taskId, ...options });
+  }
+
   /** Replaces all assignees; an empty list clears them. */
   setAssignees(taskId: string, assignees: readonly string[]): Promise<WriteResult> {
     return this.write({ kind: "set-assignees", taskId, assignees });
@@ -341,6 +349,14 @@ export class BacklogAdapter {
       });
       return;
     }
+    if (op.kind === "queue-subtask") {
+      await this.runWithLockRetry(async () => {
+        const current = await this.readTaskForWrite(op.taskId);
+        if (current.assignees.some((a) => a !== op.assignee) || op.leaveAloneStatuses.includes(current.status)) return [];
+        return editArgs({ kind: "set-assignees", taskId: op.taskId, assignees: [op.assignee] }).concat(["--status", op.readyStatus]);
+      });
+      return;
+    }
     if (op.kind === "edit-criteria") {
       let taskPath: string | null | undefined;
       await this.runWithLockRetry(async () => {
@@ -505,7 +521,7 @@ export function dodEditArgs(op: Extract<WriteOp, { kind: "edit-dod" }>, current:
   ];
 }
 
-function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" | "edit-criteria" | "edit-dod" }>): string[] {
+function editArgs(op: Exclude<WriteOp, { kind: "merge-plan" | "edit-criteria" | "edit-dod" | "queue-subtask" }>): string[] {
   const head = ["task", "edit", op.taskId];
   switch (op.kind) {
     case "set-status":

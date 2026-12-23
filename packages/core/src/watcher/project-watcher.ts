@@ -5,7 +5,7 @@ import type { ProjectConfig } from "../config/index.js";
 import { getMainCheckoutStatus } from "../git/worktrees.js";
 import type { KeyedMutex } from "../util/keyed-mutex.js";
 import type { Project, Run, Store, StoredEvent } from "../store/index.js";
-import { applyTaskList, type MainStatus } from "./evaluate.js";
+import { applyTaskList, type MainStatus, type SubtaskCascade } from "./evaluate.js";
 import { JsonDocumentSplitter } from "./stream.js";
 import type { TaskChange } from "./diff.js";
 
@@ -31,6 +31,8 @@ export interface ProjectWatcherOptions {
   onApplied?: (result: { project: Project; changes: TaskChange[]; events: StoredEvent[]; queuedRuns: Run[] }) => void;
   /** Called for each open run in awaiting-plan whose task is in the active status; approve its plan (the actor is the Backlog status move). */
   onPlanApprovedByHand?: (run: Run) => void;
+  /** Called once for each parent that newly entered ready with subtasks to queue: assign them the trigger assignee and move them to ready. */
+  onSubtaskCascade?: (project: Project, cascade: SubtaskCascade) => void;
   onError?: (error: unknown) => void;
   /** Called when the main checkout is seen back on its base branch after being off it; replay held Backlog writes here. */
   onMainBackOnBase?: (project: Project, config: ProjectConfig) => Promise<void> | void;
@@ -120,6 +122,7 @@ export class ProjectWatcher {
   private report(result: ReturnType<typeof applyTaskList>): void {
     if (result.events.length > 0) this.options.onApplied?.({ project: this.options.project, ...result });
     for (const run of result.planApprovals) this.options.onPlanApprovedByHand?.(run);
+    for (const cascade of result.cascades) this.options.onSubtaskCascade?.(this.options.project, cascade);
   }
 
   /** Records the base status; when main has just returned to its base branch, lets the owner replay writes held while it was away. */

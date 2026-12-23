@@ -25,6 +25,7 @@ import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, start
 import { type InstanceInfo, acquireInstance, releaseInstance, writeInstanceAtomic } from "./instance.js";
 import { type Logger, createLogger, logFilePath } from "./logger.js";
 import { cleanupOrphans } from "./orphans.js";
+import { runSubtaskCascade } from "./subtask-cascade.js";
 import { ProjectStatusRegistry, type ProjectWatchTarget, syncProjects } from "./projects-sync.js";
 import { DEFAULT_CLEANUP_TIMEOUT_MS, ShutdownRegistry, markRunningStepsInterrupted } from "./shutdown.js";
 import { isIdle } from "./restart.js";
@@ -111,6 +112,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
           if (err instanceof ApprovePlanError && err.code === APPROVE_PLAN_ERROR_CODE.notAwaitingPlan) return;
           log.error("could not approve the plan of a task moved by hand", { runId: run.id, error: err instanceof Error ? err.message : String(err) });
         });
+      },
+      onSubtaskCascade: (project, cascade) => {
+        if (!adapterFor) return;
+        void runSubtaskCascade({ project, cascade, backlogFor: adapterFor, log });
       },
       onMainBackOnBase: async (project, projectConfig) => {
         const adapter = adapterFor?.(project.mainPath, projectConfig.baseBranch);
