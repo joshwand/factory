@@ -108,8 +108,10 @@ function structuredOutputInput(message: SDKMessage): unknown {
   return undefined;
 }
 
-export function buildPromptHeader(input: Pick<SessionRunInput, "taskId" | "step" | "title">): string {
-  return `${PROMPT_HEADER_PREFIX} ${input.taskId} ${input.step}: ${input.title}\n\n${FACTORY_TASK_OWNERSHIP_NOTICE}`;
+/** The header of a step prompt. A resumed session already holds the ownership notice, so it gets the title line only. */
+export function buildPromptHeader(input: Pick<SessionRunInput, "taskId" | "step" | "title" | "resumeSessionId">): string {
+  const titleLine = `${PROMPT_HEADER_PREFIX} ${input.taskId} ${input.step}: ${input.title}`;
+  return input.resumeSessionId ? titleLine : `${titleLine}\n\n${FACTORY_TASK_OWNERSHIP_NOTICE}`;
 }
 
 /** The session title for a step: `[factory] <task-id> <step>`. */

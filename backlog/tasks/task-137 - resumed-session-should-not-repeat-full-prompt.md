@@ -1,13 +1,12 @@
 ---
 id: TASK-137
 title: resumed session should not repeat full prompt
-status: In Progress
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-22T05:56:00Z'
-updated_date: '2026-12-22T21:57:17Z'
-labels:
-  - factory:fix
+updated_date: '2026-12-23T03:20:29Z'
+labels: []
 dependencies: []
 type: bug
 ---
@@ -22,13 +21,13 @@ Expected: the only prompt should be the resumeNote: "Your previous run of this s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A step resumed in its stored session after an interruption sends only the interrupted note as its prompt, for plan, implement, fix and verify steps
-- [ ] #2 A step or review resumed after a block sends only the 'Your previous run of this step was stopped by ...' note as its prompt
-- [ ] #3 A resumed step with no stored session id still sends the full prompt followed by the note
+- [x] #1 A step resumed in its stored session after an interruption sends only the interrupted note as its prompt, for plan, implement, fix and verify steps
+- [x] #2 A step or review resumed after a block sends only the 'Your previous run of this step was stopped by ...' note as its prompt
+- [x] #3 A resumed step with no stored session id still sends the full prompt followed by the note
 - [ ] #4 Prompts sent after an operator reply are unchanged (reply text only, or interrupted note plus reply)
-- [ ] #5 A resumed verify step still receives the dev-server-restarted and submissions-used notes after the resume note
-- [ ] #6 The first fix step of a round still sends the full fix prompt
-- [ ] #7 A live run interrupted by a daemon restart resumes with only the interrupted note as the stored prompt and still completes
+- [x] #5 A resumed verify step still receives the dev-server-restarted and submissions-used notes after the resume note
+- [x] #6 The first fix step of a round still sends the full fix prompt
+- [x] #7 A live run interrupted by a daemon restart resumes with only the interrupted note as the stored prompt and still completes
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -140,6 +139,21 @@ Round 2 removes the backlog-ownership notice from resumed prompts (operator requ
 
 Evidence for run 112: 9 pass, 0 fail
 Run page: http://127.0.0.1:4747/p/factory/t/TASK-137?run=112
+
+Fix round 3 (human comment), session da127b1a-5cb3-4db5-8357-455184790379:
+Changed: The engine and runner now use the same truthiness test for a resume session id. The edits are in engine.ts composePrompt (`if (resumeSessionId)`) and sdk-runner.ts buildPromptHeader, which already matched options.resume. An empty-string id is treated as a fresh session, with the full prompt and ownership notice. This round's commit also contains round 2's work, which had not been committed: the ownership notice is left out of resumed prompts (title line only), the stopped-by tests assert exact notes, and there are new tests for blocked-on-error implement, blocked verify and the interrupted verify with dev-server and submissions notes. Added a runner test for the empty-string id. The commit is 955d4c2.
+Verified: `vitest run` on sdk-runner.test.ts and engine.test.ts exits 0. `pnpm -r build && pnpm -r test` exits 0 across all packages. Both logs were saved with exit codes. No live daemon run was done this round.
+Left: Two vitest processes from the TASK-137-r1 path were still running when I finished. I could not stop them with pkill and did not confirm whether they are mine, so they may be leftovers from the earlier session and need stopping. The open items s66, s67 and s69 (how AC 3, AC 4 and AC 6 were demonstrated) are for the verify step. The round 2 first-fix test added only a not-contain assertion on the fix prompt. The case of a blocked step with an earlier answered question (s64) has no test.
+Evidence: /Users/josh/.factory/runs/112/evidence/round-3/core-engine-and-runner-tests.log: engine.test.ts and sdk-runner.test.ts, exit 0
+/Users/josh/.factory/runs/112/evidence/round-3/build-and-all-tests.log: pnpm -r build and pnpm -r test, exit 0
+Verdicts:
+- s112: addressed, composePrompt and buildPromptHeader now use a truthiness check, matching sdk-runner's options.resume check. A new runner test confirms an empty id keeps the ownership notice and the step prompt.
+
+Review of run 112 by opus: nothing blocks merging
+The diff meets all seven acceptance criteria. Live evidence shows the resumed implement prompt is the 247-character title line plus interrupted note, against a 4700-character first prompt, and the round 3 fix lines up the truthiness checks in the engine and the runner. I found two minor points: the sendBack revision test no longer checks that the revision text reaches the plan session, and a resumed verify session gets no restatement of the new factory test run's result.
+
+Evidence for run 112: 10 pass, 0 fail
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-137?run=112
 <!-- SECTION:NOTES:END -->
 
 ## Comments
@@ -246,4 +260,42 @@ Comments: The engine reads the id via last?.sessionId ?? ..., so this happens on
 Proposed fix: Use one truthiness check in all three places, or normalise empty ids to undefined where the engine reads resumeSessionId.
 
 ---
+
+author: factory
+created: 2026-12-23T03:20:28Z
+
+---
+
+executor: factory
+run: 112
+merged: 891d0a02afeeed34d5342542a758f6706112dd03
+branch: main
+merge-time tests: passed
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 112 (branch factory/TASK-137-r1) into main as commit 891d0a02afeeed34d5342542a758f6706112dd03.
+
+Round 1:
+Changed: In packages/core/src/engine/engine.ts, a step that resumes a stored session with no operator reply now sends only the resume note: the interrupted note, or the "stopped by ..." note after a block. This covers plan, implement, fix and verify steps through composePrompt in runAskableStep. The verify dev-server-restarted and submissions-used notes are still appended after the note. A review resumed after a block with a stored session id sends only the blocked-resume note. Steps with no stored session id, the first fix step of a round, the interrupted review (fresh session) and prompts after an operator reply are unchanged. Tests in engine.test.ts: the interrupted-prompt assertions for implement, verify, fix and plan now check equality with the note (implement and plan were also changed from toContain). New tests cover an implement step blocked on a limit then resumed, a review blocked on a limit then resumed, and an interrupted implement with no session id. Committed as 613d203.
+Verified: `pnpm -r build && pnpm -r test` exit 0. The engine test file also passes alone (exit 0). Not directly tested: a blocked-then-resumed verify step, and a dedicated test for the verify addendum after the note (that code path is unchanged). The interrupted-then-reply form is covered by the existing test at line 1470.
+Left: The live scratch run is not done (AC 7: restart the daemon mid-implement and read the stored prompt of the resumed step). It is left for the verify step. I started no background processes.
+
+Round 2:
+Changed: Edited in the worktree but NOT committed. (1) packages/core/src/runner/sdk-runner.ts: buildPromptHeader now sends only the "[factory] ..." title line when input.resumeSessionId is set, and leaves out the ownership notice (the reviewer's proposed fix for s60). A new test in sdk-runner.test.ts checks this. (2) packages/core/src/engine/engine.test.ts: implement and review blocked-on-limit tests now assert the exact limitResumeNote("turn limit"). I added a helper that records exitSubtype "error_max_turns" on the failed step, as the real runner does, because the fake runner does not. New tests cover a blocked-on-error implement step (exact blockedResumeNote("crashed")) and a blocked verify step resumed after a limit. A new test covers an interrupted verify step with a dev server and one prior submission, asserting the prompt equals INTERRUPTED_NOTE, then devServerRestartedNote(url), then submissionsUsedNote(1). The first-fix test also asserts the fix prompt does not contain the interrupted note.
+Verified: Not verified. An earlier run in this round failed: the stopped-by tests expected the limit note but received the generic blocked note. I fixed that by recording the exit subtype in the tests, and fixed the devServerRestartedNote import (it comes from ./prompt.js). One timeout in "starts a verify round after a review round when the cap leaves one" was seen while other worktrees were loading the machine. I have not confirmed it is only load. The re-run of engine.test.ts and sdk-runner.test.ts was still in progress when I stopped, and I have no result for it. The full `pnpm -r build && pnpm -r test` was not re-run after this round's edits.
+Left: Read the result of the re-run (output goes to /tmp/t137.out, ending in "exit N"). Fix any failures, re-run through save_check so the log has an exit code, run `pnpm -r build && pnpm -r test`, and commit. A background vitest I started may still be running; check `ps` and stop it. The first-fix full prompt (AC 6) is still shown only by the existing round-2 fix test plus the new not-contain assertion. I added no test for the answered-question-then-block case (s64).
+
+Round 3:
+Changed: The engine and runner now use the same truthiness test for a resume session id. The edits are in engine.ts composePrompt (`if (resumeSessionId)`) and sdk-runner.ts buildPromptHeader, which already matched options.resume. An empty-string id is treated as a fresh session, with the full prompt and ownership notice. This round's commit also contains round 2's work, which had not been committed: the ownership notice is left out of resumed prompts (title line only), the stopped-by tests assert exact notes, and there are new tests for blocked-on-error implement, blocked verify and the interrupted verify with dev-server and submissions notes. Added a runner test for the empty-string id. The commit is 955d4c2.
+Verified: `vitest run` on sdk-runner.test.ts and engine.test.ts exits 0. `pnpm -r build && pnpm -r test` exits 0 across all packages. Both logs were saved with exit codes. No live daemon run was done this round.
+Left: Two vitest processes from the TASK-137-r1 path were still running when I finished. I could not stop them with pkill and did not confirm whether they are mine, so they may be leftovers from the earlier session and need stopping. The open items s66, s67 and s69 (how AC 3, AC 4 and AC 6 were demonstrated) are for the verify step. The round 2 first-fix test added only a not-contain assertion on the fix prompt. The case of a blocked step with an earlier answered question (s64) has no test.
+
+Review: nothing blocked merging. The diff meets all seven acceptance criteria. Live evidence shows the resumed implement prompt is the 247-character title line plus interrupted note, against a 4700-character first prompt, and the round 3 fix lines up the truthiness checks in the engine and the runner. I found two minor points: the sendBack revision test no longer checks that the revision text reaches the plan session, and a resumed verify session gets no restatement of the new factory test run's result.
+
+Merge-time tests passed (`pnpm -r test`); log: merge/attempt-2-tests.log in the run's evidence folder.
+<!-- SECTION:FINAL_SUMMARY:END -->
