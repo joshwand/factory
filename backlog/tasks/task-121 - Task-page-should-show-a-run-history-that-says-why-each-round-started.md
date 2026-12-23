@@ -1,11 +1,10 @@
 ---
 id: TASK-121
 title: Task page should show a run history that says why each round started
-status: To Do
-assignee:
-  - '@factory'
+status: Up Next
+assignee: []
 created_date: '2026-12-12T06:56:50Z'
-updated_date: '2026-12-13T07:06:25Z'
+updated_date: '2026-12-23T03:00:47Z'
 labels:
   - web
   - engine
@@ -30,11 +29,20 @@ Terms used by the subtasks:
 - Step: one stage run once, with at most one agent session. Steps are numbered across the run. A plan sent back, a resume after a block and approving again after a refused merge add steps but start no round.
 
 Related: TASK-119 (status pill; its plan was sent back on 2026-12-11 to use the shared run status model), TASK-112 (blocking findings only the operator can address, another way a blocking review reaches the operator without a fix round).
+
+The work is split so that each subtask is one change the operator can see on the task page. They are built in this order on `feature/TASK-121`:
+
+1. TASK-121.1: the pill says when a blocking review reached you.
+2. TASK-121.2: steps are grouped into rounds, with who started each and a one-line why.
+3. TASK-121.3: opening a round shows the full reason.
+4. TASK-121.4: blocks, questions, approvals and waits appear between the steps.
+5. TASK-121.5: the history folds into one line when the evidence should come first.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 TASK-121.1, TASK-121.2 and TASK-121.3 are Done, and the task page shows the run history on a live factoryd for a working run, a run awaiting review and a run with a send-back round
+- [ ] #1 TASK-121.1 to TASK-121.5 are Done, and on a live factoryd the task page shows the run history for a working run, a run awaiting review and a run with a send-back round
+- [ ] #2 The Steps, Questions history and Decisions sections are gone from the task page, and everything they showed is in the run history
 <!-- AC:END -->
 
 ## Definition of Done

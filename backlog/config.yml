@@ -18,3 +18,4 @@ definition_of_done:
   - "Review _memory/basicTruths/systemArchitecture.md and repoStructure.md against the delivered work; update them or record why no update is needed."
   - "Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed."
   - "The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes."
+  - "User documentation (README.md and docs/, including screenshots) is updated for every user-visible change, using the update-docs skill to find the affected pages; list the pages changed in the task notes or explain why none is needed."

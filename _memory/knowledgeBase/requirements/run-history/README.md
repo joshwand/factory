@@ -23,10 +23,22 @@ Mockup and decisions for TASK-121 (run history on the task page) and the shared 
 4. Round titles carry their purpose: "Round 1: build", "Round N: fix", "recheck" for a round started at verify.
 5. Every cause has a text label saying who started it (Automatic or You) as well as a colour. Send-backs are numbered.
 6. There is no free-text "Now:" or "Ended:" line. With newest rounds first, the round above says why a round ended. The run status appears once, as the TASK-119 pill in the Run section.
-7. Every label is a fixed template over stored fields. The status has 10 kinds (see the table in `mockup.html`); the run state picks the kind, and awaiting-human is split in order by an unanswered question, a refused merge in the current round, a review that still blocks with no fix rounds left, or otherwise ready.
-8. The engine records the actor in `run.roundStarted` and records an event when a review blocks and no automatic fix rounds are left (TASK-121.1).
+7. Every label is a fixed template over stored fields. The status has 10 kinds (see the table in `mockup.html`); the run state picks the kind, and awaiting-human is split in order by an unanswered question, a refused merge in the current round, a review that still blocks when no automatic fix round can start, or otherwise ready.
+8. The engine records the actor in `run.roundStarted` (TASK-121.2) and records an event when a blocking review reaches the operator, because no automatic fix rounds are left or no blocking problem is for the fix agent (TASK-121.1).
 9. The run, round and step glossary goes in the docs, not on the page.
 10. Every column of the old Steps table stays; the session id becomes a transcript link with the id on hover.
+
+## Delivery
+
+Each subtask of TASK-121 is one change the operator can see on the task page, with the engine, API and web work it needs (agreed 2026-12-22). They are built in order:
+
+1. TASK-121.1: the pill says when a blocking review reached the operator.
+2. TASK-121.2: steps are grouped into rounds, with who started each and a one-line why.
+3. TASK-121.3: opening a round shows the full reason.
+4. TASK-121.4: blocks, questions, approvals and waits appear between the steps.
+5. TASK-121.5: the history folds into one line when the evidence should come first.
+
+Rejected: one subtask each for the engine, the API and the web page. The operator could not judge the first two from what they saw on the page, and no subtask connected the blocking-review event to the pill.
 
 ## Rebuilding
 

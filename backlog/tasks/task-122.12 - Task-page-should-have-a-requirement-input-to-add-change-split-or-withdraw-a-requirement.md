@@ -7,7 +7,7 @@ status: Up Next
 assignee:
   - '@factory'
 created_date: '2026-12-14T01:14:37Z'
-updated_date: '2026-12-21T07:11:03Z'
+updated_date: '2026-12-23T03:54:18Z'
 labels:
   - web
 dependencies:
@@ -39,3 +39,29 @@ The reply form takes free text, and factory does not read requirements out of it
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: factory
+created: 2026-12-23T03:12:10Z
+
+---
+
+executor: factory
+run: 122
+plan: waiting for approval
+
+---
+
+author: factory
+created: 2026-12-23T03:54:17Z
+
+---
+
+executor: factory
+run: 122
+plan: aborted by web
+
+---
+<!-- COMMENTS:END -->

@@ -16,3 +16,5 @@ coverage/
 .taskwright/
 nohup.out
 __pycache__/
+.pnpm-store/v11/index.db-shm
+.pnpm-store/v11/index.db-wal

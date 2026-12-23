@@ -7,7 +7,7 @@ status: Up Next
 assignee:
   - '@factory'
 created_date: '2026-12-19T07:11:58Z'
-updated_date: '2026-12-21T02:24:22Z'
+updated_date: '2026-12-23T05:22:14Z'
 labels: []
 dependencies:
   - TASK-122.7
@@ -57,6 +57,7 @@ Spec Review and Evidence should show the same run Statements at different times.
 - [ ] #16 Before writing the spec, Plan traces the code the change touches: each entry point to the behavior, the callers and stored data it affects, the tests that pin current behavior, and preconditions such as unmerged dependencies. A question the code settles does not appear as an open item; a question the code leaves open appears as a decision or an assumption.
 - [ ] #17 The plan result has a required list of what Plan checked in the repo and what each check settled or left open. Spec Review shows it under technical details, collapsed by default, and a result without it is rejected as incomplete.
 - [ ] #18 The live demonstration uses a task with an ambiguity that only reading the code reveals (for example a behavior reachable from two entry points that the task names once). Spec Review surfaces it, and Implement finishes without asking the operator about it.
+- [ ] #19 Each open decision in Spec Review has a control to pick one of its options or write another answer, with no option preselected; the web page, the API and the factory CLI each store the answer as an operator verdict linked to that decision by id. Controls for assumptions, proposed criterion changes and corrections are TASK-144
 <!-- AC:END -->
 
 ## Definition of Done

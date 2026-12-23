@@ -1,14 +1,14 @@
 ---
 id: TASK-105
 title: auto-approve plans, merges based on configurable prompt + confidence interval
-status: Up Next
+status: In Progress
 assignee:
   - '@factory'
 created_date: '2026-12-10T18:48:00Z'
-updated_date: '2026-12-23T08:27:02Z'
+updated_date: '2026-12-23T08:27:07Z'
 labels:
   - needs-fleshingout
-  - factory:claimed
+  - factory:implement
 dependencies: []
 ---
 
@@ -204,6 +204,17 @@ acceptance criteria proposed to add:
 - Each auto-approval, refusal and undo should be recorded as a decision with verdict, confidence and rationale, shown with an auto marker in the task page Decisions section, in a task comment, and on the board card and Runs view
 - With no autoApprove config the existing plan and merge approval flows should behave exactly as before
 - Docs (configuration, CLI, web app, workflow) and the factory design document should describe the gates and the undo window, with rejected alternatives recorded in the design
+
+---
+
+author: factory
+created: 2026-12-23T08:27:03Z
+
+---
+
+executor: factory 741d7bc-dirty
+run: 128
+starting: implement
 
 ---
 <!-- COMMENTS:END -->

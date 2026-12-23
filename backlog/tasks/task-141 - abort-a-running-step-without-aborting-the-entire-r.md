@@ -1,13 +1,13 @@
 ---
 id: TASK-141
 title: abort a running step without aborting the entire run (resumable)
-status: Up Next
+status: Pending Review
 assignee:
   - '@factory'
 created_date: '2026-12-23T02:58:00Z'
-updated_date: '2026-12-23T03:15:09Z'
+updated_date: '2026-12-23T08:25:42Z'
 labels:
-  - factory:claimed
+  - factory:merging
 dependencies: []
 ---
 
@@ -141,6 +141,149 @@ Stop racing a finishing step; double click on Stop; stop while the engine shuts 
 <!-- factory:end run 120 plan -->
 <!-- SECTION:PLAN:END -->
 
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: Stop step, resume with a note, resume in a fresh session, and Resume for a plan step are all implemented. All changes are committed on the task branch in 4 commits.
+
+- **Core engine:** `RunEngine.stopStep` stops only the running step. It marks the step interrupted and blocks the run with the outcome "step stopped by <actor>". The run id, worktree and branch stay, and nothing is aborted. It writes a `run.stepStopped` event and a task comment.
+- **Resume options:** `resumeRun` accepts `note` and `fresh`. A `plan` step is now resumable and counts as an agent step. A resumed review now continues the session of its stopped or failed attempt.
+- **Store and constants:** a migration adds `note` and `fresh` columns to `resumes`. `constants.ts` gets the stop-step and resume-option constants.
+- **Daemon:** `POST /api/runs/:id/stop-step` with a 409 `not-stoppable` / 404 / 503 status map. The resume body takes `note` and `fresh`, and a bad note or option gives 400 `invalid-option`. New `factory stop-step <task-id> [--run N] [--project slug]` command, and `factory resume --note <text> [--fresh]`.
+- **Web:** a Stop step button with a confirm step in `ReviewActions`. `BlockedActions` gets a note box and a "Start a fresh session" checkbox, disabled for steps with no agent session. The step table's Resume column shows the note and "fresh session".
+- **Docs and memory:** `docs/` pages, the verify-factory abort-and-retry recipe, `_memory/basicTruths/systemArchitecture.md`, and a design section with rejected alternatives in `factory-design.md`. No Backlog decision record was added.
+
+I updated three existing web tests that expected only `["Abort"]` for in-flight runs; they now expect `["Stop step", "Abort"]`. No test asserted that a blocked plan step is not resumable, so none changed for that.
+Verified: - **Typecheck:** `pnpm -r typecheck` exits 0.
+- **Tests:** `pnpm -r test` exits 0, run after all code changes. The log shows daemon 345 and web 451 passing. A separate run of the core suite before the web and docs edits passed 1490 with 4 skipped.
+- **New tests:**
+  - Core: 23 `stopStep` tests in `engine.test.ts` using the fake runner. They cover stop in implement, verify and plan, resume with a note, fresh sessions and a restart that keeps its own session, attempt-limit non-counting, every refused state, a double stop, and a stop racing a finishing step.
+  - Store: a test for the migration and the `note`/`fresh` columns.
+  - Daemon: route and CLI tests for stop-step, `--note` and `--fresh`.
+  - Web: component and lib tests for the Stop step button, the note box, the checkbox and the Resume column text.
+- **Not done:**
+  - The live scratch-app run with Playwright was not done. It is left for the verify step.
+  - The opus adversarial review was started but its result had not come back when I stopped, so it is unreviewed.
+  - A background wait command I started for it may still be running.
+  - The docs subagent did not re-run the screenshot script, so `docs/images/blocked-run.png` and `docs/images/review-actions.png` probably show the old buttons.
+Left: - Read the adversarial review result (an opus subagent) and fix any real bugs it reports. Re-run typecheck and tests if code changes.
+- Stop the background wait command that polls the review output file.
+- Run the live check with the verify-factory skill. That means a scratch factoryd, then Stop step from the task page and the CLI, Resume with a note, Resume with a fresh session, and a stop and resume of the plan step.
+- Re-run the docs screenshot script so the blocked-run and review-actions images show the new controls.
+Evidence: typecheck.log: output of `pnpm -r typecheck` for all packages, exit code 0.
+tests-all.log: output of `pnpm -r test` for core, daemon and web, exit code 0. It was run after all code changes.
+
+Fix round 2 (merge conflict), session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: Resolved the merge conflicts in `engine.ts` and `engine.test.ts` and committed the merge (16365d5). In `runAskableStep`'s prompt composer I kept main's rule that a resumed session gets only the note, since the stored session already holds the full step prompt. The operator's resume note is appended to that note, and the fresh-session path still sends the full prompt. In the test file I merged the import lists from both sides.
+Verified: No conflict markers remain. `pnpm -r typecheck` and `pnpm -r test` both exit 0 after the merge, and the logs are saved.
+Left: 
+Evidence: round-2/typecheck.log: `pnpm -r typecheck` after the merge, exit 0.
+round-2/tests-all.log: `pnpm -r test` for all packages after the merge, exit 0.
+Verdicts:
+- s27: addressed, Resolved both conflicted files, kept the stop-step and resume-note changes together with main's changes, and committed the merge.
+
+Fix round 3 (failed verify), session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: Added `hookTimeout` to `packages/core/vitest.config.ts`, set to the existing 60 s test timeout. The failing `merge.test.ts` `beforeEach` runs git setup, and under a full `pnpm -r test` run it hit vitest's 10 s default hook limit. No test was weakened, skipped or deleted, and no source code changed.
+Verified: `merge.test.ts` passed on its own (78 tests) before the change. After it, the full `pnpm -r test` exited 0. The hook timeout is a load flake, not caused by this task's changes, so the reproduction is only the single-file rerun and the full-suite pass.
+Left: 
+Evidence: round-3/tests-all.log: `pnpm -r test` for all packages after the config change, exit 0.
+Verdicts:
+- s85: addressed, The failure was a 10 s beforeEach hook timeout (git setup) under load, not an assertion. Raised hookTimeout to the same 60 s as the test timeout in packages/core/vitest.config.ts; the full suite now exits 0.
+
+Review of run 120 by opus: nothing blocks merging
+Stop step, resume notes and fresh sessions work across the engine, API, CLI and web, and the earlier choices s82, s83 and s84 stand. One yellow bug: a Resume of a run stopped just after its step finished drops the operator's note and fresh flag without saying so. Also, the stop-versus-finish race test accepts both outcomes and could not catch a wrong one, and the CLI success line labels the step by the run state.
+
+Evidence for run 120: 11 pass, 0 fail
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-141?run=120
+
+Fix round 4 (human comment), session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: - `stopStep` now stops a run only when the abort actually interrupted the running step. If the step finished cleanly before the signal, ignored the signal past the abort wait, or no step was running, it refuses with 409 `not-stoppable`. It changes nothing and writes no event or comment, and the run carries on normally. This removes the old case of blocking at the state's step with a finished step, where a note or fresh option on Resume was silently dropped.
+- `resumeRun` now refuses a `note` or `fresh` with `invalid-option` when the resumed role already has a done step in the round (plan excluded, since send-back revisions leave earlier done plan steps). Run states from before this fix still can't lose a note silently.
+- `factory stop-step` now prints the role of the step that was actually interrupted, read from the returned run detail, for example `base-sync`. It no longer prints the run state read from the listing taken before the stop.
+- Replaced the race test that accepted either outcome. There is now one test for the step that finishes just before the signal and one for the session that ignores the signal. Each asserts the exact refusal, no `run.stepStopped` or `run.blocked` event, no stop comment, and that the run carries on. The finish-first test also checks the run reaches awaiting-human afterwards. A third test covers the note refusal.
+- Commit: `TASK-141: refuse a stop when the step ended on its own, refuse a note on a finished step, CLI names the stopped step`.
+Verified: `pnpm -r typecheck` and `pnpm -r test` both exit 0, with the logs saved. The 25 `stopStep` tests pass, including the three new ones.
+
+Not observed live: the open verify items `s136`, `s137`, `s138`, `s139` (live checks of AC 3, AC 6, the race, and Abort and Retry) are for the verify step. I did not run a scratch factoryd.
+
+I did not change the web page. `s132` (Stop step button shown on state alone) is unchanged; the engine's 409 and the page's "may have just finished" message cover it.
+Left: Live checks of the race, Abort and Retry, the remaining refusal states and the daemon-restart case are left for the verify step with a scratch factoryd.
+Evidence: round-4/typecheck.log: `pnpm -r typecheck` after the fixes, exit 0.
+round-4/tests-all.log: `pnpm -r test` for all packages after the fixes, exit 0.
+Verdicts:
+- s128: addressed, stopStep now refuses (not-stoppable, nothing changed) when the stepped finished or ignored the signal, so no run is blocked at a done step. resumeRun also refuses note/fresh for a role with a done step in the round. Test covers the refusal.
+- s129: addressed, Replaced the either-outcome test with deterministic tests for the finish-clean and ignore-signal paths, each asserting the exact refusal, no events or comments, and what follows.
+- s130: addressed, stop-step CLI line now uses the role of the newest interrupted step in the returned run detail (falls back to the run state only if absent); test uses base-sync.
+
+Fix round 5 (merge conflict), session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: Resolved the three merge conflicts and committed the merge.
+
+- **`api-routes.ts`:** kept both the `STOP_STEP_STATUS` map and main's new `ASSIGN_STATUS` map.
+- **`server.ts`:** combined the imports, keeping main's `AssignToFactoryFn` import and the `StopStepFn` type from this task.
+- **`TaskPage.tsx`:** combined the import to `canResolveConflicts, isActive, stoppedStepRole`.
+
+No other code changed.
+Verified: No conflict markers remain in those files. `pnpm -r typecheck` and `pnpm -r test` both exit 0 after the merge, and the logs are saved. I built core before typechecking so the daemon saw the current exports.
+Left: The open items marked for verify (`s136`, `s137`, `s138`, `s139`: live checks of AC 3, AC 6, the race, and Abort and Retry) still need a live run with a scratch factoryd. That is outside this round.
+Evidence: round-5/typecheck.log: `pnpm -r typecheck` after the merge, exit 0.
+round-5/tests-all.log: `pnpm -r test` for all packages after the merge, exit 0.
+Verdicts:
+- s155: addressed, Resolved the conflicts in api-routes.ts, server.ts and TaskPage.tsx, keeping both sides' changes, and committed the merge; typecheck and the full test suite pass.
+
+Fix round 6 (failed verify), session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: - **Real bug fixed (open item s198):** `blockedStepRole` in `engine.ts` took the oldest `run.blocked` event, because `listEvents` returns newest first and the code used `.at(-1)`. After a second stop, Resume would have restarted the step of the first stop. It now reads `.at(0)`, the newest event. A new engine test, "resumes the step of the latest stop, not of an earlier one", fails with the old code and passes with the fix.
+- **Flaky test fixed (s200):** `projects-sync.test.ts` "re-syncs when config.yml changes" waits for a file-watcher event. Its `waitFor` limit was 3 s and timed out when `pnpm -r test` ran every package at once. I raised the default to 15 s and added a comment. It passed alone. The test and its assertions are unchanged.
+Verified: `pnpm -r typecheck` and `pnpm -r test` both exit 0 after the changes, and the logs are saved. I confirmed the new test fails without the `.at(0)` fix. I ran the full suite once and did not rerun it to check the watcher test's stability.
+Left: The verify-step items (live checks of AC 3, AC 6, the stop-versus-finish race, and Abort and Retry) still need a live scratch factoryd run. They are not part of this round. `runEvent` in `engine.ts` also picks the first match with `.at(-1)` on newest-first events, but that is outside this task and I did not change it.
+Evidence: round-6/typecheck.log: `pnpm -r typecheck` after the fixes, exit 0.
+round-6/tests-all.log: `pnpm -r test` for all packages after the fixes, exit 0.
+Verdicts:
+- s200: addressed, The config.yml watcher test passes alone and timed out only under full-suite load (3 s wait). Raised its waitFor default to 15 s; no assertions changed. The full pnpm -r test run now exits 0. Also fixed the real bug behind open item s198 (Resume used the oldest blocked event) with a regression test.
+
+Review of run 120 by opus: blocks merging
+The stop, resume-with-note and fresh-session paths are built and tested. One red bug remains: when a stop arrives just as a step ends, RunEngine.stopStep refuses it, but the run's work has already been cancelled and nothing restarts it, so the run stalls until factoryd restarts. The engine test for that race calls processNext() by hand, which hides the stall. Separately, the design document still describes the old race behaviour.
+
+Fix round 7 (review), session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: - **Stall fixed (s244):** `stopStep` now calls `this.kick()` in its `finally` block after it removes the run from `aborting`. A refused stop has already fired the run's abort signal, which ends the run's work between steps. Without the kick the scheduler never looked at the run again, and it stayed in `implement` until something else restarted the engine.
+- **New tests (s244, s129):** Two new engine tests drive the real scheduler with `start()`, with no manual `processNext()`. In the first, the session finishes cleanly just as the signal arrives. In the second, the stop lands between two steps with no step running, using a held `getTask` call. Each test asserts the exact `not-stoppable` refusal, no `run.stepStopped` or `run.blocked` event, no stop comment, and that the run reaches awaiting-human. This replaces the earlier tests that called `processNext()` by hand. The ignore-the-signal test stays as a separate path.
+- **Design text (s245):** The "Stop a step" section of `factory-design.md` now says a stop is accepted only when the abort interrupted a running step. In the other cases (step finished first, signal ignored past the wait, or no step running) the stop is refused with nothing recorded and the run carries on. It also notes that `resumeRun` refuses a note or fresh option for a role that already has a done step in the round.
+Verified: `pnpm -r typecheck` and `pnpm -r test` both exit 0 after the changes, and the logs are saved. I removed the kick and reran the two new tests: both failed after 20 s with the run stuck in flight. With the kick restored, they pass.
+Left: The open verify items (`s136`, `s137`, `s138`, `s139`: live checks of AC 3, AC 6, the race, and Abort and Retry) still need a live scratch factoryd run.
+Evidence: round-7/typecheck.log: `pnpm -r typecheck` after the changes, exit 0.
+round-7/tests-all.log: `pnpm -r test` for all packages after the changes, exit 0.
+Verdicts:
+- s129: addressed, Race tests are deterministic and each asserts its own outcome: finish-clean and between-steps cases assert the refusal, no events or comments, and that the scheduler carries the run to awaiting-human; the ignore-signal case asserts refusal and a normal finish.
+- s244: addressed, stopStep kicks the scheduler in finally after clearing aborting. The two new scheduler-driven tests fail without the kick and pass with it, covering both the finished-step and the between-steps stall.
+- s245: addressed, Rewrote the sentence in factory-design.md to describe the refusal and that the run carries on.
+
+Review of run 120 by opus: nothing blocks merging
+The round 6 problems are fixed. stopStep now refuses any stop that did not interrupt a step and kicks the scheduler; the race tests are deterministic, and the design document matches the code. Two minor problems are left: the ignore-the-signal race test does not show the run continuing, and the web form disables the note and fresh-session inputs for a run stopped during a helper step such as base sync.
+
+Evidence for run 120: 11 pass, 0 fail
+The review found nothing that blocks merging after 3 automatic fix rounds.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-141?run=120
+
+Fix round 8 (human comment), session 24f5f1e0-7c3e-448a-9ba1-19e0fce09c13:
+Changed: - **Web form after a helper-step stop (s299):** the run detail response (`GET /api/runs/:id`) now has `blockedStep`, the role of the newest `run.blocked` event for the run, which is the step Resume restarts. It is null when the run is not blocked. `TaskPage` now passes that role to `BlockedActions`, falling back to the old newest-step lookup (`stoppedStepRole`) only if the field is absent. A stop during a helper step such as base-sync now leaves the note box and the fresh-session checkbox enabled for the resumed step (for example verify), matching what the engine accepts.
+- **Ignore-the-signal race test (s298):** TASK-S12 now runs the real scheduler with `start()`. It releases the gate after the refused stop, then checks that the run reaches awaiting-human with a null outcome, the one implement step is done, and no stop event or comment was written.
+Verified: `pnpm -r typecheck` and `pnpm -r test` both exit 0 after the changes, and the logs are saved. A new route test checks `blockedStep`: the newest event's role wins over an older one and over another run's event, and it is null once the run is not blocked. The 27 `stopStep` engine tests pass. I did not add a web test for the `TaskPage` change, and I did not drive a helper-step stop live.
+Left: The live-verification items (`s136` AC 3, `s307` AC 5 and `s308` AC 8 shown without limits, plus the earlier ones) still need a live scratch factoryd run.
+Evidence: round-8/typecheck.log: `pnpm -r typecheck` after the changes, exit 0.
+round-8/tests-all.log: `pnpm -r test` for all packages after the changes, exit 0.
+Verdicts:
+- s298: addressed, TASK-S12 now uses the scheduler (start()), releases the gate after the refusal, and waits for awaiting-human with a null outcome, one done implement step and no stop event or comment.
+- s299: addressed, Run detail exposes blockedStep from the latest run.blocked event; TaskPage passes it to BlockedActions, so the note and fresh controls follow the role the engine resumes. Route test covers the field.
+
+Review of run 120 by opus: nothing blocks merging
+The round-8 fixes work. TASK-S12 now shows the scheduler carrying the run on after a refused stop (s298), and the run detail's `blockedStep` field lets the web form enable the note and fresh-session inputs after a stop during a helper step (s299). I found no new problems, and every earlier choice stands.
+
+Evidence for run 120: 12 pass, 0 fail
+The review found nothing that blocks merging after 3 automatic fix rounds.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-141?run=120
+<!-- SECTION:NOTES:END -->
+
 ## Comments
 
 <!-- COMMENTS:BEGIN -->
@@ -212,6 +355,115 @@ acceptance criteria proposed to add:
 - The task page should show a Stop step button with a confirm step only for runs with a stoppable running step, and after the stop show the note box, the fresh-session checkbox, Resume, Retry and Abort.
 - A stop should be recorded as a run.stepStopped event and a task comment, and the stopped attempt should not count against the step's attempt limit after Resume.
 - Abort, Retry and Resume of blocked and live runs should behave as before; existing tests pass unchanged except those that asserted a blocked plan step is not resumable.
+
+---
+
+author: factory
+created: 2026-12-23T03:15:12Z
+
+---
+
+executor: factory 5479c7c-dirty
+run: 120
+starting: implement
+
+---
+
+author: factory
+created: 2026-12-23T05:25:42Z
+
+---
+
+executor: factory
+run: 120
+sent back by: web
+fix round: 4
+comment: Expected: A note or fresh option given on Resume either reaches the next agent step or is refused.
+Actual: When the session finishes cleanly just before the abort signal arrives (state still implement, implement step done, verify not started), stopStep blocks the run with role implement (the state's step). Resume stores a resume row for role implement. On rerun, runAskableStep returns early because implement is done, and verify's pendingResumeFor(verify) does not match role implement. The resume row is never consumed, so the note and fresh flag are dropped. The web form enables the note box because stoppedStepRole returns undefined when the newest step is done. Passed, limited: Daemon-restart part verified only by the engine test, not live..
+Comments: This is the race the design names ('blocks it at the state's step when the next step had not started'). The window is narrow, but the operator gets no sign that the note was not used. The engine test 'refuses a step that ended on its own...' accepts either outcome and does not check what a later Resume does. Verify reported pass for AC 5, AC 6; review found a problem here.
+Proposed fix: In stopStep, when the step that ran has ended as done, block at the next step's role, or refuse with not-stoppable. Otherwise, make resumeRun refuse note/fresh when the resumed role already has a done step in the round. Add a test that resumes such a run with a note and asserts that the note reaches a prompt or that the resume is refused.
+
+Unobserved or weakly checked
+🟡 The stop-versus-finish race test accepts both outcomes, so it would not catch a wrong result s129 s136 · AC1 stop step, AC3 refusals change nothing
+
+Expected: One test for each race path, each asserting its own outcome and what follows (for example: refused leaves the run in awaiting-human with no stepStopped event; blocked leaves a resumable run).
+Actual: 'refuses a step that ended on its own into a non-stoppable state, changing nothing' asserts only that the outcome is blocked or not-stoppable and that the state is no longer implement. Despite its name, it does not check that nothing changed (events, comments) in the refused case. Passed, limited: Live only for awaiting-human (409) and unknown run (404); queued, awaiting-plan, merging, blocked, done, aborted and 503 by engine tests only..
+Comments: Verify did not observe the race live either.
+Proposed fix: Make the timing deterministic (release the session before stopWork's wait ends, and separately after). Assert the exact outcome, the events and the comments in each case.
+
+---
+
+author: factory
+created: 2026-12-23T05:51:04Z
+
+---
+
+executor: factory
+run: 120
+blocked: verify
+reason: could not rerun the failing tests on the base commit: git worktree add --detach /Users/josh/.factory/runs/120/base-worktree 7385ece21f8b750fd646935dfd3f879b622b8d18 failed (128): Preparing worktree (detached HEAD 7385ece)
+Updating files:  24% (192/796)Updating files:  25% (199/796)Updating files:  26% (207/796)Updating files:  27% (215/796)Updating files:  28% (223/796)Updating files:  29% (231/796)Updating files:  30% (239/796)Updating files:  31% (247/796)Updating files:  32% (255/796)Updating files:  33% (263/796)Updating files:  34% (271/796)Updating files:  35% (279/796)Updating files:  36% (287/796)Updating files:  37% (295/796)Updating files:  38% (303/796)Updating files:  39% (311/796)Updating files:  40% (319/796)Updating files:  41% (327/796)Updating files:  42% (335/796)Updating files:  43% (343/796)Updating files:  44% (351/796)Updating files:  45% (359/796)Updating files:  46% (367/796)Updating files:  47% (375/796)Updating files:  48% (383/796)Updating files:  49% (391/796)Updating files:  50% (398/796)Updating files:  51% (406/796)Updating files:  52% (414/796)Updating files:  53% (422/796)Updating files:  54% (430/796)Updating files:  55% (438/796)Updating files:  55% (440/796)Updating files:  56% (446/796)error: unable to create file demo/spec-review/screens/scenario2_step2_after_confirm.png: No space left on device
+error: unable to create file demo/spec-review/screens/scenario3_step1_initial.png: No space left on device
+error: unable to write file demo/spec-review/screens/scenario3_step2_checked.png
+error: unable to create file demo/spec-review/screens/scenario3_step3_after_bulk.png: No space left on device
+error: unable to create file demo/spec-review/screens/specification.png: No space left on device
+error: unable to create file demo/spec-review/screens/task.png: No space left on device
+error: unable to create file demo/spec-review/seed.sh: No space left on device
+Updating files:  57% (454/796)fatal: cannot create directory at 'docs': No space left on device
+
+---
+
+author: factory
+created: 2026-12-23T06:37:56Z
+
+---
+
+executor: factory
+run: 120
+resumed by: cli
+from step: verify
+
+---
+
+author: factory
+created: 2026-12-23T06:38:21Z
+
+---
+
+executor: factory
+run: 120
+blocked: verify
+reason: the verify session ended without an accepted report: it never called submit_report. Free text, fenced JSON and structured output are not read as a report
+
+---
+
+author: factory
+created: 2026-12-23T06:39:15Z
+
+---
+
+executor: factory
+run: 120
+resumed by: cli
+from step: verify
+
+---
+
+author: factory
+created: 2026-12-23T08:08:08Z
+
+---
+
+executor: factory
+run: 120
+sent back by: web
+fix round: 8
+comment: 🟡 The web form disables the note and fresh-session inputs for a run stopped during a helper step, even though the engine accepts them s299 s307 · AC 5 resume note, AC 7 task page controls after stop
+
+Expected: Say a stop lands while a helper step with no resume state of its own is running, such as base sync inside verify. stopStep blocks the run at the state's role (verify), and a note or fresh session on Resume is valid for verify, so the form should allow both.
+Actual: TaskPage passes stoppedStepRole(steps), which returns the newest step's role (the helper role). That role is not in AGENT_STEP_ROLES, so BlockedActions disables the note box and the checkbox. The engine resolves the same run to role verify and would accept them. Passed, limited: note text reaching the prompt verified by engine tests, not live.
+Comments: This is a narrow case, and the operator can still use the API or CLI. Verify did not exercise a stop during a helper step. Verify reported pass for AC 5, AC 7; review found a problem here.
+Proposed fix: Have the web form read the role from the run's latest run.blocked event (the role the engine resumes), or expose that role in GET /api/runs/:id, instead of taking it from the newest step row.
 
 ---
 <!-- COMMENTS:END -->

@@ -3,10 +3,11 @@ id: TASK-135
 title: >-
   Evidence page should let the operator mark each problem fix, skip or later,
   and add a correction to any problem or decision
-status: To Do
-assignee: []
+status: Up Next
+assignee:
+  - '@factory'
 created_date: '2026-12-21T07:10:33Z'
-updated_date: '2026-12-21T08:23:03Z'
+updated_date: '2026-12-23T08:11:20Z'
 labels:
   - web
   - engine
@@ -54,3 +55,19 @@ Diff-line and frame comments stay in TASK-37. Requirement changes from the page 
 - [ ] #2 Reconcile _memory/knowledgeBase/designs/factory-design.md with any deviation, decision or newly resolved open question; note the update in the task or explain why none is needed.
 - [ ] #3 The narrowest relevant tests pass, and the full pnpm -r test run passes once at the end; paste the summary line in the task notes.
 <!-- DOD:END -->
+
+## Comments
+
+<!-- COMMENTS:BEGIN -->
+author: factory
+created: 2026-12-23T08:11:20Z
+
+---
+
+executor: factory
+run: 127
+aborted by: web
+session stopped in state: plan
+
+---
+<!-- COMMENTS:END -->
