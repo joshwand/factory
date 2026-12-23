@@ -1112,11 +1112,25 @@ table.runs {
   display: inline-flex;
   align-items: center;
   gap: 0.4em;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
   padding: 0.15em 0.75em;
-  border-radius: 999px;
+  border-radius: 0.9em;
   color: #ffffff;
   font-weight: 700;
-  white-space: nowrap;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.status-pill > span {
+  min-width: 0;
+}
+
+.status-pill > .status-ring,
+.status-pill > span[aria-hidden="true"] {
+  flex-shrink: 0;
 }
 
 .status-detail {
@@ -1146,6 +1160,7 @@ table.runs {
 /* Spinning ring of a working run's pill and of a running step row. */
 .status-ring {
   display: inline-block;
+  flex-shrink: 0;
   width: 0.9em;
   height: 0.9em;
   box-sizing: border-box;
