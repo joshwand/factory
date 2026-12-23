@@ -11,6 +11,7 @@ import {
   type SessionResult,
   type SessionRunInput,
   type SessionRunner,
+  LOCK_COLLISION_MESSAGE,
   resolveBacklogExecutable,
   type Run,
   type Store,
@@ -23,6 +24,23 @@ import { silentLogger, type Logger } from "./logger.js";
 import { makeTempHome, removeDir } from "./test-helpers.js";
 
 const run = promisify(execFile);
+
+const HAND_EDIT_ATTEMPTS = 10;
+const HAND_EDIT_RETRY_MS = 500;
+
+/** Moves a task with the Backlog.md CLI as an operator would, retrying while factory's own write holds the task lock. */
+async function editTaskStatusByHand(env: NodeJS.ProcessEnv, taskId: string, status: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await run(resolveBacklogExecutable(), ["task", "edit", taskId, "-s", status], { cwd: projectDir, env });
+      return;
+    } catch (err) {
+      const output = `${(err as { stderr?: string }).stderr ?? ""}${(err as { stdout?: string }).stdout ?? ""}`;
+      if (attempt >= HAND_EDIT_ATTEMPTS || !output.includes(LOCK_COLLISION_MESSAGE)) throw err;
+      await new Promise((r) => setTimeout(r, HAND_EDIT_RETRY_MS));
+    }
+  }
+}
 const NODE_VERSION = "25.2.1";
 const STATUSES = ["To Do", "In Progress", "In Review", "Done"];
 const FACTORY_YML = `statusMap: { ready: "To Do", active: "In Progress", review: "In Review", done: "Done" }\n`;
@@ -187,23 +205,6 @@ afterEach(async () => {
   await removeDir(projectDir);
 });
 
-/** How often the by-hand status edit is tried when the backlog CLI says another process holds the task, and the wait between tries. */
-const EDIT_ATTEMPTS = 8;
-const EDIT_RETRY_MS = 250;
-
-/** Runs `backlog task edit TASK-1 -s <status>`, trying again when the CLI reports that another process is modifying the task (the daemon writes to the same task file). */
-async function editTaskStatusWithRetry(env: NodeJS.ProcessEnv, status: string): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await run(resolveBacklogExecutable(), ["task", "edit", "TASK-1", "-s", status], { cwd: projectDir, env });
-      return;
-    } catch (err) {
-      if (attempt >= EDIT_ATTEMPTS || !String((err as { stderr?: string }).stderr ?? err).includes("being modified by another process")) throw err;
-      await new Promise((r) => setTimeout(r, EDIT_RETRY_MS));
-    }
-  }
-}
-
 describe("factoryd run engine", () => {
   it("processes a run queued by the watcher to awaiting-human", async () => {
     await makeProject(projectDir);
@@ -317,7 +318,7 @@ describe("factoryd run engine", () => {
       await waitFor(() => daemon.store.listRuns({}).some((r) => r.state === "awaiting-plan"));
       const runId = daemon.store.listRuns({})[0]!.id;
       const env = { ...process.env, BACKLOG_CWD: projectDir, ASDF_NODEJS_VERSION: NODE_VERSION };
-      await editTaskStatusWithRetry(env, "In Progress");
+      await editTaskStatusByHand(env, "TASK-1", "In Progress");
       await waitFor(() => daemon.store.getRun(runId)!.state === "awaiting-human");
       expect(daemon.store.listDecisions(runId)).toMatchObject([{ kind: "approve-plan", comment: "plan approved by backlog" }]);
       expect(daemon.store.listSteps(runId).map((s) => s.role)).toEqual(

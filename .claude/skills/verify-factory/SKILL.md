@@ -140,6 +140,8 @@ Confirm afterwards: `lsof -nP -iTCP:<port> -sTCP:LISTEN` prints nothing, the roo
 | `doctor.sh` | `$S/doctor.sh` | Read-only health check, exit 1 on any failure |
 | `drive.py` | `$S/drive.py journey NAME`, `snap PATH NAME`, `api PATH` | Headless Playwright journeys, snapshots, API calls |
 | `seed-agent-task.sh` | `$S/seed-agent-task.sh question\|blocked\|plain` | Create a task that starts an agent run (`question` spends about $0.2, `plain` about $0.2, `blocked` is free) |
+| `screenshots.sh` | `$S/screenshots.sh [--no-build]` | Regenerate `docs/images/` from the recorded fixture in a scratch factoryd (free); see `docs/screenshots.md` |
+| `record-fixture.sh` | `$S/record-fixture.sh` | Record `fixtures/docs/` from real Haiku runs (about $0.5 to $0.8); rarely needed |
 | `cleanup.sh` | `$S/cleanup.sh` | Stop our factoryd and any pending `factory restart`, remove scratch state, keep evidence |
 | `state-path.sh` | `$S/state-path.sh` | Print this checkout's state file path (`. "$($S/state-path.sh)"` loads the run) |
 | `test-isolation.sh` | `$S/test-isolation.sh` | No-cost regression test: per-checkout state files, parallel port picks |
