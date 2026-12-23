@@ -88,6 +88,8 @@ export function subtasksToQueue(
       visit(child.id, seen);
       if (child.status === rule.doneStatus) continue;
       if (child.status === rule.activeStatus || child.status === reviewStatus) {
+        // Assigned only to the trigger assignee: factory queued it and is running it.
+        if (child.assignees.length > 0 && child.assignees.every((a) => a === rule.assignee)) continue;
         plan.skipped.push({ id: child.id, status: child.status, reason: SKIP_REASONS.inFlight });
       } else if (child.assignees.some((a) => a !== rule.assignee)) {
         plan.skipped.push({ id: child.id, status: child.status, reason: SKIP_REASONS.otherAssignee });

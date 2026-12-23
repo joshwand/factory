@@ -204,6 +204,40 @@ describe("merge-plan writes", () => {
   });
 });
 
+describe("queue-subtask writes", () => {
+  const view = (status: string, assignees: string[]): ExecResult => ({
+    exitCode: 0,
+    stdout: JSON.stringify({ schemaVersion: 1, kind: "task-view", task: { id: "TASK-1", title: "t", status, assignees } }),
+    stderr: "",
+  });
+  const options = { assignee: "@factory", readyStatus: "Up Next", leaveAloneStatuses: ["Done", "In Progress"] };
+  const edits = (calls: (readonly string[])[]) => calls.filter((args) => args[1] === "edit");
+
+  it("assigns and sets the ready status in one edit when the subtask is still eligible", async () => {
+    const { adapter, calls } = scriptedPlan([view("To Do", [])], []);
+    expect(await adapter.queueSubtask("TASK-1", options)).toEqual({ status: "applied" });
+    expect(edits(calls)).toEqual([["task", "edit", "TASK-1", "--assignee", "@factory", "--status", "Up Next"]]);
+  });
+
+  it("skips a subtask that now has another assignee or is in a leave-alone status", async () => {
+    for (const current of [view("To Do", ["@someone"]), view("In Progress", [])]) {
+      const { adapter, calls } = scriptedPlan([current], []);
+      await adapter.queueSubtask("TASK-1", options);
+      expect(edits(calls)).toEqual([]);
+    }
+  });
+
+  it("holds the write off base and re-reads the task when it is replayed, so a later assignee is kept", async () => {
+    const held = scriptedPlan([], [], offBase);
+    expect(await held.adapter.queueSubtask("TASK-1", options)).toMatchObject({ status: "held" });
+    expect(held.calls).toEqual([]);
+    const back = scriptedPlan([view("To Do", ["@someone"])], []);
+    for (const entry of await held.queue.list()) await back.queue.enqueue(entry.op);
+    expect(await back.adapter.flushHeld()).toEqual({ flushed: 1, remaining: 0 });
+    expect(edits(back.calls)).toEqual([]);
+  });
+});
+
 function criteriaView(texts: string[]): ExecResult {
   const task = {
     id: "TASK-1",

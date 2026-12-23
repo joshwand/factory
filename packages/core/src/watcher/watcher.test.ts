@@ -373,6 +373,14 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
         expect(queued(result)).toEqual(["TASK-P.1"]);
       });
 
+      it("does not list a cascaded subtask as left alone once factory is running it", () => {
+        enter([sub("TASK-P.1"), sub("TASK-P.2", { assignees: ["@someone"], status: "In Progress" })]);
+        apply([parentIn("To Do"), sub("TASK-P.1", { status: "In Progress", assignees: [ME] }), sub("TASK-P.2", { assignees: ["@someone"], status: "In Progress" })]);
+        const message = store.getTaskHold(projectId, "TASK-P")!.message;
+        expect(message).not.toContain("TASK-P.1 (In Progress, already past");
+        expect(message).toContain("TASK-P.2 (In Progress, already past the ready status)");
+      });
+
       it("cascades nothing when the parent has the opt-out label", () => {
         const result = enter([sub("TASK-P.1")], { labels: ["no-feature-branch"] });
         expect(result.cascades).toEqual([]);
