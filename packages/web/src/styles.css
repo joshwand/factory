@@ -1009,6 +1009,11 @@ table.runs {
 .needs-you-question {
   margin: 0.4rem 0 0.4rem 1rem;
 }
+.needs-you-question-details > summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin: 0.25rem 0;
+}
 .needs-you-question .question-text {
   margin: 0.25rem 0;
   white-space: pre-wrap;
