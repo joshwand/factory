@@ -1,6 +1,10 @@
 # factory
 
-factory watches [Backlog.md](https://github.com/MrLesk/Backlog.md) projects and drives Claude Code sessions through plan, implement, review, verify and evidence for each task you assign to it. Each run works in its own git worktree, never in your checkout, and waits for your approval before anything is merged.
+factory watches [Backlog.md](https://github.com/MrLesk/Backlog.md) projects and drives Claude Code sessions through plan, implement, verify, review and evidence for each task you assign to it. Each run works in its own git worktree, never in your checkout, and waits for your approval before anything is merged.
+
+![The factory board: a Needs you strip at the top lists runs waiting for the operator, and below it one column per Backlog.md status holds the task cards with their run state.](docs/images/board.png)
+
+The board. Runs that wait for you appear in the Needs you strip at the top.
 
 A run goes like this:
 
@@ -12,7 +16,43 @@ A run goes like this:
 
 You approve in the web app, or with `factory approve <run-id>`. A plan can also be approved by moving the task to the active status yourself.
 
+```mermaid
+flowchart TD
+    A["Task assigned to @factory, in the ready status"] --> B["Plan"]
+    B --> C{"You approve the plan"}
+    C -- "send back with a comment" --> B
+    C -- approve --> D["Implement"]
+    D --> E["Verify"]
+    E --> F["Review (by a different model)"]
+    F --> G["Evidence"]
+    G --> H{"You approve the result"}
+    H -- "send back with a comment" --> D
+    H -- approve --> I["Merge into the base branch, task Done"]
+    C -- abort --> X["Run ends"]
+    H -- abort --> X
+```
+
 factory is one background process (`factoryd`), a `factory` command, and a web app that factoryd serves on `http://127.0.0.1:<port>`. Its state (database, run worktrees, logs, evidence) lives in a folder of its own, `FACTORY_HOME`, and does not touch your project except for the git branches and worktrees it creates and the task updates it makes.
+
+```mermaid
+flowchart LR
+    P["Your Backlog.md project (git repository and tasks)"]
+    subgraph D["factoryd"]
+        W["watcher"]
+        E["engine"]
+        A["web app on 127.0.0.1"]
+    end
+    S["Claude Code sessions in per-run git worktrees"]
+    H["FACTORY_HOME (state.db, logs, runs/evidence, worktrees)"]
+    C["factory command"]
+    B["browser"]
+    P <--> W
+    W --> E
+    E --> S
+    E --> H
+    C --> D
+    B --> A
+```
 
 ## Prerequisites
 
@@ -147,11 +187,17 @@ When the run reaches **Plan ready for you**, the card shows up in the Needs you 
 factory approve 1
 ```
 
+![The task page of a run in Plan ready for you: Approve plan, Send back and Abort buttons above the implementation plan, the verification plan and the proposed acceptance criteria.](docs/images/plan-review.png)
+
 The task moves to In Progress and the run continues on its own through implement, verify, review and evidence.
 
 ### 6. Approve the result
 
-When the run reaches **Ready for review**, the task is in Pending Review. The task page shows the evidence page and the diff. Read them, then approve in the web app or run:
+When the run reaches **Ready for review**, the task is in Pending Review. The task page shows the evidence page and the diff.
+
+![The evidence page of a finished run: a summary table of review verdicts, problems found, a walkthrough with links to logs, and a coverage table with the proof for each requirement.](docs/images/evidence-page.png)
+
+Read them, then approve in the web app or run:
 
 ```bash
 factory approve 1
