@@ -1135,17 +1135,27 @@ table.runs {
 /* Run status pill (StatusPill): a filled, rounded label with the status detail. */
 .status-pill {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4em;
+  column-gap: 0.4em;
   padding: 0.15em 0.75em;
-  border-radius: 999px;
+  box-sizing: border-box;
+  max-width: 100%;
+  border-radius: 0.9em;
   color: #ffffff;
   font-weight: 700;
-  white-space: nowrap;
+  overflow-wrap: break-word;
 }
 
+/* The label and the detail wrap only between words, and the detail moves to its own line when the pill is wider than its container. */
 .status-detail {
+  min-width: 0;
   font-weight: 500;
+}
+
+.status-pill > .status-ring,
+.status-pill > span[aria-hidden="true"] {
+  flex-shrink: 0;
 }
 
 .status-teal {
@@ -1171,6 +1181,7 @@ table.runs {
 /* Spinning ring of a working run's pill and of a running step row. */
 .status-ring {
   display: inline-block;
+  flex-shrink: 0;
   width: 0.9em;
   height: 0.9em;
   box-sizing: border-box;
