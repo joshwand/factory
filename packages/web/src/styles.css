@@ -283,7 +283,15 @@ main.main-task {
 }
 
 /* Assign to factory shows while the pointer is over the card or focus is inside it; opacity keeps it focusable. */
+.card {
+  position: relative;
+}
+
+/* Overlaid in the card's top-right corner so a hidden button takes no vertical space. */
 .card .assign-factory-button {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.6rem;
   opacity: 0;
 }
 

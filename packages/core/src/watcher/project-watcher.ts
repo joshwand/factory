@@ -32,6 +32,8 @@ export interface ProjectWatcherOptions {
   /** Called for each open run in awaiting-plan whose task is in the active status; approve its plan (the actor is the Backlog status move). */
   onPlanApprovedByHand?: (run: Run) => void;
   onError?: (error: unknown) => void;
+  /** Called when the main checkout is seen back on its base branch after being off it; replay held Backlog writes here. */
+  onMainBackOnBase?: (project: Project, config: ProjectConfig) => Promise<void> | void;
 }
 
 /** Watches one project's main checkout through a `backlog task list --json --watch` child. */
@@ -98,7 +100,7 @@ export class ProjectWatcher {
     return this.enqueue(async () => {
       this.lastTasks = tasks;
       const mainStatus = await this.readMainStatus();
-      this.lastOnBase = mainStatus.onBase;
+      await this.noteBase(mainStatus.onBase);
       this.report(applyTaskList(this.applyInput(tasks, mainStatus, true)));
     });
   }
@@ -118,6 +120,18 @@ export class ProjectWatcher {
   private report(result: ReturnType<typeof applyTaskList>): void {
     if (result.events.length > 0) this.options.onApplied?.({ project: this.options.project, ...result });
     for (const run of result.planApprovals) this.options.onPlanApprovedByHand?.(run);
+  }
+
+  /** Records the base status; when main has just returned to its base branch, lets the owner replay writes held while it was away. */
+  private async noteBase(onBase: boolean): Promise<void> {
+    const returned = this.lastOnBase === false && onBase;
+    this.lastOnBase = onBase;
+    if (!returned || !this.options.onMainBackOnBase) return;
+    try {
+      await this.options.onMainBackOnBase(this.options.project, this.config);
+    } catch (error) {
+      this.options.onError?.(error);
+    }
   }
 
   private enqueue(fn: () => Promise<void>): Promise<void> {
@@ -144,7 +158,7 @@ export class ProjectWatcher {
   private async evaluateLast(): Promise<void> {
     if (!this.lastTasks) return;
     const mainStatus = await this.readMainStatus();
-    this.lastOnBase = mainStatus.onBase;
+    await this.noteBase(mainStatus.onBase);
     this.report(applyTaskList(this.applyInput(this.lastTasks, mainStatus, false)));
   }
 
@@ -154,7 +168,7 @@ export class ProjectWatcher {
     await this.enqueue(async () => {
       const mainStatus = await this.readMainStatus();
       if (mainStatus.onBase === this.lastOnBase && mainStatus.onBase) return;
-      this.lastOnBase = mainStatus.onBase;
+      await this.noteBase(mainStatus.onBase);
       if (!this.lastTasks) return;
       this.report(applyTaskList(this.applyInput(this.lastTasks, mainStatus, false)));
     });

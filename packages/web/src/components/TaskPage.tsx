@@ -149,6 +149,7 @@ export function Header(props: {
           assignees={shown.assignees}
           doneStatus={props.doneStatus}
           triggerAssignee={props.triggerAssignee}
+          taskVersion={task.task.updatedAt}
           hasOpenRun={(task.runs ?? []).some((r) => isActive(r.state))}
           onDone={(response) => {
             setAssigned({ ...response, updatedAt: task.task.updatedAt });

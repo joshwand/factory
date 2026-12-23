@@ -55,13 +55,16 @@ export function AssignToFactoryAction(props: {
   doneStatus: string | null | undefined;
   hasOpenRun: boolean;
   triggerAssignee?: string | null;
+  /** Changes whenever the task changes (its updatedAt); a status line from an earlier click is dropped once it differs. */
+  taskVersion?: number;
   post?: PostAssignToFactory;
   onDone?: (response: AssignToFactoryResponse) => void;
 }) {
   const post = props.post ?? defaultPost;
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [outcome, setOutcome] = useState<string | null>(null);
+  const [shownOutcome, setOutcome] = useState<{ text: string; version: number | undefined } | null>(null);
+  const outcome = shownOutcome !== null && shownOutcome.version === props.taskVersion ? shownOutcome.text : null;
   const mounted = useRef(true);
   const shownTask = useRef(`${props.project}/${props.taskId}`);
   shownTask.current = `${props.project}/${props.taskId}`;
@@ -88,7 +91,7 @@ export function AssignToFactoryAction(props: {
     try {
       const response = await post(props.project, props.taskId);
       if (!current()) return;
-      setOutcome(assignOutcomeMessage(response));
+      setOutcome({ text: assignOutcomeMessage(response), version: props.taskVersion });
       props.onDone?.(response);
     } catch (err) {
       if (current()) setError(assignErrorMessage(err));

@@ -134,7 +134,7 @@ describe("Assign to factory placement", () => {
   it("is hidden until hover or focus by the stylesheet", async () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(`${process.cwd()}/src/styles.css`, "utf8");
-    expect(css).toMatch(/\.card \.assign-factory-button\s*{\s*opacity: 0;/);
+    expect(css).toMatch(/\.card \.assign-factory-button\s*{[^}]*position: absolute;[^}]*opacity: 0;/);
     expect(css).toMatch(/\.card:hover \.assign-factory-button,\s*\.card:focus-within \.assign-factory-button/);
   });
 });
@@ -165,5 +165,17 @@ describe("assignment overrides follow the reloaded task", () => {
     expect(html(["@bot"])).not.toContain(ASSIGN_TO_FACTORY_LABEL);
     expect(html(["@bot"])).toContain("chip-factory");
     expect(html(["@factory"])).toContain(ASSIGN_TO_FACTORY_LABEL);
+  });
+});
+
+describe("held assignment status line", () => {
+  it("is dropped once the task changes, so the button returns", async () => {
+    const post = vi.fn<PostAssignToFactory>(async () => ({ ...accepted, held: true, branch: "main" }));
+    mount(<AssignToFactoryAction {...props} taskVersion={1} post={post} />);
+    await click(button()!);
+    expect(container.textContent).toContain("Queued until main is back on main");
+    act(() => root!.render(<AssignToFactoryAction {...props} taskVersion={2} post={post} />));
+    expect(container.textContent).not.toContain("Queued");
+    expect(button()).toBeDefined();
   });
 });

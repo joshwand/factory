@@ -111,6 +111,10 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
           log.error("could not approve the plan of a task moved by hand", { runId: run.id, error: err instanceof Error ? err.message : String(err) });
         });
       },
+      onMainBackOnBase: async (project, projectConfig) => {
+        const flush = await adapterFor?.(project.mainPath, projectConfig.baseBranch).flushHeld();
+        if (flush && flush.flushed > 0) log.info("applied Backlog writes held while main was off its base branch", { path: project.mainPath, flushed: flush.flushed });
+      },
       onError: (err) => log.error("project watcher error", { error: err instanceof Error ? err.message : String(err) }),
     });
   try {

@@ -57,6 +57,7 @@ export function TaskCard(props: {
         assignees={assignees}
         doneStatus={props.doneStatus}
         triggerAssignee={props.triggerAssignee}
+        taskVersion={task.updatedAt}
         hasOpenRun={run !== null}
         onDone={(response) => {
           setAssigned({ ...response, updatedAt: task.updatedAt });
