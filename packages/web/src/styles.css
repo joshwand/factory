@@ -1110,31 +1110,27 @@ table.runs {
 /* Run status pill (StatusPill): a filled, rounded label with the status detail. */
 .status-pill {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.4em;
+  column-gap: 0.4em;
+  padding: 0.15em 0.75em;
   box-sizing: border-box;
   max-width: 100%;
-  min-width: 0;
-  padding: 0.15em 0.75em;
   border-radius: 0.9em;
   color: #ffffff;
   font-weight: 700;
-  line-height: 1.3;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
-.status-pill > span {
+/* The label stays whole; the detail wraps onto its own line when the pill is wider than its container. */
+.status-detail {
   min-width: 0;
+  font-weight: 500;
 }
 
 .status-pill > .status-ring,
 .status-pill > span[aria-hidden="true"] {
   flex-shrink: 0;
-}
-
-.status-detail {
-  font-weight: 500;
 }
 
 .status-teal {
