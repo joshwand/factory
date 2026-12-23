@@ -6,7 +6,7 @@ When an agent step asks the operator something, the run goes to `awaiting-human`
 
 - `question-web-reply` type in the `Your reply` textbox on the task page, choose `Send` (or press Ctrl+Enter or Cmd+Enter); `Reply sent.` appears and the form disappears.
 - `question-cli-reply` `factory reply <run-id> <text>` (a lone `-` reads stdin) does the same from a terminal.
-- `question-needs-you` the board's `Needs you` strip and the run's card show the waiting run until it is answered.
+- `question-needs-you` the board's `Needs you` strip and the run's card show the waiting run until it is answered. The strip row shows a collapsed `Show question` details section (the question text is hidden until you open it) and the reply box and `Send` stay visible below it.
 - `question-resume` after the reply the run leaves awaiting-human and the question moves to the `Questions` history.
 
 ## How to get to it (user POV)

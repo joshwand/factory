@@ -39,12 +39,26 @@ const asking = { projectSlug: "alpha", task: task({ taskId: "A-1" }), run: run({
 const review = { projectSlug: "alpha", task: task({ taskId: "A-2" }), run: run({ id: 6, state: "awaiting-human", openQuestion: false, openQuestions: [] }) };
 
 describe("NeedsYou inline reply", () => {
-  it("shows the question text and a reply box for a run waiting on a question, and none for a review-ready run", () => {
+  it("shows a closed accordion holding the question text and a reply box outside it for a run waiting on a question, and neither for a review-ready run", () => {
     mount(<NeedsYou items={[asking, review]} />);
-    expect(container.querySelector(".question-text")!.textContent).toBe("Which database?");
+    const details = container.querySelectorAll("details");
+    expect(details).toHaveLength(1);
+    expect(details[0]!.hasAttribute("open")).toBe(false);
+    expect(details[0]!.querySelector("summary")!.textContent).toBe("Show question");
+    expect(details[0]!.querySelector(".question-text")!.textContent).toBe("Which database?");
     expect(container.querySelectorAll("textarea")).toHaveLength(1);
+    expect(details[0]!.querySelector("textarea")).toBeNull();
+    expect(container.querySelectorAll("li")[1]!.querySelector("details")).toBeNull();
     const chips = [...container.querySelectorAll(".chip-needs-you")].map((c) => c.textContent);
     expect(chips).toEqual(["Question for you", "Ready for review"]);
+  });
+
+  it("puts several open questions in one accordion whose summary shows the count", () => {
+    const many = { ...asking, run: run({ id: 7, state: "awaiting-human", openQuestion: true, openQuestions: [{ id: 1, question: "Which database?" }, { id: 2, question: "Which region?" }] }) };
+    mount(<NeedsYou items={[many]} />);
+    expect(container.querySelectorAll("details")).toHaveLength(1);
+    expect(container.querySelector("summary")!.textContent).toBe("Show questions (2)");
+    expect([...container.querySelectorAll("details .question-text")].map((p) => p.textContent)).toEqual(["Which database?", "Which region?"]);
   });
 
   it("posts the reply for that run and asks for that project's tasks to be refetched", async () => {

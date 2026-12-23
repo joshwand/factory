@@ -3,8 +3,14 @@ import { Link } from "../lib/useRoute.js";
 import { ReplyForm, type PostReply } from "./ReplyForm.js";
 
 export const QUESTION_LABEL = "Question for you";
+export const SHOW_QUESTION_LABEL = "Show question";
 
-/** The strip at the top of the board listing every run that waits on the human. A run waiting on a question shows the question and a reply box. */
+/** The accordion summary: the plain label, or the label pluralised with the count when several questions are open. */
+export function showQuestionLabel(count: number): string {
+  return count > 1 ? `Show questions (${count})` : SHOW_QUESTION_LABEL;
+}
+
+/** The strip at the top of the board listing every run that waits on the human. A run waiting on a question shows a collapsed accordion holding the question text, and a reply box. */
 export function NeedsYou(props: { items: NeedsYouItem[]; post?: PostReply; onReplied?: (projectSlug: string) => void }) {
   if (props.items.length === 0) return null;
   return (
@@ -22,11 +28,14 @@ export function NeedsYou(props: { items: NeedsYouItem[]; post?: PostReply; onRep
               <span>{task.title}</span>
               {waiting === "question" ? (
                 <div className="needs-you-question">
-                  {questions.map((q) => (
-                    <p key={q.id} className="question-text">
-                      {q.question}
-                    </p>
-                  ))}
+                  <details className="needs-you-question-details">
+                    <summary>{showQuestionLabel(questions.length)}</summary>
+                    {questions.map((q) => (
+                      <p key={q.id} className="question-text">
+                        {q.question}
+                      </p>
+                    ))}
+                  </details>
                   <ReplyForm key={run.id} runId={run.id} post={props.post} onReplied={() => props.onReplied?.(projectSlug)} />
                 </div>
               ) : null}
