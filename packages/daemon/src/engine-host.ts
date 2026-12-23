@@ -39,8 +39,8 @@ export interface EngineHostOptions {
 export function createEngine(options: EngineHostOptions): {
   engine: RunEngine;
   runLabels: RunLabelSync;
-  /** The shared backlog adapter for a checkout and base branch. */
-  backlogFor: (projectPath: string, baseBranch: string) => BacklogAdapter;
+  /** The per-checkout adapter the engine writes through, so other writers share its queue and mutex. */
+  adapterFor: (projectPath: string, baseBranch: string) => BacklogAdapter;
 } {
   const { store, log } = options;
   const adapters = new Map<string, BacklogAdapter>();
@@ -89,5 +89,5 @@ export function createEngine(options: EngineHostOptions): {
     logger: log,
     resolveProject,
   });
-  return { engine, runLabels, backlogFor: adapterFor };
+  return { engine, runLabels, adapterFor };
 }

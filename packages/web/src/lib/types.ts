@@ -30,6 +30,8 @@ export interface ProjectInfo {
   statuses?: string[];
   /** The status that means done (factory.yml statusMap.done), or null. */
   doneStatus?: string | null;
+  /** The assignee that makes factory pick a task up (factory.yml trigger.assignee); absent when the daemon predates the field. */
+  triggerAssignee?: string | null;
   warnings: ProjectWarning[];
   openRuns: { total: number; byState: Record<string, number> };
 }

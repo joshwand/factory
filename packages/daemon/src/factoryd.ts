@@ -17,6 +17,8 @@ import {
 } from "@factory/core";
 import { BuildWatcher, type BuildWatcherOptions, defaultBuildRoots, newestMtime } from "./build-watcher.js";
 import { createBuildBackup, removeBuildBackup, runsFromBackup } from "./build-backup.js";
+import { createAssignToFactory } from "./assign.js";
+import { replayHeldWrites } from "./held-writes.js";
 import { createEngine } from "./engine-host.js";
 import { ConfigWatcher } from "./config-watcher.js";
 import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, startHttpServer } from "./http/index.js";
@@ -93,7 +95,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
   const statusRegistry = new ProjectStatusRegistry();
   let engine: RunEngine | undefined;
   let runLabels: RunLabelSync | undefined;
-  let backlogFor: ReturnType<typeof createEngine>["backlogFor"] | undefined;
+  let adapterFor: ReturnType<typeof createEngine>["adapterFor"] | undefined;
   let http: FactoryHttpServer | undefined;
   let buildWatcher: BuildWatcher | undefined;
   const watchers =
@@ -112,8 +114,12 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
         });
       },
       onSubtaskCascade: (project, cascade) => {
-        if (!backlogFor) return;
-        void runSubtaskCascade({ project, cascade, backlogFor, log });
+        if (!adapterFor) return;
+        void runSubtaskCascade({ project, cascade, backlogFor: adapterFor, log });
+      },
+      onMainBackOnBase: async (project, projectConfig) => {
+        const adapter = adapterFor?.(project.mainPath, projectConfig.baseBranch);
+        if (adapter) await replayHeldWrites(adapter, project.mainPath, log);
       },
       onError: (err) => log.error("project watcher error", { error: err instanceof Error ? err.message : String(err) }),
     });
@@ -122,7 +128,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
     if (!loaded.ok) log.warn("config.yml is invalid", { errors: loaded.errors });
     let concurrencyLimit = loaded.ok ? loaded.value.concurrencyLimit : DEFAULT_CONCURRENCY_LIMIT;
     let restartOnNewBuild = loaded.ok ? loaded.value.restartOnNewBuild : DEFAULT_RESTART_ON_NEW_BUILD;
-    ({ engine, runLabels, backlogFor } = createEngine({
+    ({ engine, runLabels, adapterFor } = createEngine({
       concurrencyLimit: () => concurrencyLimit,
       store,
       home,
@@ -161,6 +167,7 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
       approvePlan: (runId, actor) => engine!.approvePlan(runId, actor),
       sendBack: (runId, comment, actor) => engine!.sendBack(runId, comment, actor),
       resolveConflicts: (runId, comment, actor) => engine!.resolveMergeConflicts(runId, comment, actor),
+      assignToFactory: createAssignToFactory((project, baseBranch) => adapterFor!(project.mainPath, baseBranch)),
       version,
       buildStatus: () => buildWatcher!.getStatus(),
       port: options.webPort ?? (loaded.ok ? loaded.value.webPort : DEFAULT_WEB_PORT),

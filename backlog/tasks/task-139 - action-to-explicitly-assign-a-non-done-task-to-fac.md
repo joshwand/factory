@@ -1,13 +1,12 @@
 ---
 id: TASK-139
 title: action to explicitly assign a non-done task to factory
-status: Up Next
+status: Done
 assignee:
   - '@factory'
 created_date: '2026-12-22T22:01:00Z'
-updated_date: '2026-12-22T22:10:07Z'
-labels:
-  - factory:claimed
+updated_date: '2026-12-23T05:30:13Z'
+labels: []
 dependencies: []
 ---
 
@@ -21,12 +20,12 @@ button on card in board view (visible only on hover) and in task view (if not do
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A board card for a non-done, unassigned task with no open run shows an 'Assign to factory' button only while hovered or focused, and no card for a done, already-assigned or open-run task shows it
-- [ ] #2 The task page header shows the 'Assign to factory' button for a task that is not done, not assigned to factory and has no open run, and does not show it otherwise
-- [ ] #3 Clicking the button adds the project's trigger assignee from factory.yml to the task's assignees (keeping others) and sets the task to the ready status, so the watcher queues a run
-- [ ] #4 The server takes the assignee and ready status from the project's factory.yml, and the new POST route refuses a done task, an already assigned task, a task with an open run (409), an unknown task (404) and a malformed id (400) without changing the task
-- [ ] #5 When the main checkout is off its base branch the change is held and the UI says it is queued instead of reporting success; a failed request shows its error and leaves the button usable
-- [ ] #6 After a successful click the button disappears and the @factory chip shows on the card and on the task page without a manual reload
+- [x] #1 A board card for a non-done, unassigned task with no open run shows an 'Assign to factory' button only while hovered or focused, and no card for a done, already-assigned or open-run task shows it
+- [x] #2 The task page header shows the 'Assign to factory' button for a task that is not done, not assigned to factory and has no open run, and does not show it otherwise
+- [x] #3 Clicking the button adds the project's trigger assignee from factory.yml to the task's assignees (keeping others) and sets the task to the ready status, so the watcher queues a run
+- [x] #4 The server takes the assignee and ready status from the project's factory.yml, and the new POST route refuses a done task, an already assigned task, a task with an open run (409), an unknown task (404) and a malformed id (400) without changing the task
+- [x] #5 When the main checkout is off its base branch the change is held and the UI says it is queued instead of reporting success; a failed request shows its error and leaves the button usable
+- [x] #6 After a successful click the button disappears and the @factory chip shows on the card and on the task page without a manual reload
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -126,6 +125,75 @@ Existing board journey (`drive.py journey board`) and task-page journey; run car
 <!-- factory:end run 114 plan -->
 <!-- SECTION:PLAN:END -->
 
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Session ea992bb9-c6e3-49a3-9f50-9f2b37e32dc8:
+Changed: Added the Assign to factory action. Core: planAssignment in packages/core/src/watcher/assign.ts (refuses done, already-assigned and open-run tasks; otherwise adds the trigger assignee, keeping others, and moves the task to ready). Daemon: new POST /api/projects/:slug/tasks/:taskId/assign-factory route (409 for done, already assigned and open run; 404 unknown task or project; 400 malformed id; 503 when the dependency is not wired), plus createAssignToFactory in assign.ts which reads the assignee and ready status from the project's factory.yml and writes through the engine's shared per-checkout adapter (createEngine now also returns adapterFor). Web: AssignToFactoryAction component, canAssignToFactory helper, postAssignToFactory in api.ts (postRunAction now shares a postJson helper), hover/focus-only button on board cards (opacity rule in styles.css; always visible on touch devices), always-visible button in the task page header, working/error/queued-until-main-is-back states, and immediate local update of the chip plus a task refetch after success. Updated the verify-factory board.md and task-page.md gotchas. Committed in two commits on the branch.
+Verified: pnpm -r typecheck exits 0 and pnpm -r test exits 0 (web 449 tests, core 1435 passed with 4 skipped, daemon 334), both saved through save_check. New tests: core planAssignment; daemon createAssignToFactory (factory.yml with non-default trigger assignee, status and base branch, assignee-then-status write order, held result, refusals without writes, unloadable config) and route tests (success, open-run flag, held, 409 for each refusal code, 404, 400, 401, 503); web canAssignToFactory table, component click/working/double-click/held/error-retry, card and header visibility rules, and a CSS hover/focus-within rule check. Not verified: lint (no package defines a lint script) and the live scratch-instance run (hover and keyboard screenshots, real click effect on the task file and run, main-off-base held case, curl refusals), which the instructions left to the verify step.
+Left: Live verification on a scratch factoryd with headless Playwright: board hover screenshots, click effect on the task file, /api snapshot and run row, task-page click, ineligible cards and pages, direct POST refusals, main off base branch held case, and keyboard access (acceptance criteria 1, 2, 3 and 6 as 'observed'). Unconfirmed live: that held writes apply once main returns to its base branch (relies on the existing adapter write queue), and the task-page reload after assigning.
+Evidence: typecheck.log: output of pnpm -r typecheck for all packages, with exit code 0
+tests.log: output of the build followed by pnpm -r test (web 449, core 1435 passed with 4 skipped, daemon 334), with exit code 0
+
+Review of run 114 by opus: blocks merging
+The feature works, but the held-write message names the wrong branch. When main is off its base branch, the UI reads "Queued until main is back on <the current branch>", because the server passes on the adapter's current-branch value, and the daemon test fakes that value, so it cannot catch this. On the task page, the header keeps showing the status from the click response for as long as the page is open, so it shows "Up Next" while the run moves the task on. Smaller gaps: the web hardcodes @factory, a failure between the two writes leaves the task half-assigned, and lint and the board journey were never run.
+
+Fix round 2 (review), session ea992bb9-c6e3-49a3-9f50-9f2b37e32dc8:
+Changed: Daemon: a held assign now reports the project base branch (not the branch main is on). A failed status write after the assignee write throws a distinct 500 error "assigned-not-ready" whose message says to move the task by hand; the web shows that message. The project list now carries triggerAssignee from factory.yml, and the web uses it for button eligibility and the chip (default @factory when absent). The card and the task header use the assign response only while the task's updatedAt is unchanged since the click, so they follow the reloaded task afterwards. Tests added or updated for each.
+Verified: pnpm -r typecheck exits 0. pnpm -r test exits 0 (web 451 tests; daemon and core pass). My first test run failed one daemon test (projects-sync expected the old status shape); I updated it and the rerun passed. New tests: held result reports "trunk" when the adapter says "other"; status-write failure gives assigned-not-ready after only the assignee write; the header shows the reloaded status "In Progress" after an accepted assign and drops the chip when the assignee is later removed; a project with trigger assignee @bot hides the button and shows the chip for @bot tasks. Not run: lint (no lint script exists) and the live journeys (left to verify).
+Left: The live scratch-instance check: the board and task-page journeys, merging an existing assignee in the real app, an open-run 409 over HTTP, and the held case showing the base branch. The assigned-but-not-ready failure has no automatic recovery; the user must move the task by hand.
+Evidence: typecheck.log: pnpm -r typecheck for all packages, exit 0
+tests.log: build then pnpm -r test for web, core and daemon, exit 0
+Verdicts:
+- s71: addressed, createAssignToFactory returns loaded.config.baseBranch when held. The daemon test now fakes a held branch of 'other' and expects 'trunk'.
+- s72: addressed, Header uses the response only while the task's updatedAt equals the one at click time; otherwise it shows the reloaded task. Test rerenders with In Progress and expects it.
+- s73: addressed, A setStatus failure throws the distinct code assigned-not-ready (500) with a message to move the task by hand; the UI shows it. Test covers it. I chose the distinct error over a retry path to keep the already-assigned refusal rule.
+- s74: addressed, ProjectInfo.triggerAssignee comes from factory.yml via the status registry and /api/projects. canAssignToFactory and the chip use it in the card and header. Test uses @bot.
+- s75: addressed, The card clears its override once the task's updatedAt differs from the one at click time. A later removal of the assignee then shows through; the test covers this on the header, which uses the same logic.
+
+Review of run 114 by opus: nothing blocks merging
+The round-1 fixes are in place and tested: the queued message names the base branch, the header and card overrides follow the reloaded task, a failed status write gets a distinct error, and the trigger assignee comes from factory.yml. One yellow issue remains: the queued text says the task "is assigned then", but held writes apply only when factory's next write arrives. There are also minor issues: the queued text stays up and hides the button, the hidden card button leaves an empty gap, and the open-run 409 and other-assignee merge are still covered only by tests.
+
+Evidence for run 114: 8 pass, 2 fail
+Failing: check 2, check 4
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-139?run=114
+
+Fix round 3 (human comment), session ea992bb9-c6e3-49a3-9f50-9f2b37e32dc8:
+Changed: Held Backlog writes now replay by themselves when main returns to its base branch: ProjectWatcher has a new onMainBackOnBase hook, called once when its base check sees main go from off base to on base (from any of its checks, not just the timer), and factoryd wires it to the project's shared adapter flushHeld(). The queued text is unchanged and is now true. The Assign button on a board card is overlaid top-right (absolute, opacity 0 until hover/focus) so it takes no height. The "Queued" status line is dropped when the task's updatedAt changes, which brings the button back if the write never applied (taskVersion prop on the action).
+Verified: pnpm -r typecheck exit 0 and pnpm -r build plus pnpm -r test exit 0 (web 452, core 1437 passed with 4 skipped, daemon 336). My first typecheck run failed because it ran before core was rebuilt; it passed after the build. New tests: the hook fires once on return to base and not while on base or off it; a throwing hook goes to onError without stopping the watcher; the CSS overlay rule is present; the queued line disappears and the button returns when taskVersion changes. The factoryd wiring to flushHeld() has no test of its own, and the real flush with a real adapter and branch switch was not run here. Lint was not run: no package defines a lint script.
+Left: Live check by verify: hold a write with main off base, return main, and see the task become assigned without another write (s144); look at an unhovered card screenshot for the gap (s126); run the board and task-page journeys (s76). Lint cannot be run because the repo has no lint script (s143).
+Evidence: typecheck.log: pnpm -r typecheck, exit 0
+tests.log: build then pnpm -r test for web, core and daemon, exit 0
+Verdicts:
+- s124: addressed, Chose the real fix: the watcher calls onMainBackOnBase when main returns to base and factoryd calls adapter.flushHeld(), so the 'assigned then' text is now accurate. Core tests cover the hook; the factoryd wiring itself is untested.
+- s125: addressed, The status line is tied to the task's updatedAt at click time and is dropped when it changes, so the button returns. Test added.
+- s126: addressed, Card button is position:absolute at the top-right with opacity 0, so it adds no height; CSS test checks the rule. I did not view a screenshot.
+
+Review of run 114 by opus: nothing blocks merging
+The round 3 fix works: the watcher now spots main returning to its base branch and factoryd replays held Backlog writes, so the queued message tells the truth. Two watcher tests and a live check cover it. One minor issue remains: factoryd does not log a failed replay.
+
+Evidence for run 114: 10 pass, 0 fail
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-139?run=114
+
+Fix round 4 (human comment), session ea992bb9-c6e3-49a3-9f50-9f2b37e32dc8:
+Changed: factoryd's handler for main returning to its base branch now uses a new replayHeldWrites function (packages/daemon/src/held-writes.ts). When flushHeld() returns an error it logs at error level with the path, how many writes were flushed, how many remain and the reason. A successful flush still logs at info, and nothing is logged when no writes were held.
+Verified: pnpm -r typecheck exits 0. pnpm -r test exits 0; the daemon package ran 345 tests. The new held-writes.test.ts covers the failed replay (error log with the expected fields), a successful flush (info) and an empty queue (no log). I did not run a real failing replay in a live factoryd.
+Left: Live checks stay with verify: the other-assignee merge in the real app (s206) and the open-run 409 over HTTP (s207, s76). The repo has no lint script, so lint cannot be run.
+Evidence: typecheck.log: pnpm -r typecheck, exit 0
+tests.log: pnpm -r test for web, core and daemon, exit 0, including the new held-writes tests
+Verdicts:
+- s197: addressed, A flushHeld() error is now logged with log.error including path, flushed, remaining and the reason; unit test added.
+
+Review of run 114 by opus: nothing blocks merging
+I found no new problems this round. The failed-replay logging (s197) is fixed and tested. Verify's live evidence closes the earlier verification gaps (s76), and the held-write choice from round 2 no longer applies because main returning to its base branch now replays held writes automatically.
+
+Evidence for run 114: 9 pass, 0 fail
+The review found nothing that blocks merging after 1 automatic fix round.
+Run page: http://127.0.0.1:4747/p/factory/t/TASK-139?run=114
+<!-- SECTION:NOTES:END -->
+
 ## Comments
 
 <!-- COMMENTS:BEGIN -->
@@ -157,4 +225,93 @@ acceptance criteria proposed to add:
 - After a successful click the button disappears and the @factory chip shows on the card and on the task page without a manual reload
 
 ---
+
+author: factory
+created: 2026-12-22T22:10:09Z
+
+---
+
+executor: factory 5479c7c-dirty
+run: 114
+starting: implement
+
+---
+
+author: factory
+created: 2026-12-23T02:55:42Z
+
+---
+
+executor: factory
+run: 114
+sent back by: web
+fix round: 3
+comment: The queued message promises the task 'is assigned then', but held writes apply only when another write arrives, not when main returns to its base branch s124 · AC5 held write and queued message
+
+Expected: The queued text matches what happens. Either the held assignment applies once main is back on its base branch, or the text says it applies with factory's next write after that.
+Actual: BacklogAdapter replays the queue only inside its next write (core/src/backlog/adapter.ts:254). Nothing calls flushHeld() when the branch changes back. Verify saw TASK-3 stay unassigned after main returned to main, until the next assignment flushed it. The UI text 'Queued until main is back on main; the task is assigned then.' tells the user the assignment will happen by itself.
+Proposed fix: call adapter.flushHeld() when the watcher sees main back on its base branch. Add test(s) for it as well
+
+---
+
+author: factory
+created: 2026-12-23T03:53:12Z
+
+---
+
+executor: factory
+run: 114
+sent back by: web
+fix round: 4
+comment: 🟢 factoryd's onMainBackOnBase handler drops a failed replay without logging it s197 · AC5 held write and queued message
+
+Expected: If replaying held writes fails when main returns to its base branch, factoryd logs the failure so the user can find out why the queued assignment never happened.
+Actual: packages/daemon/src/factoryd.ts logs only when flush.flushed > 0. flushHeld() returns FlushResult.error when a replay fails (core/src/backlog/queue.ts:76) and does not throw, so the watcher's onError catch never sees it. A failed replay stays queued until the next Backlog write, and no log line explains why.
+Comments: This is minor. The success path was observed live (factoryd.log 'applied Backlog writes held ... flushed:2'). Verify reported pass for AC 5; review found a problem here.
+Proposed fix: In the onMainBackOnBase handler, call log.error (or log.warn) when flush.error is set, including the path and the remaining count.
+
+---
+
+author: factory
+created: 2026-12-23T05:30:12Z
+
+---
+
+executor: factory
+run: 114
+merged: 56cb17790ec52993265b28beec717661b063b3ad
+branch: main
+merge-time tests: passed
+
+---
 <!-- COMMENTS:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Merged by factory run 114 (branch factory/TASK-139-r1) into main as commit 56cb17790ec52993265b28beec717661b063b3ad.
+
+Round 1:
+Changed: Added the Assign to factory action. Core: planAssignment in packages/core/src/watcher/assign.ts (refuses done, already-assigned and open-run tasks; otherwise adds the trigger assignee, keeping others, and moves the task to ready). Daemon: new POST /api/projects/:slug/tasks/:taskId/assign-factory route (409 for done, already assigned and open run; 404 unknown task or project; 400 malformed id; 503 when the dependency is not wired), plus createAssignToFactory in assign.ts which reads the assignee and ready status from the project's factory.yml and writes through the engine's shared per-checkout adapter (createEngine now also returns adapterFor). Web: AssignToFactoryAction component, canAssignToFactory helper, postAssignToFactory in api.ts (postRunAction now shares a postJson helper), hover/focus-only button on board cards (opacity rule in styles.css; always visible on touch devices), always-visible button in the task page header, working/error/queued-until-main-is-back states, and immediate local update of the chip plus a task refetch after success. Updated the verify-factory board.md and task-page.md gotchas. Committed in two commits on the branch.
+Verified: pnpm -r typecheck exits 0 and pnpm -r test exits 0 (web 449 tests, core 1435 passed with 4 skipped, daemon 334), both saved through save_check. New tests: core planAssignment; daemon createAssignToFactory (factory.yml with non-default trigger assignee, status and base branch, assignee-then-status write order, held result, refusals without writes, unloadable config) and route tests (success, open-run flag, held, 409 for each refusal code, 404, 400, 401, 503); web canAssignToFactory table, component click/working/double-click/held/error-retry, card and header visibility rules, and a CSS hover/focus-within rule check. Not verified: lint (no package defines a lint script) and the live scratch-instance run (hover and keyboard screenshots, real click effect on the task file and run, main-off-base held case, curl refusals), which the instructions left to the verify step.
+Left: Live verification on a scratch factoryd with headless Playwright: board hover screenshots, click effect on the task file, /api snapshot and run row, task-page click, ineligible cards and pages, direct POST refusals, main off base branch held case, and keyboard access (acceptance criteria 1, 2, 3 and 6 as 'observed'). Unconfirmed live: that held writes apply once main returns to its base branch (relies on the existing adapter write queue), and the task-page reload after assigning.
+
+Round 2:
+Changed: Daemon: a held assign now reports the project base branch (not the branch main is on). A failed status write after the assignee write throws a distinct 500 error "assigned-not-ready" whose message says to move the task by hand; the web shows that message. The project list now carries triggerAssignee from factory.yml, and the web uses it for button eligibility and the chip (default @factory when absent). The card and the task header use the assign response only while the task's updatedAt is unchanged since the click, so they follow the reloaded task afterwards. Tests added or updated for each.
+Verified: pnpm -r typecheck exits 0. pnpm -r test exits 0 (web 451 tests; daemon and core pass). My first test run failed one daemon test (projects-sync expected the old status shape); I updated it and the rerun passed. New tests: held result reports "trunk" when the adapter says "other"; status-write failure gives assigned-not-ready after only the assignee write; the header shows the reloaded status "In Progress" after an accepted assign and drops the chip when the assignee is later removed; a project with trigger assignee @bot hides the button and shows the chip for @bot tasks. Not run: lint (no lint script exists) and the live journeys (left to verify).
+Left: The live scratch-instance check: the board and task-page journeys, merging an existing assignee in the real app, an open-run 409 over HTTP, and the held case showing the base branch. The assigned-but-not-ready failure has no automatic recovery; the user must move the task by hand.
+
+Round 3:
+Changed: Held Backlog writes now replay by themselves when main returns to its base branch: ProjectWatcher has a new onMainBackOnBase hook, called once when its base check sees main go from off base to on base (from any of its checks, not just the timer), and factoryd wires it to the project's shared adapter flushHeld(). The queued text is unchanged and is now true. The Assign button on a board card is overlaid top-right (absolute, opacity 0 until hover/focus) so it takes no height. The "Queued" status line is dropped when the task's updatedAt changes, which brings the button back if the write never applied (taskVersion prop on the action).
+Verified: pnpm -r typecheck exit 0 and pnpm -r build plus pnpm -r test exit 0 (web 452, core 1437 passed with 4 skipped, daemon 336). My first typecheck run failed because it ran before core was rebuilt; it passed after the build. New tests: the hook fires once on return to base and not while on base or off it; a throwing hook goes to onError without stopping the watcher; the CSS overlay rule is present; the queued line disappears and the button returns when taskVersion changes. The factoryd wiring to flushHeld() has no test of its own, and the real flush with a real adapter and branch switch was not run here. Lint was not run: no package defines a lint script.
+Left: Live check by verify: hold a write with main off base, return main, and see the task become assigned without another write (s144); look at an unhovered card screenshot for the gap (s126); run the board and task-page journeys (s76). Lint cannot be run because the repo has no lint script (s143).
+
+Round 4:
+Changed: factoryd's handler for main returning to its base branch now uses a new replayHeldWrites function (packages/daemon/src/held-writes.ts). When flushHeld() returns an error it logs at error level with the path, how many writes were flushed, how many remain and the reason. A successful flush still logs at info, and nothing is logged when no writes were held.
+Verified: pnpm -r typecheck exits 0. pnpm -r test exits 0; the daemon package ran 345 tests. The new held-writes.test.ts covers the failed replay (error log with the expected fields), a successful flush (info) and an empty queue (no log). I did not run a real failing replay in a live factoryd.
+Left: Live checks stay with verify: the other-assignee merge in the real app (s206) and the open-run 409 over HTTP (s207, s76). The repo has no lint script, so lint cannot be run.
+
+Review: nothing blocked merging. I found no new problems this round. The failed-replay logging (s197) is fixed and tested. Verify's live evidence closes the earlier verification gaps (s76), and the held-write choice from round 2 no longer applies because main returning to its base branch now replays held writes automatically.
+
+Merge-time tests passed (`pnpm -r test`); log: merge/attempt-1-tests.log in the run's evidence folder.
+<!-- SECTION:FINAL_SUMMARY:END -->

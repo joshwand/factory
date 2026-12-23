@@ -1,3 +1,6 @@
+import { useState } from "react";
+import { AssignToFactoryAction } from "./AssignToFactoryAction.js";
+import type { AssignToFactoryResponse } from "../lib/api.js";
 import { ApproveAction } from "./ApproveActions.js";
 import { BlockedActions } from "./BlockedActions.js";
 import { queuePositionText, statusTicks } from "../lib/status.js";
@@ -15,7 +18,17 @@ import { FactoryChip } from "./TaskParts.js";
 const CLOCK_TICK_MS = 1000;
 
 /** One task: id, title, priority badge (high or medium), an @factory chip when assigned to factory, status (only when asked, since the column names it), hold, and the open run's state and step. A run with a status shows it as a pill (the state chip when the daemon sends none). A working run gets a teal pill and left border; a run that waits on the human or is blocked gets an orange card border (a blocked run's pill is red); a queued run gets a grey pill. Elapsed and waiting times tick once a second while the pill shows one. */
-export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatus?: boolean }) {
+export function TaskCard(props: {
+  projectSlug: string;
+  task: TaskItem;
+  showStatus?: boolean;
+  /** The project's done status; the Assign to factory button is not offered there. */
+  doneStatus?: string | null;
+  /** The project's trigger assignee from factory.yml. */
+  triggerAssignee?: string | null;
+  /** Called after an assignment is accepted, so the board refetches its tasks. */
+  onAssigned?: (projectSlug: string) => void;
+}) {
   const { task, projectSlug } = props;
   const run = task.openRun;
   const waiting = run !== null && needsHuman(run.state);
@@ -23,6 +36,9 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
   const priority = priorityBadge(task);
   const status = run?.status;
   const now = useNowWhile(statusTicks(status), CLOCK_TICK_MS);
+  // Shows the new assignment until the refetched task list carries it.
+  const [assigned, setAssigned] = useState<(AssignToFactoryResponse & { updatedAt: number }) | null>(null);
+  const assignees = assigned !== null && !assigned.held && assigned.updatedAt === task.updatedAt ? assigned.assignees : task.assignees;
   return (
     <li className={`card${waiting ? " card-needs-you" : ""}${working ? " card-active" : ""}`}>
       <div className="card-head">
@@ -30,10 +46,24 @@ export function TaskCard(props: { projectSlug: string; task: TaskItem; showStatu
           {task.taskId}
         </Link>
         {priority ? <span className={`chip chip-priority-${priority}`}>{priority}</span> : null}
-        {isAssignedToFactory(task.assignees) ? <FactoryChip /> : null}
+        {isAssignedToFactory(assignees, props.triggerAssignee) ? <FactoryChip /> : null}
         {props.showStatus ? <span className="chip chip-status">{task.status}</span> : null}
       </div>
       <div className="card-title">{task.title}</div>
+      <AssignToFactoryAction
+        project={projectSlug}
+        taskId={task.taskId}
+        status={task.status}
+        assignees={assignees}
+        doneStatus={props.doneStatus}
+        triggerAssignee={props.triggerAssignee}
+        taskVersion={task.updatedAt}
+        hasOpenRun={run !== null}
+        onDone={(response) => {
+          setAssigned({ ...response, updatedAt: task.updatedAt });
+          props.onAssigned?.(projectSlug);
+        }}
+      />
       {run ? (
         <div className="card-run">
           {status ? <StatusPill status={status} now={now} /> : <span className={`chip ${runChipClass(run.state)}`}>{stateLabel(run)}</span>}
