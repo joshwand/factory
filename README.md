@@ -1,6 +1,6 @@
 # factory
 
-factory watches [Backlog.md](https://github.com/MrLesk/Backlog.md) projects and drives Claude Code sessions through plan, implement, review, verify and evidence for each task you assign to it. Each run works in its own git worktree, never in your checkout, and waits for your approval before anything is merged.
+factory watches [Backlog.md](https://github.com/MrLesk/Backlog.md) projects and drives Claude Code sessions through plan, implement, verify, review and evidence for each task you assign to it. Each run works in its own git worktree, never in your checkout, and waits for your approval before anything is merged.
 
 ![The factory board: a Needs you strip at the top lists runs waiting for the operator, and below it one column per Backlog.md status holds the task cards with their run state.](docs/images/board.png)
 
