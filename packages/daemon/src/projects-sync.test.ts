@@ -170,8 +170,8 @@ describe("project statuses for the API", () => {
     try {
       const registry = new ProjectStatusRegistry();
       await syncProjects({ projects: [good, bad] } as GlobalConfig, store, new FakeWatchers(), silentLogger, registry);
-      expect(registry.get(good)).toEqual({ statuses: ["To Do", "Up Next", "In Progress", "Pending Review", "Done"], doneStatus: "Done" });
-      expect(registry.get(bad)).toEqual({ statuses: [], doneStatus: null });
+      expect(registry.get(good)).toEqual({ statuses: ["To Do", "Up Next", "In Progress", "Pending Review", "Done"], doneStatus: "Done", triggerAssignee: "@factory" });
+      expect(registry.get(bad)).toEqual({ statuses: [], doneStatus: null, triggerAssignee: null });
     } finally {
       store.close();
     }

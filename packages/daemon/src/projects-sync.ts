@@ -11,6 +11,8 @@ export interface ProjectWatchTarget {
 export interface ProjectStatuses {
   statuses: string[];
   doneStatus: string | null;
+  /** The assignee that makes factory pick a task up (factory.yml trigger.assignee), or null when the project is not loaded. */
+  triggerAssignee: string | null;
 }
 
 /** Statuses per project main path, as of the last project sync. */
@@ -35,7 +37,7 @@ export class ProjectStatusRegistry {
 
   /** Empty statuses and no done status for a project that is disabled or unknown. */
   get(mainPath: string): ProjectStatuses {
-    return this.byPath.get(mainPath) ?? { statuses: [], doneStatus: null };
+    return this.byPath.get(mainPath) ?? { statuses: [], doneStatus: null, triggerAssignee: null };
   }
 }
 
@@ -63,7 +65,7 @@ export async function syncProjects(
   for (const result of results) {
     if (result.enabled) {
       watched.push({ path: result.path, config: result.config });
-      statusEntries.push([result.path, { statuses: result.statuses, doneStatus: result.config.statusMap.done }]);
+      statusEntries.push([result.path, { statuses: result.statuses, doneStatus: result.config.statusMap.done, triggerAssignee: result.config.trigger.assignee }]);
       const row = store.upsertProject({ mainPath: result.path, slug: path.basename(result.path), enabled: true });
       if (result.autoCommit) store.setProjectWarning(row.id, WARNING_KINDS.autoCommit, AUTO_COMMIT_WARNING_MESSAGE);
       else store.clearProjectWarning(row.id, WARNING_KINDS.autoCommit);

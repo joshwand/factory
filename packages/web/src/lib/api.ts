@@ -67,9 +67,9 @@ export async function postReply(runId: number, text: string, fetcher: Fetcher = 
   let code: string | undefined;
   let message = `${path} failed with ${response.status}`;
   try {
-    const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
-    if (typeof body.error?.code === "string") code = body.error.code;
-    if (typeof body.error?.message === "string") message = body.error.message;
+    const errorBody = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
+    if (typeof errorBody.error?.code === "string") code = errorBody.error.code;
+    if (typeof errorBody.error?.message === "string") message = errorBody.error.message;
   } catch {
     // The body was not JSON; the status line is enough.
   }
@@ -107,7 +107,12 @@ export async function postRunAction(
   fetcher: Fetcher = fetch,
   body?: ResumeBody | SendBackBody | ResolveConflictsBody,
 ): Promise<RunResponse & { newRunId?: number }> {
-  const path = `${API_PREFIX}/runs/${runId}/${action}`;
+  const response = await postJson(`${API_PREFIX}/runs/${runId}/${action}`, fetcher, body);
+  return (await response.json()) as RunResponse & { newRunId?: number };
+}
+
+/** POSTs (a JSON body when given) with the cookie credentials and returns the successful response; throws ApiError on any failure, with the server's error code. */
+async function postJson(path: string, fetcher: Fetcher, body?: unknown): Promise<Response> {
   let response: Response;
   try {
     response = await fetcher(path, {
@@ -119,13 +124,13 @@ export async function postRunAction(
   } catch (error) {
     throw new ApiError(`Cannot reach factoryd for ${path}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (response.ok) return (await response.json()) as RunResponse & { newRunId?: number };
+  if (response.ok) return response;
   let code: string | undefined;
   let message = `${path} failed with ${response.status}`;
   try {
-    const body = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
-    if (typeof body.error?.code === "string") code = body.error.code;
-    if (typeof body.error?.message === "string") message = body.error.message;
+    const errorBody = (await response.json()) as { error?: { code?: unknown; message?: unknown } };
+    if (typeof errorBody.error?.code === "string") code = errorBody.error.code;
+    if (typeof errorBody.error?.message === "string") message = errorBody.error.message;
   } catch {
     // The body was not JSON; the status line is enough.
   }
@@ -172,4 +177,23 @@ export async function fetchTask(slug: string, taskId: string, fetcher?: Fetcher)
 
 export async function fetchRun(runId: number, fetcher?: Fetcher): Promise<RunResponse> {
   return getJson<RunResponse>(`${API_PREFIX}/runs/${runId}`, fetcher);
+}
+
+/** The server's answer to assigning a task to factory. `held` is true when the writes wait for main to return to `branch`. */
+export interface AssignToFactoryResponse {
+  taskId: string;
+  assignees: string[];
+  status: string;
+  held: boolean;
+  branch?: string;
+}
+
+/**
+ * Asks factoryd to assign a task to factory the way the project's factory.yml says (the server picks the assignee and
+ * ready status). On an error response throws an ApiError whose `code` is the server's error code.
+ */
+export async function postAssignToFactory(project: string, taskId: string, fetcher: Fetcher = fetch): Promise<AssignToFactoryResponse> {
+  const path = `${API_PREFIX}/projects/${encodeURIComponent(project)}/tasks/${encodeURIComponent(taskId)}/assign-factory`;
+  const response = await postJson(path, fetcher);
+  return (await response.json()) as AssignToFactoryResponse;
 }

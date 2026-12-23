@@ -1,3 +1,4 @@
+export * from "./assign.js";
 export * from "./diff.js";
 export * from "./evaluate.js";
 export * from "./manager.js";

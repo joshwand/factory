@@ -444,6 +444,37 @@ describe("ProjectWatcher base-branch recheck", () => {
     expect(store.listProjectWarnings(project.id)).toEqual([]);
   });
 
+  it("calls onMainBackOnBase once when main returns to base, not while on base", async () => {
+    const project = store.upsertProject({ mainPath: repo, slug: "r3" });
+    const calls: string[] = [];
+    const watcher = new ProjectWatcher({ store, project, config, factoryVersion: "v1", onMainBackOnBase: (p) => void calls.push(p.slug) });
+    await watcher.applyEmission([task("TASK-1")]);
+    await watcher.updateConfig(config);
+    expect(calls).toEqual([]);
+    await gitIn(repo, "checkout", "-q", "-b", "side");
+    await watcher.updateConfig(config);
+    expect(calls).toEqual([]);
+    await gitIn(repo, "checkout", "-q", "main");
+    await watcher.updateConfig(config);
+    await watcher.updateConfig(config);
+    expect(calls).toEqual(["r3"]);
+  });
+
+  it("reports an error from onMainBackOnBase without stopping the watcher", async () => {
+    const project = store.upsertProject({ mainPath: repo, slug: "r4" });
+    const errors: unknown[] = [];
+    const watcher = new ProjectWatcher({
+      store, project, config, factoryVersion: "v1",
+      onMainBackOnBase: () => { throw new Error("boom"); },
+      onError: (e) => errors.push(e),
+    });
+    await gitIn(repo, "checkout", "-q", "-b", "side");
+    await watcher.applyEmission([task("TASK-1")]);
+    await gitIn(repo, "checkout", "-q", "main");
+    await watcher.updateConfig(config);
+    expect(errors).toHaveLength(1);
+  });
+
   it("hands each awaiting-plan run of a task moved to the active status to onPlanApprovedByHand", async () => {
     const project = store.upsertProject({ mainPath: repo, slug: "r2" });
     const seen: number[] = [];
