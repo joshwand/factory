@@ -292,7 +292,8 @@ notes say the review still blocks and quote it.
 
 - **Config** (`config/`): `FACTORY_HOME` (default `~/.factory`) is created with a
   default `config.yml` on first use and never overwritten. Global config fields:
-  `projects` (paths), `webPort` (4747), `concurrencyLimit` (3), `models`, `budgets`.
+  `projects` (paths), `webPort` (4747), `concurrencyLimit` (3), `restartOnNewBuild` (true), `models`, `budgets`.
+  The hand-written reference for every field is `docs/configuration.md`.
   A project is loaded from its main checkout: `factory.yml` at the root plus the
   Backlog.md config (its `auto_commit` is read into `LoadedProject.autoCommit`)
   found at `backlog.config.yml`, `backlog/config.yml` or
@@ -390,7 +391,7 @@ notes say the review still blocks and quote it.
   concurrent runs do not affect each other.
 - **factoryd and CLI** (`packages/daemon`): `factory start [--detach]|stop|restart`, `projects
   add|list|remove`, `worktrees prune [--max-age]`, `reply <run-id> <text...>` (a lone `-` as the text
-  reads the reply from stdin). State is `FACTORY_HOME/state.db`;
+  reads the reply from stdin). The hand-written reference for every command and option is `docs/cli.md`; update it when `cli.ts` or a command module changes. The `update-docs` skill (`.claude/skills/update-docs/`) says which docs page each source area affects and how to check it. State is `FACTORY_HOME/state.db`;
   `factoryd.json` {pid, version, startedAt, port, token} is written atomically and a second start
   is refused while a live factoryd holds it (pid alive and `ps` command line matches
   factoryd). The version is the factory repo's short git sha (+`-dirty`), resolved
@@ -935,6 +936,10 @@ notes say the review still blocks and quote it.
   `EngineProject` carries `backlogDir` (from `LoadedProject.backlogDir`: the
   `backlog_directory` setting, otherwise `backlog` or `.backlog` by where the config
   was found).
+- **Docs fixture** (`packages/daemon/src/fixture.ts`, CLI `fixture-cli.ts`, tested in `fixture.test.ts`): not part of factoryd's
+  runtime. `export` copies a scratch home's runs (rows and evidence files, machine paths replaced by placeholders) into a
+  folder; `load` inserts them into another scratch home's store while no daemon runs, and refuses `~/.factory`. Used only by
+  the verify-factory screenshot scripts (design section 9.1).
 - **Engine host** (`packages/daemon/src/engine-host.ts`): factoryd startup order is
   instance file, store, global config, `createEngine`, orphan cleanup, project sync,
   HTTP server (a taken port fails startup here, before any run work) and factoryd.json

@@ -69,14 +69,22 @@ pnpm workspace (`pnpm-workspace.yaml` globs `packages/*` only). ESM throughout.
   with `react-dom/server`; a test file that needs a DOM starts with
   `// @vitest-environment jsdom` (`jsdom` is a test-only dependency). Runtime
   dependencies besides React: `marked` (markdown) and `dompurify` (HTML sanitizing).
+- `README.md`: what factory is, prerequisites, install and build, a quick start that takes one task
+  to merge on a scratch `FACTORY_HOME` and project (every command in it was run; the demo project
+  needs a `CLAUDE.md` or other verify guidance and a Haiku implement model such as `claude-haiku-4-5`,
+  not the `haiku` alias), where state lives, a command list and development commands. Its
+  Documentation section is an index of pages under `docs/`, between the `docs-index` comment markers.
+- `docs/`: documentation pages: `workflow.md` (the user guide to one run, operator questions, subtask feature branches, limits and guards; each section ends with a Source line naming the code it describes), `configuration.md` (the hand-written configuration reference; `packages/core/src/config/docs.test.ts` checks that its two examples pass the schemas and that every schema field path appears in it), `cli.md` (the reference for every `factory` command and option; written by hand from `packages/daemon/src/cli.ts` and the per-command modules, not generated, so a change to a command or option needs a matching edit there), `web-app.md` (the guide to the web app: sign-in, board, task page, plan approval, operator questions, evidence page, diff, approve and send back, runs view, Abort and Retry; every image comes from `screenshots.sh`), `screenshots.md` (how to refresh the images) and `troubleshooting.md` (where logs, `factoryd.json`, `state.db` and evidence live, stop, start and restart, and symptom, cause and fix for a stale factoryd, an unwatched project, a main checkout off base, a blocked run and a login failure; each case ends with a "Checked against" line naming source files); `docs/images/` holds the generated PNGs (signed-out, board, task-page,
+  plan-review, operator-question, evidence-page, diff, review-actions, runs, blocked-run; never edit by hand).
 - `spikes/`: throwaway experiments outside the workspace, each with its own
   package.json.
 - `.claude/skills/verify-factory/`: the project's verification skill (TASK-61). `SKILL.md` (Launch,
   Doctor, Drive, Evidence, Cleanup, Helpers), `scripts/` (`launch.sh`, `doctor.sh`, `cleanup.sh`,
-  `seed-project.sh` with its `scratch-CLAUDE.md` template, `seed-agent-task.sh` (question, blocked, plain), `drive.py` Python Playwright journeys including plan-to-review, `lib.sh`), and
+  `seed-project.sh` with its `scratch-CLAUDE.md` template, `seed-agent-task.sh` (question, blocked, plain), `drive.py` Python Playwright journeys including plan-to-review and docs-screenshots, `screenshots.sh` (replays the fixture and writes `docs/images/`), `record-fixture.sh` and `record-fixture.py` (record the fixture from real runs, spends about $0.5 to $0.8), `lib.sh`), `fixtures/docs/` (the recorded runs: `rows.json`, evidence files, `project.tar.gz`, `SOURCES.md`), and
   `features/` (README index plus board, task page, runs view, agent question reply, plan approval, abort, retry and resume,
   sign-in persistence). It starts a scratch factoryd with its own FACTORY_HOME, project and port
   under `/tmp/verify-factory` and never touches the user's instance on 4747.
+- `.claude/skills/update-docs/`: the docs freshness skill (TASK-98.8). `SKILL.md` maps source areas (CLI, HTTP routes, config schemas, engine steps, web components) to the `docs/` pages and README sections they affect, says how to check and update a page against the code, and when to re-run `screenshots.sh`. Instructions only, no scripts; factory's implement and verify steps and interactive sessions use it.
 - `backlog/`: this project's own tasks (Backlog.md).
 - `_memory/`: durable project context. `basicTruths/` first, designs and reference
   notes in `knowledgeBase/`, session handoffs in `currentState/`.
