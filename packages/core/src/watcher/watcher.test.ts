@@ -335,7 +335,7 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
       it("queues each eligible direct subtask with the assignee, ready status and base branch", () => {
         const result = enter([sub("TASK-P.1"), sub("TASK-P.2")]);
         expect(result.cascades).toEqual([
-          { parentId: "TASK-P", taskIds: ["TASK-P.1", "TASK-P.2"], assignee: ME, readyStatus: "To Do", baseBranch: "main" },
+          { parentId: "TASK-P", taskIds: ["TASK-P.1", "TASK-P.2"], assignee: ME, readyStatus: "To Do", leaveAloneStatuses: ["Done", "In Progress", "In Review"], baseBranch: "main" },
         ]);
         expect(store.getTaskHold(projectId, "TASK-P")?.kind).toBe(HOLD_KINDS.subtasksOpen);
         expect(queuedFor("TASK-P")).toEqual([]);
@@ -353,13 +353,17 @@ describe("applyTaskList (diff, snapshot, trigger)", () => {
           sub("TASK-P.3", { labels: ["no-feature-branch"] }),
           sub("TASK-P.3.1", {}, "TASK-P.3"),
           sub("TASK-P.4", { assignees: ["@someone"] }),
+          sub("TASK-P.1.2", { assignees: ["@someone"] }, "TASK-P.1"),
           sub("TASK-P.5", { status: "In Progress" }),
           sub("TASK-P.6", { status: "In Review" }),
         ]);
         expect(queued(result)).toEqual(["TASK-P.1"]);
         const message = store.getTaskHold(projectId, "TASK-P")!.message;
         expect(message).toContain("TASK-P.4 (To Do, assigned to someone else)");
-        expect(message).toContain("TASK-P.5 (In Progress)");
+        expect(message).toContain("TASK-P.1.2 (To Do, assigned to someone else)");
+        expect(message).toContain("TASK-P.3 (To Do, opted out of the feature branch)");
+        expect(message).not.toContain("TASK-P.3.1");
+        expect(message).toContain("TASK-P.5 (In Progress, already past the ready status)");
         expect(message).toContain("TASK-P.6 (In Review)");
         expect(message).not.toContain("TASK-P.2");
       });

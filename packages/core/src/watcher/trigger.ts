@@ -50,6 +50,7 @@ export interface SubtaskCascadePlan {
 export const SKIP_REASONS = {
   otherAssignee: "assigned to someone else",
   inFlight: "already past the ready status",
+  optedOut: "opted out of the feature branch",
 } as const;
 
 /**
@@ -80,7 +81,10 @@ export function subtasksToQueue(
     for (const child of childrenOf.get(id) ?? []) {
       if (seen.has(child.id)) continue;
       seen.add(child.id);
-      if (child.labels.includes(optOutLabel)) continue;
+      if (child.labels.includes(optOutLabel)) {
+        if (child.status !== rule.doneStatus) plan.skipped.push({ id: child.id, status: child.status, reason: SKIP_REASONS.optedOut });
+        continue;
+      }
       visit(child.id, seen);
       if (child.status === rule.doneStatus) continue;
       if (child.status === rule.activeStatus || child.status === reviewStatus) {
@@ -109,7 +113,9 @@ export interface TriggerContext {
   /** Status of any task by id, or undefined when the task is not in the list. */
   statusOf: (taskId: string) => string | undefined;
   /** Subtasks of the task that are neither Done nor archived; empty for a task with the opt-out label or without subtasks. */
-  openSubtasks?: readonly { id: string; status: string; /** Why factory does not queue it, when the parent entered ready and left it alone. */ note?: string }[];
+  openSubtasks?: readonly { id: string; status: string }[];
+  /** Direct and nested subtasks factory does not queue (see `subtasksToQueue`), named in the hold message with the reason. */
+  leftAlone?: readonly SkippedSubtask[];
   hasOpenRun: boolean;
   hasPriorRun: boolean;
   /**
@@ -163,12 +169,15 @@ export function decideTrigger(ctx: TriggerContext): TriggerDecision {
 
   if (task.status !== rule.readyStatus || ctx.hasOpenRun) return { action: "none" };
   const open = ctx.openSubtasks ?? [];
+  const left = ctx.leftAlone ?? [];
   if (open.length > 0) {
     return {
       action: "hold",
       kind: HOLD_KINDS.subtasksOpen,
-      message: `Waiting for subtasks to be "${rule.doneStatus}" or archived: ${open.map((s) => `${s.id} (${s.status}${s.note ? `, ${s.note}` : ""})`).join(", ")}`,
-      details: { subtasks: open },
+      message: `Waiting for subtasks to be "${rule.doneStatus}" or archived: ${open.map((s) => `${s.id} (${s.status})`).join(", ")}${
+        left.length > 0 ? `. Not queued by factory: ${left.map((s) => `${s.id} (${s.status}, ${s.reason})`).join(", ")}` : ""
+      }`,
+      details: { subtasks: open, leftAlone: left },
     };
   }
   if (!(ctx.entered || ctx.pendingHold || !ctx.hasPriorRun)) return { action: "none" };

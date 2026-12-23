@@ -17,6 +17,12 @@ export async function runSubtaskCascade({ project, cascade, backlogFor, log }: S
   const adapter = backlogFor(project.mainPath, cascade.baseBranch);
   for (const taskId of cascade.taskIds) {
     try {
+      // The plan is from an earlier emission and the writes may be held a long time; re-read so another assignee is never replaced.
+      const current = await adapter.getTask(taskId);
+      if (current.assignees.some((a) => a !== cascade.assignee) || cascade.leaveAloneStatuses.includes(current.status)) {
+        log.info("left a subtask alone because it changed since the cascade was planned", { project: project.slug, parentId: cascade.parentId, taskId });
+        continue;
+      }
       await adapter.setAssignees(taskId, [cascade.assignee]);
       await adapter.setStatus(taskId, cascade.readyStatus);
     } catch (err) {

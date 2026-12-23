@@ -7,7 +7,6 @@ import {
   describeBranch,
   HOLD_KINDS,
   isTriggerable,
-  SKIP_REASONS,
   subtasksToQueue,
   triggerRuleFor,
   WARNING_KINDS,
@@ -63,6 +62,8 @@ export interface SubtaskCascade {
   taskIds: string[];
   assignee: string;
   readyStatus: string;
+  /** Statuses in which a subtask is left alone when it is re-read before the write. */
+  leaveAloneStatuses: string[];
   baseBranch: string;
 }
 
@@ -111,7 +112,7 @@ export function applyTaskList(input: ApplyTaskListInput): ApplyTaskListResult {
     const cascades = [...plans].flatMap(([parentId, plan]) =>
       plan.queue.length === 0
         ? []
-        : [{ parentId, taskIds: plan.queue.map((t) => t.id), assignee: rule.assignee, readyStatus: rule.readyStatus, baseBranch: config.baseBranch }],
+        : [{ parentId, taskIds: plan.queue.map((t) => t.id), assignee: rule.assignee, readyStatus: rule.readyStatus, leaveAloneStatuses: [rule.doneStatus, rule.activeStatus, config.statusMap.review], baseBranch: config.baseBranch }],
     );
     return { changes, events, queuedRuns, planApprovals: runsApprovedByHand(store, projectId, config, tasks), cascades };
   });
@@ -243,13 +244,10 @@ function evaluateTrigger(input: ApplyTaskListInput, entered: ReadonlySet<string>
       statusOf: (id) => statusById.get(id),
       openSubtasks: task.labels.includes(config.featureBranch.optOutLabel)
         ? []
-        : tasks
-            .filter((t) => t.parentTaskId === task.id && t.status !== rule.doneStatus)
-            .map((t) => ({
-              id: t.id,
-              status: t.status,
-              ...(t.assignees.some((a) => a !== rule.assignee) ? { note: SKIP_REASONS.otherAssignee } : {}),
-            })),
+        : tasks.filter((t) => t.parentTaskId === task.id && t.status !== rule.doneStatus).map((t) => ({ id: t.id, status: t.status })),
+      leftAlone: task.labels.includes(config.featureBranch.optOutLabel)
+        ? []
+        : subtasksToQueue(rule, config.featureBranch.optOutLabel, config.statusMap.review, task, tasks).skipped,
       hasOpenRun: store.getOpenRun(projectId, task.id) !== undefined,
       hasPriorRun: store.listRunsForTask(projectId, task.id).length > 0,
       entered: entered.has(task.id),
