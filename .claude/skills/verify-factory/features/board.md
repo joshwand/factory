@@ -36,3 +36,4 @@ Preconditions: baseline state (Launch and Doctor passed); no agent run.
 - The Needs you strip only appears while a run waits; it needs an agent run or a blocked run, which the baseline does not have.
 - Sort `Recently updated` orders by Backlog's own updated or created date; do not assert an order among seed tasks created in the same run.
 - A task created while the page is open appears after the watcher refreshes it (a few seconds); wait for the card instead of reloading.
+- A card's `Assign to factory` button is invisible (opacity 0) until the pointer is over the card or focus is inside it: hover the card (Playwright `locator.hover()`) or Tab into it before screenshotting. It is absent for a Done card, a card with the @factory chip and a card with an open run. Clicking it makes the task @factory plus Up Next, which starts a run (agent spend): abort or stop at the plan step.
