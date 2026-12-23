@@ -26,7 +26,7 @@ The board is the front page (the **Board** link at the top). It has one column p
 
 ![The board with the Needs you strip above the columns](images/board.png)
 
-The **Needs you** strip above the columns lists every run that is waiting for a person: a plan to approve (**Plan ready for you**), a question to answer, finished work to review (**Ready for review**) and a blocked run. It shows how many there are in its heading. Click a card to open its task page. The page keeps itself current: there is no need to reload it.
+The **Needs you** strip above the columns lists every run that is waiting for a person: a plan to approve (**Plan ready for you**), a question to answer (a collapsed **Show question** section holds the question text, with the reply box below it), finished work to review (**Ready for review**) and a blocked run. It shows how many there are in its heading. Click a card to open its task page. The page keeps itself current: there is no need to reload it.
 
 ## The task page
 
