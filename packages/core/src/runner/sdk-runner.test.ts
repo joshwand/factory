@@ -126,6 +126,19 @@ describe("prompt and options", () => {
     expect(buildPromptHeader(input())).toBe(`[factory] TASK-9 implement: Add the thing\n\n${FACTORY_TASK_OWNERSHIP_NOTICE}`);
   });
 
+  it("leaves the ownership notice out of a resumed session's prompt", async () => {
+    const seen: { prompt?: string } = {};
+    await runner(fakeQuery([init, resultMsg()], seen)).run({ ...input(), resumeSessionId: "sess-1" });
+    expect(seen.prompt).toBe("[factory] TASK-9 implement: Add the thing\n\nDo it.");
+  });
+
+  it("treats an empty resume session id as a fresh session and keeps the ownership notice", async () => {
+    const seen: { prompt?: string } = {};
+    await runner(fakeQuery([init, resultMsg()], seen)).run({ ...input(), resumeSessionId: "" });
+    expect(seen.prompt).toContain(FACTORY_TASK_OWNERSHIP_NOTICE);
+    expect(seen.prompt).toContain("Do it.");
+  });
+
   it("sends /rename with the step title before the step prompt", async () => {
     const seen: { userMessages?: string[] } = {};
     await runner(fakeQuery([init, resultMsg()], seen)).run(input());
