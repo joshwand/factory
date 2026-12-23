@@ -18,6 +18,7 @@ import {
 import { BuildWatcher, type BuildWatcherOptions, defaultBuildRoots, newestMtime } from "./build-watcher.js";
 import { createBuildBackup, removeBuildBackup, runsFromBackup } from "./build-backup.js";
 import { createAssignToFactory } from "./assign.js";
+import { replayHeldWrites } from "./held-writes.js";
 import { createEngine } from "./engine-host.js";
 import { ConfigWatcher } from "./config-watcher.js";
 import { type FactoryHttpServer, generateToken, loadOrCreateSessionSecret, startHttpServer } from "./http/index.js";
@@ -112,8 +113,8 @@ export async function startFactoryd(options: StartOptions): Promise<Factoryd> {
         });
       },
       onMainBackOnBase: async (project, projectConfig) => {
-        const flush = await adapterFor?.(project.mainPath, projectConfig.baseBranch).flushHeld();
-        if (flush && flush.flushed > 0) log.info("applied Backlog writes held while main was off its base branch", { path: project.mainPath, flushed: flush.flushed });
+        const adapter = adapterFor?.(project.mainPath, projectConfig.baseBranch);
+        if (adapter) await replayHeldWrites(adapter, project.mainPath, log);
       },
       onError: (err) => log.error("project watcher error", { error: err instanceof Error ? err.message : String(err) }),
     });
